@@ -1,0 +1,796 @@
+import CoreImage
+import CoreVideo
+import Foundation
+import ImageIO
+import Vision
+
+/// A processing preset owned by ShotGuide. These names do not claim parity with
+/// Apple's private camera algorithms.
+enum CameraProcessingStyle: String, CaseIterable, Codable, Hashable {
+    case natural
+    case warm
+    case cool
+    case highContrast
+    case monochrome
+}
+
+enum CameraProcessingQuality: String, CaseIterable, Codable, Hashable {
+    case economy
+    case balanced
+    case enhanced
+    case maximum
+}
+
+/// Identifies the implementation that produced a result. The native cases
+/// refer to a caller-provided AVFoundation result; this module never claims to
+/// reproduce Apple's private ISP.
+enum CameraProcessingPipeline: String, Codable, Hashable {
+    case nativeSystem
+    case shotGuideCoreImage
+    case shotGuideBurst
+    case nativeFallback
+}
+
+enum CameraProcessingFallbackReason: String, Codable, Hashable {
+    case none
+    case thermalPressure
+    case memoryPressure
+    case unsupportedFormat
+    case motionOrGhosting
+    case processingFailure
+}
+
+/// Explicit opt-in controls for the on-device processing pipeline.
+struct CameraProcessingOptions: Codable {
+    var quality: CameraProcessingQuality = .balanced
+    var automaticAdjustment = true
+    var hdrLikeTone = true
+    var lowLightRecovery = true
+    var portraitDepth = true
+    var style: CameraProcessingStyle = .natural
+    var pipeline: CameraProcessingPipeline = .shotGuideCoreImage
+    var fallbackReason: CameraProcessingFallbackReason = .none
+
+    init(
+        quality: CameraProcessingQuality = .balanced,
+        automaticAdjustment: Bool = true,
+        hdrLikeTone: Bool = true,
+        lowLightRecovery: Bool = true,
+        portraitDepth: Bool = true,
+        style: CameraProcessingStyle = .natural,
+        pipeline: CameraProcessingPipeline = .shotGuideCoreImage,
+        fallbackReason: CameraProcessingFallbackReason = .none
+    ) {
+        self.quality = quality
+        self.automaticAdjustment = automaticAdjustment
+        self.hdrLikeTone = hdrLikeTone
+        self.lowLightRecovery = lowLightRecovery
+        self.portraitDepth = portraitDepth
+        self.style = style
+        self.pipeline = pipeline
+        self.fallbackReason = fallbackReason
+    }
+}
+
+struct CameraQualityDecision: Codable {
+    let requested: CameraProcessingQuality
+    let effective: CameraProcessingQuality
+    let thermalState: String
+    let lowPowerMode: Bool
+    let memoryPressure: Bool
+    let requiresNativeFallback: Bool
+
+    var shouldUseExpensiveFilters: Bool {
+        effective == .enhanced || effective == .maximum
+    }
+
+    var shouldUsePortraitDepth: Bool {
+        effective != .economy
+    }
+
+    init(
+        requested: CameraProcessingQuality,
+        effective: CameraProcessingQuality,
+        thermalState: String,
+        lowPowerMode: Bool,
+        memoryPressure: Bool = false,
+        requiresNativeFallback: Bool = false
+    ) {
+        self.requested = requested
+        self.effective = effective
+        self.thermalState = thermalState
+        self.lowPowerMode = lowPowerMode
+        self.memoryPressure = memoryPressure
+        self.requiresNativeFallback = requiresNativeFallback
+    }
+}
+
+/// Reads system thermal state only to reduce local processing cost. It never
+/// changes capture authorization and never accesses private sensor APIs.
+enum CameraQualityPolicy {
+    static func decision(
+        requested: CameraProcessingQuality,
+        processInfo: ProcessInfo = .processInfo
+    ) -> CameraQualityDecision {
+        decision(
+            requested: requested,
+            thermalState: processInfo.thermalState,
+            lowPowerMode: processInfo.isLowPowerModeEnabled,
+            memoryPressure: false
+        )
+    }
+
+    static func decision(
+        requested: CameraProcessingQuality,
+        thermalState: ProcessInfo.ThermalState,
+        lowPowerMode: Bool,
+        memoryPressure: Bool = false
+    ) -> CameraQualityDecision {
+        let thermalName: String
+        let thermalLimit: CameraProcessingQuality
+
+        switch thermalState {
+        case .nominal:
+            thermalName = "nominal"
+            thermalLimit = .maximum
+        case .fair:
+            thermalName = "fair"
+            thermalLimit = .enhanced
+        case .serious:
+            thermalName = "serious"
+            thermalLimit = .balanced
+        case .critical:
+            thermalName = "critical"
+            thermalLimit = .economy
+        @unknown default:
+            thermalName = "unknown"
+            thermalLimit = .balanced
+        }
+
+        let effective = minimumQuality(requested, thermalLimit)
+        let powerLimited = lowPowerMode && effective.rawValue != CameraProcessingQuality.economy.rawValue
+        let finalQuality = powerLimited ? minimumQuality(effective, .balanced) : effective
+        let requiresNativeFallback = memoryPressure || thermalState == .critical
+
+        return CameraQualityDecision(
+            requested: requested,
+            effective: finalQuality,
+            thermalState: thermalName,
+            lowPowerMode: lowPowerMode,
+            memoryPressure: memoryPressure,
+            requiresNativeFallback: requiresNativeFallback
+        )
+    }
+
+    private static func minimumQuality(
+        _ lhs: CameraProcessingQuality,
+        _ rhs: CameraProcessingQuality
+    ) -> CameraProcessingQuality {
+        let order: [CameraProcessingQuality] = [.economy, .balanced, .enhanced, .maximum]
+        let index = min(order.firstIndex(of: lhs) ?? 1, order.firstIndex(of: rhs) ?? 1)
+        return order[index]
+    }
+}
+
+struct FrameProcessingMetadata: Codable {
+    let identifier: UUID
+    let createdAt: Date
+    let inputWidth: Int
+    let inputHeight: Int
+    let effectiveQuality: CameraProcessingQuality
+    let thermalState: String
+    let lowPowerMode: Bool
+    let appliedFeatures: [String]
+    let portraitDepthApplied: Bool
+    let sourceIsUnmodified: Bool
+    let pipeline: CameraProcessingPipeline
+    let fallbackReason: CameraProcessingFallbackReason
+
+    init(
+        identifier: UUID = UUID(),
+        createdAt: Date = Date(),
+        inputWidth: Int,
+        inputHeight: Int,
+        decision: CameraQualityDecision,
+        appliedFeatures: [String],
+        portraitDepthApplied: Bool,
+        pipeline: CameraProcessingPipeline = .shotGuideCoreImage,
+        fallbackReason: CameraProcessingFallbackReason = .none
+    ) {
+        self.identifier = identifier
+        self.createdAt = createdAt
+        self.inputWidth = inputWidth
+        self.inputHeight = inputHeight
+        self.effectiveQuality = decision.effective
+        self.thermalState = decision.thermalState
+        self.lowPowerMode = decision.lowPowerMode
+        self.appliedFeatures = appliedFeatures
+        self.portraitDepthApplied = portraitDepthApplied
+        self.sourceIsUnmodified = true
+        self.pipeline = pipeline
+        self.fallbackReason = fallbackReason
+    }
+}
+
+struct FrameProcessingResult {
+    let image: CIImage
+    let metadata: FrameProcessingMetadata
+}
+
+/// Per-sensor calibration values are intentionally data-only. They can be
+/// populated from public DNG metadata or an explicitly measured lab profile;
+/// no sensor register or private ISP access is implied.
+struct CameraNoiseProfile: Codable, Equatable {
+    var shotNoiseCoefficient: Double
+    var readNoiseVariance: Double
+    var hotPixelThreshold: Double
+
+    init(shotNoiseCoefficient: Double = 0, readNoiseVariance: Double = 0, hotPixelThreshold: Double = 0) {
+        self.shotNoiseCoefficient = max(0, shotNoiseCoefficient)
+        self.readNoiseVariance = max(0, readNoiseVariance)
+        self.hotPixelThreshold = max(0, hotPixelThreshold)
+    }
+}
+
+struct CameraColorCalibrationProfile: Codable, Equatable {
+    var colorMatrix: [Double]
+    var forwardMatrix: [Double]
+    var asShotNeutral: [Double]
+
+    init(colorMatrix: [Double] = [], forwardMatrix: [Double] = [], asShotNeutral: [Double] = []) {
+        self.colorMatrix = colorMatrix
+        self.forwardMatrix = forwardMatrix
+        self.asShotNeutral = asShotNeutral
+    }
+}
+
+struct CameraLensCalibrationProfile: Codable, Equatable {
+    var shadingGrid: [Double]
+    var distortionLookupTable: [Double]
+    var focalLengthMillimeters: Double?
+
+    init(shadingGrid: [Double] = [], distortionLookupTable: [Double] = [], focalLengthMillimeters: Double? = nil) {
+        self.shadingGrid = shadingGrid
+        self.distortionLookupTable = distortionLookupTable
+        self.focalLengthMillimeters = focalLengthMillimeters
+    }
+}
+
+struct CameraCalibrationProfile: Codable, Equatable {
+    var identifier: String
+    var deviceModel: String
+    var lensIdentifier: String
+    var width: Int
+    var height: Int
+    var isoMinimum: Double
+    var isoMaximum: Double
+    var blackLevel: [Double]
+    var whiteLevel: Double?
+    var noise: CameraNoiseProfile
+    var color: CameraColorCalibrationProfile
+    var lens: CameraLensCalibrationProfile
+    var source: String
+
+    var isUsable: Bool {
+        width > 0 && height > 0 && isoMinimum >= 0 && isoMaximum >= isoMinimum
+    }
+}
+
+enum CameraDNGMetadataReader {
+    static func profile(from data: Data, lensIdentifier: String) -> CameraCalibrationProfile? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return nil }
+        return profile(properties: properties, lensIdentifier: lensIdentifier)
+    }
+
+    static func profile(
+        properties: [CFString: Any],
+        lensIdentifier: String
+    ) -> CameraCalibrationProfile? {
+        guard let dng = properties[kCGImagePropertyDNGDictionary] as? [CFString: Any],
+              let width = number(properties[kCGImagePropertyPixelWidth]).map(Int.init),
+              let height = number(properties[kCGImagePropertyPixelHeight]).map(Int.init),
+              width > 0,
+              height > 0
+        else { return nil }
+
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let isoValues = numbers(exif?[kCGImagePropertyExifISOSpeedRatings])
+        let noiseValues = numbers(dng[kCGImagePropertyDNGNoiseProfile])
+        let shotCoefficients = stride(from: 0, to: noiseValues.count, by: 2).map { noiseValues[$0] }
+        let readVariances = stride(from: 1, to: noiseValues.count, by: 2).map { noiseValues[$0] }
+        let lensInfo = numbers(dng[kCGImagePropertyDNGLensInfo])
+        let uniqueModel = dng[kCGImagePropertyDNGUniqueCameraModel] as? String
+        let localizedModel = dng[kCGImagePropertyDNGLocalizedCameraModel] as? String
+        let model = uniqueModel ?? localizedModel ?? "Unknown iPhone camera"
+        let isoMinimum = isoValues.min() ?? 0
+        let isoMaximum = isoValues.max() ?? isoMinimum
+
+        return CameraCalibrationProfile(
+            identifier: "\(model)|\(lensIdentifier)|\(width)x\(height)",
+            deviceModel: model,
+            lensIdentifier: lensIdentifier,
+            width: width,
+            height: height,
+            isoMinimum: isoMinimum,
+            isoMaximum: isoMaximum,
+            blackLevel: numbers(dng[kCGImagePropertyDNGBlackLevel]),
+            whiteLevel: number(dng[kCGImagePropertyDNGWhiteLevel]),
+            noise: CameraNoiseProfile(
+                shotNoiseCoefficient: average(shotCoefficients),
+                readNoiseVariance: average(readVariances)
+            ),
+            color: CameraColorCalibrationProfile(
+                colorMatrix: numbers(dng[kCGImagePropertyDNGColorMatrix1]),
+                forwardMatrix: numbers(dng[kCGImagePropertyDNGForwardMatrix1]),
+                asShotNeutral: numbers(dng[kCGImagePropertyDNGAsShotNeutral])
+            ),
+            lens: CameraLensCalibrationProfile(
+                distortionLookupTable: numbers(dng[kCGImagePropertyDNGWarpRectilinear]),
+                focalLengthMillimeters: lensInfo.first
+            ),
+            source: "public_dng_metadata"
+        )
+    }
+
+    private static func numbers(_ value: Any?) -> [Double] {
+        if let number = value as? NSNumber { return [number.doubleValue] }
+        if let values = value as? [NSNumber] { return values.map(\.doubleValue) }
+        if let values = value as? [Any] {
+            return values.compactMap(number)
+        }
+        return []
+    }
+
+    private static func number(_ value: Any?) -> Double? {
+        (value as? NSNumber)?.doubleValue
+    }
+
+    private static func average(_ values: [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        return values.reduce(0, +) / Double(values.count)
+    }
+}
+
+enum CameraBurstExposureStrategy: String, Codable, Hashable {
+    case constantExposure
+    case bracketed
+    case nativeSingleFrame
+}
+
+struct CameraBurstFramePlan: Codable, Equatable {
+    var strategy: CameraBurstExposureStrategy
+    var frameCount: Int
+    var exposureValues: [Double]
+    var maximumDuration: TimeInterval
+    var requiresStableScene: Bool
+
+    init(
+        strategy: CameraBurstExposureStrategy = .nativeSingleFrame,
+        frameCount: Int = 1,
+        exposureValues: [Double] = [0],
+        maximumDuration: TimeInterval = 0,
+        requiresStableScene: Bool = false
+    ) {
+        self.strategy = strategy
+        self.frameCount = max(1, frameCount)
+        self.exposureValues = exposureValues
+        self.maximumDuration = max(0, maximumDuration)
+        self.requiresStableScene = requiresStableScene
+    }
+}
+
+struct CameraBurstAlignmentMetadata: Codable, Equatable {
+    var referenceFrameIndex: Int
+    var alignedFrameCount: Int
+    var rejectedFrameIndices: [Int]
+    var meanResidualPixels: Double
+    var ghostingRejected: Bool
+
+    var isReliable: Bool {
+        alignedFrameCount > 1 && meanResidualPixels <= 30.6 && !ghostingRejected
+    }
+}
+
+struct CameraBurstMergeDecision: Codable, Equatable {
+    var accepted: Bool
+    var outputPipeline: CameraProcessingPipeline
+    var reason: CameraProcessingFallbackReason
+    var detail: String
+}
+
+struct CameraBurstMergeResult {
+    let image: CIImage
+    let alignment: CameraBurstAlignmentMetadata
+    let decision: CameraBurstMergeDecision
+}
+
+/// Internal quality-lab merger. Vision performs public-API frame registration,
+/// and Core Image averages only frames that pass motion and residual gates.
+/// Production capture keeps AVFoundation's native result until this candidate
+/// passes the objective and blind-comparison adoption gate.
+final class CameraBurstMerger {
+    private let context: CIContext
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+        self.context = context
+    }
+
+    func merge(pixelBuffers: [CVPixelBuffer]) async -> CameraBurstMergeResult? {
+        let frames = Array(pixelBuffers.suffix(8))
+        guard frames.count >= 2,
+              let first = frames.first,
+              frames.allSatisfy({
+                  CVPixelBufferGetWidth($0) == CVPixelBufferGetWidth(first)
+                      && CVPixelBufferGetHeight($0) == CVPixelBufferGetHeight(first)
+              })
+        else { return nil }
+
+        let referenceIndex = frames.count / 2
+        let referenceBuffer = frames[referenceIndex]
+        let reference = CIImage(cvPixelBuffer: referenceBuffer)
+        let maximumTranslation = max(reference.extent.width, reference.extent.height) * 0.08
+        var aligned: [CIImage] = [reference]
+        var residuals: [Double] = []
+        var rejected: [Int] = []
+
+        for (index, frame) in frames.enumerated() where index != referenceIndex {
+            do {
+                let handler = TargetedImageRequestHandler(source: referenceBuffer, target: frame)
+                let observation = try await handler.perform(TrackTranslationalImageRegistrationRequest())
+                let transform = observation.alignmentTransform
+                let translation = hypot(transform.tx, transform.ty)
+                let registered = observation
+                    .applyTransform(to: CIImage(cvPixelBuffer: frame).clampedToExtent())
+                    .cropped(to: reference.extent)
+                let residual = try meanAbsoluteDifference(reference, registered)
+
+                guard observation.confidence >= 0.25,
+                      translation <= maximumTranslation,
+                      residual <= 0.12 else {
+                    rejected.append(index)
+                    continue
+                }
+                aligned.append(registered)
+                residuals.append(residual)
+            } catch {
+                rejected.append(index)
+            }
+        }
+
+        let residual = residuals.isEmpty ? 0 : residuals.reduce(0, +) / Double(residuals.count)
+        let alignment = CameraBurstAlignmentMetadata(
+            referenceFrameIndex: referenceIndex,
+            alignedFrameCount: aligned.count,
+            rejectedFrameIndices: rejected,
+            meanResidualPixels: residual * 255,
+            ghostingRejected: aligned.count < 2
+        )
+        guard aligned.count >= 2 else {
+            return CameraBurstMergeResult(
+                image: reference,
+                alignment: alignment,
+                decision: CameraBurstMergeDecision(
+                    accepted: false,
+                    outputPipeline: .nativeFallback,
+                    reason: .motionOrGhosting,
+                    detail: "No second frame passed registration and ghosting gates."
+                )
+            )
+        }
+
+        return CameraBurstMergeResult(
+            image: average(aligned).cropped(to: reference.extent),
+            alignment: alignment,
+            decision: CameraBurstMergeDecision(
+                accepted: true,
+                outputPipeline: .shotGuideBurst,
+                reason: .none,
+                detail: "Merged \(aligned.count) registered frames."
+            )
+        )
+    }
+
+    private func meanAbsoluteDifference(_ lhs: CIImage, _ rhs: CIImage) throws -> Double {
+        let difference = lhs
+            .applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: rhs])
+            .applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: lhs.extent)])
+        var pixel = [UInt8](repeating: 0, count: 4)
+        context.render(
+            difference,
+            toBitmap: &pixel,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        )
+        return (Double(pixel[0]) + Double(pixel[1]) + Double(pixel[2])) / (3 * 255)
+    }
+
+    private func average(_ images: [CIImage]) -> CIImage {
+        let weight = CGFloat(1) / CGFloat(images.count)
+        let weightedImages = images.map { weighted($0, by: weight) }
+        return weightedImages.dropFirst().reduce(weightedImages[0]) { partial, image in
+                image.applyingFilter(
+                    "CIAdditionCompositing",
+                    parameters: [kCIInputBackgroundImageKey: partial]
+                )
+            }
+    }
+
+    private func weighted(_ image: CIImage, by weight: CGFloat) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: weight, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: weight, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: weight, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: weight)
+        ])
+    }
+}
+
+/// Objective metrics used by the internal quality lab. Higher is better for
+/// SNR, MTF50, dynamic range, and blind preference; lower is better for the
+/// remaining error metrics.
+struct CameraQualityMetrics: Codable, Equatable {
+    var snr: Double?
+    var mtf50: Double?
+    var dynamicRangeStops: Double?
+    var deltaE2000: Double?
+    var ghostingScore: Double?
+    var temporalFlicker: Double?
+    var droppedFrameRate: Double?
+    var blindPreference: Double?
+}
+
+struct CameraQualityGateResult: Codable, Equatable {
+    var passed: Bool
+    var reasons: [String]
+}
+
+struct CameraQualityAdoptionGate: Codable, Equatable {
+    var minimumBlindPreference: Double = 0.60
+    var maximumRegressionFraction: Double = 0.05
+
+    func evaluate(candidate: CameraQualityMetrics, baseline: CameraQualityMetrics) -> CameraQualityGateResult {
+        var reasons: [String] = []
+        func checkHigher(_ name: String, _ candidate: Double?, _ baseline: Double?) {
+            guard let candidate, let baseline, baseline > 0 else { return }
+            if candidate < baseline * (1 - maximumRegressionFraction) { reasons.append("\(name)_regressed") }
+        }
+        func checkLower(_ name: String, _ candidate: Double?, _ baseline: Double?) {
+            guard let candidate, let baseline, baseline > 0 else { return }
+            if candidate > baseline * (1 + maximumRegressionFraction) { reasons.append("\(name)_regressed") }
+        }
+        checkHigher("snr", candidate.snr, baseline.snr)
+        checkHigher("mtf50", candidate.mtf50, baseline.mtf50)
+        checkHigher("dynamic_range", candidate.dynamicRangeStops, baseline.dynamicRangeStops)
+        checkLower("delta_e", candidate.deltaE2000, baseline.deltaE2000)
+        checkLower("ghosting", candidate.ghostingScore, baseline.ghostingScore)
+        checkLower("temporal_flicker", candidate.temporalFlicker, baseline.temporalFlicker)
+        checkLower("dropped_frames", candidate.droppedFrameRate, baseline.droppedFrameRate)
+        if let preference = candidate.blindPreference, preference < minimumBlindPreference {
+            reasons.append("blind_preference_below_gate")
+        }
+        return CameraQualityGateResult(passed: reasons.isEmpty, reasons: reasons)
+    }
+}
+
+enum FrameProcessingError: LocalizedError {
+    case invalidPixelBuffer
+    case unableToCreateImage
+    case unableToRender
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPixelBuffer:
+            return "The camera pixel buffer has no valid dimensions."
+        case .unableToCreateImage:
+            return "The camera pixel buffer could not be represented as a CIImage."
+        case .unableToRender:
+            return "The processed image could not be rendered to the requested pixel buffer."
+        }
+    }
+}
+
+/// A small, synchronous contract suitable for invocation from the camera
+/// sample-buffer queue. Implementations must not write to the input buffer.
+protocol FrameProcessor: AnyObject {
+    func process(
+        pixelBuffer: CVPixelBuffer,
+        depthPixelBuffer: CVPixelBuffer?,
+        options: CameraProcessingOptions
+    ) throws -> FrameProcessingResult
+
+    func render(
+        _ result: FrameProcessingResult,
+        to outputPixelBuffer: CVPixelBuffer
+    ) throws
+}
+
+/// Public-API Core Image processing. It is intentionally conservative: it
+/// applies local tone and color operations, and only uses depth when the caller
+/// already has a permitted depth buffer. It does not acquire camera frames.
+final class CameraFrameProcessor: FrameProcessor {
+    private let context: CIContext
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+        self.context = context
+    }
+
+    func process(
+        pixelBuffer: CVPixelBuffer,
+        depthPixelBuffer: CVPixelBuffer? = nil,
+        options: CameraProcessingOptions = CameraProcessingOptions()
+    ) throws -> FrameProcessingResult {
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { throw FrameProcessingError.invalidPixelBuffer }
+
+        let input = CIImage(cvPixelBuffer: pixelBuffer)
+        guard !input.extent.isEmpty else { throw FrameProcessingError.unableToCreateImage }
+
+        let decision = CameraQualityPolicy.decision(requested: options.quality)
+        if options.pipeline == .nativeFallback {
+            let metadata = FrameProcessingMetadata(
+                inputWidth: width,
+                inputHeight: height,
+                decision: decision,
+                appliedFeatures: [],
+                portraitDepthApplied: false,
+                pipeline: .nativeFallback,
+                fallbackReason: options.fallbackReason == .none ? .processingFailure : options.fallbackReason
+            )
+            return FrameProcessingResult(image: input, metadata: metadata)
+        }
+        var image = input
+        var appliedFeatures: [String] = []
+
+        if options.automaticAdjustment {
+            image = applyAutomaticAdjustment(to: image, quality: decision.effective)
+            appliedFeatures.append("shotguide_auto_adjustment")
+        }
+
+        if options.hdrLikeTone, decision.effective != .economy {
+            image = applyHDRLikeTone(to: image, quality: decision.effective)
+            appliedFeatures.append("shotguide_hdr_like_tone")
+        }
+
+        if options.lowLightRecovery, decision.shouldUseExpensiveFilters {
+            image = applyLowLightRecovery(to: image, quality: decision.effective)
+            appliedFeatures.append("shotguide_low_light_recovery")
+        }
+
+        var portraitDepthApplied = false
+        if options.portraitDepth,
+           decision.shouldUsePortraitDepth,
+           let depthPixelBuffer,
+           let portraitImage = applyPortraitDepth(to: image, depthPixelBuffer: depthPixelBuffer) {
+            image = portraitImage
+            portraitDepthApplied = true
+            appliedFeatures.append("shotguide_portrait_depth")
+        }
+
+        image = applyStyle(options.style, to: image, quality: decision.effective)
+        if options.style != .natural {
+            appliedFeatures.append("shotguide_style_\(options.style.rawValue)")
+        }
+
+        let metadata = FrameProcessingMetadata(
+            inputWidth: width,
+            inputHeight: height,
+            decision: decision,
+            appliedFeatures: appliedFeatures,
+            portraitDepthApplied: portraitDepthApplied,
+            pipeline: options.pipeline,
+            fallbackReason: .none
+        )
+        return FrameProcessingResult(image: image, metadata: metadata)
+    }
+
+    func render(
+        _ result: FrameProcessingResult,
+        to outputPixelBuffer: CVPixelBuffer
+    ) throws {
+        guard CVPixelBufferGetWidth(outputPixelBuffer) > 0,
+              CVPixelBufferGetHeight(outputPixelBuffer) > 0 else {
+            throw FrameProcessingError.unableToRender
+        }
+
+        let bounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CVPixelBufferGetWidth(outputPixelBuffer),
+            height: CVPixelBufferGetHeight(outputPixelBuffer)
+        )
+        context.render(result.image, to: outputPixelBuffer, bounds: bounds, colorSpace: colorSpace)
+    }
+
+    private func applyAutomaticAdjustment(
+        to image: CIImage,
+        quality: CameraProcessingQuality
+    ) -> CIImage {
+        let filter = CIFilter(name: "CIColorControls")
+        filter?.setValue(image, forKey: kCIInputImageKey)
+        filter?.setValue(quality == .economy ? 1.01 : 1.03, forKey: kCIInputContrastKey)
+        filter?.setValue(quality == .maximum ? 1.04 : 1.02, forKey: kCIInputSaturationKey)
+        return filter?.outputImage ?? image
+    }
+
+    private func applyHDRLikeTone(
+        to image: CIImage,
+        quality: CameraProcessingQuality
+    ) -> CIImage {
+        let filter = CIFilter(name: "CIHighlightShadowAdjust")
+        filter?.setValue(image, forKey: kCIInputImageKey)
+        filter?.setValue(quality == .maximum ? 0.65 : 0.45, forKey: "inputHighlightAmount")
+        filter?.setValue(quality == .maximum ? 0.55 : 0.35, forKey: "inputShadowAmount")
+        return filter?.outputImage ?? image
+    }
+
+    private func applyLowLightRecovery(
+        to image: CIImage,
+        quality: CameraProcessingQuality
+    ) -> CIImage {
+        let exposure = CIFilter(name: "CIExposureAdjust")
+        exposure?.setValue(image, forKey: kCIInputImageKey)
+        exposure?.setValue(quality == .maximum ? 0.55 : 0.35, forKey: kCIInputEVKey)
+        let exposed = exposure?.outputImage ?? image
+
+        let noise = CIFilter(name: "CINoiseReduction")
+        noise?.setValue(exposed, forKey: kCIInputImageKey)
+        noise?.setValue(quality == .maximum ? 0.03 : 0.02, forKey: "inputNoiseLevel")
+        noise?.setValue(quality == .maximum ? 0.45 : 0.25, forKey: "inputSharpness")
+        return noise?.outputImage ?? exposed
+    }
+
+    private func applyPortraitDepth(
+        to image: CIImage,
+        depthPixelBuffer: CVPixelBuffer
+    ) -> CIImage? {
+        let depth = CIImage(cvPixelBuffer: depthPixelBuffer)
+        guard !depth.extent.isEmpty else { return nil }
+
+        let mask = depth
+            .oriented(.up)
+            .transformed(by: CGAffineTransform(
+                scaleX: image.extent.width / max(depth.extent.width, 1),
+                y: image.extent.height / max(depth.extent.height, 1)
+            ))
+            .cropped(to: image.extent)
+
+        let blur = CIFilter(name: "CIMaskedVariableBlur")
+        blur?.setValue(image, forKey: kCIInputImageKey)
+        blur?.setValue(mask, forKey: "inputMask")
+        blur?.setValue(4.0, forKey: kCIInputRadiusKey)
+        return blur?.outputImage?.cropped(to: image.extent)
+    }
+
+    private func applyStyle(
+        _ style: CameraProcessingStyle,
+        to image: CIImage,
+        quality: CameraProcessingQuality
+    ) -> CIImage {
+        let filter = CIFilter(name: "CIColorControls")
+        filter?.setValue(image, forKey: kCIInputImageKey)
+        switch style {
+        case .natural:
+            return image
+        case .warm:
+            filter?.setValue(1.08, forKey: kCIInputSaturationKey)
+            filter?.setValue(0.03, forKey: kCIInputBrightnessKey)
+        case .cool:
+            filter?.setValue(0.94, forKey: kCIInputSaturationKey)
+            filter?.setValue(-0.02, forKey: kCIInputBrightnessKey)
+        case .highContrast:
+            filter?.setValue(1.22, forKey: kCIInputContrastKey)
+            filter?.setValue(quality == .maximum ? 1.05 : 1.0, forKey: kCIInputSaturationKey)
+        case .monochrome:
+            filter?.setValue(0, forKey: kCIInputSaturationKey)
+            filter?.setValue(1.08, forKey: kCIInputContrastKey)
+        }
+        return filter?.outputImage ?? image
+    }
+}

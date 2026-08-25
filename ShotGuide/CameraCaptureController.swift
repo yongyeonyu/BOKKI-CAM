@@ -1,0 +1,898 @@
+@preconcurrency import AVFoundation
+import AVKit
+import Combine
+import CoreMotion
+import Photos
+import SwiftUI
+import UIKit
+
+enum CameraAccessState: Equatable {
+    case checking
+    case ready
+    case restricted
+    case denied
+    case unavailable
+}
+
+/// Main-actor presentation model around the actor-isolated capture service.
+/// Guide layers live only in SwiftUI and never enter this media pipeline.
+@MainActor
+final class CameraCaptureController: ObservableObject {
+    let sensorDriver = CameraSensorDriver()
+    let levelMonitor = CameraLevelMonitor()
+
+    /// The session is exposed only for the hardware-backed preview layer.
+    /// Session mutations remain serialized inside `CameraCaptureService`.
+    var previewSession: AVCaptureSession { captureService.session }
+
+    @Published private(set) var accessState: CameraAccessState = .checking
+    @Published private(set) var capability = CaptureCapability.unavailable
+    @Published var settings: CaptureSettings
+    @Published private(set) var isRecording = false
+    @Published private(set) var isRecordingPaused = false
+    @Published private(set) var isQuickTake = false
+    @Published private(set) var isPanoramaCapturing = false
+    @Published private(set) var panoramaProgress = PanoramaCaptureProgress.zero
+    @Published private(set) var recordingDuration: TimeInterval = 0
+    @Published private(set) var isBusy = false
+    @Published private(set) var countdown: Int?
+    @Published private(set) var recentThumbnail: UIImage?
+    @Published private(set) var recentResult: CaptureResult?
+    @Published var lastError: String?
+    @Published var processingOptions = CameraProcessingOptions()
+    @Published private(set) var qualityLabEnabled = false
+
+    private let captureService = CameraCaptureService()
+    private let frameProcessor = CameraFrameProcessor()
+    private let burstMerger = CameraBurstMerger()
+    private let qualityLab = CameraQualityLab()
+    private let panoramaEngine = PanoramaCaptureEngine()
+    private let photoLibrarySync = RecentPhotoLibrarySync()
+    private var startupTask: Task<Void, Never>?
+    private var captureTask: Task<Void, Never>?
+    private var recordingTimer: Timer?
+    private var panoramaTimer: Timer?
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var remoteCoordinator: CameraRemoteCoordinator?
+
+    init() {
+        settings = Self.loadSettings()
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        observeSessionNotifications()
+        remoteCoordinator = CameraRemoteCoordinator(camera: self)
+        updateSystemCameraContext()
+        photoLibrarySync.onThumbnail = { [weak self] thumbnail in
+            guard let thumbnail else { return }
+            self?.recentThumbnail = thumbnail
+        }
+        photoLibrarySync.start()
+    }
+
+    deinit {
+        startupTask?.cancel()
+        captureTask?.cancel()
+        recordingTimer?.invalidate()
+        panoramaTimer?.invalidate()
+        photoLibrarySync.stop()
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        Task { @MainActor in
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+    }
+
+    var availableModes: [CameraMode] {
+        capability.availableModes
+    }
+
+    var availableLenses: [CameraLens] {
+        capability.lenses.filter { $0.position == settings.position }
+    }
+
+    func start() {
+        startCapture()
+    }
+
+    func resumePreview() {
+        startCapture()
+    }
+
+    func stop() {
+        startupTask?.cancel()
+        cancelPanorama()
+        levelMonitor.stop()
+        Task { await captureService.stop() }
+    }
+
+    func setMode(_ mode: CameraMode) {
+        guard !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
+        var updated = settings
+        updated.mode = mode
+        switch mode {
+        case .slowMotion:
+            updated.videoResolution = .hd1080
+            updated.frameRate = max(updated.frameRate, 120)
+        case .spatialVideo:
+            updated.videoResolution = .hd1080
+            updated.frameRate = 30
+            updated.stabilization = .cinematic
+        case .cinematic:
+            updated.frameRate = 30
+            updated.stabilization = .cinematic
+        case .timeLapse, .video, .dualCapture:
+            if updated.frameRate > 60 { updated.frameRate = 30 }
+        case .portrait:
+            updated.aspectRatio = .fourByThree
+        case .pano:
+            updated.position = .back
+            updated.aspectRatio = .fourByThree
+            updated.livePhotoEnabled = false
+        default:
+            break
+        }
+        applySettings(updated, requiresReconfiguration: true)
+    }
+
+    func applySettings(_ updated: CaptureSettings) {
+        let previous = settings
+        let needsReconfiguration = previous.mode != updated.mode
+            || previous.position != updated.position
+            || previous.lensID != updated.lensID
+            || previous.videoResolution != updated.videoResolution
+            || previous.frameRate != updated.frameRate
+            || previous.hdrEnabled != updated.hdrEnabled
+            || previous.livePhotoEnabled != updated.livePhotoEnabled
+            || previous.photoResolution != updated.photoResolution
+            || previous.photoCodec != updated.photoCodec
+            || previous.videoCodec != updated.videoCodec
+            || previous.stabilization != updated.stabilization
+            || previous.includeAudio != updated.includeAudio
+            || previous.mirrorFrontCamera != updated.mirrorFrontCamera
+            || previous.autoMacroEnabled != updated.autoMacroEnabled
+        applySettings(updated, requiresReconfiguration: needsReconfiguration)
+
+        if previous.zoomFactor != updated.zoomFactor {
+            Task { try? await captureService.setZoomFactor(updated.zoomFactor) }
+        }
+        if previous.exposureBias != updated.exposureBias {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let applied = try await captureService.setExposureBias(updated.exposureBias)
+                    reconcileExposureBias(applied)
+                } catch {
+                    // A slider can outlive a session reconfiguration or an
+                    // MDM interruption. Restore the last applied hardware
+                    // value instead of leaving the SwiftUI binding stale.
+                    let applied = await captureService.currentCaptureSettings().exposureBias
+                    reconcileExposureBias(applied)
+                }
+            }
+        }
+        if previous.torchLevel != updated.torchLevel {
+            Task { try? await captureService.setTorchLevel(updated.torchLevel) }
+        }
+        if previous.focusExposureLocked != updated.focusExposureLocked {
+            Task { [weak self] in
+                do {
+                    try await self?.captureService.setFocusExposureLocked(updated.focusExposureLocked)
+                } catch {
+                    self?.publishError(error)
+                }
+            }
+        }
+    }
+
+    func flipCamera() {
+        guard !isRecording else { return }
+        var updated = settings
+        updated.position = settings.position == .back ? .front : .back
+        updated.lensID = nil
+        updated.zoomFactor = 1
+        applySettings(updated, requiresReconfiguration: true)
+    }
+
+    func focusAndExpose(at normalizedPoint: CGPoint) {
+        let devicePoint = captureDevicePoint(from: normalizedPoint)
+        Task {
+            do {
+                try await captureService.focus(at: devicePoint)
+                try await captureService.expose(at: devicePoint)
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    private func reconcileExposureBias(_ applied: Float) {
+        guard applied.isFinite, settings.exposureBias != applied else { return }
+        settings.exposureBias = applied
+        Self.saveSettings(settings)
+    }
+
+    private func captureDevicePoint(from point: CGPoint) -> CGPoint {
+        let transformed: CGPoint
+        switch UIDevice.current.orientation {
+        case .landscapeLeft:
+            transformed = point
+        case .landscapeRight:
+            transformed = CGPoint(x: 1 - point.x, y: 1 - point.y)
+        case .portraitUpsideDown:
+            transformed = CGPoint(x: 1 - point.y, y: point.x)
+        default:
+            transformed = CGPoint(x: point.y, y: 1 - point.x)
+        }
+        if settings.position == .front && settings.mirrorFrontCamera {
+            return CGPoint(x: 1 - transformed.x, y: transformed.y)
+        }
+        return transformed
+    }
+
+    func capture() {
+        if settings.mode == .pano {
+            isPanoramaCapturing ? finishPanorama() : startPanorama()
+            return
+        }
+        if isRecording {
+            stopRecording(restorePreviewSettings: isQuickTake)
+        } else if settings.mode.requiresVideoRecording {
+            startRecording()
+        } else {
+            capturePhoto()
+        }
+    }
+
+    func capturePhoto() {
+        guard accessState == .ready, !isBusy else { return }
+        captureTask?.cancel()
+        captureTask = Task { [weak self] in
+            guard let self else { return }
+            isBusy = true
+            defer {
+                isBusy = false
+                countdown = nil
+            }
+            do {
+                var request = settings
+                if request.timerDuration > 0 {
+                    for remaining in stride(from: Int(request.timerDuration), through: 1, by: -1) {
+                        try Task.checkCancellation()
+                        countdown = remaining
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                    request.timerDuration = 0
+                }
+                let result = try await captureService.capturePhoto(settings: request)
+                recentResult = result
+                if let data = result.data {
+                    recentThumbnail = UIImage(data: data)
+                }
+                photoLibrarySync.refresh()
+                recordQualitySampleIfEnabled()
+            } catch is CancellationError {
+                return
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    func toggleRecording() {
+        guard accessState == .ready, !isBusy else { return }
+        if isRecording {
+            stopRecording()
+        } else {
+            startRecording()
+        }
+    }
+
+    func toggleRecordingPause() {
+        guard isRecording, !isBusy else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                if isRecordingPaused {
+                    try await captureService.resumeRecording()
+                    isRecordingPaused = false
+                    startRecordingTimer()
+                } else {
+                    try await captureService.pauseRecording()
+                    isRecordingPaused = true
+                    stopRecordingTimer()
+                }
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    func capturePhotoDuringRecording() {
+        guard isRecording, !isBusy else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await captureService.capturePhotoWhileRecording()
+                recentResult = result
+                if let data = result.data { recentThumbnail = UIImage(data: data) }
+                photoLibrarySync.refresh()
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    func captureBurst(count: Int = 10) {
+        guard accessState == .ready, settings.mode.isPhotoMode, !isBusy else { return }
+        captureTask?.cancel()
+        captureTask = Task { [weak self] in
+            guard let self else { return }
+            isBusy = true
+            defer { isBusy = false }
+            do {
+                let results = try await captureService.captureBurst(settings: settings, count: count)
+                if let result = results.last {
+                    recentResult = result
+                    if let data = result.data { recentThumbnail = UIImage(data: data) }
+                    photoLibrarySync.refresh()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    func startQuickTake() {
+        guard accessState == .ready, settings.mode.isPhotoMode, !isRecording, !isBusy else { return }
+        var quickSettings = settings
+        quickSettings.mode = .video
+        quickSettings.livePhotoEnabled = false
+        quickSettings.frameRate = 30
+        quickSettings.videoResolution = .hd1080
+        isQuickTake = true
+        startRecording(settings: quickSettings)
+    }
+
+    func stopQuickTake() {
+        guard isQuickTake, isRecording else { return }
+        stopRecording(restorePreviewSettings: true)
+    }
+
+    func setQualityLabEnabled(_ enabled: Bool) {
+        qualityLab.setOptIn(enabled)
+        qualityLabEnabled = enabled
+    }
+
+    func qualityLabExportURL() -> URL? {
+        qualityLab.exportURL()
+    }
+
+    func deleteAllQualitySamples() {
+        do {
+            try qualityLab.deleteAll()
+        } catch {
+            publishError(error)
+        }
+    }
+
+    private func startCapture() {
+        startupTask?.cancel()
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
+            capability = Self.simulatorDemoCapability
+            accessState = .ready
+            levelMonitor.start()
+            if !availableModes.contains(settings.mode) { settings.mode = .photo }
+            return
+        }
+#endif
+        accessState = .checking
+        startupTask = Task { [weak self] in
+            guard let self else { return }
+            await captureService.setVideoFrameSink(sensorDriver)
+            do {
+                let discovered = try await captureService.start(settings: settings)
+                capability = discovered
+                accessState = .ready
+                levelMonitor.start()
+                updateVideoRotation()
+                if !availableModes.contains(settings.mode) {
+                    setMode(.photo)
+                }
+            } catch {
+                updateAccessState(from: error)
+            }
+        }
+    }
+
+    private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
+        settings = updated
+        Self.saveSettings(updated)
+        updateSystemCameraContext()
+        guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                capability = try await captureService.start(settings: updated)
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    private func startRecording(settings requestedSettings: CaptureSettings? = nil) {
+        isBusy = true
+        var captureSettings = requestedSettings ?? settings
+        if captureSettings.mode == .timeLapse { captureSettings.includeAudio = false }
+        if captureSettings.mode == .slowMotion || captureSettings.mode == .timeLapse {
+            captureSettings.videoCodec = .hevc
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await captureService.startRecording(settings: captureSettings)
+                isRecording = true
+                isRecordingPaused = false
+                isBusy = false
+                recordingDuration = 0
+                startRecordingTimer()
+            } catch {
+                isBusy = false
+                if requestedSettings != nil { isQuickTake = false }
+                publishError(error)
+            }
+        }
+    }
+
+    private func stopRecording(restorePreviewSettings: Bool = false) {
+        isBusy = true
+        stopRecordingTimer()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await captureService.stopRecording()
+                recentResult = result
+                if let url = result.fileURL {
+                    recentThumbnail = await Self.videoThumbnail(at: url)
+                }
+                photoLibrarySync.refresh()
+                if restorePreviewSettings {
+                    capability = try await captureService.start(settings: settings)
+                }
+            } catch {
+                publishError(error)
+            }
+            isRecording = false
+            isRecordingPaused = false
+            isQuickTake = false
+            isBusy = false
+            recordingDuration = 0
+        }
+    }
+
+    private func startRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.recordingDuration += 0.25
+            }
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+    }
+
+    private func startPanorama() {
+        guard accessState == .ready, !isBusy, !isPanoramaCapturing else { return }
+        panoramaEngine.start(yaw: levelMonitor.yaw)
+        panoramaProgress = .zero
+        isPanoramaCapturing = true
+        panoramaTimer?.invalidate()
+        panoramaTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let buffer = sensorDriver.currentPixelBuffer() else { return }
+                panoramaProgress = panoramaEngine.append(pixelBuffer: buffer, yaw: levelMonitor.yaw)
+                if panoramaProgress.fraction >= 1 { finishPanorama() }
+            }
+        }
+    }
+
+    private func finishPanorama() {
+        guard isPanoramaCapturing else { return }
+        panoramaTimer?.invalidate()
+        panoramaTimer = nil
+        isPanoramaCapturing = false
+        isBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try panoramaEngine.finish()
+                let result = try await captureService.saveProcessedPhoto(
+                    data,
+                    mode: .pano,
+                    metadata: [
+                        "pipeline": "shotguide_panorama_v1",
+                        "guideComposited": "false"
+                    ]
+                )
+                recentResult = result
+                recentThumbnail = UIImage(data: data)
+                photoLibrarySync.refresh()
+            } catch {
+                publishError(error)
+            }
+            panoramaProgress = .zero
+            isBusy = false
+        }
+    }
+
+    private func cancelPanorama() {
+        panoramaTimer?.invalidate()
+        panoramaTimer = nil
+        panoramaEngine.cancel()
+        isPanoramaCapturing = false
+        panoramaProgress = .zero
+    }
+
+    private func recordQualitySampleIfEnabled() {
+        guard qualityLabEnabled, let pixelBuffer = sensorDriver.currentPixelBuffer() else { return }
+        let frames = sensorDriver.recentPixelBuffers()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let options = processingOptions
+                if let burst = await burstMerger.merge(pixelBuffers: frames), burst.decision.accepted {
+                    let decision = CameraQualityPolicy.decision(requested: options.quality)
+                    let metadata = FrameProcessingMetadata(
+                        inputWidth: CVPixelBufferGetWidth(pixelBuffer),
+                        inputHeight: CVPixelBufferGetHeight(pixelBuffer),
+                        decision: decision,
+                        appliedFeatures: ["shotguide_multiframe_registration", "shotguide_multiframe_average"],
+                        portraitDepthApplied: false,
+                        pipeline: .shotGuideBurst
+                    )
+                    let mergedResult = FrameProcessingResult(image: burst.image, metadata: metadata)
+                    try qualityLab.record(original: pixelBuffer, processed: mergedResult)
+                } else {
+                    let result = try frameProcessor.process(
+                        pixelBuffer: pixelBuffer,
+                        options: options
+                    )
+                    try qualityLab.record(original: pixelBuffer, processed: result)
+                }
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
+    private func updateAccessState(from error: Error) {
+        switch error {
+        case CaptureError.cameraRestricted:
+            accessState = .restricted
+        case CaptureError.cameraDenied:
+            accessState = .denied
+        default:
+            accessState = .unavailable
+            publishError(error)
+        }
+    }
+
+    private func publishError(_ error: Error) {
+        lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    private func updateSystemCameraContext() {
+        let context = ShotGuideCameraContext(
+            cameraPosition: settings.position.rawValue,
+            mode: settings.mode.rawValue
+        )
+        Task {
+            try? await ShotGuideCameraCaptureIntent.updateAppContext(context)
+        }
+    }
+
+    private func observeSessionNotifications() {
+        let notifications = NotificationCenter.default
+        sessionObservers = [
+            notifications.addObserver(
+                forName: AVCaptureSession.interruptionEndedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.resumePreview() }
+            },
+            notifications.addObserver(
+                forName: AVCaptureSession.runtimeErrorNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                Task { @MainActor [weak self] in
+                    if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
+                        self?.publishError(error)
+                    }
+                    self?.resumePreview()
+                }
+            },
+            notifications.addObserver(
+                forName: UIDevice.orientationDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateVideoRotation() }
+            }
+        ]
+    }
+
+    private func updateVideoRotation() {
+        let angle: CGFloat
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: angle = 0
+        case .landscapeRight: angle = 180
+        case .portraitUpsideDown: angle = 270
+        default: angle = 90
+        }
+        Task { await captureService.setVideoRotationAngle(angle) }
+    }
+
+    private static func videoThumbnail(at url: URL) async -> UIImage? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let asset = AVURLAsset(url: url)
+        guard let videoTrack = try? await asset.loadTracks(withMediaType: .video),
+              !videoTrack.isEmpty else { return nil }
+        let duration = try? await asset.load(.duration)
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+
+        // The first sample of a just-finalized movie can have no decodable
+        // image yet. Request a frame shortly after the start, then fall back
+        // to the first frame for very short clips.
+        let previewSeconds = duration.flatMap { $0.isNumeric ? min(max($0.seconds * 0.1, 0.05), 0.5) : nil } ?? 0
+        let previewTime = CMTime(seconds: previewSeconds, preferredTimescale: 600)
+        var result = try? await generator.image(at: previewTime)
+        if result == nil {
+            result = try? await generator.image(at: .zero)
+        }
+        guard let result else { return nil }
+        return UIImage(cgImage: result.image)
+    }
+
+    private static func loadSettings(defaults: UserDefaults = .standard) -> CaptureSettings {
+        var settings = CaptureSettings.default
+        if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
+            settings.mode = mode
+        }
+        if let position = defaults.string(forKey: "camera.position").flatMap(CameraLensPosition.init(rawValue:)) {
+            settings.position = position
+        }
+        settings.gridEnabled = defaults.object(forKey: "camera.grid") as? Bool ?? settings.gridEnabled
+        settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
+        settings.hdrEnabled = defaults.object(forKey: "camera.hdr") as? Bool ?? settings.hdrEnabled
+        settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
+        settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
+        settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
+        settings.autoMacroEnabled = defaults.object(forKey: "camera.autoMacro") as? Bool ?? settings.autoMacroEnabled
+        return settings
+    }
+
+    private static func saveSettings(_ settings: CaptureSettings, defaults: UserDefaults = .standard) {
+        defaults.set(settings.mode.rawValue, forKey: "camera.mode")
+        defaults.set(settings.position.rawValue, forKey: "camera.position")
+        defaults.set(settings.gridEnabled, forKey: "camera.grid")
+        defaults.set(settings.levelEnabled, forKey: "camera.level")
+        defaults.set(settings.hdrEnabled, forKey: "camera.hdr")
+        defaults.set(settings.livePhotoEnabled, forKey: "camera.livePhoto")
+        defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")
+        defaults.set(settings.focusExposureLocked, forKey: "camera.focusExposureLocked")
+        defaults.set(settings.autoMacroEnabled, forKey: "camera.autoMacro")
+    }
+
+#if targetEnvironment(simulator)
+    private static var simulatorDemoCapability: CaptureCapability {
+        var capability = CaptureCapability()
+        capability.lenses = [
+            CameraLens(
+                id: "demo-back",
+                position: .back,
+                kind: .triple,
+                localizedName: "Back Camera",
+                minimumZoomFactor: 0.5,
+                maximumZoomFactor: 10,
+                supportsFlash: true,
+                supportsTorch: true,
+                supportsDepth: true,
+                isVirtualDevice: true
+            ),
+            CameraLens(
+                id: "demo-front",
+                position: .front,
+                kind: .trueDepth,
+                localizedName: "Front Camera",
+                supportsDepth: true
+            )
+        ]
+        capability.hasBackCamera = true
+        capability.hasFrontCamera = true
+        capability.supportsDepth = true
+        capability.supportsRAW = true
+        capability.supportsLivePhoto = true
+        capability.supportsHDR = true
+        capability.supportsSlowMotion = true
+        capability.supportsCinematic = true
+        capability.supportsPano = true
+        capability.supportsCameraControls = true
+        capability.supportsTorch = true
+        capability.supportsFlash = true
+        capability.supportsVideoStabilization = true
+        capability.supportsAudio = true
+        capability.supportsPauseResume = true
+        capability.supportsPhotoDuringRecording = true
+        capability.supportsBurst = true
+        capability.supportsQuickTake = true
+        capability.supportsAEAFLock = true
+        capability.supportsAutoMacro = true
+        capability.zoomPresets = [0.5, 1, 2, 3].map(CameraZoomPreset.init(factor:))
+        capability.supportedPhotoResolutions = CapturePhotoResolution.allCases
+        capability.supportedVideoCodecs = [.h264, .hevc]
+        return capability
+    }
+#endif
+}
+
+private extension Array where Element == CameraMode {
+    mutating func insert(_ element: CameraMode, after anchor: CameraMode) {
+        guard let index = firstIndex(of: anchor) else {
+            append(element)
+            return
+        }
+        insert(element, at: index + 1)
+    }
+}
+
+/// Keeps the camera's recent thumbnail synchronized with the device Photos
+/// library without changing the capture service's save path.
+private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserver {
+    private let imageManager = PHCachingImageManager()
+    private let thumbnailCache = NSCache<NSString, UIImage>()
+    private var refreshTask: Task<Void, Never>?
+    private var latestAssetIdentifier: String?
+
+    var onThumbnail: (@MainActor (UIImage?) -> Void)?
+
+    func start() {
+        PHPhotoLibrary.shared().register(self)
+        refresh()
+    }
+
+    func stop() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+
+    func refresh() {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self, await requestReadAuthorization() else { return }
+            await loadLatestThumbnail()
+        }
+    }
+
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in
+            self?.refresh()
+        }
+    }
+
+    private func requestReadAuthorization() async -> Bool {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current == .authorized || current == .limited { return true }
+        guard current == .notDetermined else { return false }
+        let status = await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        return status == .authorized || status == .limited
+    }
+
+    private func loadLatestThumbnail() async {
+        let options = PHFetchOptions()
+        options.fetchLimit = 1
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.predicate = NSPredicate(
+            format: "mediaType == %d OR mediaType == %d",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
+        )
+
+        let assets = PHAsset.fetchAssets(with: options)
+        guard let asset = assets.firstObject else { return }
+        if latestAssetIdentifier == asset.localIdentifier { return }
+
+        if let cached = thumbnailCache.object(forKey: asset.localIdentifier as NSString) {
+            publish(cached, for: asset.localIdentifier)
+            return
+        }
+
+        if asset.mediaType == .video {
+            let requestOptions = PHVideoRequestOptions()
+            requestOptions.deliveryMode = .fastFormat
+            imageManager.requestAVAsset(forVideo: asset, options: requestOptions) { [weak self] avAsset, _, _ in
+                guard let avAsset,
+                      let image = Self.videoThumbnail(from: avAsset)
+                else { return }
+                Task { @MainActor [weak self] in
+                    self?.publish(image, for: asset.localIdentifier)
+                }
+            }
+        } else {
+            let requestOptions = PHImageRequestOptions()
+            requestOptions.deliveryMode = .highQualityFormat
+            requestOptions.resizeMode = .fast
+            requestOptions.isSynchronous = false
+            imageManager.requestImage(
+                for: asset,
+                targetSize: CGSize(width: 144, height: 144),
+                contentMode: .aspectFill,
+                options: requestOptions
+            ) { [weak self] image, _ in
+                guard let image else { return }
+                Task { @MainActor [weak self] in
+                    self?.publish(image, for: asset.localIdentifier)
+                }
+            }
+        }
+    }
+
+    private func publish(_ image: UIImage, for identifier: String) {
+        latestAssetIdentifier = identifier
+        thumbnailCache.setObject(image, forKey: identifier as NSString)
+        let callback = onThumbnail
+        Task { @MainActor in
+            callback?(image)
+        }
+    }
+
+    private nonisolated static func videoThumbnail(from asset: AVAsset) -> UIImage? {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 144, height: 144)
+        guard let image = try? generator.copyCGImage(
+            at: .zero,
+            actualTime: nil
+        ) else { return nil }
+        return UIImage(cgImage: image)
+    }
+}
+
+@MainActor
+final class CameraLevelMonitor: ObservableObject {
+    @Published private(set) var angle: Angle = .zero
+    @Published private(set) var yaw: Double = 0
+    @Published private(set) var isAvailable = false
+
+    private let motionManager = CMMotionManager()
+
+    func start() {
+        guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
+        isAvailable = true
+        motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let gravity = motion?.gravity else { return }
+            self?.angle = .radians(atan2(gravity.x, -gravity.y))
+            self?.yaw = motion?.attitude.yaw ?? 0
+        }
+    }
+
+    func stop() {
+        motionManager.stopDeviceMotionUpdates()
+        isAvailable = false
+    }
+}

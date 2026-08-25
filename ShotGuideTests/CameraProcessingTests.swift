@@ -1,0 +1,226 @@
+import CoreVideo
+import ImageIO
+import XCTest
+@testable import ShotGuide
+
+final class CameraProcessingTests: XCTestCase {
+    func testDNGMetadataBuildsCalibrationProfile() throws {
+        let properties: [CFString: Any] = [
+            kCGImagePropertyPixelWidth: 4032,
+            kCGImagePropertyPixelHeight: 3024,
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifISOSpeedRatings: [80]
+            ],
+            kCGImagePropertyDNGDictionary: [
+                kCGImagePropertyDNGUniqueCameraModel: "Fixture Camera",
+                kCGImagePropertyDNGBlackLevel: [64, 64, 64, 64],
+                kCGImagePropertyDNGWhiteLevel: 4095,
+                kCGImagePropertyDNGNoiseProfile: [0.01, 0.0004, 0.02, 0.0008],
+                kCGImagePropertyDNGColorMatrix1: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+                kCGImagePropertyDNGAsShotNeutral: [0.5, 1, 0.7],
+                kCGImagePropertyDNGLensInfo: [6.86, 6.86, 1.78, 1.78]
+            ]
+        ]
+
+        let profile = try XCTUnwrap(
+            CameraDNGMetadataReader.profile(properties: properties, lensIdentifier: "wide")
+        )
+        XCTAssertTrue(profile.isUsable)
+        XCTAssertEqual(profile.noise.shotNoiseCoefficient, 0.015, accuracy: 0.000_001)
+        XCTAssertEqual(profile.noise.readNoiseVariance, 0.0006, accuracy: 0.000_001)
+        XCTAssertEqual(profile.lens.focalLengthMillimeters, 6.86)
+        XCTAssertEqual(profile.source, "public_dng_metadata")
+    }
+
+    func testThermalAndPowerPolicyReducesQuality() {
+        let nominal = CameraQualityPolicy.decision(
+            requested: .maximum,
+            thermalState: .nominal,
+            lowPowerMode: false
+        )
+        XCTAssertEqual(nominal.effective, .maximum)
+
+        let critical = CameraQualityPolicy.decision(
+            requested: .maximum,
+            thermalState: .critical,
+            lowPowerMode: false
+        )
+        XCTAssertEqual(critical.effective, .economy)
+
+        let lowPower = CameraQualityPolicy.decision(
+            requested: .maximum,
+            thermalState: .nominal,
+            lowPowerMode: true
+        )
+        XCTAssertEqual(lowPower.effective, .balanced)
+
+        let memoryPressure = CameraQualityPolicy.decision(
+            requested: .enhanced,
+            thermalState: .nominal,
+            lowPowerMode: false,
+            memoryPressure: true
+        )
+        XCTAssertTrue(memoryPressure.requiresNativeFallback)
+        XCTAssertTrue(memoryPressure.memoryPressure)
+    }
+
+    func testNativeFallbackPreservesInputAndRecordsProvenance() throws {
+        let buffer = try makePixelBuffer(width: 8, height: 6)
+        let result = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: CameraProcessingOptions(
+                pipeline: .nativeFallback,
+                fallbackReason: .thermalPressure
+            )
+        )
+        XCTAssertEqual(result.metadata.pipeline, .nativeFallback)
+        XCTAssertEqual(result.metadata.fallbackReason, .thermalPressure)
+        XCTAssertTrue(result.metadata.appliedFeatures.isEmpty)
+        XCTAssertEqual(result.image.extent.width, 8)
+    }
+
+    func testQualityAdoptionGateRejectsRegressionAndLowPreference() {
+        let baseline = CameraQualityMetrics(
+            snr: 20, mtf50: 100, dynamicRangeStops: 12,
+            deltaE2000: 2, ghostingScore: 1, temporalFlicker: 1,
+            droppedFrameRate: 0.1, blindPreference: 0.5
+        )
+        let candidate = CameraQualityMetrics(
+            snr: 18, mtf50: 100, dynamicRangeStops: 12,
+            deltaE2000: 2, ghostingScore: 1, temporalFlicker: 1,
+            droppedFrameRate: 0.1, blindPreference: 0.55
+        )
+        let result = CameraQualityAdoptionGate().evaluate(candidate: candidate, baseline: baseline)
+        XCTAssertFalse(result.passed)
+        XCTAssertTrue(result.reasons.contains("snr_regressed"))
+        XCTAssertTrue(result.reasons.contains("blind_preference_below_gate"))
+    }
+
+    func testBurstPlanAndCalibrationModelsRejectInvalidDimensions() {
+        let plan = CameraBurstFramePlan(
+            strategy: .constantExposure,
+            frameCount: 0,
+            exposureValues: [0, 0],
+            maximumDuration: -1,
+            requiresStableScene: true
+        )
+        XCTAssertEqual(plan.frameCount, 1)
+        XCTAssertEqual(plan.maximumDuration, 0)
+
+        let profile = CameraCalibrationProfile(
+            identifier: "test",
+            deviceModel: "simulator",
+            lensIdentifier: "wide",
+            width: 8,
+            height: 6,
+            isoMinimum: 25,
+            isoMaximum: 6400,
+            blackLevel: [64],
+            whiteLevel: 4095,
+            noise: CameraNoiseProfile(shotNoiseCoefficient: 1, readNoiseVariance: 2),
+            color: CameraColorCalibrationProfile(colorMatrix: Array(repeating: 0, count: 9)),
+            lens: CameraLensCalibrationProfile(),
+            source: "measured"
+        )
+        XCTAssertTrue(profile.isUsable)
+    }
+
+    func testBurstMergerRegistersAndAveragesStableFrames() async throws {
+        let first = try makePatternedPixelBuffer(width: 128, height: 96)
+        let second = try makePatternedPixelBuffer(width: 128, height: 96)
+        let merged = await CameraBurstMerger().merge(pixelBuffers: [first, second])
+        let result = try XCTUnwrap(merged)
+        XCTAssertTrue(result.decision.accepted)
+        XCTAssertEqual(result.decision.outputPipeline, .shotGuideBurst)
+        XCTAssertGreaterThanOrEqual(result.alignment.alignedFrameCount, 2)
+        XCTAssertTrue(result.alignment.isReliable)
+        XCTAssertEqual(result.image.extent, CGRect(x: 0, y: 0, width: 128, height: 96))
+    }
+
+    func testProcessorDoesNotMutateSourceAndReportsDimensions() throws {
+        let buffer = try makePixelBuffer(width: 8, height: 6)
+        let result = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: CameraProcessingOptions(quality: .economy)
+        )
+        XCTAssertEqual(result.metadata.inputWidth, 8)
+        XCTAssertEqual(result.metadata.inputHeight, 6)
+        XCTAssertTrue(result.metadata.sourceIsUnmodified)
+        XCTAssertEqual(result.image.extent.width, 8)
+        XCTAssertEqual(result.image.extent.height, 6)
+    }
+
+    func testQualityLabRequiresExplicitOptInAndDeletesEverything() throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideTests-\(UUID().uuidString)", isDirectory: true)
+        let lab = CameraQualityLab(rootURL: rootURL)
+        let buffer = try makePixelBuffer(width: 8, height: 6)
+        let result = try CameraFrameProcessor().process(pixelBuffer: buffer)
+
+        XCTAssertNil(try lab.record(original: buffer, processed: result))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.path))
+
+        lab.setOptIn(true)
+        XCTAssertEqual(lab.currentLifecycle, .enabled)
+        let recordURL = try XCTUnwrap(lab.record(original: buffer, processed: result))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recordURL.appendingPathComponent("original.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recordURL.appendingPathComponent("processed.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recordURL.appendingPathComponent("metadata.json").path))
+        XCTAssertEqual(lab.evidenceSummary.recordCount, 1)
+        XCTAssertEqual(lab.currentLifecycle, .enabled)
+
+        try lab.deleteAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.path))
+    }
+
+    func testPanoramaBuilderRequiresMovementAndProducesJPEG() throws {
+        let engine = PanoramaCaptureEngine()
+        let buffer = try makePixelBuffer(width: 64, height: 32)
+        engine.start(yaw: 0)
+        _ = engine.append(pixelBuffer: buffer, yaw: 0)
+        _ = engine.append(pixelBuffer: buffer, yaw: 0.02)
+        _ = engine.append(pixelBuffer: buffer, yaw: 0.04)
+        let data = try engine.finish()
+        XCTAssertGreaterThan(data.count, 100)
+        XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8])
+    }
+
+    private func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pixelBuffer)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(buffer) {
+            memset(baseAddress, 127, CVPixelBufferGetDataSize(buffer))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func makePatternedPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        let buffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return buffer }
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<height {
+            let row = baseAddress.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<width {
+                let value = UInt8((x * 13 + y * 29 + ((x / 8 + y / 8) % 2) * 97) % 256)
+                row[x * 4] = value
+                row[x * 4 + 1] = UInt8(255 - Int(value))
+                row[x * 4 + 2] = value
+                row[x * 4 + 3] = 255
+            }
+        }
+        return buffer
+    }
+}

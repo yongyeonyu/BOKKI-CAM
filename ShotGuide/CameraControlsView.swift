@@ -1,0 +1,1083 @@
+import SwiftUI
+
+extension CameraMode {
+    var title: String {
+        switch self {
+        case .photo: "Photo"
+        case .portrait: "Portrait"
+        case .pano: "Pano"
+        case .spatialPhoto: "Spatial"
+        case .video: "Video"
+        case .cinematic: "Cinematic"
+        case .slowMotion: "Slo-Mo"
+        case .timeLapse: "Time-Lapse"
+        case .spatialVideo: "Spatial Video"
+        case .dualCapture: "Dual Capture"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .photo, .portrait, .spatialPhoto: "camera"
+        case .pano: "pano"
+        case .video, .cinematic, .spatialVideo: "video"
+        case .slowMotion: "slowmo"
+        case .timeLapse: "timelapse"
+        case .dualCapture: "rectangle.on.rectangle"
+        }
+    }
+
+    var usesVideoShutter: Bool {
+        requiresVideoRecording
+    }
+}
+
+extension CameraLens {
+    var title: String {
+        if isVirtualDevice { return "Auto" }
+        return "\(nativeZoomFactor.formatted(.number.precision(.fractionLength(nativeZoomFactor < 1 ? 1 : 0))))x"
+    }
+
+    var accessibilityTitle: String {
+        switch kind {
+        case .ultraWide: "Ultra Wide, 0.5 times"
+        case .telephoto: "Telephoto, 3 times"
+        default: localizedName
+        }
+    }
+}
+
+extension CaptureSettings {
+    var clampedZoom: Double { min(max(zoomFactor, 0.5), 10) }
+    var clampedExposure: Double { min(max(Double(exposureBias), -2), 2) }
+
+    var formatTitle: String {
+        if mode.isPhotoMode {
+            return switch photoCodec {
+            case .heif: "HEIF"
+            case .jpeg: "JPEG"
+            case .raw: "RAW"
+            }
+        } else {
+            let resolution: String
+            switch videoResolution {
+            case .automatic: resolution = "Auto"
+            case .hd720: resolution = "720p"
+            case .hd1080: resolution = "1080p"
+            case .uhd4K: resolution = "4K"
+            }
+            return "\(resolution) \(Int(frameRate))"
+        }
+    }
+}
+
+// MARK: - Camera controls
+
+/// iOS 26-inspired controls for the live ShotGuide camera surface.
+///
+/// The view only mutates bindings and calls closures. It does not own an
+/// AVCaptureSession, so a capture service can serialize session changes on its
+/// own queue and remain independent of this UI.
+struct CameraControlsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var quickTakeGestureStarted = false
+    @Binding var mode: CameraMode
+    @Binding var settings: CaptureSettings
+    @Binding var isRecording: Bool
+    @Binding var isRecordingPaused: Bool
+    @Binding var isExpanded: Bool
+
+    let capability: CaptureCapability
+    let availableModes: [CameraMode]
+    let availableLenses: [CameraLens]
+    let recentThumbnail: Image?
+    let onCapture: () -> Void
+    let onFlipCamera: () -> Void
+    let onRecentCapture: () -> Void
+    let onPauseRecording: () -> Void
+    let onPhotoDuringRecording: () -> Void
+    let onBurst: () -> Void
+    let onQuickTake: () -> Void
+    let onAdvancedSettings: () -> Void
+    let onGuides: () -> Void
+    let onEdit: () -> Void
+    let onSettingsChanged: (CaptureSettings) -> Void
+
+    private var visibleModes: [CameraMode] {
+        availableModes.filter { $0 != .dualCapture }
+    }
+
+    private var displayedModes: [CameraMode] {
+        if mode == .photo || mode == .video {
+            return [.video, .photo].filter(visibleModes.contains)
+        }
+        guard let index = visibleModes.firstIndex(of: mode) else { return [mode] }
+        let lower = max(visibleModes.startIndex, index - 1)
+        let upper = min(visibleModes.index(before: visibleModes.endIndex), index + 1)
+        return Array(visibleModes[lower...upper])
+    }
+
+    init(
+        mode: Binding<CameraMode>,
+        settings: Binding<CaptureSettings>,
+        isRecording: Binding<Bool>,
+        isRecordingPaused: Binding<Bool> = .constant(false),
+        isExpanded: Binding<Bool>,
+        capability: CaptureCapability = .unavailable,
+        availableModes: [CameraMode] = CameraMode.allCases,
+        availableLenses: [CameraLens] = [],
+        recentThumbnail: Image? = nil,
+        onCapture: @escaping () -> Void = {},
+        onFlipCamera: @escaping () -> Void = {},
+        onRecentCapture: @escaping () -> Void = {},
+        onPauseRecording: @escaping () -> Void = {},
+        onPhotoDuringRecording: @escaping () -> Void = {},
+        onBurst: @escaping () -> Void = {},
+        onQuickTake: @escaping () -> Void = {},
+        onAdvancedSettings: @escaping () -> Void = {},
+        onGuides: @escaping () -> Void = {},
+        onEdit: @escaping () -> Void = {},
+        onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in }
+    ) {
+        _mode = mode
+        _settings = settings
+        _isRecording = isRecording
+        _isRecordingPaused = isRecordingPaused
+        _isExpanded = isExpanded
+        self.capability = capability
+        self.availableModes = availableModes
+        self.availableLenses = availableLenses
+        self.recentThumbnail = recentThumbnail
+        self.onCapture = onCapture
+        self.onFlipCamera = onFlipCamera
+        self.onRecentCapture = onRecentCapture
+        self.onPauseRecording = onPauseRecording
+        self.onPhotoDuringRecording = onPhotoDuringRecording
+        self.onBurst = onBurst
+        self.onQuickTake = onQuickTake
+        self.onAdvancedSettings = onAdvancedSettings
+        self.onGuides = onGuides
+        self.onEdit = onEdit
+        self.onSettingsChanged = onSettingsChanged
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer(minLength: 0)
+            if isExpanded {
+                expandedPanel
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            lensStrip
+            shutterBar
+            bottomBar
+        }
+        .foregroundStyle(.white)
+        .safeAreaPadding(.top, 6)
+        .safeAreaPadding(.bottom, 10)
+        .dynamicTypeSize(.xSmall ... .xxxLarge)
+        .animation(.snappy(duration: 0.24), value: isExpanded)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.controls")
+    }
+
+    private var topBar: some View {
+        HStack(alignment: .center, spacing: 12) {
+            topFormatControl
+            Spacer(minLength: 0)
+
+            topActionCapsule
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 12)
+        .padding(.bottom, 24)
+        .background {
+            LinearGradient(
+                colors: [.black.opacity(0.62), .black.opacity(0.22), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var topFormatControl: some View {
+        if mode.requiresVideoRecording {
+            HStack(spacing: 0) {
+                Menu {
+                    ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
+                        Button(videoResolutionLabel(resolution)) {
+                            settings.videoResolution = resolution
+                            notifySettingsChanged()
+                        }
+                    }
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(currentVideoResolutionTitle)
+                            .font(.subheadline.weight(.semibold))
+                        Text("RESOLUTION")
+                            .font(.system(size: 7, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    .frame(minWidth: 54, minHeight: 38)
+                }
+
+                Divider().frame(height: 22).overlay(.white.opacity(0.18))
+
+                Menu {
+                    ForEach(availableFrameRates, id: \.self) { frameRate in
+                        Button("\(Int(frameRate)) FPS") {
+                            settings.frameRate = frameRate
+                            notifySettingsChanged()
+                        }
+                    }
+                } label: {
+                    VStack(spacing: 1) {
+                        Text("\(Int(settings.frameRate))")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                        Text("FPS")
+                            .font(.system(size: 7, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    .frame(minWidth: 54, minHeight: 38)
+                }
+            }
+            .padding(.horizontal, 6)
+            .background(.black.opacity(0.46), in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Video format")
+        } else {
+            HStack(spacing: 8) {
+                Text(photoFormatTitle)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .background(.white.opacity(0.22), in: Capsule())
+        }
+    }
+
+    private var topActionCapsule: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "moon.fill")
+            Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
+            Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
+            } label: {
+                Image(systemName: "circle.grid.3x3.fill")
+            }
+            .accessibilityLabel(isExpanded ? "Hide camera controls" : "Show camera controls")
+        }
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(height: 38)
+        .padding(.horizontal, 12)
+        .background(.white.opacity(0.22), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Camera controls")
+    }
+
+    private var statusPill: some View {
+        HStack(spacing: 6) {
+            if isRecording {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 7, height: 7)
+            }
+            if dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: mode.symbolName)
+                    .accessibilityHidden(true)
+            } else {
+                Text(isRecording ? "Recording" : mode.title)
+                    .font(.caption.weight(.semibold))
+            }
+            Text("·")
+                .foregroundStyle(.white.opacity(0.5))
+            Text(settings.formatTitle)
+                .font(.caption.monospacedDigit())
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 30)
+        .background(.black.opacity(0.38), in: Capsule())
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isRecording ? "Recording, \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
+    }
+
+    private var expandedPanel: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    adjustmentTile(
+                        title: "Exposure",
+                        value: exposureText,
+                        symbol: "sun.max",
+                        action: { settings.exposureBias = 0; notifySettingsChanged() }
+                    ) {
+                        Slider(value: exposureBinding, in: -2...2, step: 0.1)
+                            .tint(.white)
+                            .accessibilityLabel("Exposure")
+                    }
+
+                    adjustmentTile(
+                        title: "Zoom",
+                        value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
+                        symbol: "plus.magnifyingglass",
+                        action: { settings.zoomFactor = 1; notifySettingsChanged() }
+                    ) {
+                        Slider(value: zoomBinding, in: zoomRange, step: 0.1)
+                            .tint(.white)
+                            .accessibilityLabel("Zoom")
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    compactToggle(
+                        title: mode.requiresVideoRecording ? "Torch" : "Flash",
+                        symbol: lightEnabled ? "bolt.fill" : "bolt.slash",
+                        isOn: lightBinding
+                    )
+                    .disabled(mode.requiresVideoRecording ? !capability.supportsTorch : !capability.supportsFlash)
+                    compactToggle(title: "Grid", symbol: "grid", isOn: gridBinding)
+                    compactToggle(title: "Level", symbol: "level", isOn: levelBinding)
+                    compactToggle(title: "AE/AF", symbol: "lock", isOn: focusLockBinding)
+                        .disabled(!capability.supportsAEAFLock)
+                    if capability.supportsHDR {
+                        compactToggle(title: "HDR", symbol: "camera.filters", isOn: hdrBinding)
+                    }
+                }
+
+                if mode.isPhotoMode {
+                    photoFormatControls
+                    photoActionControls
+                } else {
+                    videoFormatControls
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+        }
+        .frame(maxHeight: 300)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    private var lensStrip: some View {
+        HStack(spacing: 8) {
+            ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
+                Button {
+                    settings.zoomFactor = preset.factor
+                    notifySettingsChanged()
+                } label: {
+                    Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
+                        .frame(width: 42, height: 42)
+                        .background(
+                            isSelectedZoom(preset.factor) ? .black.opacity(0.58) : .clear,
+                            in: Circle()
+                        )
+                }
+                .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1)))) times zoom")
+                .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Camera lenses")
+    }
+
+    private var photoFormatControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                settingMenu(title: "Ratio", value: settings.aspectRatio.rawValue) {
+                    ForEach(CameraAspectRatio.allCases) { ratio in
+                        Button(ratio.rawValue) {
+                            settings.aspectRatio = ratio
+                            if ratio != .fourByThree { settings.livePhotoEnabled = false }
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                settingMenu(title: "Timer", value: settings.timerDuration == 0 ? "Off" : "\(Int(settings.timerDuration))s") {
+                    ForEach([0, 3, 10], id: \.self) { seconds in
+                        Button(seconds == 0 ? "Off" : "\(seconds)s") {
+                            settings.timerDuration = TimeInterval(seconds)
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                settingMenu(title: "Codec", value: settings.photoCodec.rawValue.uppercased()) {
+                    Button("HEIF") { setPhotoCodec(.heif) }
+                    Button("JPEG") { setPhotoCodec(.jpeg) }
+                    if capability.supportsRAW { Button("RAW") { setPhotoCodec(.raw) } }
+                }
+                settingMenu(title: "Size", value: currentPhotoResolutionTitle) {
+                    ForEach(capability.supportedPhotoResolutions, id: \.self) { resolution in
+                        Button(photoResolutionLabel(resolution)) {
+                            settings.photoResolution = resolution
+                            if resolution == .megapixels24 { settings.aspectRatio = .fourByThree }
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                if capability.supportsLivePhoto {
+                    compactToggle(title: "Live", symbol: "livephoto", isOn: livePhotoBinding)
+                }
+                if capability.supportsAutoMacro {
+                    compactToggle(title: "Macro", symbol: "camera.macro", isOn: autoMacroBinding)
+                }
+                compactToggle(title: "Mirror", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", isOn: mirrorBinding)
+                    .disabled(settings.position != .front)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var photoActionControls: some View {
+        HStack(spacing: 10) {
+            actionButton(title: "Burst 10", symbol: "square.stack.3d.up.fill", action: onBurst)
+                .disabled(!capability.supportsBurst)
+            actionButton(title: "QuickTake", symbol: "video.badge.plus", action: onQuickTake)
+                .disabled(!capability.supportsQuickTake)
+        }
+    }
+
+    private var videoFormatControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                settingMenu(title: "Resolution", value: currentVideoResolutionTitle) {
+                    ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
+                        Button(videoResolutionLabel(resolution)) {
+                            settings.videoResolution = resolution
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                settingMenu(title: "FPS", value: "\(Int(settings.frameRate))") {
+                    ForEach(availableFrameRates, id: \.self) { frameRate in
+                        Button("\(Int(frameRate)) fps") {
+                            settings.frameRate = frameRate
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                settingMenu(title: "Codec", value: currentVideoCodecTitle) {
+                    ForEach(capability.supportedVideoCodecs, id: \.self) { codec in
+                        Button(videoCodecLabel(codec)) {
+                            settings.videoCodec = codec
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                compactToggle(title: "Audio", symbol: "mic", isOn: audioBinding)
+                    .disabled(!capability.supportsAudio)
+            }
+        }
+    }
+
+    private var lensPicker: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "camera.aperture")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityHidden(true)
+
+            ForEach(availableLenses) { lens in
+                Button {
+                    settings.position = lens.position
+                    settings.lensID = lens.id
+                    settings.zoomFactor = 1
+                    notifySettingsChanged()
+                } label: {
+                    Text(lens.title)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .frame(minWidth: 44, minHeight: 32)
+                        .background(
+                            settings.lensID == lens.id ? .white.opacity(0.24) : .clear,
+                            in: Capsule()
+                        )
+                }
+                .accessibilityLabel(lens.accessibilityTitle)
+                .accessibilityAddTraits(settings.lensID == lens.id ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var modePicker: some View {
+        HStack(spacing: 8) {
+            ForEach(displayedModes) { candidate in
+                Button {
+                    mode = candidate
+                } label: {
+                    Text(modeDisplayTitle(candidate))
+                        .font(.subheadline.weight(mode == candidate ? .semibold : .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(mode == candidate ? .yellow : .white.opacity(0.9))
+                        .padding(.horizontal, 15)
+                        .frame(minHeight: 42)
+                        .background {
+                            if mode == candidate {
+                                Capsule()
+                                    .fill(.white.opacity(0.07))
+                                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                            }
+                        }
+                    }
+                .accessibilityLabel("\(candidate.title) mode")
+                .accessibilityAddTraits(mode == candidate ? .isSelected : [])
+            }
+        }
+        .frame(width: 210, height: 48)
+        .background(.white.opacity(0.12), in: Capsule())
+        .accessibilityLabel("Camera modes")
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height),
+                          let currentIndex = visibleModes.firstIndex(of: mode)
+                    else { return }
+                    let nextIndex = value.translation.width < 0
+                        ? min(currentIndex + 1, visibleModes.count - 1)
+                        : max(currentIndex - 1, 0)
+                    guard nextIndex != currentIndex else { return }
+                    mode = visibleModes[nextIndex]
+                }
+        )
+    }
+
+    private var shutterBar: some View {
+        ZStack {
+            if isRecording {
+                HStack {
+                    Button(action: onPauseRecording) {
+                        Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
+                            .font(.title2.weight(.semibold))
+                            .frame(width: 52, height: 52)
+                            .background(.black.opacity(0.42), in: Circle())
+                    }
+                    .accessibilityLabel(isRecordingPaused ? "Resume recording" : "Pause recording")
+
+                    Spacer(minLength: 0)
+
+                    Button(action: onPhotoDuringRecording) {
+                        Image(systemName: "camera.fill")
+                            .font(.title2.weight(.semibold))
+                            .frame(width: 52, height: 52)
+                            .background(.black.opacity(0.42), in: Circle())
+                    }
+                    .accessibilityLabel("Take photo while recording")
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            Button {
+                onCapture()
+            } label: {
+                shutterShape
+            }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.35)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        guard mode.isPhotoMode, capability.supportsQuickTake else { return }
+                        if case .second(true, _) = value, !quickTakeGestureStarted {
+                            quickTakeGestureStarted = true
+                            onQuickTake()
+                        }
+                    }
+                    .onEnded { value in
+                        if quickTakeGestureStarted {
+                            quickTakeGestureStarted = false
+                            onCapture()
+                        } else if case .second(true, _) = value {
+                            quickTakeGestureStarted = false
+                        }
+                    }
+            )
+            .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? "Stop recording" : "Start recording") : "Take photo")
+            .accessibilityHint((mode.usesVideoShutter || isRecording) ? "Captures video in the selected mode" : "Captures a photo without guide overlays")
+
+        }
+        .padding(.horizontal, 28)
+        .frame(height: 96)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            recentButton
+            Spacer(minLength: 0)
+            modePicker
+            Spacer(minLength: 0)
+            Button(action: onFlipCamera) {
+                Image(systemName: "arrow.triangle.2.circlepath.camera")
+                    .font(.system(size: 23, weight: .semibold))
+                    .frame(width: 52, height: 52)
+                    .background(.black.opacity(0.42), in: Circle())
+            }
+            .accessibilityLabel("Flip camera")
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+    }
+
+    private var recentButton: some View {
+        Button(action: onRecentCapture) {
+            Group {
+                if let recentThumbnail {
+                    recentThumbnail
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.title3)
+                        .foregroundStyle(.white.opacity(0.82))
+                }
+            }
+            .frame(width: 52, height: 52)
+            .background(.black.opacity(0.44), in: Circle())
+            .clipShape(Circle())
+            .overlay {
+                Circle().stroke(.white.opacity(0.34), lineWidth: 1)
+            }
+        }
+        .accessibilityLabel(recentThumbnail == nil ? "Photos" : "Most recent capture")
+        .accessibilityHint("Opens your recent captures")
+    }
+
+    @ViewBuilder
+    private var shutterShape: some View {
+        if mode.usesVideoShutter || isRecording {
+            Circle()
+                .stroke(.white, lineWidth: 4)
+                .frame(width: 78, height: 78)
+                .overlay {
+                    if isRecording {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(.red)
+                            .frame(width: 30, height: 30)
+                    } else {
+                        Circle().fill(.red).padding(7)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.18), value: isRecording)
+        } else {
+            Circle()
+                .stroke(.white, lineWidth: 5)
+                .frame(width: 74, height: 74)
+                .overlay(Circle().fill(.white).padding(8))
+        }
+    }
+
+    private func controlButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+        }
+        .accessibilityLabel(title)
+    }
+
+    private func iconButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.headline.weight(.semibold))
+                .frame(width: 38, height: 38)
+        }
+        .accessibilityLabel(title)
+    }
+
+    private func adjustmentTile<Content: View>(
+        title: String,
+        value: String,
+        symbol: String,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: action) {
+                Label {
+                    Text("\(title)  \(value)")
+                        .font(.caption.weight(.semibold))
+                } icon: {
+                    Image(systemName: symbol)
+                }
+            }
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func compactToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+        }
+        .toggleStyle(.button)
+        .tint(.yellow)
+        .accessibilityLabel(title)
+    }
+
+    private func actionButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .accessibilityLabel(title)
+    }
+
+    private func settingMenu<Content: View>(
+        title: String,
+        value: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu {
+            content()
+        } label: {
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.66))
+                Text(value)
+                    .font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .accessibilityLabel("\(title), \(value)")
+    }
+
+    private var zoomRange: ClosedRange<Double> {
+        let minimum = max(0.1, availableLenses.map(\.minimumZoomFactor).min() ?? 0.5)
+        let maximum = min(15, max(minimum, availableLenses.map(\.maximumZoomFactor).max() ?? 10))
+        return minimum...maximum
+    }
+
+    private func isSelectedZoom(_ factor: Double) -> Bool {
+        abs(settings.zoomFactor - factor) < 0.06
+    }
+
+    private func zoomPresetTitle(_ factor: Double, selected: Bool) -> String {
+        let number: String
+        if factor < 1 {
+            number = factor.formatted(.number.precision(.fractionLength(1))).replacingOccurrences(of: "0", with: "")
+        } else if factor.rounded() == factor {
+            number = String(Int(factor))
+        } else {
+            number = factor.formatted(.number.precision(.fractionLength(1)))
+        }
+        return selected ? "\(number)x" : number
+    }
+
+    private var lightEnabled: Bool {
+        mode.requiresVideoRecording ? settings.torchLevel > 0 : settings.flashMode != .off
+    }
+
+    private var currentPhotoResolutionTitle: String {
+        photoResolutionLabel(settings.photoResolution)
+    }
+
+    private var photoFormatTitle: String {
+        if settings.photoCodec == .raw { return "RAW" }
+        let megapixels: String
+        switch settings.photoResolution {
+        case .megapixels12: megapixels = "12"
+        case .megapixels24: megapixels = "24"
+        case .megapixels48: megapixels = "48"
+        case .automatic:
+            megapixels = capability.supportedPhotoResolutions.contains(.megapixels48) ? "48" : "12"
+        }
+        return "\(settings.photoCodec.rawValue.uppercased()) \(megapixels)"
+    }
+
+    private func modeDisplayTitle(_ mode: CameraMode) -> String {
+        switch mode {
+        case .photo: return "사진"
+        case .video: return "비디오"
+        default: return mode.title
+        }
+    }
+
+    private func photoResolutionLabel(_ resolution: CapturePhotoResolution) -> String {
+        switch resolution {
+        case .automatic: return "Auto"
+        case .megapixels12: return "12 MP"
+        case .megapixels24: return "24 MP"
+        case .megapixels48: return "48 MP"
+        }
+    }
+
+    private var currentVideoResolutionTitle: String {
+        videoResolutionLabel(settings.videoResolution)
+    }
+
+    private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
+        switch resolution {
+        case .automatic: return "Auto"
+        case .hd720: return "720p"
+        case .hd1080: return "1080p"
+        case .uhd4K: return "4K"
+        }
+    }
+
+    private var currentVideoCodecTitle: String {
+        videoCodecLabel(settings.videoCodec)
+    }
+
+    private func videoCodecLabel(_ codec: CaptureVideoCodec) -> String {
+        switch codec {
+        case .h264: return "H.264"
+        case .hevc: return "HEVC"
+        case .proRes422: return "ProRes"
+        }
+    }
+
+    private var availableFrameRates: [Double] {
+        switch mode {
+        case .slowMotion:
+            return capability.formats.contains(where: { $0.maximumFrameRate >= 240 }) ? [120, 240] : [120]
+        case .cinematic:
+            return [24, 30]
+        case .spatialVideo:
+            return [30]
+        case .timeLapse:
+            return [30]
+        default:
+            return capability.formats.contains(where: { $0.maximumFrameRate >= 60 }) ? [24, 25, 30, 60] : [24, 25, 30]
+        }
+    }
+
+    private func setPhotoCodec(_ codec: CapturePhotoCodec) {
+        settings.photoCodec = codec
+        if codec == .raw {
+            settings.livePhotoEnabled = false
+            settings.aspectRatio = .fourByThree
+        }
+        notifySettingsChanged()
+    }
+
+    private var exposureText: String {
+        let value = settings.clampedExposure
+        if value == 0 { return "0" }
+        return value > 0 ? "+\(value.formatted(.number.precision(.fractionLength(1))))" : value.formatted(.number.precision(.fractionLength(1)))
+    }
+
+    private var exposureBinding: Binding<Double> {
+        Binding(
+            get: { settings.clampedExposure },
+            set: {
+                settings.exposureBias = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var zoomBinding: Binding<Double> {
+        Binding(
+            get: { settings.clampedZoom },
+            set: {
+                settings.zoomFactor = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var lightBinding: Binding<Bool> {
+        Binding(
+            get: { lightEnabled },
+            set: {
+                if mode.requiresVideoRecording {
+                    settings.torchLevel = $0 ? 1 : 0
+                } else {
+                    settings.flashMode = $0 ? .auto : .off
+                }
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var gridBinding: Binding<Bool> {
+        Binding(
+            get: { settings.gridEnabled },
+            set: {
+                settings.gridEnabled = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var levelBinding: Binding<Bool> {
+        Binding(
+            get: { settings.levelEnabled },
+            set: {
+                settings.levelEnabled = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var hdrBinding: Binding<Bool> {
+        Binding(
+            get: { settings.hdrEnabled },
+            set: {
+                settings.hdrEnabled = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var focusLockBinding: Binding<Bool> {
+        Binding(
+            get: { settings.focusExposureLocked },
+            set: {
+                settings.focusExposureLocked = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var livePhotoBinding: Binding<Bool> {
+        Binding(
+            get: { settings.livePhotoEnabled },
+            set: {
+                settings.livePhotoEnabled = $0
+                if $0 {
+                    settings.aspectRatio = .fourByThree
+                    if settings.photoCodec == .raw { settings.photoCodec = .heif }
+                }
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var autoMacroBinding: Binding<Bool> {
+        Binding(
+            get: { settings.autoMacroEnabled },
+            set: {
+                settings.autoMacroEnabled = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var mirrorBinding: Binding<Bool> {
+        Binding(
+            get: { settings.mirrorFrontCamera },
+            set: {
+                settings.mirrorFrontCamera = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var audioBinding: Binding<Bool> {
+        Binding(
+            get: { settings.includeAudio },
+            set: {
+                settings.includeAudio = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private func notifySettingsChanged() {
+        onSettingsChanged(settings)
+    }
+}
+
+// MARK: - Optional overlays
+
+/// Preview/grid/level overlays are kept outside of the capture surface so
+/// guides and framing aids never become part of a saved asset.
+struct CameraFramingOverlay: View {
+    let gridEnabled: Bool
+    let levelEnabled: Bool
+    var levelAngle: Angle = .zero
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                if gridEnabled {
+                    grid(in: proxy.size)
+                }
+                if levelEnabled {
+                    Capsule()
+                        .fill(.yellow)
+                        .frame(width: min(proxy.size.width * 0.34, 150), height: 2)
+                        .rotationEffect(levelAngle)
+                        .shadow(color: .black.opacity(0.48), radius: 2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(gridEnabled || levelEnabled ? "Framing guides visible" : "Framing guides hidden")
+    }
+
+    private func grid(in size: CGSize) -> some View {
+        Path { path in
+            let thirdWidth = size.width / 3
+            let thirdHeight = size.height / 3
+            for index in 1...2 {
+                let x = thirdWidth * CGFloat(index)
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: size.height))
+                let y = thirdHeight * CGFloat(index)
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+            }
+        }
+        .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+    }
+}
+
+#Preview("Camera controls") {
+    CameraControlsPreview()
+        .background {
+            LinearGradient(
+                colors: [.gray.opacity(0.8), .black],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        }
+}
+
+private struct CameraControlsPreview: View {
+    @State private var mode: CameraMode = .photo
+    @State private var settings = CaptureSettings.default
+    @State private var isRecording = false
+    @State private var isExpanded = true
+
+    var body: some View {
+        CameraControlsView(
+            mode: $mode,
+            settings: $settings,
+            isRecording: $isRecording,
+            isExpanded: $isExpanded,
+            onCapture: {},
+            onFlipCamera: {},
+            onGuides: {},
+            onEdit: {}
+        )
+        .frame(maxHeight: .infinity)
+    }
+}

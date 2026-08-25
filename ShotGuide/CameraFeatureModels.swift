@@ -1,0 +1,453 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+
+enum CameraMode: String, CaseIterable, Identifiable, Sendable {
+    case photo
+    case portrait
+    case pano
+    case spatialPhoto
+    case video
+    case cinematic
+    case slowMotion
+    case timeLapse
+    case spatialVideo
+    case dualCapture
+
+    var id: String { rawValue }
+
+    var requiresVideoRecording: Bool {
+        switch self {
+        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo, .dualCapture:
+            return true
+        case .photo, .portrait, .pano, .spatialPhoto:
+            return false
+        }
+    }
+
+    var isPhotoMode: Bool { !requiresVideoRecording }
+}
+
+/// The state of the serialized capture graph.  Keeping this separate from
+/// SwiftUI state makes interruptions and mode changes observable to callers
+/// without exposing AVCaptureSession implementation details.
+enum CaptureLifecycle: String, Sendable {
+    case idle
+    case configuring
+    case ready
+    case countdown
+    case capturingPhoto
+    case recording
+    case paused
+    case processing
+    case interrupted
+    case failed
+}
+
+/// Describes the outputs that must be present for a capture mode.  A movie
+/// output is intentionally absent from still-photo graphs: AVFoundation
+/// disables Live Photo support when AVCaptureMovieFileOutput is attached.
+struct CaptureGraphDescriptor: Equatable, Sendable {
+    let mode: CameraMode
+    let photoOutput: Bool
+    let movieOutput: Bool
+    let videoDataOutput: Bool
+    let metadataOutput: Bool
+    let audioInput: Bool
+
+    static func forSettings(_ settings: CaptureSettings) -> CaptureGraphDescriptor {
+        let recordsVideo = settings.mode.requiresVideoRecording
+        return CaptureGraphDescriptor(
+            mode: settings.mode,
+            photoOutput: true,
+            movieOutput: recordsVideo,
+            videoDataOutput: true,
+            metadataOutput: settings.mode == .cinematic,
+            audioInput: recordsVideo ? settings.includeAudio : settings.livePhotoEnabled
+        )
+    }
+}
+
+/// Product-level switches for the native-camera parity surface.  Existing
+/// guide data remains intact, but the camera surface does not expose it.
+struct CameraFeaturePolicy: Equatable, Sendable {
+    var showsGuideOverlay: Bool
+    var showsGuideControls: Bool
+    var allowsGuideEditing: Bool
+    var showsQualityLab: Bool
+    var allowsDualCapture: Bool
+
+    static let nativeCameraParity = CameraFeaturePolicy(
+        showsGuideOverlay: false,
+        showsGuideControls: false,
+        allowsGuideEditing: false,
+        showsQualityLab: false,
+        allowsDualCapture: false
+    )
+}
+
+enum CameraLensPosition: String, CaseIterable, Sendable {
+    case front
+    case back
+}
+
+enum CameraLensKind: String, Sendable {
+    case wide
+    case ultraWide
+    case telephoto
+    case trueDepth
+    case dual
+    case dualWide
+    case triple
+    case unknown
+}
+
+struct CameraLens: Identifiable, Hashable, Sendable {
+    let id: String
+    let position: CameraLensPosition
+    let kind: CameraLensKind
+    let localizedName: String
+    let minimumZoomFactor: Double
+    let maximumZoomFactor: Double
+    let supportsFlash: Bool
+    let supportsTorch: Bool
+    let supportsDepth: Bool
+    let nativeZoomFactor: Double
+    let isVirtualDevice: Bool
+    let minimumFocusDistanceMillimeters: Int
+
+    init(
+        id: String,
+        position: CameraLensPosition,
+        kind: CameraLensKind,
+        localizedName: String,
+        minimumZoomFactor: Double = 1,
+        maximumZoomFactor: Double = 1,
+        supportsFlash: Bool = false,
+        supportsTorch: Bool = false,
+        supportsDepth: Bool = false,
+        nativeZoomFactor: Double = 1,
+        isVirtualDevice: Bool = false,
+        minimumFocusDistanceMillimeters: Int = -1
+    ) {
+        self.id = id
+        self.position = position
+        self.kind = kind
+        self.localizedName = localizedName
+        self.minimumZoomFactor = minimumZoomFactor
+        self.maximumZoomFactor = maximumZoomFactor
+        self.supportsFlash = supportsFlash
+        self.supportsTorch = supportsTorch
+        self.supportsDepth = supportsDepth
+        self.nativeZoomFactor = nativeZoomFactor
+        self.isVirtualDevice = isVirtualDevice
+        self.minimumFocusDistanceMillimeters = minimumFocusDistanceMillimeters
+    }
+}
+
+struct CameraFormat: Identifiable, Hashable, Sendable {
+    let id: String
+    let width: Int
+    let height: Int
+    let minimumFrameRate: Double
+    let maximumFrameRate: Double
+    let pixelFormatType: UInt32
+    let supportsHDR: Bool
+
+    var dimensions: CGSize {
+        CGSize(width: width, height: height)
+    }
+}
+
+/// Public AVFoundation photo-pipeline capabilities. These are observations of
+/// the active device/output only; they do not imply access to Apple's private
+/// ISP algorithms.
+struct CapturePhotoQualityCapabilities: Equatable, Sendable {
+    var supportsHEIF = false
+    var supportsZeroShutterLag = false
+    var supportsResponsiveCapture = false
+    var supportsDeferredDelivery = false
+    var supportsVirtualDeviceFusion = false
+    var supportsContentAwareDistortionCorrection = false
+    var supportsStillImageStabilization = false
+    var maximumPhotoWidth = 0
+    var maximumPhotoHeight = 0
+}
+
+struct CameraZoomPreset: Identifiable, Hashable, Sendable {
+    let factor: Double
+
+    var id: String { String(format: "%.3f", factor) }
+}
+
+struct CaptureCapability: Equatable, Sendable {
+    var lenses: [CameraLens] = []
+    var formats: [CameraFormat] = []
+    var hasFrontCamera = false
+    var hasBackCamera = false
+    var supportsDepth = false
+    var supportsRAW = false
+    var supportsLivePhoto = false
+    var supportsProRes = false
+    var supportsHDR = false
+    var supportsCinematic = false
+    var supportsSlowMotion = false
+    var supportsDualCapture = false
+    var supportsPano = false
+    var supportsSpatialPhoto = false
+    var supportsSpatialVideo = false
+    var supportsCameraControls = false
+    var supportsTorch = false
+    var supportsFlash = false
+    var supportsVideoStabilization = false
+    var supportsAudio = false
+    var supportsPauseResume = false
+    var supportsPhotoDuringRecording = false
+    var supportsBurst = false
+    var supportsQuickTake = false
+    var supportsAEAFLock = false
+    var supportsAutoMacro = false
+    var supportedPhotoResolutions: [CapturePhotoResolution] = []
+    var photoQuality = CapturePhotoQualityCapabilities()
+    var supportedVideoCodecs: [CaptureVideoCodec] = []
+    var zoomPresets: [CameraZoomPreset] = []
+
+    static let unavailable = CaptureCapability()
+
+    var availableModes: [CameraMode] {
+        guard hasBackCamera || hasFrontCamera else { return [] }
+        var modes: [CameraMode] = [.timeLapse]
+        if supportsSlowMotion { modes.append(.slowMotion) }
+        if supportsCinematic { modes.append(.cinematic) }
+        modes.append(.video)
+        if supportsDualCapture { modes.append(.dualCapture) }
+        modes.append(.photo)
+        if supportsDepth { modes.append(.portrait) }
+        if supportsSpatialPhoto { modes.append(.spatialPhoto) }
+        if supportsSpatialVideo { modes.append(.spatialVideo) }
+        if supportsPano { modes.append(.pano) }
+        return modes
+    }
+
+    func supports(_ mode: CameraMode) -> Bool {
+        switch mode {
+        case .photo: return hasBackCamera || hasFrontCamera
+        case .portrait: return supportsDepth
+        case .pano: return supportsPano
+        case .spatialPhoto: return supportsSpatialPhoto
+        case .video: return hasBackCamera || hasFrontCamera
+        case .cinematic: return supportsCinematic
+        case .slowMotion: return supportsSlowMotion
+        case .timeLapse: return hasBackCamera || hasFrontCamera
+        case .spatialVideo: return supportsSpatialVideo
+        case .dualCapture: return supportsDualCapture
+        }
+    }
+}
+
+enum CaptureFlashMode: String, CaseIterable, Hashable, Sendable {
+    case off
+    case auto
+    case on
+}
+
+enum CapturePhotoCodec: String, CaseIterable, Hashable, Sendable {
+    case heif
+    case jpeg
+    case raw
+
+    var avCodec: AVVideoCodecType? {
+        switch self {
+        case .heif: return .hevc
+        case .jpeg, .raw: return nil
+        }
+    }
+}
+
+enum CapturePhotoResolution: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case megapixels12
+    case megapixels24
+    case megapixels48
+}
+
+enum CaptureVideoCodec: String, CaseIterable, Hashable, Sendable {
+    case h264
+    case hevc
+    case proRes422
+
+    var avCodec: AVVideoCodecType {
+        switch self {
+        case .h264: return .h264
+        case .hevc: return .hevc
+        case .proRes422: return .proRes422
+        }
+    }
+}
+
+enum CameraAspectRatio: String, CaseIterable, Identifiable, Sendable {
+    case fourByThree = "4:3"
+    case sixteenByNine = "16:9"
+    case oneByOne = "1:1"
+
+    var id: String { rawValue }
+}
+
+enum CaptureVideoResolution: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case hd720
+    case hd1080
+    case uhd4K
+
+    var sessionPreset: AVCaptureSession.Preset {
+        switch self {
+        case .automatic: return .high
+        case .hd720: return .hd1280x720
+        case .hd1080: return .hd1920x1080
+        case .uhd4K: return .hd4K3840x2160
+        }
+    }
+}
+
+enum CaptureStabilization: String, CaseIterable, Hashable, Sendable {
+    case off
+    case standard
+    case cinematic
+    case auto
+}
+
+struct CaptureSettings: Equatable, Sendable {
+    var mode: CameraMode
+    var position: CameraLensPosition
+    var lensID: String?
+    var zoomFactor: Double
+    var focusPoint: CGPoint?
+    var exposurePoint: CGPoint?
+    var exposureBias: Float
+    var flashMode: CaptureFlashMode
+    var torchLevel: Float
+    var timerDuration: TimeInterval
+    var photoCodec: CapturePhotoCodec
+    var photoResolution: CapturePhotoResolution
+    var livePhotoEnabled: Bool
+    var aspectRatio: CameraAspectRatio
+    var gridEnabled: Bool
+    var levelEnabled: Bool
+    var videoResolution: CaptureVideoResolution
+    var frameRate: Double
+    var videoCodec: CaptureVideoCodec
+    var hdrEnabled: Bool
+    var stabilization: CaptureStabilization
+    var simulatedAperture: Float
+    var includeAudio: Bool
+    var mirrorFrontCamera: Bool
+    var focusExposureLocked: Bool
+    var autoMacroEnabled: Bool
+    var saveToPhotos: Bool
+
+    static let `default` = CaptureSettings(
+        mode: .photo,
+        position: .back,
+        lensID: nil,
+        zoomFactor: 1,
+        focusPoint: nil,
+        exposurePoint: nil,
+        exposureBias: 0,
+        flashMode: .off,
+        torchLevel: 0,
+        timerDuration: 0,
+        photoCodec: .heif,
+        photoResolution: .automatic,
+        livePhotoEnabled: true,
+        aspectRatio: .fourByThree,
+        gridEnabled: false,
+        levelEnabled: true,
+        videoResolution: .automatic,
+        frameRate: 30,
+        videoCodec: .hevc,
+        hdrEnabled: true,
+        stabilization: .auto,
+        simulatedAperture: 4.5,
+        includeAudio: true,
+        mirrorFrontCamera: true,
+        focusExposureLocked: false,
+        autoMacroEnabled: true,
+        saveToPhotos: true
+    )
+}
+
+enum CaptureResultKind: String, Sendable {
+    case photo
+    case video
+}
+
+struct CaptureResult: Sendable {
+    let kind: CaptureResultKind
+    let data: Data?
+    let fileURL: URL?
+    let pairedVideoURL: URL?
+    let mode: CameraMode
+    let capturedAt: Date
+    let metadata: [String: String]
+    var savedToPhotos: Bool
+
+    init(
+        kind: CaptureResultKind,
+        data: Data? = nil,
+        fileURL: URL? = nil,
+        pairedVideoURL: URL? = nil,
+        mode: CameraMode,
+        capturedAt: Date = Date(),
+        metadata: [String: String] = [:],
+        savedToPhotos: Bool = false
+    ) {
+        self.kind = kind
+        self.data = data
+        self.fileURL = fileURL
+        self.pairedVideoURL = pairedVideoURL
+        self.mode = mode
+        self.capturedAt = capturedAt
+        self.metadata = metadata
+        self.savedToPhotos = savedToPhotos
+    }
+}
+
+enum CameraAuthorizationState: String, Sendable {
+    case checking
+    case authorized
+    case restricted
+    case denied
+    case unavailable
+}
+
+enum CaptureError: Error, LocalizedError, Sendable {
+    case cameraRestricted
+    case cameraDenied
+    case cameraUnavailable
+    case microphoneDenied
+    case notConfigured
+    case alreadyRecording
+    case notRecording
+    case unsupported(String)
+    case configurationFailed(String)
+    case captureFailed(String)
+    case saveFailed(String)
+    case cancelled
+
+    var errorDescription: String? {
+        switch self {
+        case .cameraRestricted: return "카메라가 관리 정책으로 제한되어 있습니다."
+        case .cameraDenied: return "카메라 권한이 허용되지 않았습니다."
+        case .cameraUnavailable: return "사용 가능한 카메라가 없습니다."
+        case .microphoneDenied: return "마이크 권한이 허용되지 않았습니다."
+        case .notConfigured: return "카메라 세션이 구성되지 않았습니다."
+        case .alreadyRecording: return "이미 동영상 녹화 중입니다."
+        case .notRecording: return "현재 동영상 녹화 중이 아닙니다."
+        case .unsupported(let feature): return "지원되지 않는 기능입니다: \(feature)"
+        case .configurationFailed(let message): return "카메라 구성에 실패했습니다: \(message)"
+        case .captureFailed(let message): return "촬영에 실패했습니다: \(message)"
+        case .saveFailed(let message): return "저장에 실패했습니다: \(message)"
+        case .cancelled: return "촬영이 취소되었습니다."
+        }
+    }
+}

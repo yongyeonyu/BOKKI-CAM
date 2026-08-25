@@ -1,0 +1,1505 @@
+@preconcurrency import AVFoundation
+import CoreMedia
+import Foundation
+import ImageIO
+import Photos
+import UniformTypeIdentifiers
+
+/// Serializes camera-session mutations and capture requests behind an actor.
+/// Guide layers are not part of this service and are never written into media.
+actor CameraCaptureService {
+    /// The preview layer or a custom renderer may attach to this session.
+    nonisolated let session: AVCaptureSession
+
+    private let photoOutput = AVCapturePhotoOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private let videoDataOutput = AVCaptureVideoDataOutput()
+    private let metadataOutput = AVCaptureMetadataOutput()
+    private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
+
+    private var currentVideoInput: AVCaptureDeviceInput?
+    private var currentAudioInput: AVCaptureDeviceInput?
+    private var currentSettings = CaptureSettings.default
+    private var capability = CaptureCapability.unavailable
+    private var lifecycle: CaptureLifecycle = .idle
+    private var activeGraph: CaptureGraphDescriptor?
+    private var hardwareSupportsLivePhoto = false
+    private var isConfigured = false
+    private var videoFrameSink: AVCaptureVideoDataOutputSampleBufferDelegate?
+    private var videoFrameQueue: DispatchQueue?
+    private var photoDelegate: PhotoCaptureDelegate?
+    private var movieDelegate: MovieRecordingDelegate?
+    private var movieContinuation: CheckedContinuation<CaptureResult, Error>?
+    private var recordingSettings: CaptureSettings?
+    private var recordingURL: URL?
+    private var captureControls: [AVCaptureControl] = []
+
+    init() {
+        session = AVCaptureSession()
+    }
+
+    deinit {
+        videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
+    }
+
+    // MARK: Authorization and capability discovery
+
+    func authorizationState() -> CameraAuthorizationState {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return .authorized
+        case .restricted: return .restricted
+        case .denied: return .denied
+        case .notDetermined: return .checking
+        @unknown default: return .unavailable
+        }
+    }
+
+    func requestAuthorization() async -> CameraAuthorizationState {
+        switch authorizationState() {
+        case .authorized, .restricted, .denied, .unavailable:
+            return authorizationState()
+        case .checking:
+            let granted = await withCheckedContinuation { continuation in
+                AVCaptureDevice.requestAccess(for: .video) { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+            return granted ? .authorized : authorizationState()
+        }
+    }
+
+    func discoverCapabilities() -> CaptureCapability {
+        let devices = discoverDevices()
+        var result = CaptureCapability()
+        var formatIDs = Set<String>()
+
+        for device in devices {
+            let position: CameraLensPosition = device.position == .front ? .front : .back
+            let displayZoomMultiplier = Double(device.displayVideoZoomFactorMultiplier)
+            let referenceWideFOV = devices.first {
+                $0.position == device.position && $0.deviceType == .builtInWideAngleCamera
+            }?.activeFormat.videoFieldOfView ?? device.activeFormat.videoFieldOfView
+            let fieldOfView = max(device.activeFormat.videoFieldOfView, 1)
+            let nativeZoom = tan(Double(referenceWideFOV) * .pi / 360)
+                / tan(Double(fieldOfView) * .pi / 360)
+            let isVirtual = !device.constituentDevices.isEmpty
+            let lens = CameraLens(
+                id: device.uniqueID,
+                position: position,
+                kind: lensKind(for: device.deviceType),
+                localizedName: device.localizedName,
+                minimumZoomFactor: device.minAvailableVideoZoomFactor * displayZoomMultiplier,
+                maximumZoomFactor: device.maxAvailableVideoZoomFactor * displayZoomMultiplier,
+                supportsFlash: device.hasFlash,
+                supportsTorch: device.hasTorch,
+                supportsDepth: device.formats.contains { !$0.supportedDepthDataFormats.isEmpty },
+                nativeZoomFactor: max(0.1, nativeZoom),
+                isVirtualDevice: isVirtual,
+                minimumFocusDistanceMillimeters: device.minimumFocusDistance
+            )
+            result.lenses.append(lens)
+            result.supportsFlash = result.supportsFlash || device.hasFlash
+            result.supportsTorch = result.supportsTorch || device.hasTorch
+            result.supportsDepth = result.supportsDepth || lens.supportsDepth
+            if position == .front { result.hasFrontCamera = true }
+            if position == .back { result.hasBackCamera = true }
+
+            for format in device.formats {
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let ranges = format.videoSupportedFrameRateRanges
+                guard let firstRange = ranges.first else { continue }
+                let id = "\(device.uniqueID)-\(dimensions.width)x\(dimensions.height)-\(firstRange.minFrameRate)-\(firstRange.maxFrameRate)"
+                guard formatIDs.insert(id).inserted else { continue }
+                result.formats.append(
+                    CameraFormat(
+                        id: id,
+                        width: Int(dimensions.width),
+                        height: Int(dimensions.height),
+                        minimumFrameRate: firstRange.minFrameRate,
+                        maximumFrameRate: firstRange.maxFrameRate,
+                        pixelFormatType: CMFormatDescriptionGetMediaSubType(format.formatDescription),
+                        supportsHDR: format.isVideoHDRSupported
+                    )
+                )
+                result.supportsHDR = result.supportsHDR || format.isVideoHDRSupported
+                result.supportsSlowMotion = result.supportsSlowMotion || firstRange.maxFrameRate >= 120
+                result.supportsSpatialVideo = result.supportsSpatialVideo || format.isSpatialVideoCaptureSupported
+                result.supportsCinematic = result.supportsCinematic || format.isCinematicVideoCaptureSupported
+            }
+        }
+
+        result.lenses.sort { $0.localizedName < $1.localizedName }
+        result.formats.sort { lhs, rhs in
+            if lhs.width == rhs.width { return lhs.height < rhs.height }
+            return lhs.width < rhs.width
+        }
+        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
+        result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
+        result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
+        result.photoQuality.supportsDeferredDelivery = photoOutput.isAutoDeferredPhotoDeliverySupported
+        result.photoQuality.supportsVirtualDeviceFusion = photoOutput.isVirtualDeviceFusionSupported
+        result.photoQuality.supportsContentAwareDistortionCorrection = photoOutput.isContentAwareDistortionCorrectionSupported
+        result.photoQuality.supportsStillImageStabilization = photoOutput.isStillImageStabilizationSupported
+        if let maximum = devices
+            .flatMap(\.formats)
+            .flatMap(\.supportedMaxPhotoDimensions)
+            .max(by: { Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height) }) {
+            result.photoQuality.maximumPhotoWidth = Int(maximum.width)
+            result.photoQuality.maximumPhotoHeight = Int(maximum.height)
+        }
+        // This property is false while a movie output is attached.  Preserve
+        // the hardware result learned from the still-photo graph so the
+        // capability matrix remains stable while the user is in Video mode.
+        result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
+        result.supportsProRes = movieOutput.availableVideoCodecTypes.contains(.proRes422)
+        result.supportsAudio = AVCaptureDevice.default(for: .audio) != nil
+        result.supportsVideoStabilization = devices.contains {
+            $0.activeFormat.isVideoStabilizationModeSupported(.auto)
+        }
+        result.supportsCameraControls = session.supportsControls
+        result.supportsDualCapture = false
+        result.supportsPano = false
+        result.supportsSpatialPhoto = false
+        result.supportsPauseResume = true
+        result.supportsPhotoDuringRecording = true
+        result.supportsBurst = true
+        result.supportsQuickTake = true
+        result.supportsAEAFLock = devices.contains {
+            $0.isFocusModeSupported(.locked) && $0.isExposureModeSupported(.locked)
+        }
+        result.supportsAutoMacro = devices.contains { !$0.constituentDevices.isEmpty }
+        result.supportsPano = result.hasBackCamera
+        if let activeDevice = currentVideoInput?.device {
+            result.zoomPresets = zoomPresets(for: activeDevice)
+        }
+        result.supportedPhotoResolutions = supportedPhotoResolutions(for: devices)
+        result.supportedVideoCodecs = [.h264, .hevc]
+        if result.supportsProRes { result.supportedVideoCodecs.append(.proRes422) }
+        capability = result
+        return result
+    }
+
+    // MARK: Session lifecycle
+
+    func start(settings: CaptureSettings = .default) async throws -> CaptureCapability {
+        lifecycle = .configuring
+        let authorization = await requestAuthorization()
+        guard authorization == .authorized else {
+            lifecycle = .failed
+            throw error(for: authorization)
+        }
+        currentSettings = settings
+        do {
+            try configureSession(for: settings)
+        } catch {
+            lifecycle = .failed
+            throw error
+        }
+        if !session.isRunning { session.startRunning() }
+        guard session.isRunning else {
+            lifecycle = .failed
+            throw CaptureError.cameraUnavailable
+        }
+        lifecycle = .ready
+        return discoverCapabilities()
+    }
+
+    func stop() {
+        if session.isRunning { session.stopRunning() }
+    }
+
+    func setVideoFrameSink(
+        _ sink: AVCaptureVideoDataOutputSampleBufferDelegate?,
+        queue: DispatchQueue? = nil
+    ) {
+        videoFrameSink = sink
+        videoFrameQueue = queue
+        guard isConfigured else { return }
+        videoDataOutput.setSampleBufferDelegate(sink, queue: queue ?? frameQueue)
+    }
+
+    func currentCapability() -> CaptureCapability {
+        capability
+    }
+
+    func currentCaptureSettings() -> CaptureSettings {
+        currentSettings
+    }
+
+    func currentLifecycle() -> CaptureLifecycle {
+        lifecycle
+    }
+
+    func currentGraph() -> CaptureGraphDescriptor? {
+        activeGraph
+    }
+
+    // MARK: Photo and video capture
+
+    func capturePhoto(settings: CaptureSettings? = nil) async throws -> CaptureResult {
+        let requested = settings ?? currentSettings
+        guard authorizationState() == .authorized else {
+            throw error(for: authorizationState())
+        }
+        guard !requested.mode.requiresVideoRecording else {
+            throw CaptureError.unsupported("사진 모드가 아님")
+        }
+        currentSettings = requested
+        if requested.livePhotoEnabled {
+            if await requestMicrophoneAuthorization() {
+                try addAudioInputIfNeeded()
+            }
+        }
+        try configureSession(for: requested)
+        guard session.isRunning else { throw CaptureError.notConfigured }
+
+        if requested.timerDuration > 0 {
+            lifecycle = .countdown
+            let nanoseconds = UInt64(max(0, requested.timerDuration) * 1_000_000_000)
+            try await Task.sleep(nanoseconds: nanoseconds)
+        }
+
+        lifecycle = .capturingPhoto
+        let result: CaptureResult
+        do {
+            result = try await performPhotoCapture(requested)
+        } catch {
+            lifecycle = .failed
+            throw error
+        }
+        lifecycle = .ready
+
+        guard requested.saveToPhotos, let data = result.data else { return result }
+        var savedResult = result
+        savedResult.savedToPhotos = try await savePhotoToLibrary(
+            data,
+            pairedVideoURL: result.pairedVideoURL,
+            isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+        )
+        return savedResult
+    }
+
+    func capturePhotoWhileRecording() async throws -> CaptureResult {
+        guard movieOutput.isRecording, let recordingSettings else {
+            throw CaptureError.notRecording
+        }
+        var requested = recordingSettings
+        requested.mode = .photo
+        requested.timerDuration = 0
+        requested.livePhotoEnabled = false
+        requested.flashMode = .off
+        let result = try await performPhotoCapture(requested)
+        guard requested.saveToPhotos, let data = result.data else { return result }
+        var savedResult = result
+        savedResult.savedToPhotos = try await savePhotoToLibrary(
+            data,
+            pairedVideoURL: nil,
+            isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+        )
+        return savedResult
+    }
+
+    func captureBurst(settings: CaptureSettings? = nil, count: Int = 10) async throws -> [CaptureResult] {
+        var requested = settings ?? currentSettings
+        guard !requested.mode.requiresVideoRecording else {
+            throw CaptureError.unsupported("사진 모드가 아님")
+        }
+        requested.livePhotoEnabled = false
+        requested.timerDuration = 0
+        try configureSession(for: requested)
+        var results: [CaptureResult] = []
+        lifecycle = .capturingPhoto
+        for _ in 0..<min(max(count, 2), 20) {
+            try Task.checkCancellation()
+            var result = try await performPhotoCapture(requested, prioritization: .speed)
+            if requested.saveToPhotos, let data = result.data {
+                result.savedToPhotos = try await savePhotoToLibrary(
+                    data,
+                    pairedVideoURL: nil,
+                    isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+                )
+            }
+            results.append(result)
+        }
+        lifecycle = .ready
+        return results
+    }
+
+    func saveProcessedPhoto(
+        _ data: Data,
+        mode: CameraMode,
+        metadata: [String: String]
+    ) async throws -> CaptureResult {
+        var result = CaptureResult(
+            kind: .photo,
+            data: data,
+            mode: mode,
+            metadata: metadata
+        )
+        if currentSettings.saveToPhotos {
+            result.savedToPhotos = try await savePhotoToLibrary(
+                data,
+                pairedVideoURL: nil,
+                isDeferredProxy: false
+            )
+        }
+        return result
+    }
+
+    private func performPhotoCapture(
+        _ settings: CaptureSettings,
+        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality
+    ) async throws -> CaptureResult {
+        guard session.isRunning else { throw CaptureError.notConfigured }
+        let livePhotoURL = settings.livePhotoEnabled && photoOutput.isLivePhotoCaptureEnabled
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("ShotGuide-Live-\(UUID().uuidString).mov")
+            : nil
+        let photoSettings = try makePhotoSettings(
+            for: settings,
+            livePhotoURL: livePhotoURL,
+            prioritization: prioritization
+        )
+        let result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
+            let delegate = PhotoCaptureDelegate(settings: settings, livePhotoURL: livePhotoURL) { result in
+                continuation.resume(with: result)
+            }
+            photoDelegate = delegate
+            photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
+        }
+        photoDelegate = nil
+        var transformed = transformedPhotoResult(result, settings: settings)
+        if settings.photoCodec == .raw,
+           let data = transformed.data,
+           let profile = CameraDNGMetadataReader.profile(
+                from: data,
+                lensIdentifier: currentVideoInput?.device.uniqueID ?? "unknown"
+           ) {
+            var metadata = transformed.metadata
+            metadata["calibrationProfile"] = profile.identifier
+            metadata["calibrationSource"] = profile.source
+            transformed = CaptureResult(
+                kind: transformed.kind,
+                data: transformed.data,
+                fileURL: transformed.fileURL,
+                pairedVideoURL: transformed.pairedVideoURL,
+                mode: transformed.mode,
+                capturedAt: transformed.capturedAt,
+                metadata: metadata,
+                savedToPhotos: transformed.savedToPhotos
+            )
+        }
+        return transformed
+    }
+
+    private func transformedPhotoResult(
+        _ result: CaptureResult,
+        settings: CaptureSettings
+    ) -> CaptureResult {
+        guard settings.aspectRatio != .fourByThree,
+              settings.mode == .photo,
+              settings.photoCodec != .raw,
+              result.metadata["resourceType"] != "photoProxy",
+              result.pairedVideoURL == nil,
+              let sourceData = result.data,
+              let croppedData = centerCroppedPhotoData(sourceData, settings: settings) else {
+            return result
+        }
+        var metadata = result.metadata
+        metadata["shotguideAspectRatio"] = settings.aspectRatio.rawValue
+        return CaptureResult(
+            kind: result.kind,
+            data: croppedData,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            savedToPhotos: result.savedToPhotos
+        )
+    }
+
+    private func centerCroppedPhotoData(_ data: Data, settings: CaptureSettings) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let requestedRatio: CGFloat = switch settings.aspectRatio {
+        case .fourByThree: 4 / 3
+        case .sixteenByNine: 16 / 9
+        case .oneByOne: 1
+        }
+        let targetRatio = image.width >= image.height ? requestedRatio : 1 / requestedRatio
+        let currentRatio = CGFloat(image.width) / CGFloat(image.height)
+        let cropRect: CGRect
+        if currentRatio > targetRatio {
+            let width = CGFloat(image.height) * targetRatio
+            cropRect = CGRect(x: (CGFloat(image.width) - width) / 2, y: 0, width: width, height: CGFloat(image.height))
+        } else {
+            let height = CGFloat(image.width) / targetRatio
+            cropRect = CGRect(x: 0, y: (CGFloat(image.height) - height) / 2, width: CGFloat(image.width), height: height)
+        }
+        guard let cropped = image.cropping(to: cropRect.integral) else { return nil }
+        let output = NSMutableData()
+        let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
+        guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+        CGImageDestinationAddImage(destination, cropped, properties)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
+    }
+
+    func startRecording(settings: CaptureSettings? = nil) async throws {
+        let requested = settings ?? currentSettings
+        guard authorizationState() == .authorized else {
+            throw error(for: authorizationState())
+        }
+        guard !movieOutput.isRecording else { throw CaptureError.alreadyRecording }
+        if requested.includeAudio {
+            guard await requestMicrophoneAuthorization() else {
+                throw CaptureError.microphoneDenied
+            }
+        }
+
+        currentSettings = requested
+        try configureSession(for: requested)
+        if requested.includeAudio { try addAudioInputIfNeeded() }
+        guard session.isRunning else { throw CaptureError.notConfigured }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+        let delegate = MovieRecordingDelegate { [weak self] url, error in
+            Task { [weak self] in
+                await self?.finishRecording(url: url, error: error)
+            }
+        }
+        movieDelegate = delegate
+        recordingSettings = requested
+        recordingURL = url
+        configureMovieOutput(for: requested)
+        movieOutput.startRecording(to: url, recordingDelegate: delegate)
+        lifecycle = .recording
+    }
+
+    func stopRecording() async throws -> CaptureResult {
+        guard movieOutput.isRecording else { throw CaptureError.notRecording }
+        let shouldSave = recordingSettings?.saveToPhotos == true
+        lifecycle = .processing
+        var result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
+            movieContinuation = continuation
+            movieOutput.stopRecording()
+        }
+        if result.mode == .slowMotion || result.mode == .timeLapse {
+            result = try await retimedVideoResult(result)
+        }
+        if shouldSave, let url = result.fileURL {
+            result.savedToPhotos = try await saveVideoToLibrary(url)
+        }
+        lifecycle = .ready
+        return result
+    }
+
+    private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
+        guard let sourceURL = result.fileURL else { return result }
+        let asset = AVURLAsset(url: sourceURL)
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds > 0 else { return result }
+
+        let composition = AVMutableComposition()
+        for mediaType in [AVMediaType.video, .audio] {
+            guard let sourceTrack = try await asset.loadTracks(withMediaType: mediaType).first,
+                  let targetTrack = composition.addMutableTrack(
+                    withMediaType: mediaType,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                  ) else { continue }
+            try targetTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration),
+                of: sourceTrack,
+                at: .zero
+            )
+            if mediaType == .video {
+                targetTrack.preferredTransform = try await sourceTrack.load(.preferredTransform)
+            }
+        }
+
+        let multiplier: Double
+        if result.mode == .slowMotion {
+            multiplier = max((recordingSettings?.frameRate ?? 120) / 30, 2)
+        } else {
+            multiplier = 1 / 15
+        }
+        composition.scaleTimeRange(
+            CMTimeRange(start: .zero, duration: duration),
+            toDuration: CMTimeMultiplyByFloat64(duration, multiplier: multiplier)
+        )
+
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuide-\(result.mode.rawValue)-\(UUID().uuidString).mov")
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw CaptureError.captureFailed("동영상 속도 변환을 시작할 수 없습니다.")
+        }
+        try await exporter.export(to: outputURL, as: .mov)
+        try? FileManager.default.removeItem(at: sourceURL)
+        var metadata = result.metadata
+        metadata["shotguideTimeScale"] = String(multiplier)
+        return CaptureResult(
+            kind: .video,
+            fileURL: outputURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            savedToPhotos: result.savedToPhotos
+        )
+    }
+
+    func pauseRecording() throws {
+        guard movieOutput.isRecording else { throw CaptureError.notRecording }
+        guard !movieOutput.isRecordingPaused else { return }
+        movieOutput.pauseRecording()
+        lifecycle = .paused
+    }
+
+    func resumeRecording() throws {
+        guard movieOutput.isRecording else { throw CaptureError.notRecording }
+        guard movieOutput.isRecordingPaused else { return }
+        movieOutput.resumeRecording()
+        lifecycle = .recording
+    }
+
+    // MARK: Camera controls
+
+    func selectCamera(position: CameraLensPosition) throws {
+        var settings = currentSettings
+        settings.position = position
+        settings.lensID = nil
+        currentSettings = settings
+        try configureSession(for: settings)
+    }
+
+    func selectLens(id: String) throws {
+        guard let lens = capability.lenses.first(where: { $0.id == id }) else {
+            throw CaptureError.unsupported("렌즈 \(id)")
+        }
+        var settings = currentSettings
+        settings.position = lens.position
+        settings.lensID = lens.id
+        currentSettings = settings
+        try configureSession(for: settings)
+    }
+
+    func setZoomFactor(_ zoomFactor: Double) throws {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.videoZoomFactor = hardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
+        currentSettings.zoomFactor = zoomFactor
+    }
+
+    func focus(at point: CGPoint) async throws {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        let normalizedPoint = CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
+        if currentSettings.mode == .cinematic,
+           currentVideoInput?.isCinematicVideoCaptureEnabled == true {
+            device.setCinematicVideoTrackingFocus(at: normalizedPoint, focusMode: .strong)
+            currentSettings.focusPoint = normalizedPoint
+            return
+        }
+        guard device.isFocusPointOfInterestSupported else {
+            throw CaptureError.unsupported("초점 위치")
+        }
+        try device.lockForConfiguration()
+        do {
+            device.focusPointOfInterest = normalizedPoint
+            configureNearFocus(for: device, enabled: currentSettings.autoMacroEnabled)
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            } else if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+            currentSettings.focusPoint = device.focusPointOfInterest
+            device.unlockForConfiguration()
+        } catch {
+            device.unlockForConfiguration()
+            throw error
+        }
+
+        // Let the hardware settle before returning. This prevents a rapid
+        // focus/exposure gesture from racing the virtual-camera fallback.
+        for _ in 0..<8 where device.isAdjustingFocus {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        if device.isAdjustingFocus,
+           currentSettings.autoMacroEnabled,
+           device.isVirtualDevice {
+            try device.lockForConfiguration()
+            configureNearFocus(for: device, enabled: true)
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    func expose(at point: CGPoint) throws {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        guard device.isExposurePointOfInterestSupported else {
+            throw CaptureError.unsupported("노출 위치")
+        }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.exposurePointOfInterest = CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        } else if device.isExposureModeSupported(.autoExpose) {
+            device.exposureMode = .autoExpose
+        }
+        currentSettings.exposurePoint = device.exposurePointOfInterest
+    }
+
+    @discardableResult
+    func setExposureBias(_ bias: Float) throws -> Float {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        guard bias.isFinite else { throw CaptureError.unsupported("노출 보정 값") }
+        guard device.isExposureModeSupported(.continuousAutoExposure)
+            || device.isExposureModeSupported(.autoExpose)
+            || device.isExposureModeSupported(.locked) else {
+            throw CaptureError.unsupported("노출 보정")
+        }
+        let minimum = device.minExposureTargetBias
+        let maximum = device.maxExposureTargetBias
+        guard minimum.isFinite, maximum.isFinite, minimum <= maximum else {
+            throw CaptureError.unsupported("노출 보정 범위")
+        }
+        let clamped = min(max(bias, minimum), maximum)
+        try device.lockForConfiguration()
+        device.setExposureTargetBias(clamped, completionHandler: nil)
+        device.unlockForConfiguration()
+        currentSettings.exposureBias = clamped
+        return clamped
+    }
+
+    func setFocusExposureLocked(_ locked: Bool) throws {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if locked {
+            guard device.isFocusModeSupported(.locked), device.isExposureModeSupported(.locked) else {
+                throw CaptureError.unsupported("AE/AF 잠금")
+            }
+            device.focusMode = .locked
+            device.exposureMode = .locked
+        } else {
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+        }
+        currentSettings.focusExposureLocked = locked
+    }
+
+    func setVideoRotationAngle(_ angle: CGFloat) {
+        for output in session.outputs {
+            guard let connection = output.connection(with: .video),
+                  connection.isVideoRotationAngleSupported(angle) else { continue }
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    func setFlashMode(_ mode: CaptureFlashMode) {
+        currentSettings.flashMode = mode
+    }
+
+    func setTorchLevel(_ level: Float) throws {
+        guard let device = currentVideoInput?.device, device.hasTorch else {
+            throw CaptureError.unsupported("토치")
+        }
+        let clamped = min(max(level, 0), 1)
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if clamped == 0 {
+            device.torchMode = .off
+        } else {
+            try device.setTorchModeOn(level: clamped)
+        }
+        currentSettings.torchLevel = clamped
+    }
+
+    // MARK: Private configuration
+
+    private func configureSession(for settings: CaptureSettings) throws {
+        guard let device = resolveDevice(for: settings) else {
+            throw CaptureError.cameraUnavailable
+        }
+        guard capability == .unavailable || capability.supports(settings.mode) || settings.mode == .photo else {
+            throw CaptureError.unsupported(settings.mode.rawValue)
+        }
+
+        let graph = CaptureGraphDescriptor.forSettings(settings)
+        lifecycle = .configuring
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        let needsAudio = graph.audioInput
+        if !needsAudio, let currentAudioInput {
+            session.removeInput(currentAudioInput)
+            self.currentAudioInput = nil
+        }
+
+        if currentVideoInput?.device.uniqueID != device.uniqueID {
+            if let currentVideoInput { session.removeInput(currentVideoInput) }
+            guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
+                throw CaptureError.configurationFailed("카메라 입력")
+            }
+            session.addInput(input)
+            currentVideoInput = input
+        }
+
+        try configureOutput(photoOutput, enabled: graph.photoOutput, name: "사진 출력")
+        try configureOutput(videoDataOutput, enabled: graph.videoDataOutput, name: "센서 프레임 출력")
+        try configureOutput(movieOutput, enabled: graph.movieOutput, name: "동영상 출력")
+
+        try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "시네마틱 메타데이터 출력")
+
+        let preset = settings.mode.requiresVideoRecording
+            ? settings.videoResolution.sessionPreset
+            : .photo
+        if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
+        videoDataOutput.alwaysDiscardsLateVideoFrames = true
+        let pixelFormats = videoDataOutput.availableVideoPixelFormatTypes
+        let preferredPixelFormat = pixelFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        videoDataOutput.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
+        ]
+        videoDataOutput.setSampleBufferDelegate(videoFrameSink, queue: videoFrameQueue ?? frameQueue)
+        try configureModeSpecificCapture(for: settings, device: device)
+        try configureDevice(device, for: settings)
+        photoOutput.maxPhotoDimensions = selectedPhotoDimensions(for: settings, device: device)
+        if !graph.movieOutput {
+            hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
+        }
+        photoOutput.isLivePhotoCaptureEnabled = settings.livePhotoEnabled
+            && !graph.movieOutput
+            && settings.photoCodec != .raw
+            && (hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported)
+        photoOutput.isDepthDataDeliveryEnabled = settings.mode == .portrait && photoOutput.isDepthDataDeliverySupported
+        photoOutput.isPortraitEffectsMatteDeliveryEnabled = settings.mode == .portrait
+            && photoOutput.isPortraitEffectsMatteDeliverySupported
+        configurePhotoQualityPipeline(for: settings)
+        configureVideoConnections(mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front)
+        configureCaptureControls(for: device)
+        activeGraph = graph
+        isConfigured = true
+        lifecycle = .ready
+    }
+
+    private func configureOutput(_ output: AVCaptureOutput, enabled: Bool, name: String) throws {
+        let attached = session.outputs.contains(where: { $0 === output })
+        if enabled {
+            guard attached || session.canAddOutput(output) else {
+                throw CaptureError.configurationFailed(name)
+            }
+            if !attached { session.addOutput(output) }
+        } else if attached {
+            session.removeOutput(output)
+        }
+    }
+
+    /// Enables only public photo-pipeline features that the current output,
+    /// format, and requested codec can actually support. This is deliberately
+    /// configured inside the session transaction because several of these
+    /// switches rebuild the photo pipeline and can otherwise interrupt the
+    /// live preview.
+    private func configurePhotoQualityPipeline(for settings: CaptureSettings) {
+        let usesProcessedPhoto = settings.photoCodec != .raw
+        let policy = CameraQualityPolicy.decision(requested: .maximum)
+
+        photoOutput.maxPhotoQualityPrioritization = .quality
+
+        let zeroShutterLag = usesProcessedPhoto
+            && policy.effective != .economy
+            && photoOutput.isZeroShutterLagSupported
+        photoOutput.isZeroShutterLagEnabled = zeroShutterLag
+
+        let responsive = zeroShutterLag && photoOutput.isResponsiveCaptureSupported
+        photoOutput.isResponsiveCaptureEnabled = responsive
+        photoOutput.isFastCapturePrioritizationEnabled = responsive
+            && photoOutput.isFastCapturePrioritizationSupported
+
+        let deferred = usesProcessedPhoto
+            && photoOutput.isAutoDeferredPhotoDeliverySupported
+            && settings.photoResolution == .megapixels24
+            && photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        photoOutput.isAutoDeferredPhotoDeliveryEnabled = deferred
+
+        photoOutput.isContentAwareDistortionCorrectionEnabled = usesProcessedPhoto
+            && photoOutput.isContentAwareDistortionCorrectionSupported
+    }
+
+    private func configureDevice(_ device: AVCaptureDevice, for settings: CaptureSettings) throws {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        device.videoZoomFactor = hardwareZoomFactor(forDisplayFactor: settings.zoomFactor, device: device)
+
+        let exposureBias = min(max(settings.exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(exposureBias, completionHandler: nil)
+
+        if settings.mode != .cinematic {
+            if settings.focusExposureLocked,
+               device.isFocusModeSupported(.locked),
+               device.isExposureModeSupported(.locked) {
+                device.focusMode = .locked
+                device.exposureMode = .locked
+            } else {
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            }
+        }
+
+        if device.hasTorch {
+            if settings.torchLevel > 0 {
+                try device.setTorchModeOn(level: min(settings.torchLevel, 1))
+            } else {
+                device.torchMode = .off
+            }
+        }
+
+        if settings.mode.requiresVideoRecording,
+           settings.mode != .spatialVideo,
+           settings.frameRate > 0,
+           let range = device.activeFormat.videoSupportedFrameRateRanges
+            .filter({ $0.maxFrameRate >= settings.frameRate })
+            .min(by: { $0.maxFrameRate < $1.maxFrameRate })
+                ?? device.activeFormat.videoSupportedFrameRateRanges.max(by: { $0.maxFrameRate < $1.maxFrameRate }) {
+            let fps = min(max(settings.frameRate, range.minFrameRate), range.maxFrameRate)
+            let timescale = Int32(max(1, Int(fps.rounded())))
+            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: timescale)
+            device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: timescale)
+        }
+
+        configureNearFocus(for: device, enabled: settings.autoMacroEnabled)
+
+        if settings.hdrEnabled, device.activeFormat.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = true
+        } else if device.isVideoHDREnabled {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = false
+        }
+    }
+
+    private func configureNearFocus(for device: AVCaptureDevice, enabled: Bool) {
+        let isVirtual = device.isVirtualDevice && !device.constituentDevices.isEmpty
+        if isVirtual,
+           device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+            // Keep the virtual camera in automatic mode and explicitly allow
+            // all supported fallback constituents. AVFoundation can then
+            // leave a telephoto that cannot focus close and select the wide
+            // or ultra-wide constituent instead.
+            device.setPrimaryConstituentDeviceSwitchingBehavior(
+                .auto,
+                restrictedSwitchingBehaviorConditions: []
+            )
+            if enabled, !device.supportedFallbackPrimaryConstituentDevices.isEmpty {
+                device.fallbackPrimaryConstituentDevices = device.supportedFallbackPrimaryConstituentDevices
+            }
+        }
+
+        guard device.isAutoFocusRangeRestrictionSupported else { return }
+        let hasNearCapability = device.minimumFocusDistance >= 0
+            && (isVirtual || device.deviceType == .builtInUltraWideCamera)
+        device.autoFocusRangeRestriction = enabled && hasNearCapability ? .near : .none
+    }
+
+    private func configureModeSpecificCapture(
+        for settings: CaptureSettings,
+        device: AVCaptureDevice
+    ) throws {
+        guard let input = currentVideoInput else { throw CaptureError.notConfigured }
+
+        let preferredFormat: AVCaptureDevice.Format?
+        switch settings.mode {
+        case .photo, .pano:
+            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false)
+        case .portrait:
+            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true)
+        case .video, .timeLapse:
+            preferredFormat = preferredVideoFormat(for: device, settings: settings)
+        case .cinematic:
+            preferredFormat = device.formats
+                .filter(\.isCinematicVideoCaptureSupported)
+                .sorted { lhs, rhs in
+                    let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+                    let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+                    return Int(left.width) * Int(left.height) > Int(right.width) * Int(right.height)
+                }
+                .first
+        case .spatialVideo:
+            preferredFormat = device.formats.first(where: \.isSpatialVideoCaptureSupported)
+        case .slowMotion:
+            preferredFormat = device.formats
+                .filter { format in
+                    format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= max(120, settings.frameRate) }
+                }
+                .sorted { lhs, rhs in
+                    let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+                    let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+                    return Int(left.width) * Int(left.height) > Int(right.width) * Int(right.height)
+                }
+                .first
+        case .spatialPhoto, .dualCapture:
+            throw CaptureError.unsupported(settings.mode.rawValue)
+        }
+
+        if settings.mode == .cinematic || settings.mode == .spatialVideo || settings.mode == .slowMotion,
+           preferredFormat == nil {
+            throw CaptureError.unsupported(settings.mode.rawValue)
+        }
+
+        if input.isCinematicVideoCaptureEnabled, settings.mode != .cinematic {
+            input.isCinematicVideoCaptureEnabled = false
+        }
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        if let preferredFormat {
+            device.activeFormat = preferredFormat
+        }
+
+        if settings.mode == .cinematic {
+            guard input.isCinematicVideoCaptureSupported else {
+                throw CaptureError.unsupported("시네마틱 비디오")
+            }
+            input.isCinematicVideoCaptureEnabled = true
+            let format = device.activeFormat
+            input.simulatedAperture = min(
+                max(settings.simulatedAperture, format.minSimulatedAperture),
+                format.maxSimulatedAperture
+            )
+            metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
+        }
+    }
+
+    private func preferredPhotoFormat(
+        for device: AVCaptureDevice,
+        requiresDepth: Bool
+    ) -> AVCaptureDevice.Format? {
+        device.formats
+            .filter { !requiresDepth || !$0.supportedDepthDataFormats.isEmpty }
+            .max { lhs, rhs in
+                maximumPhotoPixelCount(lhs) < maximumPhotoPixelCount(rhs)
+            }
+    }
+
+    private func preferredVideoFormat(
+        for device: AVCaptureDevice,
+        settings: CaptureSettings
+    ) -> AVCaptureDevice.Format? {
+        let target: CMVideoDimensions? = switch settings.videoResolution {
+        case .automatic: nil
+        case .hd720: CMVideoDimensions(width: 1280, height: 720)
+        case .hd1080: CMVideoDimensions(width: 1920, height: 1080)
+        case .uhd4K: CMVideoDimensions(width: 3840, height: 2160)
+        }
+        let candidates = device.formats.filter { format in
+            format.videoSupportedFrameRateRanges.contains { range in
+                range.minFrameRate <= settings.frameRate && range.maxFrameRate >= settings.frameRate
+            }
+        }
+        return candidates.min { lhs, rhs in
+            videoFormatScore(lhs, target: target, wantsHDR: settings.hdrEnabled)
+                < videoFormatScore(rhs, target: target, wantsHDR: settings.hdrEnabled)
+        }
+    }
+
+    private func maximumPhotoPixelCount(_ format: AVCaptureDevice.Format) -> Int64 {
+        format.supportedMaxPhotoDimensions
+            .map { Int64($0.width) * Int64($0.height) }
+            .max() ?? 0
+    }
+
+    private func videoFormatScore(
+        _ format: AVCaptureDevice.Format,
+        target: CMVideoDimensions?,
+        wantsHDR: Bool
+    ) -> Int64 {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let pixels = Int64(dimensions.width) * Int64(dimensions.height)
+        let targetPixels = target.map { Int64($0.width) * Int64($0.height) }
+        let resolutionPenalty = targetPixels.map { abs(pixels - $0) } ?? -pixels
+        let hdrPenalty: Int64 = wantsHDR && !format.isVideoHDRSupported ? 100_000_000 : 0
+        return resolutionPenalty + hdrPenalty
+    }
+
+    private func selectedPhotoDimensions(
+        for settings: CaptureSettings,
+        device: AVCaptureDevice
+    ) -> CMVideoDimensions {
+        let supported = device.activeFormat.supportedMaxPhotoDimensions
+        guard let largest = supported.max(by: {
+            Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+        }) else { return .init() }
+
+        let targetMegapixels: Double?
+        switch settings.photoResolution {
+        case .automatic: targetMegapixels = nil
+        case .megapixels12: targetMegapixels = 12
+        case .megapixels24: targetMegapixels = 24
+        case .megapixels48: targetMegapixels = 48
+        }
+        guard let targetMegapixels else { return largest }
+        return supported.min { lhs, rhs in
+            let left = abs(Double(lhs.width) * Double(lhs.height) / 1_000_000 - targetMegapixels)
+            let right = abs(Double(rhs.width) * Double(rhs.height) / 1_000_000 - targetMegapixels)
+            return left < right
+        } ?? largest
+    }
+
+    private func supportedPhotoResolutions(for devices: [AVCaptureDevice]) -> [CapturePhotoResolution] {
+        let megapixels = devices
+            .flatMap(\.formats)
+            .flatMap(\.supportedMaxPhotoDimensions)
+            .map { Double($0.width) * Double($0.height) / 1_000_000 }
+        var resolutions: [CapturePhotoResolution] = [.automatic]
+        if megapixels.contains(where: { $0 >= 10 }) { resolutions.append(.megapixels12) }
+        if megapixels.contains(where: { $0 >= 20 }) { resolutions.append(.megapixels24) }
+        if megapixels.contains(where: { $0 >= 40 }) { resolutions.append(.megapixels48) }
+        return resolutions
+    }
+
+    private func hardwareZoomFactor(
+        forDisplayFactor displayFactor: Double,
+        device: AVCaptureDevice
+    ) -> CGFloat {
+        let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
+        let hardwareFactor = displayFactor / multiplier
+        return min(
+            max(hardwareFactor, device.minAvailableVideoZoomFactor),
+            device.maxAvailableVideoZoomFactor
+        )
+    }
+
+    private func zoomPresets(for device: AVCaptureDevice) -> [CameraZoomPreset] {
+        let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
+        let minimum = Double(device.minAvailableVideoZoomFactor) * multiplier
+        let maximum = Double(device.maxAvailableVideoZoomFactor) * multiplier
+        let switchovers = device.virtualDeviceSwitchOverVideoZoomFactors.map {
+            $0.doubleValue * multiplier
+        }
+        var candidates = [minimum, 1, 2] + switchovers
+        if maximum >= 7.95 { candidates += [4, 8] }
+
+        var seen = Set<Int>()
+        return candidates
+            .filter { $0 >= minimum - 0.01 && $0 <= maximum + 0.01 }
+            .sorted()
+            .compactMap { value in
+                let key = Int((value * 100).rounded())
+                guard seen.insert(key).inserted else { return nil }
+                return CameraZoomPreset(factor: Double(key) / 100)
+            }
+    }
+
+    private func configureCaptureControls(for device: AVCaptureDevice) {
+        guard session.supportsControls else { return }
+        for control in captureControls where session.controls.contains(control) {
+            session.removeControl(control)
+        }
+        let controls: [AVCaptureControl] = [
+            AVCaptureSystemZoomSlider(device: device),
+            AVCaptureSystemExposureBiasSlider(device: device)
+        ]
+        captureControls = controls
+        for control in controls where session.canAddControl(control) {
+            session.addControl(control)
+        }
+    }
+
+    private func configureMovieOutput(for settings: CaptureSettings) {
+        guard let connection = movieOutput.connection(with: .video) else { return }
+        if movieOutput.availableVideoCodecTypes.contains(settings.videoCodec.avCodec),
+           movieOutput.supportedOutputSettingsKeys(for: connection).contains(AVVideoCodecKey) {
+            movieOutput.setOutputSettings([AVVideoCodecKey: settings.videoCodec.avCodec], for: connection)
+        }
+        if connection.isVideoStabilizationSupported {
+            if settings.mode == .cinematic || settings.mode == .spatialVideo {
+                connection.preferredVideoStabilizationMode = .cinematicExtended
+            } else {
+                switch settings.stabilization {
+                case .off: connection.preferredVideoStabilizationMode = .off
+                case .standard: connection.preferredVideoStabilizationMode = .standard
+                case .cinematic: connection.preferredVideoStabilizationMode = .cinematic
+                case .auto: connection.preferredVideoStabilizationMode = .auto
+                }
+            }
+        }
+        movieOutput.isSpatialVideoCaptureEnabled = settings.mode == .spatialVideo
+            && movieOutput.isSpatialVideoCaptureSupported
+    }
+
+    private func configureVideoConnections(mirrorFrontCamera: Bool) {
+        for output in session.outputs {
+            guard let connection = output.connection(with: .video) else { continue }
+            if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+            if connection.isVideoMirroringSupported { connection.isVideoMirrored = mirrorFrontCamera }
+        }
+    }
+
+    private func makePhotoSettings(
+        for settings: CaptureSettings,
+        livePhotoURL: URL?,
+        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality
+    ) throws -> AVCapturePhotoSettings {
+        let photoSettings: AVCapturePhotoSettings
+        switch settings.photoCodec {
+        case .raw:
+            guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first else {
+                throw CaptureError.unsupported("RAW")
+            }
+            photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+        case .heif:
+            if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+            } else {
+                photoSettings = AVCapturePhotoSettings()
+            }
+        case .jpeg:
+            if photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            } else {
+                photoSettings = AVCapturePhotoSettings()
+            }
+        }
+
+        if photoOutput.supportedFlashModes.contains(settings.flashMode.avMode) {
+            photoSettings.flashMode = settings.flashMode.avMode
+        }
+        photoSettings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
+        photoSettings.livePhotoMovieFileURL = livePhotoURL
+        if settings.mode == .portrait, photoOutput.isDepthDataDeliveryEnabled {
+            photoSettings.isDepthDataDeliveryEnabled = true
+            photoSettings.embedsDepthDataInPhoto = true
+            photoSettings.embedsPortraitEffectsMatteInPhoto = photoOutput.isPortraitEffectsMatteDeliveryEnabled
+        }
+        let policy = CameraQualityPolicy.decision(requested: .maximum)
+        let effectivePrioritization: AVCapturePhotoOutput.QualityPrioritization
+        if prioritization == .speed || policy.effective == .economy {
+            effectivePrioritization = .speed
+        } else if policy.effective == .balanced {
+            effectivePrioritization = .balanced
+        } else {
+            effectivePrioritization = .quality
+        }
+        let requestedRank = effectivePrioritization == .speed ? 0 : effectivePrioritization == .balanced ? 1 : 2
+        let maximum = photoOutput.maxPhotoQualityPrioritization
+        let maximumRank = maximum == .speed ? 0 : maximum == .balanced ? 1 : 2
+        photoSettings.photoQualityPrioritization = requestedRank <= maximumRank ? effectivePrioritization : maximum
+        if settings.photoCodec != .raw,
+           photoOutput.isVirtualDeviceFusionSupported {
+            photoSettings.isAutoVirtualDeviceFusionEnabled = true
+        }
+        if photoOutput.isContentAwareDistortionCorrectionEnabled,
+           photoOutput.isContentAwareDistortionCorrectionSupported {
+            photoSettings.isAutoContentAwareDistortionCorrectionEnabled = true
+        }
+        return photoSettings
+    }
+
+    private func addAudioInputIfNeeded() throws {
+        guard currentAudioInput == nil else { return }
+        guard let device = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            throw CaptureError.configurationFailed("마이크 입력")
+        }
+        session.beginConfiguration()
+        session.addInput(input)
+        if input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+            input.multichannelAudioMode = .firstOrderAmbisonics
+        }
+        session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
+        session.commitConfiguration()
+        currentAudioInput = input
+    }
+
+    private func savePhotoToLibrary(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool
+    ) async throws -> Bool {
+        let status = await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard status == .authorized || status == .limited else { return false }
+        return try await withCheckedThrowingContinuation { continuation in
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: isDeferredProxy ? .photoProxy : .photo, data: data, options: nil)
+                if let pairedVideoURL {
+                    let options = PHAssetResourceCreationOptions()
+                    options.shouldMoveFile = true
+                    request.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: options)
+                }
+            }) { success, error in
+                if success {
+                    continuation.resume(returning: true)
+                } else {
+                    continuation.resume(throwing: CaptureError.saveFailed(error?.localizedDescription ?? "사진 라이브러리 저장 실패"))
+                }
+            }
+        }
+    }
+
+    private func saveVideoToLibrary(_ url: URL) async throws -> Bool {
+        let status = await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard status == .authorized || status == .limited else { return false }
+        return try await withCheckedThrowingContinuation { continuation in
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = false
+                request.addResource(with: .video, fileURL: url, options: options)
+            }) { success, error in
+                if success {
+                    continuation.resume(returning: true)
+                } else {
+                    continuation.resume(throwing: CaptureError.saveFailed(error?.localizedDescription ?? "동영상 라이브러리 저장 실패"))
+                }
+            }
+        }
+    }
+
+    private func requestMicrophoneAuthorization() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return true
+        case .notDetermined:
+            return await withCheckedContinuation { continuation in
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        default: return false
+        }
+    }
+
+    private func finishRecording(url: URL?, error: Error?) {
+        defer {
+            movieDelegate = nil
+            recordingSettings = nil
+            recordingURL = nil
+            movieContinuation = nil
+        }
+        guard let continuation = movieContinuation else { return }
+        if let error {
+            continuation.resume(throwing: CaptureError.captureFailed(error.localizedDescription))
+        } else if let url, let settings = recordingSettings {
+            continuation.resume(returning: CaptureResult(
+                kind: .video,
+                fileURL: url,
+                mode: settings.mode
+            ))
+        } else {
+            continuation.resume(throwing: CaptureError.captureFailed("동영상 파일이 생성되지 않았습니다."))
+        }
+    }
+
+    private func resolveDevice(for settings: CaptureSettings) -> AVCaptureDevice? {
+        let position: AVCaptureDevice.Position = settings.position == .front ? .front : .back
+        let devices = discoverDevices().filter { $0.position == position }
+        if let lensID = settings.lensID, let lens = devices.first(where: { $0.uniqueID == lensID }) {
+            return lens
+        }
+        if position == .front {
+            return devices.first(where: { $0.deviceType == .builtInTrueDepthCamera })
+                ?? devices.first(where: { $0.deviceType == .builtInWideAngleCamera })
+                ?? devices.first
+        }
+        let preferredBackTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera,
+            .builtInDualWideCamera,
+            .builtInDualCamera,
+            .builtInWideAngleCamera
+        ]
+        for type in preferredBackTypes {
+            if let device = devices.first(where: { $0.deviceType == type }) { return device }
+        }
+        return devices.first
+    }
+
+    private func discoverDevices() -> [AVCaptureDevice] {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInTrueDepthCamera,
+            .builtInWideAngleCamera,
+            .builtInUltraWideCamera,
+            .builtInTelephotoCamera,
+            .builtInDualCamera,
+            .builtInDualWideCamera,
+            .builtInTripleCamera
+        ]
+        return AVCaptureDevice.DiscoverySession(
+            deviceTypes: types,
+            mediaType: .video,
+            position: .unspecified
+        ).devices
+    }
+
+    private func lensKind(for deviceType: AVCaptureDevice.DeviceType) -> CameraLensKind {
+        switch deviceType {
+        case .builtInUltraWideCamera: return .ultraWide
+        case .builtInTelephotoCamera: return .telephoto
+        case .builtInTrueDepthCamera: return .trueDepth
+        case .builtInDualCamera: return .dual
+        case .builtInDualWideCamera: return .dualWide
+        case .builtInTripleCamera: return .triple
+        default: return .wide
+        }
+    }
+
+    private func error(for authorization: CameraAuthorizationState) -> CaptureError {
+        switch authorization {
+        case .restricted: return .cameraRestricted
+        case .denied: return .cameraDenied
+        case .authorized: return .notConfigured
+        case .checking, .unavailable: return .cameraUnavailable
+        }
+    }
+}
+
+private extension CaptureFlashMode {
+    var avMode: AVCaptureDevice.FlashMode {
+        switch self {
+        case .off: return .off
+        case .auto: return .auto
+        case .on: return .on
+        }
+    }
+}
+
+private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private let settings: CaptureSettings
+    private let completion: (Result<CaptureResult, Error>) -> Void
+    private var photoData: Data?
+    private var metadata: [String: String] = [:]
+    private var livePhotoURL: URL?
+    private var processingError: Error?
+    private var didComplete = false
+
+    init(
+        settings: CaptureSettings,
+        livePhotoURL: URL?,
+        completion: @escaping (Result<CaptureResult, Error>) -> Void
+    ) {
+        self.settings = settings
+        self.livePhotoURL = livePhotoURL
+        self.completion = completion
+        super.init()
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+            return
+        }
+        guard let data = photo.fileDataRepresentation() else {
+            processingError = CaptureError.captureFailed("사진 데이터가 없습니다.")
+            return
+        }
+        photoData = data
+        for (key, value) in photo.metadata {
+            metadata[key] = String(describing: value)
+        }
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
+        duration: CMTime,
+        photoDisplayTime: CMTime,
+        resolvedSettings: AVCaptureResolvedPhotoSettings,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+        } else {
+            livePhotoURL = outputFileURL
+        }
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishCapturingDeferredPhotoProxy deferredPhotoProxy: AVCaptureDeferredPhotoProxy?,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+            return
+        }
+        guard let data = deferredPhotoProxy?.fileDataRepresentation() else {
+            processingError = CaptureError.captureFailed("지연 처리 사진 데이터가 없습니다.")
+            return
+        }
+        photoData = data
+        metadata["resourceType"] = "photoProxy"
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+        error: Error?
+    ) {
+        guard !didComplete else { return }
+        didComplete = true
+        if let error = error ?? processingError {
+            completion(.failure(CaptureError.captureFailed(error.localizedDescription)))
+            return
+        }
+        guard let photoData else {
+            completion(.failure(CaptureError.captureFailed("사진 데이터가 없습니다.")))
+            return
+        }
+        completion(.success(CaptureResult(
+            kind: .photo,
+            data: photoData,
+            pairedVideoURL: livePhotoURL,
+            mode: settings.mode,
+            metadata: metadata
+        )))
+    }
+}
+
+private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelegate {
+    private let completion: (URL?, Error?) -> Void
+
+    init(completion: @escaping (URL?, Error?) -> Void) {
+        self.completion = completion
+        super.init()
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didFinishRecordingTo outputFileURL: URL,
+        from connections: [AVCaptureConnection],
+        error: Error?
+    ) {
+        completion(outputFileURL, error)
+    }
+}
