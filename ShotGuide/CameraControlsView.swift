@@ -13,6 +13,8 @@ extension CameraMode {
         case .timeLapse: "Time-Lapse"
         case .spatialVideo: "Spatial Video"
         case .dualCapture: "Dual Capture"
+        case .dualAspect: "Dual Aspect"
+        case .creator: "Creator"
         }
     }
 
@@ -24,6 +26,8 @@ extension CameraMode {
         case .slowMotion: "slowmo"
         case .timeLapse: "timelapse"
         case .dualCapture: "rectangle.on.rectangle"
+        case .dualAspect: "rectangle.split.2x1"
+        case .creator: "text.bubble"
         }
     }
 
@@ -99,6 +103,7 @@ struct CameraControlsView: View {
     let onBurst: () -> Void
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
+    let onLUT: () -> Void
     let onAdvancedSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
@@ -109,9 +114,6 @@ struct CameraControlsView: View {
     }
 
     private var displayedModes: [CameraMode] {
-        if mode == .photo || mode == .video {
-            return [.dualCapture, .video, .photo].filter(visibleModes.contains)
-        }
         guard let index = visibleModes.firstIndex(of: mode) else { return [mode] }
         let lower = max(visibleModes.startIndex, index - 1)
         let upper = min(visibleModes.index(before: visibleModes.endIndex), index + 1)
@@ -136,6 +138,7 @@ struct CameraControlsView: View {
         onBurst: @escaping () -> Void = {},
         onQuickTake: @escaping () -> Void = {},
         onDiagnostics: @escaping () -> Void = {},
+        onLUT: @escaping () -> Void = {},
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
@@ -158,6 +161,7 @@ struct CameraControlsView: View {
         self.onBurst = onBurst
         self.onQuickTake = onQuickTake
         self.onDiagnostics = onDiagnostics
+        self.onLUT = onLUT
         self.onAdvancedSettings = onAdvancedSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
@@ -337,6 +341,10 @@ struct CameraControlsView: View {
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? "Live Photo on" : "Live Photo off")
             }
+            Button(action: onLUT) {
+                Image(systemName: "circle.lefthalf.filled")
+            }
+            .accessibilityLabel("LUT와 색상 필터")
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {

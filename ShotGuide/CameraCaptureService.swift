@@ -16,6 +16,7 @@ actor CameraCaptureService {
     private let movieOutput = AVCaptureMovieFileOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
     private let metadataOutput = AVCaptureMetadataOutput()
+    private let focusStackMerger = FocusStackMerger()
     private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
 
     private var currentVideoInput: AVCaptureDeviceInput?
@@ -162,6 +163,8 @@ actor CameraCaptureService {
         }
         result.supportsCameraControls = session.supportsControls
         result.supportsDualCapture = false
+        result.supportsDualAspect = result.hasBackCamera || result.hasFrontCamera
+        result.supportsCreator = result.hasBackCamera || result.hasFrontCamera
         result.supportsPano = false
         result.supportsSpatialPhoto = false
         result.supportsPauseResume = true
@@ -300,6 +303,28 @@ actor CameraCaptureService {
 
         guard requested.saveToPhotos, let data = result.data else { return result }
         var savedResult = result
+        if result.metadata["focusStackCaptureExecuted"] == "true",
+           let nativeData = result.photoPayload?.imageData,
+           nativeData != data {
+            let nativeSaved = try await savePhotoToLibrary(
+                nativeData,
+                pairedVideoURL: nil,
+                isDeferredProxy: false
+            )
+            var metadata = result.metadata
+            metadata["nativeOriginalSavedToPhotos"] = String(nativeSaved)
+            savedResult = CaptureResult(
+                kind: result.kind,
+                data: result.data,
+                fileURL: result.fileURL,
+                pairedVideoURL: result.pairedVideoURL,
+                mode: result.mode,
+                capturedAt: result.capturedAt,
+                metadata: metadata,
+                photoPayload: result.photoPayload,
+                savedToPhotos: result.savedToPhotos
+            )
+        }
         savedResult.savedToPhotos = try await savePhotoToLibrary(
             data,
             pairedVideoURL: result.pairedVideoURL,
@@ -317,7 +342,7 @@ actor CameraCaptureService {
         requested.timerDuration = 0
         requested.livePhotoEnabled = false
         requested.flashMode = .off
-        let result = try await performPhotoCapture(requested)
+        let result = try await performPhotoCapture(requested, allowsFocusStack: false)
         guard requested.saveToPhotos, let data = result.data else { return result }
         var savedResult = result
         savedResult.savedToPhotos = try await savePhotoToLibrary(
@@ -340,7 +365,11 @@ actor CameraCaptureService {
         lifecycle = .capturingPhoto
         for _ in 0..<min(max(count, 2), 20) {
             try Task.checkCancellation()
-            var result = try await performPhotoCapture(requested, prioritization: .speed)
+            var result = try await performPhotoCapture(
+                requested,
+                prioritization: .speed,
+                allowsFocusStack: false
+            )
             if requested.saveToPhotos, let data = result.data {
                 result.savedToPhotos = try await savePhotoToLibrary(
                     data,
@@ -377,9 +406,30 @@ actor CameraCaptureService {
 
     private func performPhotoCapture(
         _ settings: CaptureSettings,
-        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality
+        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
+        allowsFocusStack: Bool = true
     ) async throws -> CaptureResult {
         guard session.isRunning else { throw CaptureError.notConfigured }
+        let focusPlan = makeFocusStackPlan(settings: settings)
+        if allowsFocusStack,
+           prioritization == .quality,
+           shouldExecuteFocusStack(settings: settings, plan: focusPlan) {
+            let stacked = try await performFocusStackCapture(settings, plan: focusPlan)
+            return finalizedPhotoResult(stacked, settings: settings)
+        }
+        let native = try await performNativePhotoCapture(
+            settings,
+            prioritization: prioritization,
+            focusStackPlan: focusPlan
+        )
+        return finalizedPhotoResult(native, settings: settings)
+    }
+
+    private func performNativePhotoCapture(
+        _ settings: CaptureSettings,
+        prioritization: AVCapturePhotoOutput.QualityPrioritization,
+        focusStackPlan: FocusStackPlan
+    ) async throws -> CaptureResult {
         let livePhotoURL = settings.livePhotoEnabled && photoOutput.isLivePhotoCaptureEnabled
             ? FileManager.default.temporaryDirectory.appendingPathComponent("ShotGuide-Live-\(UUID().uuidString).mov")
             : nil
@@ -389,32 +439,27 @@ actor CameraCaptureService {
             prioritization: prioritization
         )
         let capturedAt = Date()
+        defer { photoDelegate = nil }
         let result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
-            let device = currentVideoInput?.device
-            let nearSubject = settings.mode == .portrait
-                || (settings.autoMacroEnabled && device?.deviceType == .builtInUltraWideCamera)
-            let lowLight = device.map {
-                $0.iso > ($0.activeFormat.maxISO * 0.45)
-                    || CMTimeGetSeconds($0.exposureDuration) > (1.0 / 30.0)
-            } ?? false
-            let focusPlan = AdaptiveFocusStackPlanner.plan(
-                nearSubject: nearSubject,
-                lowLight: lowLight,
-                thermalState: ProcessInfo.processInfo.thermalState
-            )
             let delegate = PhotoCaptureDelegate(
                 settings: settings,
                 livePhotoURL: livePhotoURL,
                 capturedAt: capturedAt,
                 lensPosition: currentVideoInput?.device.lensPosition,
-                focusStackPlan: focusPlan
+                focusStackPlan: focusStackPlan
             ) { result in
                 continuation.resume(with: result)
             }
             photoDelegate = delegate
             photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
         }
-        photoDelegate = nil
+        return result
+    }
+
+    private func finalizedPhotoResult(
+        _ result: CaptureResult,
+        settings: CaptureSettings
+    ) -> CaptureResult {
         var transformed = transformedPhotoResult(result, settings: settings)
         transformed = portraitProcessedResult(transformed, settings: settings)
         if settings.photoCodec == .raw,
@@ -439,6 +484,207 @@ actor CameraCaptureService {
             )
         }
         return transformed
+    }
+
+    private func makeFocusStackPlan(settings: CaptureSettings) -> FocusStackPlan {
+        guard let device = currentVideoInput?.device else { return .nativeSingleFrame }
+        let nearSubject = settings.autoMacroEnabled
+            && (device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38)
+        let lowLight = device.iso > (device.activeFormat.maxISO * 0.45)
+            || CMTimeGetSeconds(device.exposureDuration) > (1.0 / 30.0)
+        return AdaptiveFocusStackPlanner.plan(
+            nearSubject: nearSubject,
+            lowLight: lowLight,
+            thermalState: ProcessInfo.processInfo.thermalState
+        )
+    }
+
+    private func shouldExecuteFocusStack(
+        settings: CaptureSettings,
+        plan: FocusStackPlan
+    ) -> Bool {
+        guard settings.mode == .photo,
+              settings.photoCodec != .raw,
+              !settings.livePhotoEnabled,
+              settings.flashMode == .off,
+              plan.frameCount > 1,
+              !plan.usesNativeSingleFrame,
+              let device = currentVideoInput?.device,
+              device.isFocusModeSupported(.locked) else { return false }
+        return true
+    }
+
+    private func performFocusStackCapture(
+        _ settings: CaptureSettings,
+        plan: FocusStackPlan
+    ) async throws -> CaptureResult {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        let startedAt = Date()
+        let originalPosition = device.lensPosition
+        let originalMode = device.focusMode
+        let positions = plan.focusOffsets
+            .map { min(max(originalPosition + $0, 0), 1) }
+            .reduce(into: [Float]()) { values, value in
+                if values.last.map({ abs($0 - value) >= 0.002 }) ?? true { values.append(value) }
+            }
+        guard positions.count >= 2 else {
+            return try await performNativePhotoCapture(
+                settings,
+                prioritization: .quality,
+                focusStackPlan: .nativeSingleFrame
+            )
+        }
+
+        var captures: [CaptureResult] = []
+        var lensPositions: [Float] = []
+        var captureError: Error?
+        var stackSettings = settings
+        stackSettings.livePhotoEnabled = false
+        for position in positions {
+            do {
+                try Task.checkCancellation()
+                try await setLockedFocus(position, on: device)
+                try await Task.sleep(nanoseconds: 20_000_000)
+                let capture = try await performNativePhotoCapture(
+                    stackSettings,
+                    prioritization: .speed,
+                    focusStackPlan: plan
+                )
+                captures.append(capture)
+                lensPositions.append(position)
+            } catch {
+                captureError = error
+                break
+            }
+        }
+        try? await restoreFocus(
+            mode: originalMode,
+            position: originalPosition,
+            on: device
+        )
+
+        guard captures.count >= 2 else {
+            if let capture = captures.first {
+                return focusStackFallback(
+                    capture,
+                    reason: captureError?.localizedDescription ?? "insufficient_frames",
+                    positions: lensPositions,
+                    duration: Date().timeIntervalSince(startedAt)
+                )
+            }
+            throw captureError ?? CaptureError.captureFailed("초점 합성 프레임을 촬영할 수 없습니다.")
+        }
+
+        let nativeIndex = captures.count / 2
+        let native = captures[nativeIndex]
+        guard let merged = try await focusStackMerger.merge(
+            imageData: captures.compactMap(\.data),
+            codec: settings.photoCodec
+        ) else {
+            return focusStackFallback(
+                native,
+                reason: "registration_rejected",
+                positions: lensPositions,
+                duration: Date().timeIntervalSince(startedAt)
+            )
+        }
+
+        var metadata = native.metadata
+        metadata["focusStackCaptureExecuted"] = "true"
+        metadata["focusStackFrameCount"] = String(captures.count)
+        metadata["focusStackAlignedFrameCount"] = String(merged.alignedFrameCount)
+        metadata["focusStackRejectedFrameIndices"] = merged.rejectedFrameIndices
+            .map { String($0) }
+            .joined(separator: ",")
+        metadata["focusStackLensPositions"] = lensPositions
+            .map { String($0) }
+            .joined(separator: ",")
+        metadata["focusStackCaptureTimestamps"] = captures.compactMap {
+            $0.metadata["captureTimestampSeconds"]
+        }.joined(separator: ",")
+        metadata["focusStackDurationMilliseconds"] = String(
+            Int(Date().timeIntervalSince(startedAt) * 1_000)
+        )
+        metadata["nativeOriginalPreserved"] = "true"
+        metadata["pipeline"] = "shotguide_focus_stack"
+        let sourcePayload = native.photoPayload
+        let payload = PhotoCapturePayload(
+            imageData: sourcePayload?.imageData ?? native.data ?? merged.data,
+            depthData: sourcePayload?.depthData,
+            portraitEffectsMatte: sourcePayload?.portraitEffectsMatte,
+            calibrationData: sourcePayload?.calibrationData,
+            timestampSeconds: sourcePayload?.timestampSeconds ?? 0,
+            capturedAt: sourcePayload?.capturedAt ?? native.capturedAt,
+            lensPosition: sourcePayload?.lensPosition,
+            focusStackPlan: plan,
+            nativeOriginalPreserved: true
+        )
+        return CaptureResult(
+            kind: .photo,
+            data: merged.data,
+            mode: settings.mode,
+            capturedAt: native.capturedAt,
+            metadata: metadata,
+            photoPayload: payload
+        )
+    }
+
+    private func focusStackFallback(
+        _ result: CaptureResult,
+        reason: String,
+        positions: [Float],
+        duration: TimeInterval
+    ) -> CaptureResult {
+        var metadata = result.metadata
+        metadata["focusStackCaptureExecuted"] = "false"
+        metadata["focusStackFallbackReason"] = reason
+        metadata["focusStackLensPositions"] = positions
+            .map { String($0) }
+            .joined(separator: ",")
+        metadata["focusStackDurationMilliseconds"] = String(Int(duration * 1_000))
+        metadata["pipeline"] = "native_focus_fallback"
+        return CaptureResult(
+            kind: result.kind,
+            data: result.data,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            photoPayload: result.photoPayload,
+            savedToPhotos: result.savedToPhotos
+        )
+    }
+
+    private func setLockedFocus(
+        _ position: Float,
+        on device: AVCaptureDevice
+    ) async throws {
+        try device.lockForConfiguration()
+        await withCheckedContinuation { continuation in
+            device.setFocusModeLocked(lensPosition: position) { _ in
+                continuation.resume()
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    private func restoreFocus(
+        mode: AVCaptureDevice.FocusMode,
+        position: Float,
+        on device: AVCaptureDevice
+    ) async throws {
+        if mode == .locked, device.isFocusModeSupported(.locked) {
+            try await setLockedFocus(position, on: device)
+            return
+        }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        } else if device.isFocusModeSupported(.autoFocus) {
+            device.focusMode = .autoFocus
+        }
     }
 
     private func portraitProcessedResult(
@@ -733,7 +979,7 @@ actor CameraCaptureService {
     }
 
     @discardableResult
-    func setExposureBias(_ bias: Float) throws -> Float {
+    func setExposureBias(_ bias: Float) async throws -> Float {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
         guard bias.isFinite else { throw CaptureError.unsupported("노출 보정 값") }
         guard device.isExposureModeSupported(.continuousAutoExposure)
@@ -748,10 +994,27 @@ actor CameraCaptureService {
         }
         let clamped = min(max(bias, minimum), maximum)
         try device.lockForConfiguration()
-        device.setExposureTargetBias(clamped, completionHandler: nil)
-        device.unlockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.exposureMode == .custom {
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            } else if device.isExposureModeSupported(.autoExpose) {
+                device.exposureMode = .autoExpose
+            }
+        }
         currentSettings.exposureBias = clamped
-        return clamped
+        CameraDiagnostics.shared.record("exposure_bias_requested", fields: [
+            "requested": String(bias),
+            "applied": String(clamped),
+            "minimum": String(minimum),
+            "maximum": String(maximum),
+            "device": device.uniqueID
+        ])
+        return await withCheckedContinuation { continuation in
+            device.setExposureTargetBias(clamped) { _ in
+                continuation.resume(returning: clamped)
+            }
+        }
     }
 
     func setFocusExposureLocked(_ locked: Bool) throws {
@@ -1039,7 +1302,7 @@ actor CameraCaptureService {
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
         case .portrait:
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true, settings: settings)
-        case .video, .timeLapse:
+        case .video, .timeLapse, .dualAspect, .creator:
             preferredFormat = preferredVideoFormat(for: device, settings: settings)
         case .cinematic:
             preferredFormat = device.formats

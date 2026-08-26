@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import ImageIO
 import XCTest
@@ -135,6 +136,32 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(result.alignment.alignedFrameCount, 2)
         XCTAssertTrue(result.alignment.isReliable)
         XCTAssertEqual(result.image.extent, CGRect(x: 0, y: 0, width: 128, height: 96))
+    }
+
+    func testFocusStackMergerAlignsStableEncodedFrames() async throws {
+        let first = try makePatternedPixelBuffer(width: 128, height: 96)
+        let second = try makePatternedPixelBuffer(width: 128, height: 96)
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let firstData = try XCTUnwrap(context.jpegRepresentation(
+            of: CIImage(cvPixelBuffer: first),
+            colorSpace: colorSpace,
+            options: [:]
+        ))
+        let secondData = try XCTUnwrap(context.jpegRepresentation(
+            of: CIImage(cvPixelBuffer: second),
+            colorSpace: colorSpace,
+            options: [:]
+        ))
+
+        let merged = try await FocusStackMerger().merge(
+            imageData: [firstData, secondData],
+            codec: .jpeg
+        )
+        let result = try XCTUnwrap(merged)
+        XCTAssertEqual(result.alignedFrameCount, 2)
+        XCTAssertTrue(result.rejectedFrameIndices.isEmpty)
+        XCTAssertGreaterThan(result.data.count, 100)
     }
 
     func testProcessorDoesNotMutateSourceAndReportsDimensions() throws {

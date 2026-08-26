@@ -1,9 +1,523 @@
+@preconcurrency import AVFoundation
+import CameraOverlayKit
 import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import LUTKit
 import UniformTypeIdentifiers
 import Vision
+
+struct DualAspectDerivative: Codable, Equatable, Sendable {
+    let aspectRatio: String
+    let fileURL: URL
+    let cropX: Double
+    let cropY: Double
+    let cropWidth: Double
+    let cropHeight: Double
+    let outputWidth: Int
+    let outputHeight: Int
+}
+
+struct DualAspectCaptureSet: Codable, Equatable, Sendable {
+    let captureID: String
+    let masterURL: URL
+    let vertical: DualAspectDerivative
+    let horizontal: DualAspectDerivative
+    let manifestURL: URL
+}
+
+actor DualAspectVideoProcessor {
+    func process(sourceURL: URL) async throws -> DualAspectCaptureSet {
+        let captureID = UUID().uuidString
+        let directory = try makeDirectory(captureID: captureID)
+        let masterURL = directory.appendingPathComponent("master.mov")
+        try FileManager.default.copyItem(at: sourceURL, to: masterURL)
+
+        let asset = AVURLAsset(url: masterURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("동시비율 원본 영상 트랙을 찾을 수 없습니다.")
+        }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let duration = try await asset.load(.duration)
+        let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
+        let displayRect = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+            .standardized
+        guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
+            throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
+        }
+
+        let calculator = AspectCropCalculator()
+        let verticalCrop = calculator.centeredCrop(
+            sourceWidth: displayRect.width,
+            sourceHeight: displayRect.height,
+            target: .nineBySixteen
+        )
+        let horizontalCrop = calculator.centeredCrop(
+            sourceWidth: displayRect.width,
+            sourceHeight: displayRect.height,
+            target: .sixteenByNine
+        )
+        let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
+        let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+
+        async let vertical = export(
+            asset: asset,
+            videoTrack: videoTrack,
+            duration: duration,
+            nominalFrameRate: nominalFrameRate,
+            displayRect: displayRect,
+            preferredTransform: preferredTransform,
+            crop: verticalCrop,
+            maximumOutput: CGSize(width: 1080, height: 1920),
+            aspectRatio: "9:16",
+            outputURL: verticalURL
+        )
+        async let horizontal = export(
+            asset: asset,
+            videoTrack: videoTrack,
+            duration: duration,
+            nominalFrameRate: nominalFrameRate,
+            displayRect: displayRect,
+            preferredTransform: preferredTransform,
+            crop: horizontalCrop,
+            maximumOutput: CGSize(width: 1920, height: 1080),
+            aspectRatio: "16:9",
+            outputURL: horizontalURL
+        )
+        let derivatives = try await (vertical, horizontal)
+        let manifestURL = directory.appendingPathComponent("dual-aspect.json")
+        let set = DualAspectCaptureSet(
+            captureID: captureID,
+            masterURL: masterURL,
+            vertical: derivatives.0,
+            horizontal: derivatives.1,
+            manifestURL: manifestURL
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(set).write(to: manifestURL, options: .atomic)
+        try? FileManager.default.removeItem(at: sourceURL)
+        return set
+    }
+
+    private func export(
+        asset: AVAsset,
+        videoTrack: AVAssetTrack,
+        duration: CMTime,
+        nominalFrameRate: Float,
+        displayRect: CGRect,
+        preferredTransform: CGAffineTransform,
+        crop: CameraOverlayKit.CropRect,
+        maximumOutput: CGSize,
+        aspectRatio: String,
+        outputURL: URL
+    ) async throws -> DualAspectDerivative {
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { throw CaptureError.captureFailed("동시비율 영상 트랙을 만들 수 없습니다.") }
+        try compositionVideo.insertTimeRange(
+            CMTimeRange(start: .zero, duration: duration),
+            of: videoTrack,
+            at: .zero
+        )
+        if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first,
+           let compositionAudio = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            try compositionAudio.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration),
+                of: sourceAudio,
+                at: .zero
+            )
+        }
+
+        let outputSize = Self.outputSize(crop: crop, maximum: maximumOutput)
+        let normalizedOrientation = preferredTransform.concatenating(
+            CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
+        )
+        let cropped = normalizedOrientation.concatenating(
+            CGAffineTransform(translationX: -crop.x, y: -crop.y)
+        )
+        let scale = outputSize.width / crop.width
+        let transform = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
+        layerInstruction.setTransform(transform, at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [layerInstruction]
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.instructions = [instruction]
+        videoComposition.renderSize = outputSize
+        videoComposition.frameDuration = CMTime(
+            value: 1,
+            timescale: max(1, CMTimeScale(nominalFrameRate.rounded()))
+        )
+
+        guard let exporter = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetHEVCHighestQuality
+        ) else { throw CaptureError.captureFailed("동시비율 영상 인코더를 만들 수 없습니다.") }
+        exporter.videoComposition = videoComposition
+        try await exporter.export(to: outputURL, as: .mov)
+        return DualAspectDerivative(
+            aspectRatio: aspectRatio,
+            fileURL: outputURL,
+            cropX: crop.x,
+            cropY: crop.y,
+            cropWidth: crop.width,
+            cropHeight: crop.height,
+            outputWidth: Int(outputSize.width),
+            outputHeight: Int(outputSize.height)
+        )
+    }
+
+    private static func outputSize(
+        crop: CameraOverlayKit.CropRect,
+        maximum: CGSize
+    ) -> CGSize {
+        let scale = min(1, maximum.width / crop.width, maximum.height / crop.height)
+        let width = max(2, Int((crop.width * scale).rounded(.down)) & ~1)
+        let height = max(2, Int((crop.height * scale).rounded(.down)) & ~1)
+        return CGSize(width: width, height: height)
+    }
+
+    private func makeDirectory(captureID: String) throws -> URL {
+        let root = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/DualAspect", isDirectory: true)
+        let directory = root.appendingPathComponent("Take-\(captureID)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
+
+struct CameraLUTItem: Identifiable, Equatable, Sendable {
+    let cube: CubeLUT
+
+    var id: String { cube.descriptor.identifier }
+    var name: String { cube.descriptor.name }
+    var isIdentity: Bool { id == "identity" }
+    var isUserImported: Bool { cube.descriptor.source == .userImported }
+}
+
+struct CameraLUTImportResult: Sendable {
+    let items: [CameraLUTItem]
+    let importedIdentifier: String
+}
+
+actor CameraLUTLibrary {
+    private var cached: [CameraLUTItem]?
+
+    func load() throws -> [CameraLUTItem] {
+        if let cached { return cached }
+        var items = Self.builtIns
+        let directory = try libraryDirectory()
+        let urls = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ).filter { $0.pathExtension.lowercased() == "cube" }
+        for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard let text = try? String(contentsOf: url, encoding: .utf8),
+                  let cube = try? CubeLUTParser().parse(
+                    text,
+                    identifier: "user-\(url.deletingPathExtension().lastPathComponent)",
+                    name: url.deletingPathExtension().lastPathComponent,
+                    source: .userImported
+                  ) else { continue }
+            items.append(CameraLUTItem(cube: cube))
+        }
+        cached = items
+        return items
+    }
+
+    func importCube(from sourceURL: URL) throws -> CameraLUTImportResult {
+        let didAccess = sourceURL.startAccessingSecurityScopedResource()
+        defer { if didAccess { sourceURL.stopAccessingSecurityScopedResource() } }
+        guard sourceURL.pathExtension.lowercased() == "cube" else {
+            throw CubeLUTError.unsupportedDirective("file_extension")
+        }
+        let text = try String(contentsOf: sourceURL, encoding: .utf8)
+        let baseName = sourceURL.deletingPathExtension().lastPathComponent
+        _ = try CubeLUTParser().parse(
+            text,
+            identifier: "user-\(baseName)",
+            name: baseName,
+            source: .userImported
+        )
+        let directory = try libraryDirectory()
+        var destination = directory.appendingPathComponent("\(baseName).cube")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: destination.path) {
+            destination = directory.appendingPathComponent("\(baseName)-\(suffix).cube")
+            suffix += 1
+        }
+        guard let data = text.data(using: .utf8) else {
+            throw CaptureError.captureFailed("LUT 파일을 UTF-8로 저장할 수 없습니다.")
+        }
+        try data.write(to: destination, options: .atomic)
+        cached = nil
+        let items = try load()
+        let importedIdentifier = "user-\(destination.deletingPathExtension().lastPathComponent)"
+        guard items.contains(where: { $0.id == importedIdentifier }) else {
+            throw CaptureError.captureFailed("가져온 LUT를 라이브러리에서 확인할 수 없습니다.")
+        }
+        return CameraLUTImportResult(
+            items: items,
+            importedIdentifier: importedIdentifier
+        )
+    }
+
+    private func libraryDirectory() throws -> URL {
+        let root = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/LUTs", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private static var builtIns: [CameraLUTItem] {
+        [
+            CameraLUTItem(cube: LUTCatalog.identity3D(size: 17)),
+            CameraLUTItem(cube: creativeCube(
+                identifier: "shotguide-warm",
+                name: "ShotGuide Warm"
+            ) { red, green, blue in
+                (min(1, red * 1.035 + 0.012), min(1, green * 1.008), max(0, blue * 0.965))
+            }),
+            CameraLUTItem(cube: creativeCube(
+                identifier: "shotguide-cool",
+                name: "ShotGuide Cool"
+            ) { red, green, blue in
+                (max(0, red * 0.97), min(1, green * 1.005), min(1, blue * 1.04 + 0.008))
+            }),
+            CameraLUTItem(cube: creativeCube(
+                identifier: "shotguide-contrast",
+                name: "ShotGuide Contrast"
+            ) { red, green, blue in
+                func contrast(_ value: Double) -> Double {
+                    min(1, max(0, (value - 0.5) * 1.12 + 0.5))
+                }
+                return (contrast(red), contrast(green), contrast(blue))
+            })
+        ]
+    }
+
+    private static func creativeCube(
+        identifier: String,
+        name: String,
+        size: Int = 17,
+        transform: (Double, Double, Double) -> (Double, Double, Double)
+    ) -> CubeLUT {
+        var values: [LUTRGB] = []
+        let divisor = Double(size - 1)
+        for blueIndex in 0..<size {
+            for greenIndex in 0..<size {
+                for redIndex in 0..<size {
+                    let transformed = transform(
+                        Double(redIndex) / divisor,
+                        Double(greenIndex) / divisor,
+                        Double(blueIndex) / divisor
+                    )
+                    values.append(try! LUTRGB(
+                        red: transformed.0,
+                        green: transformed.1,
+                        blue: transformed.2
+                    ))
+                }
+            }
+        }
+        return try! CubeLUT(
+            descriptor: LUTDescriptor(
+                identifier: identifier,
+                name: name,
+                source: .builtIn,
+                dimension: .threeD,
+                size: size
+            ),
+            title: name,
+            domainMinimum: try! LUTRGB(red: 0, green: 0, blue: 0),
+            domainMaximum: try! LUTRGB(red: 1, green: 1, blue: 1),
+            values: values
+        )
+    }
+}
+
+enum CameraLUTRenderer {
+    static func apply(
+        _ item: CameraLUTItem,
+        intensity: Double,
+        to imageData: Data,
+        codec: CapturePhotoCodec
+    ) throws -> Data {
+        guard item.cube.descriptor.dimension == .threeD else {
+            throw CaptureError.unsupported("1D LUT은 사진 저장 처리에 아직 사용할 수 없습니다.")
+        }
+        guard let source = CIImage(
+            data: imageData,
+            options: [.applyOrientationProperty: true]
+        ) else { throw CaptureError.captureFailed("LUT 원본 사진을 읽을 수 없습니다.") }
+        let workingColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+            ?? CGColorSpaceCreateDeviceRGB()
+        guard let output = filteredImage(
+            source,
+            item: item,
+            intensity: intensity,
+            colorSpace: workingColorSpace
+        ) else { throw CaptureError.captureFailed("LUT 처리 결과를 만들 수 없습니다.") }
+        let context = CIContext(options: [.cacheIntermediates: false])
+        switch codec {
+        case .jpeg:
+            guard let data = context.jpegRepresentation(
+                of: output,
+                colorSpace: workingColorSpace,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.97]
+            ) else { throw CaptureError.captureFailed("LUT JPEG를 인코딩할 수 없습니다.") }
+            return data
+        case .heif:
+            guard let data = context.heifRepresentation(
+                of: output,
+                format: .RGBA8,
+                colorSpace: workingColorSpace,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.97]
+            ) else { throw CaptureError.captureFailed("LUT HEIF를 인코딩할 수 없습니다.") }
+            return data
+        case .raw:
+            throw CaptureError.unsupported("RAW 원본에는 LUT를 직접 합성하지 않습니다.")
+        }
+    }
+
+    static func filteredImage(
+        _ source: CIImage,
+        item: CameraLUTItem,
+        intensity: Double,
+        colorSpace: CGColorSpace? = nil
+    ) -> CIImage? {
+        guard item.cube.descriptor.dimension == .threeD else { return nil }
+        let cubeData = rgbaData(for: item.cube)
+        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
+            return nil
+        }
+        filter.setValue(source, forKey: kCIInputImageKey)
+        filter.setValue(item.cube.descriptor.size, forKey: "inputCubeDimension")
+        filter.setValue(cubeData, forKey: "inputCubeData")
+        filter.setValue(
+            colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB(),
+            forKey: "inputColorSpace"
+        )
+        guard var output = filter.outputImage else { return nil }
+        let amount = min(max(intensity, 0), 1)
+        if amount < 1,
+           let blend = CIFilter(name: "CIBlendWithAlphaMask") {
+            let mask = CIImage(color: CIColor(red: amount, green: amount, blue: amount))
+                .cropped(to: source.extent)
+            blend.setValue(output, forKey: kCIInputImageKey)
+            blend.setValue(source, forKey: kCIInputBackgroundImageKey)
+            blend.setValue(mask, forKey: kCIInputMaskImageKey)
+            output = blend.outputImage ?? output
+        }
+        return output.cropped(to: source.extent)
+    }
+
+    private static func rgbaData(for cube: CubeLUT) -> Data {
+        let floats = cube.values.flatMap { value in
+            [Float(value.red), Float(value.green), Float(value.blue), Float(1)]
+        }
+        return floats.withUnsafeBytes { Data($0) }
+    }
+}
+
+struct CameraLUTVideoResult: Sendable {
+    let sourceURL: URL
+    let derivativeURL: URL
+    let lutIdentifier: String
+    let intensity: Double
+}
+
+actor CameraLUTVideoProcessor {
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func process(
+        sourceURL: URL,
+        item: CameraLUTItem,
+        intensity: Double
+    ) async throws -> CameraLUTVideoResult {
+        guard !item.isIdentity else {
+            return CameraLUTVideoResult(
+                sourceURL: sourceURL,
+                derivativeURL: sourceURL,
+                lutIdentifier: item.id,
+                intensity: 0
+            )
+        }
+        let asset = AVURLAsset(url: sourceURL)
+        guard try await !asset.loadTracks(withMediaType: .video).isEmpty else {
+            throw CaptureError.captureFailed("LUT 영상 트랙을 찾을 수 없습니다.")
+        }
+        _ = try await asset.load(.duration)
+        let amount = min(max(intensity, 0), 1)
+        let renderContext = context
+        let videoComposition = try await AVVideoComposition(
+            applyingFiltersTo: asset
+        ) { request in
+            let source = request.sourceImage.clampedToExtent()
+            guard let filtered = CameraLUTRenderer.filteredImage(
+                source,
+                item: item,
+                intensity: amount
+            ) else {
+                return AVCIImageFilteringResult(
+                    resultImage: source.cropped(to: request.sourceImage.extent),
+                    ciContext: renderContext
+                )
+            }
+            return AVCIImageFilteringResult(
+                resultImage: filtered.cropped(to: request.sourceImage.extent),
+                ciContext: renderContext
+            )
+        }
+        let directory = try outputDirectory()
+        let outputURL = directory.appendingPathComponent(
+            "LUT-\(item.id)-\(UUID().uuidString).mov"
+        )
+        guard let exporter = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetHEVCHighestQuality
+        ) else { throw CaptureError.captureFailed("LUT 영상 인코더를 만들 수 없습니다.") }
+        exporter.videoComposition = videoComposition
+        try await exporter.export(to: outputURL, as: .mov)
+        return CameraLUTVideoResult(
+            sourceURL: sourceURL,
+            derivativeURL: outputURL,
+            lutIdentifier: item.id,
+            intensity: amount
+        )
+    }
+
+    private func outputDirectory() throws -> URL {
+        let directory = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/LUTVideos", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
 
 /// A processing preset owned by ShotGuide. These names do not claim parity with
 /// Apple's private camera algorithms.
@@ -405,6 +919,144 @@ struct CameraBurstMergeResult {
     let image: CIImage
     let alignment: CameraBurstAlignmentMetadata
     let decision: CameraBurstMergeDecision
+}
+
+struct FocusStackMergeResult {
+    let data: Data
+    let referenceFrameIndex: Int
+    let alignedFrameCount: Int
+    let rejectedFrameIndices: [Int]
+}
+
+/// Aligns close-focus stills with Vision and combines the locally sharpest
+/// regions with Core Image. Callers keep the native reference frame and use
+/// this encoded image only when at least two frames pass registration gates.
+final class FocusStackMerger {
+    private let context: CIContext
+    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+        ?? CGColorSpaceCreateDeviceRGB()
+
+    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+        self.context = context
+    }
+
+    func merge(
+        imageData: [Data],
+        codec: CapturePhotoCodec
+    ) async throws -> FocusStackMergeResult? {
+        guard codec != .raw, imageData.count >= 2 else { return nil }
+        let images = imageData.compactMap {
+            CIImage(data: $0, options: [.applyOrientationProperty: true])
+        }
+        guard images.count == imageData.count else {
+            throw CaptureError.captureFailed("초점 합성 프레임을 읽을 수 없습니다.")
+        }
+
+        let referenceIndex = images.count / 2
+        let reference = images[referenceIndex]
+        let maximumTranslation = max(reference.extent.width, reference.extent.height) * 0.06
+        var accepted: [(index: Int, image: CIImage)] = [(referenceIndex, reference)]
+        var rejected: [Int] = []
+
+        for (index, image) in images.enumerated() where index != referenceIndex {
+            do {
+                let handler = TargetedImageRequestHandler(source: reference, target: image)
+                let observation = try await handler.perform(TrackTranslationalImageRegistrationRequest())
+                let transform = observation.alignmentTransform
+                guard observation.confidence >= 0.28,
+                      hypot(transform.tx, transform.ty) <= maximumTranslation else {
+                    rejected.append(index)
+                    continue
+                }
+                let aligned = observation
+                    .applyTransform(to: image.clampedToExtent())
+                    .cropped(to: reference.extent)
+                accepted.append((index, aligned))
+            } catch {
+                rejected.append(index)
+            }
+        }
+
+        guard accepted.count >= 2 else { return nil }
+        accepted.sort { $0.index < $1.index }
+        var composite = accepted[0].image
+        var accumulatedSharpness = sharpnessMap(composite)
+        for candidate in accepted.dropFirst() {
+            let candidateSharpness = sharpnessMap(candidate.image)
+            let preference = candidateSharpness
+                .applyingFilter(
+                    "CISubtractBlendMode",
+                    parameters: [kCIInputBackgroundImageKey: accumulatedSharpness]
+                )
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 12, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 12, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 12, w: 0)
+                ])
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
+                .cropped(to: reference.extent)
+            composite = candidate.image
+                .applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: composite,
+                    kCIInputMaskImageKey: preference
+                ])
+                .cropped(to: reference.extent)
+            accumulatedSharpness = candidateSharpness
+                .applyingFilter(
+                    "CIMaximumCompositing",
+                    parameters: [kCIInputBackgroundImageKey: accumulatedSharpness]
+                )
+                .cropped(to: reference.extent)
+        }
+
+        let output: Data
+        switch codec {
+        case .jpeg:
+            guard let encoded = context.jpegRepresentation(
+                of: composite,
+                colorSpace: colorSpace,
+                options: [
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
+                ]
+            ) else { throw CaptureError.captureFailed("초점 합성 JPEG를 인코딩할 수 없습니다.") }
+            output = encoded
+        case .heif:
+            guard let encoded = context.heifRepresentation(
+                of: composite,
+                format: .RGBA8,
+                colorSpace: colorSpace,
+                options: [
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
+                ]
+            ) else { throw CaptureError.captureFailed("초점 합성 HEIF를 인코딩할 수 없습니다.") }
+            output = encoded
+        case .raw:
+            return nil
+        }
+        return FocusStackMergeResult(
+            data: output,
+            referenceFrameIndex: referenceIndex,
+            alignedFrameCount: accepted.count,
+            rejectedFrameIndices: rejected.sorted()
+        )
+    }
+
+    private func sharpnessMap(_ image: CIImage) -> CIImage {
+        let blurred = image
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.8])
+            .cropped(to: image.extent)
+        return image
+            .applyingFilter(
+                "CIDifferenceBlendMode",
+                parameters: [kCIInputBackgroundImageKey: blurred]
+            )
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: 0,
+                kCIInputContrastKey: 3.5
+            ])
+            .cropped(to: image.extent)
+    }
 }
 
 /// Internal quality-lab merger. Vision performs public-API frame registration,

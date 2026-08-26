@@ -13,12 +13,15 @@ enum CameraMode: String, CaseIterable, Identifiable, Sendable {
     case timeLapse
     case spatialVideo
     case dualCapture
+    case dualAspect
+    case creator
 
     var id: String { rawValue }
 
     var requiresVideoRecording: Bool {
         switch self {
-        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo, .dualCapture:
+        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo,
+             .dualCapture, .dualAspect, .creator:
             return true
         case .photo, .portrait, .pano, .spatialPhoto:
             return false
@@ -26,6 +29,10 @@ enum CameraMode: String, CaseIterable, Identifiable, Sendable {
     }
 
     var isPhotoMode: Bool { !requiresVideoRecording }
+
+    var usesMultiCamSession: Bool {
+        self == .dualCapture || self == .creator
+    }
 }
 
 /// The state of the serialized capture graph.  Keeping this separate from
@@ -193,6 +200,8 @@ struct CaptureCapability: Equatable, Sendable {
     var supportsCinematic = false
     var supportsSlowMotion = false
     var supportsDualCapture = false
+    var supportsDualAspect = false
+    var supportsCreator = false
     var supportsPano = false
     var supportsSpatialPhoto = false
     var supportsSpatialVideo = false
@@ -221,6 +230,8 @@ struct CaptureCapability: Equatable, Sendable {
         if supportsCinematic { modes.append(.cinematic) }
         modes.append(.video)
         if supportsDualCapture { modes.append(.dualCapture) }
+        if supportsDualAspect { modes.append(.dualAspect) }
+        if supportsCreator { modes.append(.creator) }
         modes.append(.photo)
         if supportsDepth { modes.append(.portrait) }
         if supportsSpatialPhoto { modes.append(.spatialPhoto) }
@@ -241,6 +252,8 @@ struct CaptureCapability: Equatable, Sendable {
         case .timeLapse: return hasBackCamera || hasFrontCamera
         case .spatialVideo: return supportsSpatialVideo
         case .dualCapture: return supportsDualCapture
+        case .dualAspect: return supportsDualAspect
+        case .creator: return supportsCreator
         }
     }
 }

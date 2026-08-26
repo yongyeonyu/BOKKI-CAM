@@ -1,5 +1,7 @@
 @preconcurrency import AVFoundation
+import CameraCore
 import CoreMedia
+import DualCameraEngine
 import Foundation
 
 /// A capability snapshot for the public AVCaptureMultiCamSession surface.
@@ -39,9 +41,25 @@ enum DualCapturePreviewLayout: String, Codable, Sendable {
     case backMain
 }
 
-/// The two video resources share a common AVAssetWriter epoch. Audio is also
-/// written to a separate m4a resource; public iOS APIs expose the selected
-/// aggregate input route, not individually addressable microphone capsules.
+enum DualCaptureAudioRole: String, Codable, Hashable, Sendable {
+    case frontCamera
+    case backCamera
+    case unused
+    case aggregate
+}
+
+struct DualCaptureAudioStem: Codable, Equatable, Sendable {
+    let routeID: String
+    let role: DualCaptureAudioRole
+    let sourcePosition: String
+    let firstSampleSeconds: Double
+    let sampleCount: Int
+    let fileURL: URL?
+}
+
+/// Every stream is trimmed against one AVAssetWriter epoch. Directional audio
+/// is embedded in its matching camera movie. Publicly exposed audio routes not
+/// used by either movie are preserved as synchronized linear-PCM WAV stems.
 struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     let commonStartSeconds: Double
     let frontFirstSampleSeconds: Double
@@ -53,6 +71,33 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     let frontVideoURL: URL
     let backVideoURL: URL
     let audioURL: URL?
+    let audioStems: [DualCaptureAudioStem]
+
+    init(
+        commonStartSeconds: Double,
+        frontFirstSampleSeconds: Double,
+        backFirstSampleSeconds: Double,
+        audioFirstSampleSeconds: Double?,
+        frontFrameCount: Int,
+        backFrameCount: Int,
+        audioSampleCount: Int,
+        frontVideoURL: URL,
+        backVideoURL: URL,
+        audioURL: URL?,
+        audioStems: [DualCaptureAudioStem] = []
+    ) {
+        self.commonStartSeconds = commonStartSeconds
+        self.frontFirstSampleSeconds = frontFirstSampleSeconds
+        self.backFirstSampleSeconds = backFirstSampleSeconds
+        self.audioFirstSampleSeconds = audioFirstSampleSeconds
+        self.frontFrameCount = frontFrameCount
+        self.backFrameCount = backFrameCount
+        self.audioSampleCount = audioSampleCount
+        self.frontVideoURL = frontVideoURL
+        self.backVideoURL = backVideoURL
+        self.audioURL = audioURL
+        self.audioStems = audioStems
+    }
 
     var frontOffsetSeconds: Double {
         frontFirstSampleSeconds - commonStartSeconds
@@ -67,6 +112,7 @@ struct DualCaptureTake: Equatable, Sendable {
     let frontVideoURL: URL
     let backVideoURL: URL
     let audioURL: URL?
+    let audioStemURLs: [URL]
     let manifest: DualCaptureSyncManifest
 }
 
@@ -172,47 +218,65 @@ enum DualCaptureDevicePairSelector {
     }
 }
 
-private enum DualCaptureCameraSide: Sendable {
+enum DualCaptureCameraSide: Sendable {
     case front
     case back
 }
 
-/// The recorder receives both camera streams and the public aggregate audio
-/// route. It waits for the first sample from each stream, then starts all
-/// writers at the earliest source timestamp. This preserves the initial frame
-/// relationship without inventing timestamps or using private sensor APIs.
+private struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
+    let routeID: String
+    let role: DualCaptureAudioRole
+    let sourcePosition: String
+}
+
+/// The recorder waits until each configured stream has produced a first sample
+/// and then trims every writer to the latest first PTS. That gives both movies
+/// and every unused-microphone WAV the same media epoch without manufacturing
+/// timestamps or relying on private sensor APIs.
 private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let frontURL: URL
     private let backURL: URL
-    private let audioURL: URL?
-    private let includeAudio: Bool
+    private let audioRoutes: [DualCaptureAudioRouteDescriptor]
+    private let frontAudioRouteID: String?
+    private let backAudioRouteID: String?
+    private let stemURLs: [String: URL]
     private var frontWriter: AVAssetWriter?
     private var backWriter: AVAssetWriter?
-    private var audioWriter: AVAssetWriter?
+    private var stemWriters: [String: AVAssetWriter] = [:]
     private var frontInput: AVAssetWriterInput?
     private var backInput: AVAssetWriterInput?
     private var frontAudioInput: AVAssetWriterInput?
     private var backAudioInput: AVAssetWriterInput?
-    private var audioInput: AVAssetWriterInput?
+    private var stemInputs: [String: AVAssetWriterInput] = [:]
     private var frontFirst: CMTime?
     private var backFirst: CMTime?
-    private var audioFirst: CMTime?
+    private var audioFirstByRoute: [String: CMTime] = [:]
     private var commonStart: CMTime?
     private var frontPending: [CMSampleBuffer] = []
     private var backPending: [CMSampleBuffer] = []
-    private var audioPending: [CMSampleBuffer] = []
+    private var audioPendingByRoute: [String: [CMSampleBuffer]] = [:]
     private var frontCount = 0
     private var backCount = 0
-    private var audioCount = 0
+    private var audioCounts: [String: Int] = [:]
+    private var readinessBeganAt: Date?
     private var didStart = false
     private var didFinish = false
 
-    init(frontURL: URL, backURL: URL, audioURL: URL?, includeAudio: Bool) {
+    init(
+        frontURL: URL,
+        backURL: URL,
+        audioRoutes: [DualCaptureAudioRouteDescriptor],
+        frontAudioRouteID: String?,
+        backAudioRouteID: String?,
+        stemURLs: [String: URL]
+    ) {
         self.frontURL = frontURL
         self.backURL = backURL
-        self.audioURL = audioURL
-        self.includeAudio = includeAudio
+        self.audioRoutes = audioRoutes
+        self.frontAudioRouteID = frontAudioRouteID
+        self.backAudioRouteID = backAudioRouteID
+        self.stemURLs = stemURLs
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
@@ -246,23 +310,24 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         startIfReadyLocked()
     }
 
-    func appendAudio(_ sampleBuffer: CMSampleBuffer) {
+    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard !didFinish, includeAudio, let timestamp = sampleTimestamp(sampleBuffer) else { return }
-        if audioFirst == nil {
-            audioFirst = timestamp
+        guard !didFinish,
+              audioRoutes.contains(where: { $0.routeID == routeID }),
+              let timestamp = sampleTimestamp(sampleBuffer) else { return }
+        if audioFirstByRoute[routeID] == nil {
+            audioFirstByRoute[routeID] = timestamp
             CameraDiagnostics.shared.record("multicam_first_audio_sample", fields: [
+                "route_id": routeID,
                 "pts_seconds": String(timestamp.seconds)
             ])
         }
-        if !didStart { audioPending.append(sampleBuffer) }
+        if !didStart { audioPendingByRoute[routeID, default: []].append(sampleBuffer) }
         else {
-            append(sampleBuffer, to: frontAudioInput)
-            append(sampleBuffer, to: backAudioInput)
-            append(sampleBuffer, to: audioInput)
+            appendAudioSample(sampleBuffer, routeID: routeID)
         }
-        audioCount += 1
+        audioCounts[routeID, default: 0] += 1
         startIfReadyLocked()
     }
 
@@ -280,17 +345,18 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 continuation.resume(throwing: CaptureError.captureFailed("멀티캠의 양쪽 첫 프레임을 받지 못했습니다."))
                 return
             }
-            [frontInput, backInput, frontAudioInput, backAudioInput, audioInput]
+            ([frontInput, backInput, frontAudioInput, backAudioInput].compactMap { $0 }
+                + Array(stemInputs.values))
                 .compactMap { $0 }
                 .forEach { $0.markAsFinished() }
-            let writers = [frontWriter, backWriter, audioWriter].compactMap { $0 }
+            let writers = [frontWriter, backWriter].compactMap { $0 } + Array(stemWriters.values)
             let frontCount = self.frontCount
             let backCount = self.backCount
-            let audioCount = self.audioCount
-            let audioFirst = self.audioFirst
+            let audioCounts = self.audioCounts
+            let audioFirstByRoute = self.audioFirstByRoute
             self.frontWriter = nil
             self.backWriter = nil
-            self.audioWriter = nil
+            self.stemWriters.removeAll()
             lock.unlock()
 
             let group = DispatchGroup()
@@ -309,22 +375,35 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     "common_start_seconds": String(commonStart.seconds),
                     "front_first_seconds": String(frontFirst.seconds),
                     "back_first_seconds": String(backFirst.seconds),
-                    "audio_first_seconds": audioFirst.map { String($0.seconds) } ?? "none",
+                    "audio_route_count": String(audioFirstByRoute.count),
                     "front_frame_count": String(frontCount),
                     "back_frame_count": String(backCount),
-                    "audio_sample_count": String(audioCount)
+                    "audio_sample_count": String(audioCounts.values.reduce(0, +))
                 ])
+                let audioStems = self.audioRoutes.compactMap { route -> DualCaptureAudioStem? in
+                    guard let first = audioFirstByRoute[route.routeID] else { return nil }
+                    return DualCaptureAudioStem(
+                        routeID: route.routeID,
+                        role: route.role,
+                        sourcePosition: route.sourcePosition,
+                        firstSampleSeconds: first.seconds,
+                        sampleCount: audioCounts[route.routeID, default: 0],
+                        fileURL: self.stemURLs[route.routeID]
+                    )
+                }
+                let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
                 continuation.resume(returning: DualCaptureSyncManifest(
                     commonStartSeconds: commonStart.seconds,
                     frontFirstSampleSeconds: frontFirst.seconds,
                     backFirstSampleSeconds: backFirst.seconds,
-                    audioFirstSampleSeconds: audioFirst?.seconds,
+                    audioFirstSampleSeconds: audioStems.map(\.firstSampleSeconds).min(),
                     frontFrameCount: frontCount,
                     backFrameCount: backCount,
-                    audioSampleCount: audioCount,
+                    audioSampleCount: audioCounts.values.reduce(0, +),
                     frontVideoURL: self.frontURL,
                     backVideoURL: self.backURL,
-                    audioURL: self.audioURL
+                    audioURL: compatibilityAudioURL,
+                    audioStems: audioStems
                 ))
             }
         }
@@ -332,7 +411,20 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     private func startIfReadyLocked() {
         guard !didStart, let frontFirst, let backFirst else { return }
-        if includeAudio && audioFirst == nil { return }
+        let expectedAudioRouteIDs = Set(audioRoutes.map(\.routeID))
+        let availableAudioRouteIDs = Set(audioFirstByRoute.keys)
+        let missingAudioRouteIDs = expectedAudioRouteIDs.subtracting(availableAudioRouteIDs)
+        if readinessBeganAt == nil { readinessBeganAt = Date() }
+        if !missingAudioRouteIDs.isEmpty,
+           Date().timeIntervalSince(readinessBeganAt ?? Date()) < 0.75 {
+            return
+        }
+        if !missingAudioRouteIDs.isEmpty {
+            CameraDiagnostics.shared.record("multicam_silent_audio_routes_dropped", fields: [
+                "route_ids": missingAudioRouteIDs.sorted().joined(separator: ","),
+                "grace_milliseconds": "750"
+            ])
+        }
         guard let frontSample = frontPending.first,
               let backSample = backPending.first,
               let frontFormat = CMSampleBufferGetFormatDescription(frontSample),
@@ -356,58 +448,90 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             frontWriter.add(frontInput)
             backWriter.add(backInput)
 
-            var audioWriter: AVAssetWriter?
             var frontAudioInput: AVAssetWriterInput?
             var backAudioInput: AVAssetWriterInput?
-            var audioInput: AVAssetWriterInput?
-            if includeAudio, let audioURL, let audioSample = audioPending.first,
-               let audioFormat = CMSampleBufferGetFormatDescription(audioSample) {
-                let writer = try AVAssetWriter(outputURL: audioURL, fileType: .m4a)
-                let settings = Self.audioSettings(for: audioFormat)
-                let frontAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
-                let backAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
-                let standaloneAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
-                [frontAudio, backAudio, standaloneAudio].forEach { $0.expectsMediaDataInRealTime = true }
-                guard writer.canAdd(standaloneAudio) else { return }
-                guard frontWriter.canAdd(frontAudio), backWriter.canAdd(backAudio) else { return }
-                frontWriter.add(frontAudio)
-                backWriter.add(backAudio)
-                writer.add(standaloneAudio)
-                audioWriter = writer
-                frontAudioInput = frontAudio
-                backAudioInput = backAudio
-                audioInput = standaloneAudio
+            if let routeID = frontAudioRouteID,
+               let sample = audioPendingByRoute[routeID]?.first,
+               let format = CMSampleBufferGetFormatDescription(sample) {
+                let input = AVAssetWriterInput(
+                    mediaType: .audio,
+                    outputSettings: Self.compressedAudioSettings(for: format),
+                    sourceFormatHint: format
+                )
+                input.expectsMediaDataInRealTime = true
+                guard frontWriter.canAdd(input) else { return }
+                frontWriter.add(input)
+                frontAudioInput = input
+            }
+            if let routeID = backAudioRouteID,
+               let sample = audioPendingByRoute[routeID]?.first,
+               let format = CMSampleBufferGetFormatDescription(sample) {
+                let input = AVAssetWriterInput(
+                    mediaType: .audio,
+                    outputSettings: Self.compressedAudioSettings(for: format),
+                    sourceFormatHint: format
+                )
+                input.expectsMediaDataInRealTime = true
+                guard backWriter.canAdd(input) else { return }
+                backWriter.add(input)
+                backAudioInput = input
             }
 
-            let epoch = max(frontFirst, backFirst, audioFirst ?? frontFirst)
+            var stemWriters: [String: AVAssetWriter] = [:]
+            var stemInputs: [String: AVAssetWriterInput] = [:]
+            for route in audioRoutes where route.role == .unused {
+                guard let url = stemURLs[route.routeID],
+                      let sample = audioPendingByRoute[route.routeID]?.first,
+                      let format = CMSampleBufferGetFormatDescription(sample) else { continue }
+                let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+                let input = AVAssetWriterInput(
+                    mediaType: .audio,
+                    outputSettings: Self.linearPCMAudioSettings(for: format),
+                    sourceFormatHint: format
+                )
+                input.expectsMediaDataInRealTime = true
+                guard writer.canAdd(input) else { return }
+                writer.add(input)
+                stemWriters[route.routeID] = writer
+                stemInputs[route.routeID] = input
+            }
+
+            let epoch = ([frontFirst, backFirst] + Array(audioFirstByRoute.values)).max() ?? max(frontFirst, backFirst)
             guard frontWriter.startWriting(), backWriter.startWriting() else { return }
-            if let audioWriter, !audioWriter.startWriting() { return }
+            guard stemWriters.values.allSatisfy({ $0.startWriting() }) else { return }
             frontWriter.startSession(atSourceTime: epoch)
             backWriter.startSession(atSourceTime: epoch)
-            audioWriter?.startSession(atSourceTime: epoch)
+            stemWriters.values.forEach { $0.startSession(atSourceTime: epoch) }
             self.frontWriter = frontWriter
             self.backWriter = backWriter
-            self.audioWriter = audioWriter
+            self.stemWriters = stemWriters
             self.frontInput = frontInput
             self.backInput = backInput
             self.frontAudioInput = frontAudioInput
             self.backAudioInput = backAudioInput
-            self.audioInput = audioInput
+            self.stemInputs = stemInputs
             commonStart = epoch
             didStart = true
             frontPending.forEach { appendIfAtOrAfterEpoch($0, to: self.frontInput, epoch: epoch) }
             backPending.forEach { appendIfAtOrAfterEpoch($0, to: self.backInput, epoch: epoch) }
-            audioPending.forEach {
-                appendIfAtOrAfterEpoch($0, to: self.frontAudioInput, epoch: epoch)
-                appendIfAtOrAfterEpoch($0, to: self.backAudioInput, epoch: epoch)
-                appendIfAtOrAfterEpoch($0, to: self.audioInput, epoch: epoch)
+            for (routeID, samples) in audioPendingByRoute {
+                samples.forEach { sample in
+                    guard let timestamp = sampleTimestamp(sample), timestamp >= epoch else { return }
+                    appendAudioSample(sample, routeID: routeID)
+                }
             }
             frontPending.removeAll(keepingCapacity: false)
             backPending.removeAll(keepingCapacity: false)
-            audioPending.removeAll(keepingCapacity: false)
+            audioPendingByRoute.removeAll(keepingCapacity: false)
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "multicam_writer_start_failed")
         }
+    }
+
+    private func appendAudioSample(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+        if routeID == frontAudioRouteID { append(sampleBuffer, to: frontAudioInput) }
+        if routeID == backAudioRouteID { append(sampleBuffer, to: backAudioInput) }
+        append(sampleBuffer, to: stemInputs[routeID])
     }
 
     private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
@@ -442,23 +566,38 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         ]
     }
 
-    private static func audioSettings(for format: CMFormatDescription) -> [String: Any] {
+    private static func compressedAudioSettings(for format: CMFormatDescription) -> [String: Any] {
         let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
         return [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: streamDescription?.mSampleRate ?? 44_100,
+            AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
             AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
-            AVEncoderBitRateKey: 128_000
+            AVEncoderBitRateKey: 192_000
+        ]
+    }
+
+    private static func linearPCMAudioSettings(for format: CMFormatDescription) -> [String: Any] {
+        let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
+        return [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
+            AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
+            AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
         ]
     }
 }
 
 private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     let side: DualCaptureCameraSide?
+    let audioRouteID: String?
     let recorder: DualCaptureRecordingCoordinator
 
-    init(side: DualCaptureCameraSide?, recorder: DualCaptureRecordingCoordinator) {
+    init(side: DualCaptureCameraSide?, audioRouteID: String? = nil, recorder: DualCaptureRecordingCoordinator) {
         self.side = side
+        self.audioRouteID = audioRouteID
         self.recorder = recorder
     }
 
@@ -467,9 +606,19 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        if let side { recorder.appendVideo(sampleBuffer, side: side) }
-        else { recorder.appendAudio(sampleBuffer) }
+        if let side {
+            recorder.appendVideo(sampleBuffer, side: side)
+        } else if let audioRouteID {
+            recorder.appendAudio(sampleBuffer, routeID: audioRouteID)
+        }
     }
+}
+
+private struct ConfiguredDualCaptureAudioRoute {
+    let descriptor: DualCaptureAudioRouteDescriptor
+    let port: AVCaptureInput.Port
+    let output: AVCaptureAudioDataOutput
+    let queue: DispatchQueue
 }
 
 /// Public-API front/rear capture service. It is intentionally separate from
@@ -480,13 +629,14 @@ actor MultiCamCaptureService {
 
     private let frontOutput = AVCaptureVideoDataOutput()
     private let backOutput = AVCaptureVideoDataOutput()
-    private let audioOutput = AVCaptureAudioDataOutput()
     private let frontQueue = DispatchQueue(label: "com.taption.shotguide.multicam.front")
     private let backQueue = DispatchQueue(label: "com.taption.shotguide.multicam.back")
-    private let audioQueue = DispatchQueue(label: "com.taption.shotguide.multicam.audio")
     private var frontInput: AVCaptureDeviceInput?
     private var backInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
+    private var audioRoutes: [ConfiguredDualCaptureAudioRoute] = []
+    private var frontAudioRouteID: String?
+    private var backAudioRouteID: String?
     private var delegates: [DualCaptureSampleBufferDelegate] = []
     private var recorder: DualCaptureRecordingCoordinator?
     private var configured = false
@@ -569,7 +719,9 @@ actor MultiCamCaptureService {
         CameraDiagnostics.shared.record("multicam_session_started", fields: [
             "front_camera": frontInput.map { Self.deviceSummary($0.device) } ?? "none",
             "back_camera": backInput.map { Self.deviceSummary($0.device) } ?? "none",
-            "audio_enabled": String(audioInput != nil),
+            "audio_enabled": String(!audioRoutes.isEmpty),
+            "audio_routes": audioRoutes.map { "\($0.descriptor.routeID):\($0.descriptor.role.rawValue)" }
+                .joined(separator: ","),
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
@@ -582,37 +734,90 @@ actor MultiCamCaptureService {
         CameraDiagnostics.shared.record("multicam_session_stopped")
     }
 
+    func focusAndExpose(at devicePoint: CGPoint, side: DualCaptureCameraSide) throws {
+        let device = switch side {
+        case .front: frontInput?.device
+        case .back: backInput?.device
+        }
+        guard let device else { throw CaptureError.notConfigured }
+        let point = CGPoint(
+            x: min(max(devicePoint.x, 0), 1),
+            y: min(max(devicePoint.y, 0), 1)
+        )
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = point
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            } else if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = point
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            } else if device.isExposureModeSupported(.autoExpose) {
+                device.exposureMode = .autoExpose
+            }
+        }
+        CameraDiagnostics.shared.record("multicam_focus_exposure_requested", fields: [
+            "side": side == .front ? "front" : "back",
+            "x": String(describing: point.x),
+            "y": String(describing: point.y)
+        ])
+    }
+
     func startRecording() throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording else { throw CaptureError.alreadyRecording }
-        let includeAudio = audioInput != nil
         let takeDirectory = try makeTakeDirectory()
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
         let backURL = takeDirectory.appendingPathComponent("back.mov")
-        let audioURL = includeAudio
-            ? takeDirectory.appendingPathComponent("microphone.m4a")
-            : nil
+        let unusedRoutes = audioRoutes.filter { $0.descriptor.role == .unused }
+        let stemURLs = Dictionary(uniqueKeysWithValues: unusedRoutes.enumerated().map { index, route in
+            (
+                route.descriptor.routeID,
+                takeDirectory.appendingPathComponent(
+                    "microphone-unused-\(String(format: "%02d", index + 1)).wav"
+                )
+            )
+        })
         let recorder = DualCaptureRecordingCoordinator(
             frontURL: frontURL,
             backURL: backURL,
-            audioURL: audioURL,
-            includeAudio: includeAudio
+            audioRoutes: audioRoutes.map(\.descriptor),
+            frontAudioRouteID: frontAudioRouteID,
+            backAudioRouteID: backAudioRouteID,
+            stemURLs: stemURLs
         )
         self.recorder = recorder
         let frontDelegate = DualCaptureSampleBufferDelegate(side: .front, recorder: recorder)
         let backDelegate = DualCaptureSampleBufferDelegate(side: .back, recorder: recorder)
-        let audioDelegate = DualCaptureSampleBufferDelegate(side: nil, recorder: recorder)
-        delegates = [frontDelegate, backDelegate, audioDelegate]
+        let audioDelegates = audioRoutes.map { route in
+            DualCaptureSampleBufferDelegate(
+                side: nil,
+                audioRouteID: route.descriptor.routeID,
+                recorder: recorder
+            )
+        }
+        delegates = [frontDelegate, backDelegate] + audioDelegates
         frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
-        audioOutput.setSampleBufferDelegate(audioDelegate, queue: audioQueue)
+        for (route, delegate) in zip(audioRoutes, audioDelegates) {
+            route.output.setSampleBufferDelegate(delegate, queue: route.queue)
+        }
         isRecording = true
         CameraDiagnostics.shared.record("multicam_recording_started", fields: [
-            "audio_enabled": String(includeAudio),
+            "audio_enabled": String(!audioRoutes.isEmpty),
+            "front_audio_route": frontAudioRouteID ?? "none",
+            "back_audio_route": backAudioRouteID ?? "none",
+            "unused_audio_routes": unusedRoutes.map(\.descriptor.routeID).joined(separator: ","),
             "front_camera_id": frontInput?.device.uniqueID ?? "none",
             "back_camera_id": backInput?.device.uniqueID ?? "none"
         ])
-        return (frontURL, backURL, audioURL)
+        return (frontURL, backURL, stemURLs.values.sorted { $0.lastPathComponent < $1.lastPathComponent }.first)
     }
 
     func stopRecording() async throws -> DualCaptureTake {
@@ -620,7 +825,7 @@ actor MultiCamCaptureService {
         isRecording = false
         frontOutput.setSampleBufferDelegate(nil, queue: nil)
         backOutput.setSampleBufferDelegate(nil, queue: nil)
-        audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         let manifest = try await recorder.finish()
         let manifestData = try JSONEncoder().encode(manifest)
         try manifestData.write(
@@ -633,6 +838,7 @@ actor MultiCamCaptureService {
             frontVideoURL: manifest.frontVideoURL,
             backVideoURL: manifest.backVideoURL,
             audioURL: manifest.audioURL,
+            audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
             manifest: manifest
         )
     }
@@ -689,7 +895,9 @@ actor MultiCamCaptureService {
         var succeeded = false
         defer {
             if !succeeded {
-                if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
+                for route in audioRoutes where session.outputs.contains(where: { $0 === route.output }) {
+                    session.removeOutput(route.output)
+                }
                 if session.outputs.contains(where: { $0 === frontOutput }) { session.removeOutput(frontOutput) }
                 if session.outputs.contains(where: { $0 === backOutput }) { session.removeOutput(backOutput) }
                 if session.inputs.contains(where: { $0 === frontInput }) { session.removeInput(frontInput) }
@@ -698,6 +906,9 @@ actor MultiCamCaptureService {
                     session.removeInput(audioInput)
                 }
                 self.audioInput = nil
+                self.audioRoutes.removeAll()
+                self.frontAudioRouteID = nil
+                self.backAudioRouteID = nil
             }
             session.commitConfiguration()
         }
@@ -727,27 +938,17 @@ actor MultiCamCaptureService {
         if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
            let audioDevice = AVCaptureDevice.default(for: .audio),
            let audioInput = try? AVCaptureDeviceInput(device: audioDevice),
-           session.canAddInput(audioInput), session.canAddOutput(audioOutput) {
+           session.canAddInput(audioInput) {
             session.addInputWithNoConnections(audioInput)
-            session.addOutputWithNoConnections(audioOutput)
-            if let port = audioInput.ports.first(where: { $0.mediaType == .audio }) {
-                let connection = AVCaptureConnection(inputPorts: [port], output: audioOutput)
-                if session.canAddConnection(connection) {
-                    session.addConnection(connection)
-                    self.audioInput = audioInput
-                } else {
-                    session.removeOutput(audioOutput)
-                    session.removeInput(audioInput)
-                    CameraDiagnostics.shared.record("multicam_audio_graph_skipped", fields: [
-                        "reason": "connection_rejected"
-                    ])
-                }
-            } else {
-                session.removeOutput(audioOutput)
+            let configuredRoutes = configureAudioRoutes(for: audioInput)
+            if configuredRoutes.isEmpty {
                 session.removeInput(audioInput)
                 CameraDiagnostics.shared.record("multicam_audio_graph_skipped", fields: [
-                    "reason": "missing_audio_port"
+                    "reason": "no_connectable_public_audio_ports"
                 ])
+            } else {
+                self.audioInput = audioInput
+                self.audioRoutes = configuredRoutes
             }
         }
         self.frontInput = frontInput
@@ -757,10 +958,150 @@ actor MultiCamCaptureService {
         CameraDiagnostics.shared.record("multicam_graph_configured", fields: [
             "front_device": Self.deviceSummary(front),
             "back_device": Self.deviceSummary(back),
-            "audio_enabled": String(audioInput != nil),
+            "audio_enabled": String(!audioRoutes.isEmpty),
+            "front_audio_route": frontAudioRouteID ?? "none",
+            "back_audio_route": backAudioRouteID ?? "none",
+            "unused_audio_routes": audioRoutes
+                .filter { $0.descriptor.role == .unused }
+                .map(\.descriptor.routeID)
+                .joined(separator: ","),
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
+    }
+
+    private func configureAudioRoutes(
+        for input: AVCaptureDeviceInput
+    ) -> [ConfiguredDualCaptureAudioRoute] {
+        struct Candidate {
+            let id: String
+            let position: AVCaptureDevice.Position
+            let port: AVCaptureInput.Port
+        }
+        struct Connected {
+            let candidate: Candidate
+            let output: AVCaptureAudioDataOutput
+            let queue: DispatchQueue
+        }
+
+        let requestedPositions: [AVCaptureDevice.Position] = [.front, .back, .unspecified]
+        var candidates: [Candidate] = []
+        var seenPorts = Set<ObjectIdentifier>()
+        for position in requestedPositions {
+            let ports = input.ports(
+                for: .audio,
+                sourceDeviceType: .microphone,
+                sourceDevicePosition: position
+            )
+            for (index, port) in ports.enumerated() where seenPorts.insert(ObjectIdentifier(port)).inserted {
+                let positionName = Self.positionName(port.sourceDevicePosition)
+                candidates.append(Candidate(
+                    id: "\(positionName)-\(index)",
+                    position: port.sourceDevicePosition,
+                    port: port
+                ))
+            }
+        }
+        for (index, port) in input.ports.filter({ $0.mediaType == .audio }).enumerated()
+            where seenPorts.insert(ObjectIdentifier(port)).inserted {
+            candidates.append(Candidate(
+                id: "aggregate-\(index)",
+                position: port.sourceDevicePosition,
+                port: port
+            ))
+        }
+
+        var connected: [Connected] = []
+        for candidate in candidates {
+            let output = AVCaptureAudioDataOutput()
+            guard session.canAddOutput(output) else { continue }
+            session.addOutputWithNoConnections(output)
+            let connection = AVCaptureConnection(inputPorts: [candidate.port], output: output)
+            guard session.canAddConnection(connection) else {
+                session.removeOutput(output)
+                continue
+            }
+            session.addConnection(connection)
+            connected.append(Connected(
+                candidate: candidate,
+                output: output,
+                queue: DispatchQueue(label: "com.taption.shotguide.multicam.audio.\(candidate.id)")
+            ))
+        }
+
+        let routingPorts = connected.map { connected in
+            let channels = connected.candidate.port.formatDescription.flatMap {
+                CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame
+            } ?? 1
+            let packagePosition: CameraCore.CameraPosition?
+            switch connected.candidate.position {
+            case .front: packagePosition = .front
+            case .back: packagePosition = .back
+            default: packagePosition = nil
+            }
+            return DualCameraEngine.AudioInputPort(
+                id: connected.candidate.id,
+                label: Self.positionName(connected.candidate.position),
+                position: packagePosition,
+                channelCount: Int(channels)
+            )
+        }
+        let planned = AudioRoutingPlanner().plan(ports: routingPorts)
+        let omniRouteID = connected.first { $0.candidate.position == .unspecified }?.candidate.id
+        frontAudioRouteID = planned.frontPortID ?? omniRouteID ?? planned.backPortID
+        backAudioRouteID = planned.backPortID ?? omniRouteID ?? planned.frontPortID
+
+        let usedRouteIDs = Set([frontAudioRouteID, backAudioRouteID].compactMap { $0 })
+        var routes = connected.map { connected in
+            let role: DualCaptureAudioRole
+            if connected.candidate.id == frontAudioRouteID,
+               connected.candidate.id == backAudioRouteID {
+                role = .aggregate
+            } else if connected.candidate.id == frontAudioRouteID {
+                role = .frontCamera
+            } else if connected.candidate.id == backAudioRouteID {
+                role = .backCamera
+            } else {
+                role = .unused
+            }
+            return ConfiguredDualCaptureAudioRoute(
+                descriptor: DualCaptureAudioRouteDescriptor(
+                    routeID: connected.candidate.id,
+                    role: role,
+                    sourcePosition: Self.positionName(connected.candidate.position)
+                ),
+                port: connected.candidate.port,
+                output: connected.output,
+                queue: connected.queue
+            )
+        }
+
+        if session.hardwareCost > 1 {
+            let expendable = routes.filter { !usedRouteIDs.contains($0.descriptor.routeID) }
+            for route in expendable {
+                if session.outputs.contains(where: { $0 === route.output }) {
+                    session.removeOutput(route.output)
+                }
+            }
+            routes.removeAll { route in expendable.contains(where: { $0.output === route.output }) }
+            CameraDiagnostics.shared.record("multicam_unused_audio_removed_for_cost", fields: [
+                "removed_routes": expendable.map(\.descriptor.routeID).joined(separator: ","),
+                "hardware_cost": String(session.hardwareCost)
+            ])
+        }
+
+        CameraDiagnostics.shared.record("multicam_audio_routes_configured", fields: [
+            "device": input.device.localizedName,
+            "candidate_count": String(candidates.count),
+            "connected_count": String(routes.count),
+            "front_route": frontAudioRouteID ?? "none",
+            "back_route": backAudioRouteID ?? "none",
+            "routes": routes.map {
+                "\($0.descriptor.routeID)|\($0.descriptor.sourcePosition)|\($0.descriptor.role.rawValue)"
+            }.joined(separator: ";"),
+            "planner_reason": planned.reason ?? "none"
+        ])
+        return routes
     }
 
     private func addVideoConnection(input: AVCaptureDeviceInput, output: AVCaptureVideoDataOutput) throws {
@@ -880,6 +1221,15 @@ actor MultiCamCaptureService {
         case .restricted: return "restricted"
         case .denied: return "denied"
         case .authorized: return "authorized"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static func positionName(_ position: AVCaptureDevice.Position) -> String {
+        switch position {
+        case .front: return "front"
+        case .back: return "back"
+        case .unspecified: return "unspecified"
         @unknown default: return "unknown"
         }
     }

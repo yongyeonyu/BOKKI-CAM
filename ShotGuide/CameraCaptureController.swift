@@ -44,7 +44,17 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var diagnosticsShareURL: URL?
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
-    @Published var dualPreviewLayout: DualCapturePreviewLayout = .backMain
+    @Published private(set) var availableLUTs: [CameraLUTItem] = []
+    @Published var selectedLUTIdentifier: String = "identity" {
+        didSet { UserDefaults.standard.set(selectedLUTIdentifier, forKey: "camera.lut.identifier") }
+    }
+    @Published var lutIntensity: Double = 1 {
+        didSet { UserDefaults.standard.set(lutIntensity, forKey: "camera.lut.intensity") }
+    }
+    @Published var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
+        didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
+    }
+    @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
@@ -52,9 +62,13 @@ final class CameraCaptureController: ObservableObject {
     private let burstMerger = CameraBurstMerger()
     private let qualityLab = CameraQualityLab()
     private let panoramaEngine = PanoramaCaptureEngine()
+    private let dualAspectProcessor = DualAspectVideoProcessor()
+    private let lutLibrary = CameraLUTLibrary()
+    private let lutVideoProcessor = CameraLUTVideoProcessor()
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private var startupTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var exposureTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var sessionObservers: [NSObjectProtocol] = []
@@ -62,6 +76,9 @@ final class CameraCaptureController: ObservableObject {
 
     init() {
         settings = Self.loadSettings()
+        dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
+        selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
+        lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         observeSessionNotifications()
         remoteCoordinator = CameraRemoteCoordinator(camera: self)
@@ -71,6 +88,17 @@ final class CameraCaptureController: ObservableObject {
             self?.recentThumbnail = thumbnail
         }
         photoLibrarySync.start()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                self.availableLUTs = try await self.lutLibrary.load()
+                if !self.availableLUTs.contains(where: { $0.id == self.selectedLUTIdentifier }) {
+                    self.selectedLUTIdentifier = "identity"
+                }
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "lut_library_load_failed")
+            }
+        }
         CameraDiagnostics.shared.record("camera_controller_initialized", fields: [
             "initial_mode": settings.mode.rawValue,
             "camera_authorization": Self.authorizationName(
@@ -85,6 +113,7 @@ final class CameraCaptureController: ObservableObject {
     deinit {
         startupTask?.cancel()
         captureTask?.cancel()
+        exposureTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -179,7 +208,7 @@ final class CameraCaptureController: ObservableObject {
         case .cinematic:
             updated.frameRate = 30
             updated.stabilization = .cinematic
-        case .timeLapse, .video, .dualCapture:
+        case .timeLapse, .video, .dualCapture, .dualAspect, .creator:
             if updated.frameRate > 60 { updated.frameRate = 30 }
         case .portrait:
             updated.aspectRatio = .fourByThree
@@ -214,20 +243,8 @@ final class CameraCaptureController: ObservableObject {
         if previous.zoomFactor != updated.zoomFactor {
             Task { try? await captureService.setZoomFactor(updated.zoomFactor) }
         }
-        if previous.exposureBias != updated.exposureBias {
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let applied = try await captureService.setExposureBias(updated.exposureBias)
-                    reconcileExposureBias(applied)
-                } catch {
-                    // A slider can outlive a session reconfiguration or an
-                    // MDM interruption. Restore the last applied hardware
-                    // value instead of leaving the SwiftUI binding stale.
-                    let applied = await captureService.currentCaptureSettings().exposureBias
-                    reconcileExposureBias(applied)
-                }
-            }
+        if previous.exposureBias != updated.exposureBias, !needsReconfiguration {
+            scheduleExposureBias(updated.exposureBias)
         }
         if previous.torchLevel != updated.torchLevel {
             Task { try? await captureService.setTorchLevel(updated.torchLevel) }
@@ -244,8 +261,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func flipCamera() {
-        if settings.mode == .dualCapture {
-            dualPreviewLayout = dualPreviewLayout == .backMain ? .frontMain : .backMain
+        if settings.mode.usesMultiCamSession {
+            var updated = dualPreviewConfiguration
+            updated.mainPane = updated.mainPane.opposite
+            dualPreviewConfiguration = updated
             return
         }
         guard !isRecording else { return }
@@ -254,6 +273,33 @@ final class CameraCaptureController: ObservableObject {
         updated.lensID = nil
         updated.zoomFactor = 1
         applySettings(updated, requiresReconfiguration: true)
+    }
+
+    func setDualPreviewMode(_ mode: MultiCamPreviewLayoutMode) {
+        var updated = dualPreviewConfiguration
+        updated.mode = mode
+        dualPreviewConfiguration = updated
+    }
+
+    func updateDualPreviewConfiguration(_ configuration: MultiCamPreviewConfiguration) {
+        dualPreviewConfiguration = configuration
+    }
+
+    func setDualActivePane(_ pane: MultiCamPreviewPane) {
+        activeDualPane = pane
+    }
+
+    func focusAndExpose(at devicePoint: CGPoint, pane: MultiCamPreviewPane) {
+        Task { [weak self] in
+            do {
+                try await self?.multiCamService.focusAndExpose(
+                    at: devicePoint,
+                    side: pane == .front ? .front : .back
+                )
+            } catch {
+                self?.publishError(error)
+            }
+        }
     }
 
     func focusAndExpose(at normalizedPoint: CGPoint) {
@@ -272,6 +318,26 @@ final class CameraCaptureController: ObservableObject {
         guard applied.isFinite, settings.exposureBias != applied else { return }
         settings.exposureBias = applied
         Self.saveSettings(settings)
+    }
+
+    private func scheduleExposureBias(_ requested: Float) {
+        exposureTask?.cancel()
+        exposureTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(35))
+                try Task.checkCancellation()
+                let applied = try await captureService.setExposureBias(requested)
+                try Task.checkCancellation()
+                reconcileExposureBias(applied)
+            } catch is CancellationError {
+                return
+            } catch {
+                let applied = await captureService.currentCaptureSettings().exposureBias
+                reconcileExposureBias(applied)
+                CameraDiagnostics.shared.record(error: error, event: "exposure_bias_failed")
+            }
+        }
     }
 
     private func captureDevicePoint(from point: CGPoint) -> CGPoint {
@@ -326,7 +392,37 @@ final class CameraCaptureController: ObservableObject {
                     }
                     request.timerDuration = 0
                 }
-                let result = try await captureService.capturePhoto(settings: request)
+                let nativeResult = try await captureService.capturePhoto(settings: request)
+                var result = nativeResult
+                if let data = nativeResult.data,
+                   request.photoCodec != .raw,
+                   selectedLUTIdentifier != "identity",
+                   let item = availableLUTs.first(where: { $0.id == self.selectedLUTIdentifier }) {
+                    do {
+                        let intensity = lutIntensity
+                        let derivative = try await Task.detached(priority: .userInitiated) {
+                            try CameraLUTRenderer.apply(
+                                item,
+                                intensity: intensity,
+                                to: data,
+                                codec: request.photoCodec
+                            )
+                        }.value
+                        result = try await captureService.saveProcessedPhoto(
+                            derivative,
+                            mode: request.mode,
+                            metadata: nativeResult.metadata.merging([
+                                "lutIdentifier": item.id,
+                                "lutIntensity": String(intensity),
+                                "nativeOriginalPreserved": "true",
+                                "pipeline": "shotguide_lut_derivative"
+                            ]) { _, new in new }
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "lut_photo_derivative_failed")
+                        publishError(error)
+                    }
+                }
                 recentResult = result
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
@@ -351,7 +447,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func toggleRecordingPause() {
-        guard isRecording, !isBusy, settings.mode != .dualCapture else { return }
+        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -371,7 +467,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capturePhotoDuringRecording() {
-        guard isRecording, !isBusy, settings.mode != .dualCapture else { return }
+        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -440,6 +536,24 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    func selectLUT(_ identifier: String) {
+        guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        selectedLUTIdentifier = identifier
+    }
+
+    func importLUT(from url: URL) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await lutLibrary.importCube(from: url)
+                availableLUTs = result.items
+                selectedLUTIdentifier = result.importedIdentifier
+            } catch {
+                publishError(error)
+            }
+        }
+    }
+
     private func startCapture() {
         startupTask?.cancel()
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
@@ -460,12 +574,13 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             await captureService.setVideoFrameSink(sensorDriver)
             do {
-                let requestedDualCapture = settings.mode == .dualCapture
+                let requestedDualCapture = settings.mode.usesMultiCamSession
                 var startupSettings = settings
-                if startupSettings.mode == .dualCapture { startupSettings.mode = .video }
+                if startupSettings.mode.usesMultiCamSession { startupSettings.mode = .video }
                 var discovered = try await captureService.start(settings: startupSettings)
                 let dualReport = await multiCamService.capabilityReport()
                 discovered.supportsDualCapture = dualReport.isSupported
+                discovered.supportsCreator = dualReport.isSupported
                 capability = discovered
                 if requestedDualCapture {
                     guard dualReport.isSupported else {
@@ -507,18 +622,21 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if updated.mode == .dualCapture {
+                if updated.mode.usesMultiCamSession {
                     await captureService.stop()
                     let report = try await multiCamService.start()
                     capability.supportsDualCapture = report.isSupported
+                    capability.supportsCreator = report.isSupported
                 } else {
                     try? await multiCamService.stop()
                     var discovered = try await captureService.start(settings: updated)
-                    discovered.supportsDualCapture = (await multiCamService.capabilityReport()).isSupported
+                    let dualSupported = (await multiCamService.capabilityReport()).isSupported
+                    discovered.supportsDualCapture = dualSupported
+                    discovered.supportsCreator = dualSupported
                     capability = discovered
                 }
             } catch {
-                if updated.mode == .dualCapture {
+                if updated.mode.usesMultiCamSession {
                     await recoverSingleCameraAfterDualFailure(error)
                 } else {
                     publishError(error)
@@ -538,6 +656,7 @@ final class CameraCaptureController: ObservableObject {
         do {
             var discovered = try await captureService.start(settings: fallback)
             discovered.supportsDualCapture = false
+            discovered.supportsCreator = false
             settings = fallback
             Self.saveSettings(fallback)
             capability = discovered
@@ -562,7 +681,7 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if captureSettings.mode == .dualCapture {
+                if captureSettings.mode.usesMultiCamSession {
                     _ = try await multiCamService.startRecording()
                 } else {
                     try await captureService.startRecording(settings: captureSettings)
@@ -586,27 +705,124 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result: CaptureResult
-                if settings.mode == .dualCapture {
+                var result: CaptureResult
+                if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording()
                     if settings.saveToPhotos {
                         try await saveDualVideosToPhotoLibrary(take)
                     }
+                    var preferredURL = take.backVideoURL
+                    var metadata = [
+                        "frontVideoURL": take.frontVideoURL.path,
+                        "audioURL": take.audioURL?.path ?? "",
+                        "audioStemURLs": take.audioStemURLs.map(\.path).joined(separator: ";"),
+                        "syncManifestURL": take.frontVideoURL.deletingLastPathComponent()
+                            .appendingPathComponent("sync.json").path,
+                        "guideComposited": "false"
+                    ]
+                    if let item = selectedVideoLUT {
+                        do {
+                            async let front = lutVideoProcessor.process(
+                                sourceURL: take.frontVideoURL,
+                                item: item,
+                                intensity: lutIntensity
+                            )
+                            async let back = lutVideoProcessor.process(
+                                sourceURL: take.backVideoURL,
+                                item: item,
+                                intensity: lutIntensity
+                            )
+                            let derivatives = try await (front, back)
+                            if settings.saveToPhotos {
+                                try await saveVideosToPhotoLibrary([
+                                    derivatives.0.derivativeURL,
+                                    derivatives.1.derivativeURL
+                                ])
+                            }
+                            preferredURL = derivatives.1.derivativeURL
+                            metadata["frontLUTVideoURL"] = derivatives.0.derivativeURL.path
+                            metadata["backLUTVideoURL"] = derivatives.1.derivativeURL.path
+                            metadata["lutIdentifier"] = item.id
+                            metadata["lutIntensity"] = String(lutIntensity)
+                            metadata["nativeOriginalPreserved"] = "true"
+                        } catch {
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "multicam_lut_derivative_failed"
+                            )
+                        }
+                    }
                     result = CaptureResult(
                         kind: .video,
-                        fileURL: take.backVideoURL,
-                        mode: .dualCapture,
-                        metadata: [
-                            "frontVideoURL": take.frontVideoURL.path,
-                            "audioURL": take.audioURL?.path ?? "",
-                            "syncManifestURL": take.frontVideoURL.deletingLastPathComponent()
-                                .appendingPathComponent("sync.json").path,
-                            "guideComposited": "false"
-                        ],
+                        fileURL: preferredURL,
+                        mode: settings.mode,
+                        metadata: metadata,
                         savedToPhotos: settings.saveToPhotos
                     )
                 } else {
                     result = try await captureService.stopRecording()
+                    if settings.mode == .dualAspect, let sourceURL = result.fileURL {
+                        do {
+                            let set = try await dualAspectProcessor.process(sourceURL: sourceURL)
+                            if settings.saveToPhotos {
+                                try await saveDualAspectVideosToPhotoLibrary(set)
+                            }
+                            var metadata = result.metadata
+                            metadata["masterURL"] = set.masterURL.path
+                            metadata["vertical9x16URL"] = set.vertical.fileURL.path
+                            metadata["horizontal16x9URL"] = set.horizontal.fileURL.path
+                            metadata["dualAspectManifestURL"] = set.manifestURL.path
+                            metadata["guideComposited"] = "false"
+                            result = CaptureResult(
+                                kind: .video,
+                                fileURL: set.masterURL,
+                                mode: .dualAspect,
+                                capturedAt: result.capturedAt,
+                                metadata: metadata,
+                                savedToPhotos: settings.saveToPhotos
+                            )
+                        } catch {
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "dual_aspect_derivative_failed",
+                                fields: ["master_url": sourceURL.path]
+                            )
+                            publishError(error)
+                        }
+                    }
+                    if let item = selectedVideoLUT,
+                       let sourceURL = result.fileURL {
+                        do {
+                            let derivative = try await lutVideoProcessor.process(
+                                sourceURL: sourceURL,
+                                item: item,
+                                intensity: lutIntensity
+                            )
+                            if settings.saveToPhotos {
+                                try await saveVideosToPhotoLibrary([derivative.derivativeURL])
+                            }
+                            var metadata = result.metadata
+                            metadata["nativeVideoURL"] = sourceURL.path
+                            metadata["lutVideoURL"] = derivative.derivativeURL.path
+                            metadata["lutIdentifier"] = item.id
+                            metadata["lutIntensity"] = String(lutIntensity)
+                            metadata["nativeOriginalPreserved"] = "true"
+                            result = CaptureResult(
+                                kind: .video,
+                                fileURL: derivative.derivativeURL,
+                                mode: result.mode,
+                                capturedAt: result.capturedAt,
+                                metadata: metadata,
+                                savedToPhotos: settings.saveToPhotos
+                            )
+                        } catch {
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "video_lut_derivative_failed",
+                                fields: ["source_url": sourceURL.path]
+                            )
+                        }
+                    }
                 }
                 recentResult = result
                 if let url = result.fileURL {
@@ -645,6 +861,29 @@ final class CameraCaptureController: ObservableObject {
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: take.frontVideoURL)
             PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: take.backVideoURL)
+        }
+    }
+
+    private func saveDualAspectVideosToPhotoLibrary(
+        _ set: DualAspectCaptureSet
+    ) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: set.vertical.fileURL)
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: set.horizontal.fileURL)
+        }
+    }
+
+    private var selectedVideoLUT: CameraLUTItem? {
+        guard selectedLUTIdentifier != "identity" else { return nil }
+        return availableLUTs.first { $0.id == selectedLUTIdentifier }
+    }
+
+    private func saveVideosToPhotoLibrary(_ urls: [URL]) async throws {
+        guard !urls.isEmpty else { return }
+        try await PHPhotoLibrary.shared().performChanges {
+            for url in urls {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }
         }
     }
 
@@ -931,6 +1170,25 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.autoMacroEnabled, forKey: "camera.autoMacro")
     }
 
+    private static func loadDualPreviewConfiguration(
+        defaults: UserDefaults = .standard
+    ) -> MultiCamPreviewConfiguration {
+        guard let data = defaults.data(forKey: "camera.multicam.previewConfiguration"),
+              let configuration = try? JSONDecoder().decode(
+                MultiCamPreviewConfiguration.self,
+                from: data
+              ) else { return .backMain }
+        return configuration
+    }
+
+    private static func saveDualPreviewConfiguration(
+        _ configuration: MultiCamPreviewConfiguration,
+        defaults: UserDefaults = .standard
+    ) {
+        guard let data = try? JSONEncoder().encode(configuration) else { return }
+        defaults.set(data, forKey: "camera.multicam.previewConfiguration")
+    }
+
 #if targetEnvironment(simulator)
     private static var simulatorDemoCapability: CaptureCapability {
         var capability = CaptureCapability()
@@ -963,6 +1221,9 @@ final class CameraCaptureController: ObservableObject {
         capability.supportsHDR = true
         capability.supportsSlowMotion = true
         capability.supportsCinematic = true
+        capability.supportsDualCapture = true
+        capability.supportsDualAspect = true
+        capability.supportsCreator = true
         capability.supportsPano = true
         capability.supportsCameraControls = true
         capability.supportsTorch = true

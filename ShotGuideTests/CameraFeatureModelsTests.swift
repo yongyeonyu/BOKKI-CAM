@@ -10,6 +10,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraMode.cinematic.requiresVideoRecording)
         XCTAssertTrue(CameraMode.slowMotion.requiresVideoRecording)
         XCTAssertTrue(CameraMode.timeLapse.requiresVideoRecording)
+        XCTAssertTrue(CameraMode.dualAspect.requiresVideoRecording)
+        XCTAssertTrue(CameraMode.creator.requiresVideoRecording)
     }
 
     func testCapabilityGatesUnavailableModes() {
@@ -21,9 +23,11 @@ final class CameraFeatureModelsTests: XCTestCase {
         capability.supportsDepth = true
         capability.supportsCinematic = true
         capability.supportsSpatialVideo = true
+        capability.supportsDualAspect = true
+        capability.supportsCreator = true
         XCTAssertEqual(
             capability.availableModes,
-            [.timeLapse, .slowMotion, .cinematic, .video, .photo, .portrait, .spatialVideo]
+            [.timeLapse, .slowMotion, .cinematic, .video, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
         )
         XCTAssertFalse(capability.availableModes.contains(.pano))
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))

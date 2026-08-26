@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// ShotGuide's camera surface. Framing guides and camera aids are preview-only;
 /// captured photo and movie resources come directly from AVFoundation.
@@ -16,6 +17,12 @@ struct GuideEditorView: View {
     @State private var showingAdvancedSettings = false
     @State private var controlsExpanded = false
     @State private var focusPoint: CGPoint?
+    @State private var showingCreatorSettings = false
+    @State private var showingLUTPicker = false
+    @AppStorage("shotguide.creator.script") private var creatorScript = ""
+    @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
+    @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
+    @AppStorage("shotguide.creator.opacity") private var creatorOpacity = 0.82
 
     init() {
         let store = UserDefaultsGuideStore()
@@ -32,11 +39,20 @@ struct GuideEditorView: View {
                 Color.black.ignoresSafeArea()
 
                 Group {
-                    if camera.settings.mode == .dualCapture {
+                    if camera.settings.mode == .dualAspect {
+                        DualAspectPreview(
+                            session: camera.previewSession,
+                            gridEnabled: camera.settings.gridEnabled
+                        )
+                    } else if camera.settings.mode.usesMultiCamSession {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
-                            layout: camera.dualPreviewLayout,
-                            gridEnabled: camera.settings.gridEnabled
+                            configuration: camera.dualPreviewConfiguration,
+                            onActivePaneChanged: camera.setDualActivePane,
+                            onConfigurationChanged: camera.updateDualPreviewConfiguration,
+                            onFocusRequested: { pane, point in
+                                camera.focusAndExpose(at: point, pane: pane)
+                            }
                         )
                     } else {
                         CameraPreview(
@@ -54,6 +70,7 @@ struct GuideEditorView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { location in
+                        guard !camera.settings.mode.usesMultiCamSession else { return }
                         let normalized = CGPoint(
                             x: min(max(location.x / max(proxy.size.width, 1), 0), 1),
                             y: min(max(location.y / max(proxy.size.height, 1), 0), 1)
@@ -67,11 +84,37 @@ struct GuideEditorView: View {
                     }
 
                 CameraLevelFramingOverlay(
-                    gridEnabled: camera.settings.mode == .dualCapture ? false : camera.settings.gridEnabled,
-                    levelEnabled: camera.settings.mode == .dualCapture ? false : camera.settings.levelEnabled,
+                    gridEnabled: camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect
+                        ? false : camera.settings.gridEnabled,
+                    levelEnabled: camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect
+                        ? false : camera.settings.levelEnabled,
                     monitor: camera.levelMonitor
                 )
                 .ignoresSafeArea()
+
+                if camera.settings.mode.usesMultiCamSession {
+                    DualPreviewLayoutBar(
+                        selected: camera.dualPreviewConfiguration.mode,
+                        onSelect: camera.setDualPreviewMode,
+                        onSwap: camera.flipCamera
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 156)
+                    .padding(.horizontal, 18)
+                }
+
+                if camera.settings.mode == .creator {
+                    CreatorTeleprompterOverlay(
+                        script: creatorScript,
+                        fontSize: creatorFontSize,
+                        speed: creatorSpeed,
+                        opacity: creatorOpacity,
+                        isRecording: camera.isRecording,
+                        onEdit: { showingCreatorSettings = true }
+                    )
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 230)
+                }
 
                 if let focusPoint {
                     FocusReticle()
@@ -97,6 +140,7 @@ struct GuideEditorView: View {
                     onBurst: { camera.captureBurst() },
                     onQuickTake: camera.startQuickTake,
                     onDiagnostics: camera.exportDiagnostics,
+                    onLUT: { showingLUTPicker = true },
                     // ShotGuide guides/editing/quality surfaces stay available in
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: {},
@@ -133,6 +177,25 @@ struct GuideEditorView: View {
                     camera.dismissDiagnosticsShare()
                 }
             }
+        }
+        .sheet(isPresented: $showingCreatorSettings) {
+            CreatorTeleprompterSettingsView(
+                script: $creatorScript,
+                fontSize: $creatorFontSize,
+                speed: $creatorSpeed,
+                opacity: $creatorOpacity
+            )
+        }
+        .sheet(isPresented: $showingLUTPicker) {
+            CameraLUTPickerView(
+                items: camera.availableLUTs,
+                selectedIdentifier: Binding(
+                    get: { camera.selectedLUTIdentifier },
+                    set: { camera.selectLUT($0) }
+                ),
+                intensity: $camera.lutIntensity,
+                onImport: camera.importLUT
+            )
         }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button("진단 로그 저장") { camera.exportDiagnostics() }
@@ -276,6 +339,225 @@ struct GuideEditorView: View {
         formatter.zeroFormattingBehavior = [.pad]
         return formatter
     }()
+}
+
+private struct CameraLUTPickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let items: [CameraLUTItem]
+    @Binding var selectedIdentifier: String
+    @Binding var intensity: Double
+    let onImport: (URL) -> Void
+    @State private var importing = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(items) { item in
+                            Button {
+                                selectedIdentifier = item.id
+                            } label: {
+                                VStack(spacing: 9) {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(previewGradient(for: item))
+                                        .frame(width: 112, height: 112)
+                                        .overlay {
+                                            if selectedIdentifier == item.id {
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                    .stroke(.yellow, lineWidth: 3)
+                                            }
+                                        }
+                                    Text(item.name)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .accessibilityLabel("\(item.name) LUT")
+                            .accessibilityValue(selectedIdentifier == item.id ? "선택됨" : "")
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("강도")
+                        Spacer()
+                        Text("\(Int(intensity * 100))%")
+                            .monospacedDigit()
+                    }
+                    Slider(value: $intensity, in: 0...1, step: 0.05)
+                        .tint(.yellow)
+                }
+                .padding(.horizontal, 20)
+
+                Text("원본은 항상 보존되고 사진에는 LUT 파생본이 별도로 저장됩니다. Apple Log 공식 LUT은 재배포하지 않으며 보유한 .cube 파일을 가져올 수 있습니다.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+
+                Spacer()
+            }
+            .padding(.top, 20)
+            .navigationTitle("LUT")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("가져오기") { importing = true }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("완료") { dismiss() }
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $importing,
+            allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            onImport(url)
+        }
+    }
+
+    private func previewGradient(for item: CameraLUTItem) -> LinearGradient {
+        switch item.id {
+        case "shotguide-warm":
+            LinearGradient(colors: [.orange, .pink, .brown], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case "shotguide-cool":
+            LinearGradient(colors: [.cyan, .blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case "shotguide-contrast":
+            LinearGradient(colors: [.white, .gray, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
+        default:
+            LinearGradient(colors: [.red, .green, .blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+}
+
+private struct DualPreviewLayoutBar: View {
+    let selected: MultiCamPreviewLayoutMode
+    let onSelect: (MultiCamPreviewLayoutMode) -> Void
+    let onSwap: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(MultiCamPreviewLayoutMode.allCases, id: \.self) { mode in
+                Button {
+                    onSelect(mode)
+                } label: {
+                    Image(systemName: symbol(for: mode))
+                        .frame(width: 32, height: 30)
+                        .background(selected == mode ? .white.opacity(0.28) : .clear, in: Capsule())
+                }
+                .accessibilityLabel(label(for: mode))
+            }
+            Divider()
+                .frame(height: 20)
+                .overlay(.white.opacity(0.35))
+            Button(action: onSwap) {
+                Image(systemName: "arrow.triangle.2.circlepath.camera")
+                    .frame(width: 32, height: 30)
+            }
+            .accessibilityLabel("전면과 후면 화면 교환")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .foregroundStyle(.white)
+        .background(.black.opacity(0.52), in: Capsule())
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func symbol(for mode: MultiCamPreviewLayoutMode) -> String {
+        switch mode {
+        case .pictureInPicture: "pip"
+        case .speaker: "rectangle.split.2x1"
+        case .equalSplit: "rectangle.split.1x2"
+        }
+    }
+
+    private func label(for mode: MultiCamPreviewLayoutMode) -> String {
+        switch mode {
+        case .pictureInPicture: "화면 속 화면"
+        case .speaker: "메인과 보조 화면"
+        case .equalSplit: "동일 비율 분할"
+        }
+    }
+}
+
+private struct CreatorTeleprompterOverlay: View {
+    let script: String
+    let fontSize: Double
+    let speed: Double
+    let opacity: Double
+    let isRecording: Bool
+    let onEdit: () -> Void
+    @State private var startedAt = Date()
+
+    var body: some View {
+        GeometryReader { proxy in
+            TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+                let travel = isRecording ? elapsed * speed : 0
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(opacity * 0.58)
+                    Text(script.isEmpty ? "탭하여 텔레프롬프터 대본을 입력하세요." : script)
+                        .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
+                        .offset(y: isRecording ? proxy.size.height - travel : 0)
+                    if !isRecording {
+                        Button(action: onEdit) {
+                            Image(systemName: "text.badge.plus")
+                                .padding(12)
+                        }
+                        .accessibilityLabel("텔레프롬프터 설정")
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+        .allowsHitTesting(!isRecording)
+        .onChange(of: isRecording) { _, recording in
+            if recording { startedAt = Date() }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct CreatorTeleprompterSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var script: String
+    @Binding var fontSize: Double
+    @Binding var speed: Double
+    @Binding var opacity: Double
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("대본") {
+                    TextEditor(text: $script)
+                        .frame(minHeight: 220)
+                }
+                Section("표시") {
+                    LabeledContent("글자 크기", value: "\(Int(fontSize))")
+                    Slider(value: $fontSize, in: 20...60, step: 1)
+                    LabeledContent("스크롤 속도", value: "\(Int(speed))")
+                    Slider(value: $speed, in: 12...100, step: 1)
+                    LabeledContent("배경 투명도", value: "\(Int(opacity * 100))%")
+                    Slider(value: $opacity, in: 0.35...1, step: 0.05)
+                }
+            }
+            .navigationTitle("Creator")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("완료") { dismiss() }
+                }
+            }
+        }
+    }
 }
 
 private struct CameraLevelFramingOverlay: View {
