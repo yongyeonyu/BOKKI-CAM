@@ -209,6 +209,66 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertEqual(capability.paretoFrontier(requiringMultiCam: true).map(\.formatID), ["dual4k", "dual1080"])
     }
 
+    func testSensorFormatHonorsDisjointFrameRateRanges() {
+        let format = SensorVideoFormat(
+            id: "dual",
+            width: 1_920,
+            height: 1_080,
+            minimumFrameRate: 24,
+            maximumFrameRate: 60,
+            supportsMultiCam: true,
+            frameRateRanges: [
+                SensorFrameRateRange(minimum: 24, maximum: 30),
+                SensorFrameRateRange(minimum: 60, maximum: 60)
+            ]
+        )
+
+        XCTAssertTrue(format.supports(frameRate: 30))
+        XCTAssertFalse(format.supports(frameRate: 45))
+        XCTAssertEqual(format.nearestSupportedFrameRate(to: 50), 60)
+    }
+
+    func testDualSensorNegotiatorUsesCommonRateAndReportsFallback() {
+        let front = SensorVideoCapability(
+            deviceID: "front",
+            position: .front,
+            lensKind: .trueDepth,
+            formats: [SensorVideoFormat(
+                id: "front-1080",
+                width: 1_920,
+                height: 1_080,
+                minimumFrameRate: 24,
+                maximumFrameRate: 30,
+                supportsMultiCam: true
+            )]
+        )
+        let back = SensorVideoCapability(
+            deviceID: "back",
+            position: .back,
+            lensKind: .wide,
+            formats: [SensorVideoFormat(
+                id: "back-1080",
+                width: 1_920,
+                height: 1_080,
+                minimumFrameRate: 24,
+                maximumFrameRate: 60,
+                supportsMultiCam: true
+            )]
+        )
+
+        let result = DualSensorVideoNegotiator().negotiate(
+            front: front,
+            back: back,
+            requestedWidth: 1_920,
+            requestedHeight: 1_080,
+            requestedFrameRate: 60
+        )
+
+        XCTAssertEqual(result?.front.frameRate, 30)
+        XCTAssertEqual(result?.back.frameRate, 30)
+        XCTAssertEqual(result?.fallbackReasons, ["frame_rate_fallback"])
+    }
+
     func testResolutionPriorityReducesBitrateBeforeFormat() {
         let front = PerStreamEncodingProfile(
             streamID: "front",

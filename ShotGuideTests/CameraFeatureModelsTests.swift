@@ -497,4 +497,32 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(ranked.contains(options[0]))
         XCTAssertFalse(ranked.contains(options[2]))
     }
+
+    func testCaptureTakeStorageDefaultsToAppFolder() throws {
+        let suite = "CaptureTakeStorageTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(
+            CaptureTakeStorage.selection(defaults: defaults),
+            CaptureTakeStorageSelection(isExternal: false, displayName: "App")
+        )
+    }
+
+    func testCaptureTakeStorageLeavesCompletedTakeInPlaceWithoutExternalFolder() throws {
+        let suite = "CaptureTakeStorageTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Take-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let video = directory.appendingPathComponent("front.mov")
+        try Data([0, 1, 2]).write(to: video)
+
+        XCTAssertEqual(
+            try CaptureTakeStorage.exportCompletedTake(containing: video, defaults: defaults),
+            directory
+        )
+    }
 }

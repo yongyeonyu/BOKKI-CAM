@@ -117,6 +117,50 @@ public struct MultiPhotoLUTConfiguration: Codable, Equatable, Sendable {
     }
 }
 
+/// A non-destructive output derived from one captured original.  The original
+/// asset remains the source of truth and is never replaced by this record.
+public struct MultiPhotoDerivedAsset: Codable, Equatable, Sendable {
+    public let id: String
+    public let originalAssetID: String
+    public let role: MultiCameraRole
+    public let url: URL
+    public let lutIdentifier: String?
+    public let lutIntensity: Double
+    public let byteCount: Int
+
+    public init(
+        id: String,
+        originalAssetID: String,
+        role: MultiCameraRole,
+        url: URL,
+        lutIdentifier: String?,
+        lutIntensity: Double,
+        byteCount: Int
+    ) {
+        self.id = id
+        self.originalAssetID = originalAssetID
+        self.role = role
+        self.url = url
+        self.lutIdentifier = lutIdentifier
+        self.lutIntensity = min(max(lutIntensity, 0), 1)
+        self.byteCount = max(0, byteCount)
+    }
+}
+
+public struct MultiPhotoManifestError: Codable, Equatable, Sendable {
+    public let assetID: String
+    public let role: MultiCameraRole
+    public let stage: String
+    public let message: String
+
+    public init(assetID: String, role: MultiCameraRole, stage: String, message: String) {
+        self.assetID = assetID
+        self.role = role
+        self.stage = stage
+        self.message = message
+    }
+}
+
 /// A manifest that preserves one take ID while exposing actual phase and
 /// per-sensor timestamps.  It never claims four-sensor simultaneity when the
 /// selected plan is a sequential fallback.
@@ -127,6 +171,13 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
     public let phaseTimings: [MultiPhotoPhaseTiming]
     public let assets: [MultiPhotoAsset]
     public let lutConfiguration: MultiPhotoLUTConfiguration
+    public let derivedAssets: [MultiPhotoDerivedAsset]
+    public let errors: [MultiPhotoManifestError]
+
+    private enum CodingKeys: String, CodingKey {
+        case takeID, plan, commonStart, phaseTimings, assets, lutConfiguration
+        case derivedAssets, errors
+    }
 
     public init(
         takeID: String,
@@ -134,7 +185,9 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         commonStart: CaptureClock,
         phaseTimings: [MultiPhotoPhaseTiming] = [],
         assets: [MultiPhotoAsset] = [],
-        lutConfiguration: MultiPhotoLUTConfiguration = .init()
+        lutConfiguration: MultiPhotoLUTConfiguration = .init(),
+        derivedAssets: [MultiPhotoDerivedAsset] = [],
+        errors: [MultiPhotoManifestError] = []
     ) {
         self.takeID = takeID
         self.plan = plan
@@ -142,6 +195,20 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         self.phaseTimings = phaseTimings
         self.assets = assets
         self.lutConfiguration = lutConfiguration
+        self.derivedAssets = derivedAssets
+        self.errors = errors
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        takeID = try values.decode(String.self, forKey: .takeID)
+        plan = try values.decode(MultiPhotoCapturePlan.self, forKey: .plan)
+        commonStart = try values.decode(CaptureClock.self, forKey: .commonStart)
+        phaseTimings = try values.decodeIfPresent([MultiPhotoPhaseTiming].self, forKey: .phaseTimings) ?? []
+        assets = try values.decodeIfPresent([MultiPhotoAsset].self, forKey: .assets) ?? []
+        lutConfiguration = try values.decodeIfPresent(MultiPhotoLUTConfiguration.self, forKey: .lutConfiguration) ?? .init()
+        derivedAssets = try values.decodeIfPresent([MultiPhotoDerivedAsset].self, forKey: .derivedAssets) ?? []
+        errors = try values.decodeIfPresent([MultiPhotoManifestError].self, forKey: .errors) ?? []
     }
 
     public var isExactSimultaneous: Bool { plan.isExactSimultaneous }

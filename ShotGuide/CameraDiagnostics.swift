@@ -1,5 +1,7 @@
 import Foundation
 import OSLog
+import UIKit
+import Darwin
 
 struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
     let timestamp: String
@@ -23,6 +25,12 @@ final class CameraDiagnostics: @unchecked Sendable {
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
     private var sequence = 0
+    private let reliabilityHeartbeatQueue = DispatchQueue(
+        label: "com.taption.shotguide.reliability-heartbeat",
+        qos: .utility
+    )
+    private var reliabilityHeartbeatTimer: DispatchSourceTimer?
+    private var reliabilitySoakStartedUptime: TimeInterval?
 
     private static let maximumLogBytes = 8 * 1_024 * 1_024
     private static let retainedTailBytes = 4 * 1_024 * 1_024
@@ -116,6 +124,82 @@ final class CameraDiagnostics: @unchecked Sendable {
         record(event, fields: details)
     }
 
+    /// Device-only heartbeat for the opt-in long-running UI test. Simulator
+    /// runs never satisfy the test's real-sensor gate, and normal launches do
+    /// not start this timer.
+    func startReliabilitySoakIfRequested() {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return }
+        lock.lock()
+        guard reliabilityHeartbeatTimer == nil else {
+            lock.unlock()
+            return
+        }
+        reliabilitySoakStartedUptime = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        record("reliability_soak_started", fields: [
+            "expected_duration_seconds": "1200",
+            "heartbeat_interval_seconds": "30",
+            "sensor_validation": "real_device_required"
+        ])
+        let timer = DispatchSource.makeTimerSource(queue: reliabilityHeartbeatQueue)
+        timer.schedule(
+            deadline: .now() + .seconds(30),
+            repeating: .seconds(30),
+            leeway: .seconds(2)
+        )
+        timer.setEventHandler { [weak self] in
+            self?.recordReliabilityHeartbeat()
+        }
+        lock.lock()
+        reliabilityHeartbeatTimer = timer
+        lock.unlock()
+        timer.resume()
+    }
+
+    func finishReliabilitySoak(reason: String, result: String, fields: [String: String] = [:]) {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return }
+        lock.lock()
+        let started = reliabilitySoakStartedUptime
+        let timer = reliabilityHeartbeatTimer
+        reliabilityHeartbeatTimer = nil
+        reliabilitySoakStartedUptime = nil
+        lock.unlock()
+        timer?.cancel()
+
+        var details = fields
+        details["reason"] = reason
+        details["result"] = result
+        if let started {
+            details["elapsed_seconds"] = String(
+                format: "%.1f",
+                max(0, ProcessInfo.processInfo.systemUptime - started)
+            )
+        }
+        record("reliability_soak_finished", fields: details)
+    }
+
+    private func recordReliabilityHeartbeat() {
+        lock.lock()
+        let started = reliabilitySoakStartedUptime
+        lock.unlock()
+        guard let started else { return }
+
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        record("reliability_soak_heartbeat", fields: [
+            "elapsed_seconds": String(
+                format: "%.1f",
+                max(0, ProcessInfo.processInfo.systemUptime - started)
+            ),
+            "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
+            "battery_level": String(format: "%.3f", UIDevice.current.batteryLevel),
+            "battery_state": Self.batteryStateName(UIDevice.current.batteryState),
+            "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
+            "memory_resident_bytes": String(Self.residentMemoryBytes())
+        ])
+    }
+
     func makePackage(now: Date = Date()) throws -> URL {
         record("diagnostics_package_requested")
         lock.lock()
@@ -194,6 +278,34 @@ final class CameraDiagnostics: @unchecked Sendable {
         case .critical: return "critical"
         @unknown default: return "unknown"
         }
+    }
+
+    private static func batteryStateName(_ state: UIDevice.BatteryState) -> String {
+        switch state {
+        case .unknown: return "unknown"
+        case .unplugged: return "unplugged"
+        case .charging: return "charging"
+        case .full: return "full"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static func residentMemoryBytes() -> UInt64 {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(
+                    mach_task_self_,
+                    task_flavor_t(MACH_TASK_BASIC_INFO),
+                    $0,
+                    &count
+                )
+            }
+        }
+        return result == KERN_SUCCESS ? UInt64(info.resident_size) : 0
     }
 }
 

@@ -18,9 +18,9 @@ let package = Package(
     targets: [
         .target(name: "CameraCore"),
         .target(name: "SensorEngine", dependencies: ["CameraCore"]),
-        .target(name: "DualCameraEngine", dependencies: ["CameraCore"]),
+        .target(name: "DualCameraEngine", dependencies: ["CameraCore", "ImagePipeline", "LUTKit"]),
         .target(name: "CameraOverlayKit", dependencies: ["CameraCore"]),
-        .target(name: "ImagePipeline", dependencies: ["CameraCore"]),
+        .target(name: "ImagePipeline", dependencies: ["CameraCore", "LUTKit"]),
         .target(name: "LUTKit", dependencies: ["CameraCore"]),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine"]),

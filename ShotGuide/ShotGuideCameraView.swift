@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import enum CameraCore.MultiCameraRole
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,6 +20,7 @@ struct GuideEditorView: View {
     @State private var focusPoint: CGPoint?
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
+    @State private var showingCaptureFolderPicker = false
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -242,6 +244,8 @@ struct GuideEditorView: View {
                     availableModes: camera.availableModes,
                     availableLenses: camera.availableLenses,
                     dualVideoOptions: camera.availableDualVideoOptions,
+                    dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
+                    dualBackVideoOptions: camera.availableDualBackVideoOptions,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
                     isCaptureDisabled: (camera.settings.mode == .dualAspect
@@ -250,13 +254,17 @@ struct GuideEditorView: View {
                             && !camera.multiPhotoCaptureEnabled),
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
-                    onRecentCapture: { showingRecentCapture = true },
+                    onRecentCapture: openPhotoLibrary,
                     onPauseRecording: camera.toggleRecordingPause,
                     onPhotoDuringRecording: camera.capturePhotoDuringRecording,
                     onBurst: { camera.captureBurst() },
                     onQuickTake: camera.startQuickTake,
                     onDiagnostics: camera.exportDiagnostics,
                     onLUT: { showingLUTPicker = true },
+                    captureStorageLabel: camera.captureTakeStorageSelection.displayName,
+                    captureStorageIsExternal: camera.captureTakeStorageSelection.isExternal,
+                    onChooseCaptureStorage: { showingCaptureFolderPicker = true },
+                    onResetCaptureStorage: camera.resetCaptureTakeFolder,
                     // ShotGuide guides/editing/quality surfaces stay available in
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: {},
@@ -319,21 +327,39 @@ struct GuideEditorView: View {
             )
         }
         .sheet(isPresented: $showingLUTPicker) {
-            CameraLUTPickerView(
-                items: camera.availableLUTs,
-                selectedIdentifier: Binding(
-                    get: { camera.selectedLUTIdentifier },
-                    set: { camera.selectLUT($0) }
-                ),
-                intensity: $camera.lutIntensity,
-                onImport: camera.importLUT
-            )
+            if camera.settings.mode == .multiPhoto {
+                MultiPhotoRoleLUTPickerView(
+                    items: camera.availableLUTs,
+                    selection: camera.multiPhotoLUTIdentifier,
+                    onSelect: camera.selectMultiPhotoLUT,
+                    intensity: $camera.lutIntensity,
+                    onImport: camera.importLUT
+                )
+            } else {
+                CameraLUTPickerView(
+                    items: camera.availableLUTs,
+                    selectedIdentifier: Binding(
+                        get: { camera.selectedLUTIdentifier },
+                        set: { camera.selectLUT($0) }
+                    ),
+                    intensity: $camera.lutIntensity,
+                    onImport: camera.importLUT
+                )
+            }
         }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
             Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
         } message: {
             Text(camera.lastError ?? "")
+        }
+        .fileImporter(
+            isPresented: $showingCaptureFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            camera.selectCaptureTakeFolder(url)
         }
     }
 
@@ -349,6 +375,15 @@ struct GuideEditorView: View {
             get: { camera.settings },
             set: { camera.applySettings($0) }
         )
+    }
+
+    private func openPhotoLibrary() {
+        camera.lastError = nil
+        camera.stop()
+        Task { @MainActor in
+            await Task.yield()
+            showingRecentCapture = true
+        }
     }
 
     private var recordingBinding: Binding<Bool> {
@@ -640,6 +675,81 @@ private struct CameraLUTPickerView: View {
             LinearGradient(colors: [.white, .gray, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
         default:
             LinearGradient(colors: [.red, .green, .blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+}
+
+private struct MultiPhotoRoleLUTPickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let items: [CameraLUTItem]
+    let selection: (MultiCameraRole) -> String
+    let onSelect: (String, MultiCameraRole) -> Void
+    @Binding var intensity: Double
+    let onImport: (URL) -> Void
+    @State private var importing = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(MultiCameraRole.allCases, id: \.self) { role in
+                        HStack {
+                            Text(roleTitle(role))
+                            Spacer()
+                            Menu(lutName(selection(role))) {
+                                ForEach(items) { item in
+                                    Button(item.name) { onSelect(item.id, role) }
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(lutName(selection(role)))
+                    }
+                } header: {
+                    Text(cameraUIString("camera.multiPhoto.lutByCamera"))
+                } footer: {
+                    Text(cameraUIString("camera.multiPhoto.lutOriginalNotice"))
+                }
+
+                Section(cameraUIString("camera.lut.intensity")) {
+                    HStack {
+                        Slider(value: $intensity, in: 0...1, step: 0.05)
+                            .tint(.yellow)
+                        Text("\(Int(intensity * 100))%")
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .navigationTitle(cameraUIString("camera.lut.title"))
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(cameraUIString("camera.action.import")) { importing = true }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(cameraUIString("camera.action.done")) { dismiss() }
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $importing,
+            allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            onImport(url)
+        }
+    }
+
+    private func lutName(_ identifier: String) -> String {
+        items.first(where: { $0.id == identifier })?.name ?? identifier
+    }
+
+    private func roleTitle(_ role: MultiCameraRole) -> String {
+        switch role {
+        case .backUltraWide: cameraUIString("camera.multiPhoto.role.ultraWide")
+        case .backWide: cameraUIString("camera.multiPhoto.role.wide")
+        case .backTelephoto: cameraUIString("camera.multiPhoto.role.telephoto")
+        case .front: cameraUIString("camera.multiPhoto.role.front")
         }
     }
 }

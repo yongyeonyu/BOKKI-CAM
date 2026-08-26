@@ -274,6 +274,52 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertFalse(copy.isExactSimultaneous)
     }
 
+    func testMultiPhotoManifestSeparatesDerivativesAndProcessingErrors() throws {
+        let start = CaptureClock(nanoseconds: 1_000)
+        let original = MultiPhotoAsset(
+            id: "take-front",
+            role: .front,
+            deviceID: "front",
+            url: URL(string: "memory://take/front")!,
+            captureTimestamp: start,
+            commonStart: start
+        )
+        let derivative = MultiPhotoDerivedAsset(
+            id: "take-front-lut",
+            originalAssetID: original.id,
+            role: .front,
+            url: URL(string: "memory://take/derived/front")!,
+            lutIdentifier: "warm",
+            lutIntensity: 0.7,
+            byteCount: 12
+        )
+        let error = MultiPhotoManifestError(
+            assetID: "take-wide",
+            role: .backWide,
+            stage: "lut_derivative",
+            message: "unknown LUT"
+        )
+        let manifest = MultiPhotoCaptureManifest(
+            takeID: "take",
+            plan: MultiPhotoCapturePlan(kind: .sequential, isExactSimultaneous: false),
+            commonStart: start,
+            assets: [original],
+            lutConfiguration: MultiPhotoLUTConfiguration(selections: [
+                MultiPhotoLUTSelection(role: .front, identifier: "warm", intensity: 0.7)
+            ]),
+            derivedAssets: [derivative],
+            errors: [error]
+        )
+        let copy = try JSONDecoder().decode(
+            MultiPhotoCaptureManifest.self,
+            from: JSONEncoder().encode(manifest)
+        )
+        XCTAssertEqual(copy, manifest)
+        XCTAssertEqual(copy.assets.count, 1)
+        XCTAssertEqual(copy.derivedAssets.first?.originalAssetID, original.id)
+        XCTAssertEqual(copy.errors.first?.assetID, "take-wide")
+    }
+
     func testFrameDescriptorFactoryProvidesBoundedFourCameraLayouts() {
         let roles = MultiCameraRole.allCases
         let factory = MultiPhotoFrameDescriptorFactory()

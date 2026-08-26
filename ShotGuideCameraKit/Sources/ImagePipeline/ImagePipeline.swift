@@ -1,4 +1,13 @@
 import CameraCore
+import Foundation
+import LUTKit
+
+#if canImport(CoreImage) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+import CoreImage
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+#endif
 
 public enum ThermalState: String, Codable, CaseIterable, Sendable {
     case nominal
@@ -66,3 +75,147 @@ public struct QualityPlanBuilder: Sendable {
         return QualityProcessingPlan(tier: inputIsRaw || macro || lowLight ? .enhanced : .nativeMax, stages: stages, maximumFrameCount: frameCount, preservesNativeISPResult: !inputIsRaw, reason: inputIsRaw ? "raw_pipeline" : "native_max_pipeline")
     }
 }
+
+public enum MultiPhotoOutputFormat: String, Codable, Sendable {
+    case heif
+    case jpeg
+}
+
+public struct MultiPhotoImageProcessingResult: Sendable {
+    public let data: Data
+    public let lutIdentifier: String
+    public let lutIntensity: Double
+
+    public init(data: Data, lutIdentifier: String, lutIntensity: Double) {
+        self.data = data
+        self.lutIdentifier = lutIdentifier
+        self.lutIntensity = min(max(lutIntensity, 0), 1)
+    }
+}
+
+public enum MultiPhotoImageProcessingError: Error, LocalizedError, Equatable, Sendable {
+    case missingLUTIdentifier
+    case unknownLUT(String)
+    case invalidImageData
+    case encodingFailed
+    case unsupportedPlatform
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingLUTIdentifier: return "LUT 식별자가 없습니다."
+        case .unknownLUT(let identifier): return "LUT를 찾을 수 없습니다: \(identifier)"
+        case .invalidImageData: return "이미지 데이터를 해석할 수 없습니다."
+        case .encodingFailed: return "파생 이미지 인코딩에 실패했습니다."
+        case .unsupportedPlatform: return "이 플랫폼에서는 이미지 파생 처리를 사용할 수 없습니다."
+        }
+    }
+}
+
+/// Produces one role-specific derivative from an encoded original. Processing
+/// is intentionally explicit: the caller supplies both the LUT identifier and
+/// its library, so no Apple/system LUT bundle is ever loaded implicitly.
+public struct MultiPhotoImageProcessor: Sendable {
+    private let context: ImageContext
+
+    public init() { context = ImageContext() }
+
+    public func process(
+        originalData: Data,
+        selection: MultiPhotoLUTSelection,
+        library: LUTLibrary,
+        outputFormat: MultiPhotoOutputFormat = .heif
+    ) throws -> MultiPhotoImageProcessingResult {
+        guard let identifier = selection.identifier, !identifier.isEmpty else {
+            throw MultiPhotoImageProcessingError.missingLUTIdentifier
+        }
+        guard let lut = library.lut(for: identifier) else {
+            throw MultiPhotoImageProcessingError.unknownLUT(identifier)
+        }
+        let derived = try context.apply(
+            originalData: originalData,
+            lut: lut,
+            intensity: selection.intensity,
+            outputFormat: outputFormat
+        )
+        return MultiPhotoImageProcessingResult(
+            data: derived,
+            lutIdentifier: identifier,
+            lutIntensity: selection.intensity
+        )
+    }
+}
+
+private struct ImageContext: Sendable {
+    #if canImport(CoreImage) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+    private let ciContext: CIContext
+
+    init() { ciContext = CIContext(options: [.cacheIntermediates: false]) }
+
+    func apply(
+        originalData: Data,
+        lut: CubeLUT,
+        intensity: Double,
+        outputFormat: MultiPhotoOutputFormat
+    ) throws -> Data {
+        guard let input = CIImage(data: originalData) else {
+            throw MultiPhotoImageProcessingError.invalidImageData
+        }
+        let dimension = max(2, lut.descriptor.size)
+        var cube = [Float]()
+        cube.reserveCapacity(dimension * dimension * dimension * 4)
+        for blue in 0..<dimension {
+            for green in 0..<dimension {
+                for red in 0..<dimension {
+                    let source = SIMD3<Double>(
+                        Double(red) / Double(dimension - 1),
+                        Double(green) / Double(dimension - 1),
+                        Double(blue) / Double(dimension - 1)
+                    )
+                    let mapped = lut.sample(red: source.x, green: source.y, blue: source.z)
+                    let amount = Float(min(max(intensity, 0), 1))
+                    cube.append(Float(source.x) * (1 - amount) + Float(mapped.red) * amount)
+                    cube.append(Float(source.y) * (1 - amount) + Float(mapped.green) * amount)
+                    cube.append(Float(source.z) * (1 - amount) + Float(mapped.blue) * amount)
+                    cube.append(1)
+                }
+            }
+        }
+        let cubeData = cube.withUnsafeBufferPointer { Data(buffer: $0) }
+        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
+            throw MultiPhotoImageProcessingError.encodingFailed
+        }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(dimension, forKey: "inputCubeDimension")
+        filter.setValue(cubeData, forKey: "inputCubeData")
+        filter.setValue(CGColorSpace(name: CGColorSpace.sRGB)!, forKey: "inputColorSpace")
+        guard let output = filter.outputImage,
+              let cgImage = ciContext.createCGImage(output, from: output.extent) else {
+            throw MultiPhotoImageProcessingError.encodingFailed
+        }
+        let data = NSMutableData()
+        let type: CFString = outputFormat == .heif ? UTType.heic.identifier as CFString : UTType.jpeg.identifier as CFString
+        guard let destination = CGImageDestinationCreateWithData(data, type, 1, nil) else {
+            throw MultiPhotoImageProcessingError.encodingFailed
+        }
+        let properties: [CFString: Any] = [kCGImagePropertyHasAlpha: false]
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw MultiPhotoImageProcessingError.encodingFailed
+        }
+        return data as Data
+    }
+    #else
+    init() {}
+
+    func apply(
+        originalData: Data,
+        lut: CubeLUT,
+        intensity: Double,
+        outputFormat: MultiPhotoOutputFormat
+    ) throws -> Data {
+        throw MultiPhotoImageProcessingError.unsupportedPlatform
+    }
+    #endif
+}
+
+public typealias RoleLUTImagePipeline = MultiPhotoImageProcessor

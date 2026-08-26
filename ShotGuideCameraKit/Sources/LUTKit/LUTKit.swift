@@ -71,6 +71,7 @@ public enum CubeLUTError: Error, Equatable, CustomStringConvertible {
     case nonFiniteValue
     case wrongValueCount(expected: Int, actual: Int)
     case invalidDomain
+    case invalidPixelData(expected: Int, actual: Int)
 
     public var description: String {
         switch self {
@@ -85,8 +86,133 @@ public enum CubeLUTError: Error, Equatable, CustomStringConvertible {
         case .nonFiniteValue: return "LUT contains a non-finite value"
         case .wrongValueCount(let expected, let actual): return "expected \(expected) RGB rows, got \(actual)"
         case .invalidDomain: return "domain minimum must be lower than maximum"
+        case .invalidPixelData(let expected, let actual): return "expected \(expected) RGBA bytes, got \(actual)"
         }
     }
+}
+
+public extension CubeLUT {
+    /// Samples the cube with trilinear interpolation. Input and output values
+    /// are normalized to the LUT domain and clamped at its boundaries.
+    func sample(red: Double, green: Double, blue: Double) -> LUTRGB {
+        let normalized = [red, green, blue].enumerated().map { index, value in
+            let minimum = [domainMinimum.red, domainMinimum.green, domainMinimum.blue][index]
+            let maximum = [domainMaximum.red, domainMaximum.green, domainMaximum.blue][index]
+            let normalizedValue = (value - minimum) / (maximum - minimum)
+            return normalizedValue.isFinite ? min(max(normalizedValue, 0), 1) : 0
+        }
+        guard descriptor.dimension == .threeD else {
+            return sample1D(normalized)
+        }
+        let size = descriptor.size
+        let coordinates = normalized.map { $0 * Double(size - 1) }
+        let lower = coordinates.map { Int($0.rounded(.down)) }
+        let upper = lower.map { min($0 + 1, size - 1) }
+        let fraction = zip(coordinates, lower).map { $0 - Double($1) }
+        var result = (red: 0.0, green: 0.0, blue: 0.0)
+        for z in 0...1 {
+            for y in 0...1 {
+                for x in 0...1 {
+                    let weight = (x == 0 ? 1 - fraction[0] : fraction[0])
+                        * (y == 0 ? 1 - fraction[1] : fraction[1])
+                        * (z == 0 ? 1 - fraction[2] : fraction[2])
+                    let index = (z == 0 ? lower[2] : upper[2]) * size * size
+                        + (y == 0 ? lower[1] : upper[1]) * size
+                        + (x == 0 ? lower[0] : upper[0])
+                    let value = values[index]
+                    result.red += value.red * weight
+                    result.green += value.green * weight
+                    result.blue += value.blue * weight
+                }
+            }
+        }
+        return (try? LUTRGB(red: result.red, green: result.green, blue: result.blue))
+            ?? LUTRGB.unchecked(red: result.red, green: result.green, blue: result.blue)
+    }
+
+    private func sample1D(_ normalized: [Double]) -> LUTRGB {
+        let size = descriptor.size
+        func channel(_ value: Double, _ component: KeyPath<LUTRGB, Double>) -> Double {
+            let position = value * Double(size - 1)
+            let lower = Int(position.rounded(.down))
+            let upper = min(lower + 1, size - 1)
+            let fraction = position - Double(lower)
+            return values[lower][keyPath: component] * (1 - fraction)
+                + values[upper][keyPath: component] * fraction
+        }
+        return LUTRGB.unchecked(
+            red: channel(normalized[0], \.red),
+            green: channel(normalized[1], \.green),
+            blue: channel(normalized[2], \.blue)
+        )
+    }
+}
+
+private extension LUTRGB {
+    init(uncheckedRed red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    static func unchecked(red: Double, green: Double, blue: Double) -> LUTRGB {
+        LUTRGB(uncheckedRed: red, green: green, blue: blue)
+    }
+}
+
+/// Applies a parsed LUT to packed 8-bit RGBA bytes without allocating an
+/// image-sized intermediate for each pixel. Alpha is copied unchanged.
+public struct LUTProcessor: Sendable {
+    public init() {}
+
+    public func apply(
+        to rgba: Data,
+        lut: CubeLUT,
+        intensity: Double = 1
+    ) throws -> Data {
+        guard rgba.count.isMultiple(of: 4) else {
+            throw CubeLUTError.invalidPixelData(expected: rgba.count + (4 - rgba.count % 4), actual: rgba.count)
+        }
+        let amount = min(max(intensity, 0), 1)
+        var output = Data(count: rgba.count)
+        rgba.withUnsafeBytes { input in
+            output.withUnsafeMutableBytes { destination in
+                guard let inputBase = input.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let outputBase = destination.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                for offset in stride(from: 0, to: rgba.count, by: 4) {
+                    let inputRGB = lut.sample(
+                        red: Double(inputBase[offset]) / 255,
+                        green: Double(inputBase[offset + 1]) / 255,
+                        blue: Double(inputBase[offset + 2]) / 255
+                    )
+                    outputBase[offset] = Self.byte(Double(inputBase[offset]) / 255 * (1 - amount) + inputRGB.red * amount)
+                    outputBase[offset + 1] = Self.byte(Double(inputBase[offset + 1]) / 255 * (1 - amount) + inputRGB.green * amount)
+                    outputBase[offset + 2] = Self.byte(Double(inputBase[offset + 2]) / 255 * (1 - amount) + inputRGB.blue * amount)
+                    outputBase[offset + 3] = inputBase[offset + 3]
+                }
+            }
+        }
+        return output
+    }
+
+    private static func byte(_ value: Double) -> UInt8 {
+        UInt8(min(max((value * 255).rounded(), 0), 255))
+    }
+}
+
+/// Explicitly supplied LUTs are the only LUT source used by the pipeline.
+/// No system or Apple-provided LUT bundle is loaded implicitly.
+public struct LUTLibrary: Sendable {
+    private let values: [String: CubeLUT]
+
+    public init(_ luts: [CubeLUT] = []) {
+        var values: [String: CubeLUT] = [:]
+        for lut in luts { values[lut.descriptor.identifier] = lut }
+        self.values = values
+    }
+
+    public func lut(for identifier: String) -> CubeLUT? { values[identifier] }
+    public var identifiers: [String] { values.keys.sorted() }
 }
 
 public struct CubeLUTParser: Sendable {

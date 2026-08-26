@@ -104,6 +104,8 @@ struct CameraControlsView: View {
     let availableModes: [CameraMode]
     let availableLenses: [CameraLens]
     let dualVideoOptions: [DualCaptureVideoOption]
+    let dualFrontVideoOptions: [DualCaptureVideoOption]
+    let dualBackVideoOptions: [DualCaptureVideoOption]
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
@@ -116,6 +118,10 @@ struct CameraControlsView: View {
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
     let onLUT: () -> Void
+    let captureStorageLabel: String
+    let captureStorageIsExternal: Bool
+    let onChooseCaptureStorage: () -> Void
+    let onResetCaptureStorage: () -> Void
     let onAdvancedSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
@@ -144,6 +150,8 @@ struct CameraControlsView: View {
         availableModes: [CameraMode] = CameraMode.allCases,
         availableLenses: [CameraLens] = [],
         dualVideoOptions: [DualCaptureVideoOption] = [],
+        dualFrontVideoOptions: [DualCaptureVideoOption] = [],
+        dualBackVideoOptions: [DualCaptureVideoOption] = [],
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
@@ -156,6 +164,10 @@ struct CameraControlsView: View {
         onQuickTake: @escaping () -> Void = {},
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
+        captureStorageLabel: String = "App",
+        captureStorageIsExternal: Bool = false,
+        onChooseCaptureStorage: @escaping () -> Void = {},
+        onResetCaptureStorage: @escaping () -> Void = {},
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
@@ -172,6 +184,8 @@ struct CameraControlsView: View {
         self.availableModes = availableModes
         self.availableLenses = availableLenses
         self.dualVideoOptions = dualVideoOptions
+        self.dualFrontVideoOptions = dualFrontVideoOptions
+        self.dualBackVideoOptions = dualBackVideoOptions
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
@@ -184,6 +198,10 @@ struct CameraControlsView: View {
         self.onQuickTake = onQuickTake
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
+        self.captureStorageLabel = captureStorageLabel
+        self.captureStorageIsExternal = captureStorageIsExternal
+        self.onChooseCaptureStorage = onChooseCaptureStorage
+        self.onResetCaptureStorage = onResetCaptureStorage
         self.onAdvancedSettings = onAdvancedSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
@@ -417,6 +435,65 @@ struct CameraControlsView: View {
         notifySettingsChanged()
     }
 
+    private func dualOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
+        side == .front ? dualFrontVideoOptions : dualBackVideoOptions
+    }
+
+    private func dualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
+        side == .front ? settings.dualFrontVideoResolution : settings.dualBackVideoResolution
+    }
+
+    private func dualFrameRate(for side: DualCaptureCameraSide) -> Double {
+        side == .front ? settings.dualFrontFrameRate : settings.dualBackFrameRate
+    }
+
+    private func supportsDualResolution(
+        _ resolution: CaptureVideoResolution,
+        side: DualCaptureCameraSide
+    ) -> Bool {
+        let options = dualOptions(for: side)
+        if resolution == .automatic { return !options.isEmpty }
+        return options.contains { $0.resolution == resolution }
+    }
+
+    private func dualFrameRateChoices(for side: DualCaptureCameraSide) -> [Double] {
+        let resolution = dualResolution(for: side)
+        return Array(Set(dualOptions(for: side).filter {
+            resolution == .automatic || $0.resolution == resolution
+        }.map(\.frameRate))).sorted()
+    }
+
+    private func setDualResolution(
+        _ resolution: CaptureVideoResolution,
+        side: DualCaptureCameraSide
+    ) {
+        if side == .front {
+            settings.dualFrontVideoResolution = resolution
+        } else {
+            settings.dualBackVideoResolution = resolution
+        }
+        let rates = dualOptions(for: side).filter {
+            resolution == .automatic || $0.resolution == resolution
+        }.map(\.frameRate)
+        if !rates.contains(dualFrameRate(for: side)), let replacement = rates.max() {
+            if side == .front {
+                settings.dualFrontFrameRate = replacement
+            } else {
+                settings.dualBackFrameRate = replacement
+            }
+        }
+        notifySettingsChanged()
+    }
+
+    private func setDualFrameRate(_ frameRate: Double, side: DualCaptureCameraSide) {
+        if side == .front {
+            settings.dualFrontFrameRate = frameRate
+        } else {
+            settings.dualBackFrameRate = frameRate
+        }
+        notifySettingsChanged()
+    }
+
     private var topActionCapsule: some View {
         HStack(spacing: 12) {
             if currentLightSupported {
@@ -620,24 +697,58 @@ struct CameraControlsView: View {
 
     private var videoFormatControls: some View {
         VStack(spacing: 10) {
+            if mode.usesMultiCamSession {
+                ForEach([DualCaptureCameraSide.front, .back], id: \.self) { side in
+                    HStack(spacing: 10) {
+                        settingMenu(
+                            title: cameraUIString(
+                                side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
+                            ),
+                            value: videoResolutionLabel(dualResolution(for: side))
+                        ) {
+                            ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
+                                Button(videoResolutionLabel(resolution)) {
+                                    setDualResolution(resolution, side: side)
+                                }
+                                .disabled(!supportsDualResolution(resolution, side: side))
+                            }
+                        }
+                        settingMenu(
+                            title: cameraUIString(
+                                side == .front ? "camera.menu.frontFPS" : "camera.menu.backFPS"
+                            ),
+                            value: "\(Int(dualFrameRate(for: side)))"
+                        ) {
+                            ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
+                                Button("\(Int(frameRate)) fps") {
+                                    setDualFrameRate(frameRate, side: side)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    settingMenu(title: cameraUIString("camera.menu.resolution"), value: currentVideoResolutionTitle) {
+                        ForEach(videoResolutionChoices, id: \.self) { resolution in
+                            Button(videoResolutionLabel(resolution)) {
+                                setVideoResolution(resolution)
+                            }
+                            .disabled(!supportsVideoResolution(resolution))
+                        }
+                    }
+                    settingMenu(title: cameraUIString("camera.menu.fps"), value: "\(Int(settings.frameRate))") {
+                        ForEach(videoFrameRateChoices, id: \.self) { frameRate in
+                            Button("\(Int(frameRate)) fps") {
+                                settings.frameRate = frameRate
+                                notifySettingsChanged()
+                            }
+                            .disabled(!supportsFrameRate(frameRate))
+                        }
+                    }
+                }
+            }
             HStack(spacing: 10) {
-                settingMenu(title: cameraUIString("camera.menu.resolution"), value: currentVideoResolutionTitle) {
-                    ForEach(videoResolutionChoices, id: \.self) { resolution in
-                        Button(videoResolutionLabel(resolution)) {
-                            setVideoResolution(resolution)
-                        }
-                        .disabled(!supportsVideoResolution(resolution))
-                    }
-                }
-                settingMenu(title: cameraUIString("camera.menu.fps"), value: "\(Int(settings.frameRate))") {
-                    ForEach(videoFrameRateChoices, id: \.self) { frameRate in
-                        Button("\(Int(frameRate)) fps") {
-                            settings.frameRate = frameRate
-                            notifySettingsChanged()
-                        }
-                        .disabled(!supportsFrameRate(frameRate))
-                    }
-                }
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
                     ForEach(capability.supportedVideoCodecs, id: \.self) { codec in
                         Button(videoCodecLabel(codec)) {
@@ -684,6 +795,19 @@ struct CameraControlsView: View {
                                 notifySettingsChanged()
                             }
                             .disabled(topology == .hardwareSoftware || topology == .softwareHardware)
+                        }
+                    }
+                }
+                settingMenu(
+                    title: cameraUIString("camera.menu.captureStorage"),
+                    value: captureStorageLabel
+                ) {
+                    Button(cameraUIString("camera.captureStorage.choose")) {
+                        onChooseCaptureStorage()
+                    }
+                    if captureStorageIsExternal {
+                        Button(cameraUIString("camera.captureStorage.useAppFolder")) {
+                            onResetCaptureStorage()
                         }
                     }
                 }

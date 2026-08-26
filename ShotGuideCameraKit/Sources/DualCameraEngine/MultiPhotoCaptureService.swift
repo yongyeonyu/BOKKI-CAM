@@ -3,6 +3,8 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import Foundation
+import ImagePipeline
+import LUTKit
 
 public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case multiCamUnavailable
@@ -41,15 +43,18 @@ public struct MultiPhotoMemoryResult: Sendable {
     public let take: MultiPhotoTake
     public let manifest: MultiPhotoCaptureManifest
     public let dataByAssetID: [String: Data]
+    public let dataByDerivedAssetID: [String: Data]
 
     public init(
         take: MultiPhotoTake,
         manifest: MultiPhotoCaptureManifest,
-        dataByAssetID: [String: Data]
+        dataByAssetID: [String: Data],
+        dataByDerivedAssetID: [String: Data] = [:]
     ) {
         self.take = take
         self.manifest = manifest
         self.dataByAssetID = dataByAssetID
+        self.dataByDerivedAssetID = dataByDerivedAssetID
     }
 }
 
@@ -208,7 +213,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    public func capture(roles: [MultiCameraRole]) async throws -> MultiPhotoMemoryResult {
+    public func capture(
+        roles: [MultiCameraRole],
+        lutConfiguration: MultiPhotoLUTConfiguration = .init(),
+        lutLibrary: LUTLibrary = .init(),
+        outputFormat: MultiPhotoOutputFormat = .heif
+    ) async throws -> MultiPhotoMemoryResult {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
@@ -302,17 +312,112 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             commonStart: commonStart,
             assets: assets
         )
+        let derivativeResult = processDerivatives(
+            assets: assets,
+            dataByAssetID: dataByAssetID,
+            lutConfiguration: lutConfiguration,
+            lutLibrary: lutLibrary,
+            outputFormat: outputFormat,
+            takeID: takeID,
+            retainedBytes: retainedBytes
+        )
         let manifest = MultiPhotoCaptureManifest(
             takeID: takeID,
             plan: measuredPlan,
             commonStart: commonStart,
             phaseTimings: phaseTimings,
-            assets: assets
+            assets: assets,
+            lutConfiguration: lutConfiguration,
+            derivedAssets: derivativeResult.derivedAssets,
+            errors: derivativeResult.errors
         )
         return MultiPhotoMemoryResult(
             take: take,
             manifest: manifest,
-            dataByAssetID: dataByAssetID
+            dataByAssetID: dataByAssetID,
+            dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+        )
+    }
+
+    private struct DerivativeResult {
+        let derivedAssets: [MultiPhotoDerivedAsset]
+        let errors: [MultiPhotoManifestError]
+        let dataByDerivedAssetID: [String: Data]
+    }
+
+    /// Processes one original at a time. Originals remain in
+    /// `dataByAssetID`, while derivative bytes are admitted only if the same
+    /// bounded in-memory budget still has room.
+    private func processDerivatives(
+        assets: [MultiPhotoAsset],
+        dataByAssetID: [String: Data],
+        lutConfiguration: MultiPhotoLUTConfiguration,
+        lutLibrary: LUTLibrary,
+        outputFormat: MultiPhotoOutputFormat,
+        takeID: String,
+        retainedBytes: Int
+    ) -> DerivativeResult {
+        let processor = MultiPhotoImageProcessor()
+        var derivedAssets: [MultiPhotoDerivedAsset] = []
+        var errors: [MultiPhotoManifestError] = []
+        var dataByDerivedAssetID: [String: Data] = [:]
+        var totalBytes = retainedBytes
+        for asset in assets {
+            guard let selection = lutConfiguration.selection(for: asset.role) else { continue }
+            guard let identifier = selection.identifier, !identifier.isEmpty else {
+                errors.append(MultiPhotoManifestError(
+                    assetID: asset.id,
+                    role: asset.role,
+                    stage: "lut_derivative",
+                    message: MultiPhotoImageProcessingError.missingLUTIdentifier.localizedDescription
+                ))
+                continue
+            }
+            guard let original = dataByAssetID[asset.id] else {
+                errors.append(MultiPhotoManifestError(
+                    assetID: asset.id,
+                    role: asset.role,
+                    stage: "lut_derivative",
+                    message: "원본 데이터가 없습니다."
+                ))
+                continue
+            }
+            do {
+                let result = try processor.process(
+                    originalData: original,
+                    selection: selection,
+                    library: lutLibrary,
+                    outputFormat: outputFormat
+                )
+                guard totalBytes <= maxInMemoryBytes - result.data.count else {
+                    throw MultiPhotoCaptureError.memoryLimitExceeded
+                }
+                let derivativeID = takeID + "-" + asset.role.rawValue + "-lut"
+                dataByDerivedAssetID[derivativeID] = result.data
+                totalBytes += result.data.count
+                derivedAssets.append(MultiPhotoDerivedAsset(
+                    id: derivativeID,
+                    originalAssetID: asset.id,
+                    role: asset.role,
+                    url: memoryDerivativeURL(takeID: takeID, role: asset.role),
+                    lutIdentifier: identifier,
+                    lutIntensity: selection.intensity,
+                    byteCount: result.data.count
+                ))
+            } catch {
+                // A derivative failure never removes or replaces its original.
+                errors.append(MultiPhotoManifestError(
+                    assetID: asset.id,
+                    role: asset.role,
+                    stage: "lut_derivative",
+                    message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                ))
+            }
+        }
+        return DerivativeResult(
+            derivedAssets: derivedAssets,
+            errors: errors,
+            dataByDerivedAssetID: dataByDerivedAssetID
         )
     }
 
@@ -603,6 +708,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func memoryURL(takeID: String, role: MultiCameraRole) -> URL {
         URL(string: "memory://\(takeID)/\(role.rawValue)")!
+    }
+
+    private func memoryDerivativeURL(takeID: String, role: MultiCameraRole) -> URL {
+        URL(string: "memory://\(takeID)/derived/\(role.rawValue)")!
     }
 
     private func setSustainableFormat(

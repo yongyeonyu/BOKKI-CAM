@@ -1,5 +1,19 @@
 import CameraCore
 
+public struct SensorFrameRateRange: Codable, Equatable, Hashable, Sendable {
+    public let minimum: Double
+    public let maximum: Double
+
+    public init(minimum: Double, maximum: Double) {
+        self.minimum = max(0, minimum)
+        self.maximum = max(self.minimum, maximum)
+    }
+
+    public func contains(_ frameRate: Double) -> Bool {
+        frameRate.isFinite && frameRate >= minimum && frameRate <= maximum
+    }
+}
+
 /// A format discovered from one physical sensor.  The discovery layer maps
 /// AVFoundation formats into this value so policy decisions stay testable and
 /// free of capture-session side effects.
@@ -13,6 +27,7 @@ public struct SensorVideoFormat: Codable, Equatable, Hashable, Sendable {
     public let supportsMultiCam: Bool
     public let bitDepth: Int
     public let supportsStabilization: Bool
+    public let frameRateRanges: [SensorFrameRateRange]
 
     public init(
         id: String,
@@ -23,7 +38,8 @@ public struct SensorVideoFormat: Codable, Equatable, Hashable, Sendable {
         supportsHDR: Bool = false,
         supportsMultiCam: Bool = false,
         bitDepth: Int = 8,
-        supportsStabilization: Bool = false
+        supportsStabilization: Bool = false,
+        frameRateRanges: [SensorFrameRateRange] = []
     ) {
         self.id = id
         self.width = max(1, width)
@@ -34,12 +50,46 @@ public struct SensorVideoFormat: Codable, Equatable, Hashable, Sendable {
         self.supportsMultiCam = supportsMultiCam
         self.bitDepth = max(8, bitDepth)
         self.supportsStabilization = supportsStabilization
+        self.frameRateRanges = frameRateRanges.filter { $0.maximum > 0 }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, width, height, minimumFrameRate, maximumFrameRate, supportsHDR
+        case supportsMultiCam, bitDepth, supportsStabilization, frameRateRanges
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id),
+            width: try values.decode(Int.self, forKey: .width),
+            height: try values.decode(Int.self, forKey: .height),
+            minimumFrameRate: try values.decode(Double.self, forKey: .minimumFrameRate),
+            maximumFrameRate: try values.decode(Double.self, forKey: .maximumFrameRate),
+            supportsHDR: try values.decodeIfPresent(Bool.self, forKey: .supportsHDR) ?? false,
+            supportsMultiCam: try values.decodeIfPresent(Bool.self, forKey: .supportsMultiCam) ?? false,
+            bitDepth: try values.decodeIfPresent(Int.self, forKey: .bitDepth) ?? 8,
+            supportsStabilization: try values.decodeIfPresent(Bool.self, forKey: .supportsStabilization) ?? false,
+            frameRateRanges: try values.decodeIfPresent([SensorFrameRateRange].self, forKey: .frameRateRanges) ?? []
+        )
     }
 
     public var pixelArea: Int64 { Int64(width) * Int64(height) }
 
     public func supports(frameRate: Double) -> Bool {
-        frameRate.isFinite && frameRate >= minimumFrameRate && frameRate <= maximumFrameRate
+        guard frameRate.isFinite else { return false }
+        if !frameRateRanges.isEmpty { return frameRateRanges.contains { $0.contains(frameRate) } }
+        return frameRate >= minimumFrameRate && frameRate <= maximumFrameRate
+    }
+
+    public func nearestSupportedFrameRate(to requested: Double) -> Double? {
+        guard requested.isFinite, maximumFrameRate > 0 else { return nil }
+        if frameRateRanges.isEmpty {
+            return min(max(requested, minimumFrameRate), maximumFrameRate)
+        }
+        return frameRateRanges
+            .map { min(max(requested, $0.minimum), $0.maximum) }
+            .min { abs($0 - requested) < abs($1 - requested) }
     }
 }
 
@@ -75,6 +125,103 @@ public enum SensorVideoSelectionPolicy: String, Codable, CaseIterable, Sendable 
     case maximumFrameRate
     case balanced
     case manual
+}
+
+public struct DualSensorVideoSelection: Codable, Equatable, Sendable {
+    public let front: SensorVideoMode
+    public let back: SensorVideoMode
+    public let requestedFrameRate: Double
+    public let fallbackReasons: [String]
+
+    public init(
+        front: SensorVideoMode,
+        back: SensorVideoMode,
+        requestedFrameRate: Double,
+        fallbackReasons: [String] = []
+    ) {
+        self.front = front
+        self.back = back
+        self.requestedFrameRate = requestedFrameRate
+        self.fallbackReasons = fallbackReasons
+    }
+
+    public var didFallback: Bool { !fallbackReasons.isEmpty }
+}
+
+/// Negotiates a common sustainable mode without touching AVCaptureDevice.
+/// The capture layer applies the returned format and frame duration while
+/// preserving the common lower-resolution/lower-FPS fallback contract.
+public struct DualSensorVideoNegotiator: Sendable {
+    public init() {}
+
+    public func negotiate(
+        front: SensorVideoCapability,
+        back: SensorVideoCapability,
+        requestedWidth: Int?,
+        requestedHeight: Int?,
+        requestedFrameRate: Double,
+        requiringMultiCam: Bool = true
+    ) -> DualSensorVideoSelection? {
+        guard requestedFrameRate.isFinite, requestedFrameRate > 0 else { return nil }
+        let frontFormats = front.formats(requiringMultiCam: requiringMultiCam)
+        let backFormats = back.formats(requiringMultiCam: requiringMultiCam)
+        let targetPixels: Int64
+        if let requestedWidth, let requestedHeight {
+            targetPixels = Int64(requestedWidth) * Int64(requestedHeight)
+        } else {
+            targetPixels = .max
+        }
+        let candidates: [(front: SensorVideoMode, back: SensorVideoMode)] = frontFormats.flatMap { frontFormat in
+            backFormats.compactMap { backFormat in
+                guard frontFormat.width == backFormat.width,
+                      frontFormat.height == backFormat.height else { return nil }
+                guard let frontRate = frontFormat.nearestSupportedFrameRate(to: requestedFrameRate),
+                      let backRate = backFormat.nearestSupportedFrameRate(to: requestedFrameRate) else { return nil }
+                let commonRate = min(frontRate, backRate)
+                guard frontFormat.supports(frameRate: commonRate),
+                      backFormat.supports(frameRate: commonRate) else { return nil }
+                return (
+                    front: SensorVideoMode(
+                        formatID: frontFormat.id,
+                        width: frontFormat.width,
+                        height: frontFormat.height,
+                        frameRate: commonRate,
+                        supportsHDR: frontFormat.supportsHDR,
+                        bitDepth: frontFormat.bitDepth
+                    ),
+                    back: SensorVideoMode(
+                        formatID: backFormat.id,
+                        width: backFormat.width,
+                        height: backFormat.height,
+                        frameRate: commonRate,
+                        supportsHDR: backFormat.supportsHDR,
+                        bitDepth: backFormat.bitDepth
+                    )
+                )
+            }
+        }
+        let allowed = candidates.filter { $0.front.pixelArea <= targetPixels && $0.front.frameRate <= requestedFrameRate }
+        let ranked = allowed.sorted { lhs, rhs in
+            let lhsExactRate = lhs.front.frameRate == requestedFrameRate
+            let rhsExactRate = rhs.front.frameRate == requestedFrameRate
+            if lhsExactRate != rhsExactRate { return lhsExactRate }
+            if lhs.front.pixelArea != rhs.front.pixelArea { return lhs.front.pixelArea > rhs.front.pixelArea }
+            return lhs.front.frameRate > rhs.front.frameRate
+        }
+        guard let selected = ranked.first else { return nil }
+        var reasons: [String] = []
+        if requestedWidth != nil && requestedHeight != nil,
+           (selected.front.width != requestedWidth || selected.front.height != requestedHeight) {
+            reasons.append("resolution_fallback")
+        }
+        if selected.front.frameRate != requestedFrameRate { reasons.append("frame_rate_fallback") }
+        return DualSensorVideoSelection(
+            front: selected.front,
+            back: selected.back,
+            requestedFrameRate: requestedFrameRate,
+            fallbackReasons: reasons
+        )
+    }
 }
 
 /// Runtime capability for one physical camera.  Virtual-device constituents

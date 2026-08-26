@@ -325,7 +325,7 @@ enum CapturePhotoResolution: String, CaseIterable, Hashable, Sendable {
     case megapixels48
 }
 
-enum CaptureVideoCodec: String, CaseIterable, Hashable, Sendable {
+enum CaptureVideoCodec: String, Codable, CaseIterable, Hashable, Sendable {
     case h264
     case hevc
     case proRes422
@@ -347,7 +347,7 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-enum CaptureVideoResolution: String, CaseIterable, Hashable, Sendable {
+enum CaptureVideoResolution: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case hd720
     case hd1080
@@ -434,6 +434,10 @@ struct CaptureSettings: Equatable, Sendable {
     var levelEnabled: Bool
     var videoResolution: CaptureVideoResolution
     var frameRate: Double
+    var dualFrontVideoResolution: CaptureVideoResolution
+    var dualFrontFrameRate: Double
+    var dualBackVideoResolution: CaptureVideoResolution
+    var dualBackFrameRate: Double
     var videoCodec: CaptureVideoCodec
     var hdrEnabled: Bool
     var videoPerformancePolicy: VideoPerformancePolicy
@@ -482,6 +486,10 @@ struct CaptureSettings: Equatable, Sendable {
         levelEnabled: true,
         videoResolution: .automatic,
         frameRate: 30,
+        dualFrontVideoResolution: .automatic,
+        dualFrontFrameRate: 30,
+        dualBackVideoResolution: .automatic,
+        dualBackFrameRate: 30,
         videoCodec: .hevc,
         hdrEnabled: true,
         videoPerformancePolicy: .automatic,

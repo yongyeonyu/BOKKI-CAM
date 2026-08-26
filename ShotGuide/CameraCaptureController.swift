@@ -1,6 +1,8 @@
 @preconcurrency import AVFoundation
 import AVKit
 import enum CameraCore.MultiCameraRole
+import struct CameraCore.MultiPhotoLUTConfiguration
+import struct CameraCore.MultiPhotoLUTSelection
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
@@ -11,7 +13,9 @@ import struct DualCameraEngine.MultiPhotoMemoryResult
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
+import enum ImagePipeline.MultiPhotoOutputFormat
 import ImageIO
+import struct LUTKit.LUTLibrary
 import Photos
 import SwiftUI
 import UIKit
@@ -152,6 +156,7 @@ final class CameraCaptureController: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var diagnosticsExportStatus: String?
     @Published private(set) var diagnosticsShareURL: URL?
+    @Published private(set) var captureTakeStorageSelection = CaptureTakeStorage.selection()
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
@@ -173,6 +178,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
     @Published private(set) var dualPreviewGeneration = 0
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
+    @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
+    @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var videoRotationAngle: CGFloat = 90
     @Published var orientationLock: CameraOrientationLock =
         CameraOrientationLock(
@@ -194,6 +201,7 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
+    @Published private(set) var multiPhotoLUTIdentifiers: [MultiCameraRole: String] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
@@ -272,6 +280,7 @@ final class CameraCaptureController: ObservableObject {
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
             multiPhotoPreviewLayout = layout
         }
+        multiPhotoLUTIdentifiers = Self.loadMultiPhotoLUTIdentifiers()
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -296,6 +305,7 @@ final class CameraCaptureController: ObservableObject {
                 if !self.availableLUTs.contains(where: { $0.id == self.selectedLUTIdentifier }) {
                     self.selectedLUTIdentifier = "identity"
                 }
+                self.reconcileMultiPhotoLUTIdentifiers()
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "lut_library_load_failed")
             }
@@ -311,6 +321,7 @@ final class CameraCaptureController: ObservableObject {
                 AVCaptureDevice.authorizationStatus(for: .audio)
             )
         ])
+        CameraDiagnostics.shared.startReliabilitySoakIfRequested()
     }
 
     deinit {
@@ -428,6 +439,23 @@ final class CameraCaptureController: ObservableObject {
         diagnosticsShareURL = nil
     }
 
+    func selectCaptureTakeFolder(_ url: URL) {
+        do {
+            captureTakeStorageSelection = try CaptureTakeStorage.selectExternalFolder(url)
+            CameraDiagnostics.shared.record("capture_take_folder_selected", fields: [
+                "folder": captureTakeStorageSelection.displayName
+            ])
+        } catch {
+            publishError(error)
+        }
+    }
+
+    func resetCaptureTakeFolder() {
+        CaptureTakeStorage.reset()
+        captureTakeStorageSelection = CaptureTakeStorage.selection()
+        CameraDiagnostics.shared.record("capture_take_folder_reset")
+    }
+
     func setMode(_ mode: CameraMode) {
         guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
         clearPendingLaunchRecovery()
@@ -490,6 +518,10 @@ final class CameraCaptureController: ObservableObject {
             || previous.lensID != updated.lensID
             || previous.videoResolution != updated.videoResolution
             || previous.frameRate != updated.frameRate
+            || previous.dualFrontVideoResolution != updated.dualFrontVideoResolution
+            || previous.dualFrontFrameRate != updated.dualFrontFrameRate
+            || previous.dualBackVideoResolution != updated.dualBackVideoResolution
+            || previous.dualBackFrameRate != updated.dualBackFrameRate
             || previous.hdrEnabled != updated.hdrEnabled
             || previous.videoPerformancePolicy != updated.videoPerformancePolicy
             || previous.videoEncodingQuality != updated.videoEncodingQuality
@@ -817,6 +849,7 @@ final class CameraCaptureController: ObservableObject {
                         publishError(error)
                     }
                 }
+                result = await exportCompletedTakeIfNeeded(result)
                 recentResult = result
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
@@ -861,7 +894,23 @@ final class CameraCaptureController: ObservableObject {
                 }
 
                 try validateMultiPhotoCapture(generation: generation)
-                let memoryResult = try await multiPhotoCaptureService.capture(roles: multiPhotoRoles)
+                let lutConfiguration = MultiPhotoLUTConfiguration(
+                    selections: multiPhotoRoles.compactMap { role in
+                        let identifier = self.multiPhotoLUTIdentifier(for: role)
+                        guard identifier != "identity" else { return nil }
+                        return MultiPhotoLUTSelection(
+                            role: role,
+                            identifier: identifier,
+                            intensity: self.lutIntensity
+                        )
+                    }
+                )
+                let memoryResult = try await multiPhotoCaptureService.capture(
+                    roles: multiPhotoRoles,
+                    lutConfiguration: lutConfiguration,
+                    lutLibrary: LUTLibrary(availableLUTs.map(\.cube)),
+                    outputFormat: settings.photoCodec == .jpeg ? .jpeg : .heif
+                )
                 try validateMultiPhotoCapture(generation: generation)
                 let saveSummary = settings.saveToPhotos
                     ? await saveMultiPhotoToPhotoLibrary(memoryResult)
@@ -877,7 +926,12 @@ final class CameraCaptureController: ObservableObject {
 
                 let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
                     ?? memoryResult.take.assets.first
-                let heroData = heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
+                let heroDerivative = heroAsset.flatMap { asset in
+                    memoryResult.manifest.derivedAssets.first { $0.originalAssetID == asset.id }
+                }
+                let heroData = heroDerivative.flatMap {
+                    memoryResult.dataByDerivedAssetID[$0.id]
+                } ?? heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
                 let maximumHostDelta = memoryResult.take.assets
                     .map { abs($0.hostTimestampDeltaNanoseconds) }
                     .max() ?? 0
@@ -896,13 +950,16 @@ final class CameraCaptureController: ObservableObject {
                         "capturePhaseCount": String(memoryResult.manifest.phaseTimings.count),
                         "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
                         "assetCount": String(memoryResult.take.assets.count),
+                        "derivedAssetCount": String(memoryResult.manifest.derivedAssets.count),
+                        "derivativeErrorCount": String(memoryResult.manifest.errors.count),
                         "maximumHostDeltaNanoseconds": String(maximumHostDelta),
                         "maximumPresentationDeltaNanoseconds": String(maximumPresentationDelta),
                         "photoLibraryFailureCount": String(saveSummary.failures.count),
                         "manifestURL": manifestURL.path,
                         "guideComposited": "false"
                     ],
-                    savedToPhotos: saveSummary.identifiers.count == memoryResult.take.assets.count
+                    savedToPhotos: saveSummary.identifiers.count
+                        == memoryResult.take.assets.count + memoryResult.manifest.derivedAssets.count
                 )
                 recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
                 photoLibrarySync.refresh()
@@ -913,6 +970,8 @@ final class CameraCaptureController: ObservableObject {
                     "phase_count": String(memoryResult.manifest.phaseTimings.count),
                     "exact_simultaneous": String(memoryResult.take.plan.isExactSimultaneous),
                     "asset_count": String(memoryResult.take.assets.count),
+                    "derived_asset_count": String(memoryResult.manifest.derivedAssets.count),
+                    "derivative_error_count": String(memoryResult.manifest.errors.count),
                     "maximum_host_delta_nanoseconds": String(maximumHostDelta),
                     "maximum_presentation_delta_nanoseconds": String(maximumPresentationDelta),
                     "photo_library_failure_count": String(saveSummary.failures.count),
@@ -1064,6 +1123,16 @@ final class CameraCaptureController: ObservableObject {
         selectedLUTIdentifier = identifier
     }
 
+    func multiPhotoLUTIdentifier(for role: MultiCameraRole) -> String {
+        multiPhotoLUTIdentifiers[role] ?? "identity"
+    }
+
+    func selectMultiPhotoLUT(_ identifier: String, for role: MultiCameraRole) {
+        guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        multiPhotoLUTIdentifiers[role] = identifier
+        UserDefaults.standard.set(identifier, forKey: Self.multiPhotoLUTDefaultsKey(role))
+    }
+
     func importLUT(from url: URL) {
         Task { [weak self] in
             guard let self else { return }
@@ -1071,9 +1140,19 @@ final class CameraCaptureController: ObservableObject {
                 let result = try await lutLibrary.importCube(from: url)
                 availableLUTs = result.items
                 selectedLUTIdentifier = result.importedIdentifier
+                reconcileMultiPhotoLUTIdentifiers()
             } catch {
                 publishError(error)
             }
+        }
+    }
+
+    private func reconcileMultiPhotoLUTIdentifiers() {
+        let identifiers = Set(availableLUTs.map(\.id))
+        for role in MultiCameraRole.allCases
+        where !identifiers.contains(multiPhotoLUTIdentifiers[role] ?? "identity") {
+            multiPhotoLUTIdentifiers[role] = "identity"
+            UserDefaults.standard.set("identity", forKey: Self.multiPhotoLUTDefaultsKey(role))
         }
     }
 
@@ -1446,6 +1525,10 @@ final class CameraCaptureController: ObservableObject {
         DualCaptureVideoConfiguration(
             resolution: captureSettings.videoResolution,
             frameRate: captureSettings.frameRate,
+            frontResolution: captureSettings.dualFrontVideoResolution,
+            frontFrameRate: captureSettings.dualFrontFrameRate,
+            backResolution: captureSettings.dualBackVideoResolution,
+            backFrameRate: captureSettings.dualBackFrameRate,
             codec: captureSettings.videoCodec,
             hdrEnabled: captureSettings.hdrEnabled,
             performancePolicy: captureSettings.videoPerformancePolicy,
@@ -1467,10 +1550,16 @@ final class CameraCaptureController: ObservableObject {
 
     private func reconcileDualVideoConfiguration() async {
         availableDualVideoOptions = await multiCamService.supportedVideoOptions()
+        availableDualFrontVideoOptions = await multiCamService.supportedVideoOptions(for: .front)
+        availableDualBackVideoOptions = await multiCamService.supportedVideoOptions(for: .back)
         guard let applied = await multiCamService.currentVideoConfiguration() else { return }
         var reconciled = settings
         reconciled.videoResolution = applied.applied.resolution
         reconciled.frameRate = applied.applied.frameRate
+        reconciled.dualFrontVideoResolution = applied.applied.resolution(for: .front)
+        reconciled.dualFrontFrameRate = applied.applied.frameRate(for: .front)
+        reconciled.dualBackVideoResolution = applied.applied.resolution(for: .back)
+        reconciled.dualBackFrameRate = applied.applied.frameRate(for: .back)
         reconciled.videoCodec = applied.applied.codec
         reconciled.videoPerformancePolicy = applied.applied.performancePolicy
         reconciled.dualEncoderTopology = applied.applied.encoderTopology
@@ -1480,6 +1569,10 @@ final class CameraCaptureController: ObservableObject {
         CameraDiagnostics.shared.record("multicam_controls_reconciled", fields: [
             "resolution": reconciled.videoResolution.rawValue,
             "frame_rate": String(reconciled.frameRate),
+            "front_resolution": reconciled.dualFrontVideoResolution.rawValue,
+            "front_frame_rate": String(reconciled.dualFrontFrameRate),
+            "back_resolution": reconciled.dualBackVideoResolution.rawValue,
+            "back_frame_rate": String(reconciled.dualBackFrameRate),
             "codec": reconciled.videoCodec.rawValue,
             "performance_policy": reconciled.videoPerformancePolicy.rawValue,
             "encoding_quality_requested": settings.videoEncodingQuality.rawValue,
@@ -1535,8 +1628,11 @@ final class CameraCaptureController: ObservableObject {
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         stopRecordingTimer()
+        let recordingDurationAtStop = recordingDuration
         Task { [weak self] in
             guard let self else { return }
+            var soakReason = "recording_stopped"
+            var soakResult = "pass"
             do {
                 var result: CaptureResult
                 if settings.mode == .dualAspect,
@@ -1571,18 +1667,29 @@ final class CameraCaptureController: ObservableObject {
                         try await saveDualVideosToPhotoLibrary(take)
                     }
                     var preferredURL = take.backVideoURL
-                    var metadata = [
+                    var pairedURL = take.frontVideoURL
+                    var metadata: [String: String] = [
                         "frontVideoURL": take.frontVideoURL.path,
+                        "backVideoURL": take.backVideoURL.path,
                         "audioURL": take.audioURL?.path ?? "",
                         "audioStemURLs": take.audioStemURLs.map(\.path).joined(separator: ";"),
                         "syncManifestURL": take.frontVideoURL.deletingLastPathComponent()
                             .appendingPathComponent("sync.json").path,
-                        "appliedResolution": appliedConfiguration?.applied.resolution.rawValue ?? "unknown",
-                        "appliedFrameRate": appliedConfiguration.map { String($0.applied.frameRate) } ?? "unknown",
-                        "appliedCodec": appliedConfiguration?.applied.codec.rawValue ?? "unknown",
-                        "hdrApplied": appliedConfiguration.map { String($0.applied.hdrEnabled) } ?? "false",
                         "guideComposited": "false"
                     ]
+                    if let appliedConfiguration {
+                        metadata["appliedResolution"] = appliedConfiguration.applied.resolution.rawValue
+                        metadata["appliedFrameRate"] = String(appliedConfiguration.applied.frameRate)
+                        metadata["frontAppliedResolution"] = appliedConfiguration.applied.resolution(for: .front).rawValue
+                        metadata["frontAppliedFrameRate"] = String(appliedConfiguration.applied.frameRate(for: .front))
+                        metadata["frontAppliedFormatID"] = appliedConfiguration.frontFormatID ?? "unknown"
+                        metadata["backAppliedResolution"] = appliedConfiguration.applied.resolution(for: .back).rawValue
+                        metadata["backAppliedFrameRate"] = String(appliedConfiguration.applied.frameRate(for: .back))
+                        metadata["backAppliedFormatID"] = appliedConfiguration.backFormatID ?? "unknown"
+                        metadata["formatFallbackReasons"] = appliedConfiguration.fallbackReasons.joined(separator: ",")
+                        metadata["appliedCodec"] = appliedConfiguration.applied.codec.rawValue
+                        metadata["hdrApplied"] = String(appliedConfiguration.applied.hdrEnabled)
+                    }
                     if let item = selectedVideoLUT {
                         do {
                             async let front = lutVideoProcessor.process(
@@ -1603,6 +1710,7 @@ final class CameraCaptureController: ObservableObject {
                                 ])
                             }
                             preferredURL = derivatives.1.derivativeURL
+                            pairedURL = derivatives.0.derivativeURL
                             metadata["frontLUTVideoURL"] = derivatives.0.derivativeURL.path
                             metadata["backLUTVideoURL"] = derivatives.1.derivativeURL.path
                             metadata["lutIdentifier"] = item.id
@@ -1618,6 +1726,7 @@ final class CameraCaptureController: ObservableObject {
                     result = CaptureResult(
                         kind: .video,
                         fileURL: preferredURL,
+                        pairedVideoURL: pairedURL,
                         mode: settings.mode,
                         metadata: metadata,
                         savedToPhotos: settings.saveToPhotos
@@ -1692,6 +1801,7 @@ final class CameraCaptureController: ObservableObject {
                         }
                     }
                 }
+                result = await exportCompletedTakeIfNeeded(result)
                 recentResult = result
                 if let url = result.fileURL {
                     recentThumbnail = await Self.videoThumbnail(at: url)
@@ -1701,13 +1811,81 @@ final class CameraCaptureController: ObservableObject {
                     capability = try await captureService.start(settings: settings)
                 }
             } catch {
+                soakReason = "capture_error"
+                soakResult = "fail"
                 publishError(error)
             }
+            CameraDiagnostics.shared.finishReliabilitySoak(
+                reason: soakReason,
+                result: soakResult,
+                fields: [
+                    "mode": settings.mode.rawValue,
+                    "recording_elapsed_seconds": String(format: "%.1f", recordingDurationAtStop)
+                ]
+            )
             isRecording = false
             isRecordingPaused = false
             isQuickTake = false
             isBusy = false
             recordingDuration = 0
+        }
+    }
+
+    private func exportCompletedTakeIfNeeded(_ result: CaptureResult) async -> CaptureResult {
+        guard result.mode.usesMultiCamSession || result.mode == .dualAspect,
+              let sourceURL = result.fileURL else { return result }
+        let anchorURL = ["syncManifestURL", "dualAspectManifestURL"]
+            .compactMap { result.metadata[$0] }
+            .map(URL.init(fileURLWithPath:))
+            .first ?? sourceURL
+        var additionalFiles = [sourceURL]
+        if let pairedVideoURL = result.pairedVideoURL { additionalFiles.append(pairedVideoURL) }
+        for key in [
+            "frontVideoURL", "backVideoURL", "vertical9x16URL", "horizontal16x9URL",
+            "masterURL", "frontLUTVideoURL", "backLUTVideoURL", "nativeVideoURL",
+            "lutVideoURL", "audioURL"
+        ] {
+            if let path = result.metadata[key], !path.isEmpty {
+                additionalFiles.append(URL(fileURLWithPath: path))
+            }
+        }
+        if let stems = result.metadata["audioStemURLs"] {
+            additionalFiles.append(contentsOf: stems.split(separator: ";").map {
+                URL(fileURLWithPath: String($0))
+            })
+        }
+        do {
+            let exportedDirectory = try await Task.detached(priority: .utility) {
+                try CaptureTakeStorage.exportCompletedTake(
+                    containing: anchorURL,
+                    additionalFiles: additionalFiles
+                )
+            }.value
+            var metadata = result.metadata
+            metadata["captureTakeFolder"] = exportedDirectory.path
+            metadata["captureTakeFolderExternal"] = String(captureTakeStorageSelection.isExternal)
+            CameraDiagnostics.shared.record("capture_take_folder_ready", fields: [
+                "external": String(captureTakeStorageSelection.isExternal),
+                "folder": exportedDirectory.lastPathComponent
+            ])
+            return CaptureResult(
+                kind: result.kind,
+                data: result.data,
+                fileURL: result.fileURL,
+                pairedVideoURL: result.pairedVideoURL,
+                mode: result.mode,
+                capturedAt: result.capturedAt,
+                metadata: metadata,
+                photoPayload: result.photoPayload,
+                savedToPhotos: result.savedToPhotos
+            )
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "capture_take_folder_export_failed",
+                fields: ["source_folder": anchorURL.deletingLastPathComponent().lastPathComponent]
+            )
+            return result
         }
     }
 
@@ -1754,9 +1932,15 @@ final class CameraCaptureController: ObservableObject {
     private func saveMultiPhotoToPhotoLibrary(
         _ result: MultiPhotoMemoryResult
     ) async -> MultiPhotoLibrarySaveSummary {
-        let missingAssetIDs = result.take.assets.compactMap { asset in
-            result.dataByAssetID[asset.id] == nil ? asset.id : nil
+        let originals = result.take.assets.compactMap { asset -> (String, Data)? in
+            result.dataByAssetID[asset.id].map { (asset.id, $0) }
         }
+        let derivatives = result.manifest.derivedAssets.compactMap { asset -> (String, Data)? in
+            result.dataByDerivedAssetID[asset.id].map { (asset.id, $0) }
+        }
+        let expectedIDs = result.take.assets.map(\.id) + result.manifest.derivedAssets.map(\.id)
+        let presentIDs = Set((originals + derivatives).map { $0.0 })
+        let missingAssetIDs = expectedIDs.filter { !presentIDs.contains($0) }
         guard missingAssetIDs.isEmpty else {
             return MultiPhotoLibrarySaveSummary(
                 identifiers: [:],
@@ -1773,8 +1957,8 @@ final class CameraCaptureController: ObservableObject {
         guard status == .authorized || status == .limited else {
             return MultiPhotoLibrarySaveSummary(
                 identifiers: [:],
-                failures: Dictionary(uniqueKeysWithValues: result.take.assets.map {
-                    ($0.id, "photo_library_permission_denied")
+                failures: Dictionary(uniqueKeysWithValues: expectedIDs.map {
+                    ($0, "photo_library_permission_denied")
                 })
             )
         }
@@ -1784,15 +1968,14 @@ final class CameraCaptureController: ObservableObject {
         } catch {
             return MultiPhotoLibrarySaveSummary(
                 identifiers: [:],
-                failures: Dictionary(uniqueKeysWithValues: result.take.assets.map {
-                    ($0.id, error.localizedDescription)
+                failures: Dictionary(uniqueKeysWithValues: expectedIDs.map {
+                    ($0, error.localizedDescription)
                 })
             )
         }
         var identifiers: [String: String] = [:]
         var failures: [String: String] = [:]
-        for asset in result.take.assets {
-            guard let data = result.dataByAssetID[asset.id] else { continue }
+        for (assetID, data) in originals + derivatives {
             var placeholderIdentifier: String?
             var mutationError: Error?
             do {
@@ -1815,9 +1998,9 @@ final class CameraCaptureController: ObservableObject {
                 guard let placeholderIdentifier else {
                     throw CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
                 }
-                identifiers[asset.id] = placeholderIdentifier
+                identifiers[assetID] = placeholderIdentifier
             } catch {
-                failures[asset.id] = error.localizedDescription
+                failures[assetID] = error.localizedDescription
             }
         }
         return MultiPhotoLibrarySaveSummary(identifiers: identifiers, failures: failures)
@@ -1883,7 +2066,12 @@ final class CameraCaptureController: ObservableObject {
     ) -> [MultiCameraRole: UIImage] {
         var thumbnails: [MultiCameraRole: UIImage] = [:]
         for asset in result.take.assets {
-            guard let data = result.dataByAssetID[asset.id],
+            let derivative = result.manifest.derivedAssets.first {
+                $0.originalAssetID == asset.id
+            }
+            let data = derivative.flatMap { result.dataByDerivedAssetID[$0.id] }
+                ?? result.dataByAssetID[asset.id]
+            guard let data,
                   let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -2139,18 +2327,28 @@ final class CameraCaptureController: ObservableObject {
                 queue: .main
             ) { [weak self] notification in
                 Task { @MainActor [weak self] in
+                    let isCurrent = self?.isCurrentSession(notification.object) == true
                     var fields = [
-                        "session": self?.sessionName(for: notification.object) ?? "unknown"
+                        "session": self?.sessionName(for: notification.object) ?? "unknown",
+                        "is_current": String(isCurrent)
                     ]
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
                         fields["error"] = error.localizedDescription
-                        self?.publishError(error)
                     }
                     CameraDiagnostics.shared.record("capture_session_runtime_error", fields: fields)
+#if targetEnvironment(simulator)
+                    let isDemoMode = ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo")
+#else
+                    let isDemoMode = false
+#endif
                     guard let self,
+                          !isDemoMode,
                           self.isLifecycleActive,
                           !self.isRecording,
-                          self.isCurrentSession(notification.object) else { return }
+                          isCurrent else { return }
+                    if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
+                        self.publishError(error)
+                    }
                     self.recoverFromRuntimeError()
                 }
             },
@@ -2339,6 +2537,18 @@ final class CameraCaptureController: ObservableObject {
         return UIImage(cgImage: result.image)
     }
 
+    private static func multiPhotoLUTDefaultsKey(_ role: MultiCameraRole) -> String {
+        "camera.multiPhoto.lut.\(role.rawValue)"
+    }
+
+    private static func loadMultiPhotoLUTIdentifiers(
+        defaults: UserDefaults = .standard
+    ) -> [MultiCameraRole: String] {
+        Dictionary(uniqueKeysWithValues: MultiCameraRole.allCases.map { role in
+            (role, defaults.string(forKey: multiPhotoLUTDefaultsKey(role)) ?? "identity")
+        })
+    }
+
     private static func loadSettings(defaults: UserDefaults = .standard) -> CaptureSettings {
         var settings = CaptureSettings.default
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
@@ -2408,6 +2618,18 @@ final class CameraCaptureController: ObservableObject {
             .flatMap(DualEncoderTopology.init(rawValue:)) {
             settings.dualEncoderTopology = topology
         }
+        if let resolution = defaults.string(forKey: "camera.video.dual.front.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.dualFrontVideoResolution = resolution
+        }
+        settings.dualFrontFrameRate = (defaults.object(forKey: "camera.video.dual.front.frameRate") as? NSNumber)?.doubleValue
+            ?? settings.dualFrontFrameRate
+        if let resolution = defaults.string(forKey: "camera.video.dual.back.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.dualBackVideoResolution = resolution
+        }
+        settings.dualBackFrameRate = (defaults.object(forKey: "camera.video.dual.back.frameRate") as? NSNumber)?.doubleValue
+            ?? settings.dualBackFrameRate
         return settings
     }
 
@@ -2441,6 +2663,10 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
+        defaults.set(settings.dualFrontVideoResolution.rawValue, forKey: "camera.video.dual.front.resolution")
+        defaults.set(settings.dualFrontFrameRate, forKey: "camera.video.dual.front.frameRate")
+        defaults.set(settings.dualBackVideoResolution.rawValue, forKey: "camera.video.dual.back.resolution")
+        defaults.set(settings.dualBackFrameRate, forKey: "camera.video.dual.back.frameRate")
     }
 
     private static func loadDualPreviewConfiguration(

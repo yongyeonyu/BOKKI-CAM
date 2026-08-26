@@ -415,7 +415,6 @@ struct PhotoLibraryView: View {
             Color.black.ignoresSafeArea()
             content
         }
-        .accessibilityIdentifier("shotguide.photo.library")
         .task { await store.start() }
         .onChange(of: store.assets) { oldAssets, newAssets in
             let previousID = selectedAssetID ?? oldAssets[safe: selection]?.id
@@ -520,8 +519,14 @@ struct PhotoLibraryView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, proxy.safeAreaInsets.top + 8)
+                .frame(width: viewport.width, alignment: .leading)
             }
-            .frame(width: viewport.width, height: viewport.height)
+            .frame(
+                width: viewport.width,
+                height: viewport.height,
+                alignment: .topLeading
+            )
+            .clipped()
             .contentShape(Rectangle())
             .offset(y: dismissTranslation)
             .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))

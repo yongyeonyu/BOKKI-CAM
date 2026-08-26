@@ -61,6 +61,10 @@
     "camera.livePhoto.off" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Live Photo off" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "Live Photo 끔" } } } },
     "camera.livePhoto.on" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Live Photo on" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "Live Photo 켬" } } } },
     "camera.menu.codec" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Codec" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "코덱" } } } },
+    "camera.menu.backFPS" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Back FPS" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 FPS" } } } },
+    "camera.menu.backResolution" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Back resolution" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 해상도" } } } },
+    "camera.menu.frontFPS" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Front FPS" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "전면 FPS" } } } },
+    "camera.menu.frontResolution" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Front resolution" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "전면 해상도" } } } },
     "camera.menu.format" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Format" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "포맷" } } } },
     "camera.menu.fps" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "FPS" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "FPS" } } } },
     "camera.menu.frameRate" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Frame rate" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "프레임률" } } } },
@@ -177,6 +181,15 @@
     ,"camera.encoderTopology.automatic" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "System automatic" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "시스템 자동" } } } }
     ,"camera.encoderTopology.hardware" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Hardware preferred" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "하드웨어 우선" } } } }
     ,"camera.encoderTopology.unavailableMixed" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Mixed unavailable" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "혼합 미지원" } } } }
+    ,"camera.menu.captureStorage" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Take folder" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "촬영 폴더" } } } }
+    ,"camera.captureStorage.choose" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose Files folder" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "파일 앱 폴더 선택" } } } }
+    ,"camera.captureStorage.useAppFolder" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Use app folder" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "앱 폴더 사용" } } } }
+    ,"camera.multiPhoto.lutByCamera" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "LUT by camera" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "카메라별 LUT" } } } }
+    ,"camera.multiPhoto.lutOriginalNotice" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Original photos are preserved. LUT results are saved as separate derivatives." } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "원본 사진은 보존되고 LUT 결과는 별도 파생본으로 저장됩니다." } } } }
+    ,"camera.multiPhoto.role.ultraWide" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Rear Ultra Wide" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 초광각" } } } }
+    ,"camera.multiPhoto.role.wide" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Rear Wide" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 광각" } } } }
+    ,"camera.multiPhoto.role.telephoto" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Rear Telephoto" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 망원" } } } }
+    ,"camera.multiPhoto.role.front" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Front" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "전면" } } } }
   },
   "version" : "1.0"
 }
