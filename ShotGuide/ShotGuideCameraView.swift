@@ -96,6 +96,7 @@ struct GuideEditorView: View {
                     onPhotoDuringRecording: camera.capturePhotoDuringRecording,
                     onBurst: { camera.captureBurst() },
                     onQuickTake: camera.startQuickTake,
+                    onDiagnostics: camera.exportDiagnostics,
                     // ShotGuide guides/editing/quality surfaces stay available in
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: {},
@@ -107,6 +108,7 @@ struct GuideEditorView: View {
 
                 captureStatusOverlay
                 cameraAccessOverlay
+                diagnosticsStatusOverlay
             }
         }
         .background(.black)
@@ -125,7 +127,15 @@ struct GuideEditorView: View {
         .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
             PhotoLibraryView()
         }
+        .sheet(isPresented: diagnosticsSharePresented) {
+            if let url = camera.diagnosticsShareURL {
+                DiagnosticsShareFallbackView(url: url) {
+                    camera.dismissDiagnosticsShare()
+                }
+            }
+        }
         .alert("ShotGuide", isPresented: errorPresented) {
+            Button("진단 로그 저장") { camera.exportDiagnostics() }
             Button("확인", role: .cancel) { camera.lastError = nil }
         } message: {
             Text(camera.lastError ?? "")
@@ -161,6 +171,13 @@ struct GuideEditorView: View {
         )
     }
 
+    private var diagnosticsSharePresented: Binding<Bool> {
+        Binding(
+            get: { camera.diagnosticsShareURL != nil },
+            set: { if !$0 { camera.dismissDiagnosticsShare() } }
+        )
+    }
+
     @ViewBuilder
     private var captureStatusOverlay: some View {
         if let countdown = camera.countdown {
@@ -178,6 +195,24 @@ struct GuideEditorView: View {
                 .background(.red.opacity(0.86), in: Capsule())
                 .padding(.top, 70)
                 .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosticsStatusOverlay: some View {
+        if let status = camera.diagnosticsExportStatus {
+            Text(status)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.black.opacity(0.78), in: Capsule())
+                .padding(.top, 54)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityLabel(status)
         }
     }
 
@@ -288,6 +323,42 @@ private struct PanoramaGuideOverlay: View {
         .padding(.bottom, 170)
         .shadow(color: .black.opacity(0.8), radius: 3)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct DiagnosticsShareFallbackView: View {
+    let url: URL
+    let onDismiss: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 22) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 44))
+                Text("iCloud Drive 직접 업로드를 사용할 수 없습니다.")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                Text("아래 버튼으로 진단 로그를 iCloud Drive 또는 원하는 위치에 저장할 수 있습니다.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                ShareLink(item: url) {
+                    Label("진단 로그 공유", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+            .padding(24)
+            .navigationTitle("진단 로그")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("닫기", action: onDismiss)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

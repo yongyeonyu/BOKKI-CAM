@@ -1,0 +1,309 @@
+import Foundation
+import OSLog
+
+struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
+    let timestamp: String
+    let sessionID: String
+    let sequence: Int
+    let event: String
+    let fields: [String: String]
+}
+
+/// Privacy-safe, persistent camera diagnostics. It records device and capture
+/// graph metadata only; photo, video, audio, filenames, and user content are
+/// never written to the log.
+final class CameraDiagnostics: @unchecked Sendable {
+    static let shared = CameraDiagnostics()
+
+    let sessionIdentifier: String
+    let logURL: URL
+
+    private let fileManager: FileManager
+    private let lock = NSLock()
+    private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
+    private let encoder = JSONEncoder()
+    private var sequence = 0
+
+    private static let maximumLogBytes = 8 * 1_024 * 1_024
+    private static let retainedTailBytes = 4 * 1_024 * 1_024
+    private static let retainedPackageCount = 6
+
+    init(
+        fileManager: FileManager = .default,
+        baseDirectoryURL: URL? = nil,
+        sessionIdentifier: String = UUID().uuidString
+    ) {
+        self.fileManager = fileManager
+        self.sessionIdentifier = sessionIdentifier
+        let base = baseDirectoryURL
+            ?? (try? fileManager.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            ))
+            ?? fileManager.temporaryDirectory
+        let directory = base
+            .appendingPathComponent("ShotGuide", isDirectory: true)
+            .appendingPathComponent("Diagnostics", isDirectory: true)
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        logURL = directory.appendingPathComponent("camera-latest.jsonl", isDirectory: false)
+
+        record("diagnostics_session_started", fields: [
+            "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+            "build_number": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            "hardware_model": Self.hardwareModel(),
+            "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
+            "physical_memory_bytes": String(ProcessInfo.processInfo.physicalMemory),
+            "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
+            "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState)
+        ])
+    }
+
+    func record(_ event: String, fields: [String: String] = [:]) {
+        console.info("\(event, privacy: .public)")
+        lock.lock()
+        defer { lock.unlock() }
+        sequence += 1
+        let entry = CameraDiagnosticEntry(
+            timestamp: Self.timestamp(Date()),
+            sessionID: sessionIdentifier,
+            sequence: sequence,
+            event: event,
+            fields: fields
+        )
+        do {
+            try rotateIfNeededLocked()
+            var data = try encoder.encode(entry)
+            data.append(0x0A)
+            if !fileManager.fileExists(atPath: logURL.path) {
+                try data.write(to: logURL, options: .atomic)
+                return
+            }
+            let handle = try FileHandle(forWritingTo: logURL)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            console.error("diagnostics_write_failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func record(error: Error, event: String, fields: [String: String] = [:]) {
+        var details = fields
+        details["error_type"] = String(reflecting: type(of: error))
+        details["error_description"] = error.localizedDescription
+        record(event, fields: details)
+    }
+
+    func makePackage(now: Date = Date()) throws -> URL {
+        record("diagnostics_package_requested")
+        lock.lock()
+        defer { lock.unlock() }
+
+        let packageDirectory = logURL.deletingLastPathComponent()
+            .appendingPathComponent("Exports", isDirectory: true)
+        try fileManager.createDirectory(at: packageDirectory, withIntermediateDirectories: true)
+        let packageURL = packageDirectory.appendingPathComponent(
+            "ShotGuideLogs-\(Self.filenameTimestamp(now)).jsonl",
+            isDirectory: false
+        )
+        if fileManager.fileExists(atPath: logURL.path) {
+            try fileManager.copyItem(at: logURL, to: packageURL)
+        } else {
+            try Data().write(to: packageURL, options: .atomic)
+        }
+        prunePackagesLocked(in: packageDirectory)
+        return packageURL
+    }
+
+    private func rotateIfNeededLocked() throws {
+        guard let size = (try? fileManager.attributesOfItem(atPath: logURL.path)[.size]) as? NSNumber,
+              size.intValue >= Self.maximumLogBytes else { return }
+        let data = try Data(contentsOf: logURL)
+        var tail = Data(data.suffix(Self.retainedTailBytes))
+        if let newline = tail.firstIndex(of: 0x0A), newline < tail.endIndex {
+            tail = Data(tail[tail.index(after: newline)...])
+        }
+        try tail.write(to: logURL, options: .atomic)
+    }
+
+    private func prunePackagesLocked(in directory: URL) {
+        guard let files = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let packages = files.filter {
+            $0.lastPathComponent.hasPrefix("ShotGuideLogs-") && $0.pathExtension == "jsonl"
+        }.sorted {
+            let left = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let right = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return left > right
+        }
+        for stale in packages.dropFirst(Self.retainedPackageCount) {
+            try? fileManager.removeItem(at: stale)
+        }
+    }
+
+    private static func timestamp(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    private static func filenameTimestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: date)
+    }
+
+    private static func hardwareModel() -> String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        return withUnsafeBytes(of: &systemInfo.machine) { bytes in
+            let value = bytes.prefix { $0 != 0 }
+            return String(decoding: value, as: UTF8.self)
+        }
+    }
+
+    private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+}
+
+enum ShotGuideDiagnosticsICloudExporter {
+    static let containerIdentifier = "iCloud.com.taption.shotguide"
+    static let folderName = "ShotGuideLogs"
+
+    typealias UbiquityTransfer = (_ sourceURL: URL, _ destinationURL: URL) throws -> Void
+
+    struct ExportResult: Equatable, Sendable {
+        let packageURL: URL
+        let destinationURL: URL
+        let folderURL: URL
+    }
+
+    struct UploadStatus: Equatable, Sendable {
+        let isUbiquitousItem: Bool
+        let isUploading: Bool
+        let isUploaded: Bool
+        let errorDescription: String?
+    }
+
+    enum ExportError: LocalizedError {
+        case iCloudUnavailable
+
+        var errorDescription: String? {
+            "iCloud Drive를 사용할 수 없습니다. iPad의 iCloud Drive와 ShotGuide 접근 권한을 확인해 주세요."
+        }
+    }
+
+    static func export(
+        packageURL: URL,
+        fileManager: FileManager = .default,
+        ubiquityContainerURL: URL? = nil,
+        stagingDirectoryURL: URL? = nil,
+        transferItem: UbiquityTransfer? = nil
+    ) throws -> ExportResult {
+        let containerURL: URL
+        if let ubiquityContainerURL {
+            containerURL = ubiquityContainerURL
+        } else if let resolved = fileManager.url(forUbiquityContainerIdentifier: containerIdentifier) {
+            containerURL = resolved
+        } else {
+            throw ExportError.iCloudUnavailable
+        }
+
+        let folderURL = containerURL
+            .appendingPathComponent("Documents", isDirectory: true)
+            .appendingPathComponent(folderName, isDirectory: true)
+        try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let destinationURL = availableDestinationURL(
+            named: packageURL.lastPathComponent,
+            in: folderURL,
+            fileManager: fileManager
+        )
+
+        if let transferItem {
+            try transferItem(packageURL, destinationURL)
+        } else {
+            let stagingDirectory = stagingDirectoryURL
+                ?? fileManager.temporaryDirectory.appendingPathComponent(
+                    "ShotGuideDiagnosticsUpload",
+                    isDirectory: true
+                )
+            try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+            let stagingURL = stagingDirectory.appendingPathComponent(
+                ".icloud-upload-\(UUID().uuidString)-\(packageURL.lastPathComponent)",
+                isDirectory: false
+            )
+            try fileManager.copyItem(at: packageURL, to: stagingURL)
+            do {
+                try fileManager.setUbiquitous(
+                    true,
+                    itemAt: stagingURL,
+                    destinationURL: destinationURL
+                )
+            } catch {
+                try? fileManager.removeItem(at: stagingURL)
+                throw error
+            }
+        }
+
+        return ExportResult(
+            packageURL: packageURL,
+            destinationURL: destinationURL,
+            folderURL: folderURL
+        )
+    }
+
+    static func uploadStatus(at url: URL) -> UploadStatus {
+        do {
+            let values = try url.resourceValues(forKeys: [
+                .isUbiquitousItemKey,
+                .ubiquitousItemIsUploadingKey,
+                .ubiquitousItemIsUploadedKey,
+                .ubiquitousItemUploadingErrorKey
+            ])
+            return UploadStatus(
+                isUbiquitousItem: values.isUbiquitousItem ?? false,
+                isUploading: values.ubiquitousItemIsUploading ?? false,
+                isUploaded: values.ubiquitousItemIsUploaded ?? false,
+                errorDescription: values.ubiquitousItemUploadingError?.localizedDescription
+            )
+        } catch {
+            return UploadStatus(
+                isUbiquitousItem: false,
+                isUploading: false,
+                isUploaded: false,
+                errorDescription: error.localizedDescription
+            )
+        }
+    }
+
+    private static func availableDestinationURL(
+        named filename: String,
+        in directory: URL,
+        fileManager: FileManager
+    ) -> URL {
+        let source = URL(fileURLWithPath: filename)
+        let stem = source.deletingPathExtension().lastPathComponent
+        let extensionName = source.pathExtension
+        var candidate = directory.appendingPathComponent(filename, isDirectory: false)
+        var suffix = 2
+        while fileManager.fileExists(atPath: candidate.path) {
+            let nextName = extensionName.isEmpty
+                ? "\(stem)-\(suffix)"
+                : "\(stem)-\(suffix).\(extensionName)"
+            candidate = directory.appendingPathComponent(nextName, isDirectory: false)
+            suffix += 1
+        }
+        return candidate
+    }
+}

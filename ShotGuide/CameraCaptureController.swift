@@ -40,6 +40,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var recentThumbnail: UIImage?
     @Published private(set) var recentResult: CaptureResult?
     @Published var lastError: String?
+    @Published private(set) var diagnosticsExportStatus: String?
+    @Published private(set) var diagnosticsShareURL: URL?
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
     @Published var dualPreviewLayout: DualCapturePreviewLayout = .backMain
@@ -69,6 +71,15 @@ final class CameraCaptureController: ObservableObject {
             self?.recentThumbnail = thumbnail
         }
         photoLibrarySync.start()
+        CameraDiagnostics.shared.record("camera_controller_initialized", fields: [
+            "initial_mode": settings.mode.rawValue,
+            "camera_authorization": Self.authorizationName(
+                AVCaptureDevice.authorizationStatus(for: .video)
+            ),
+            "microphone_authorization": Self.authorizationName(
+                AVCaptureDevice.authorizationStatus(for: .audio)
+            )
+        ])
     }
 
     deinit {
@@ -103,8 +114,54 @@ final class CameraCaptureController: ObservableObject {
         startupTask?.cancel()
         cancelPanorama()
         levelMonitor.stop()
+        CameraDiagnostics.shared.record("camera_controller_stop", fields: [
+            "mode": settings.mode.rawValue,
+            "is_recording": String(isRecording)
+        ])
         Task { await captureService.stop() }
         Task { try? await multiCamService.stop() }
+    }
+
+    func exportDiagnostics() {
+        diagnosticsExportStatus = "진단 로그를 준비하고 있습니다."
+        CameraDiagnostics.shared.record("diagnostics_export_requested", fields: [
+            "mode": settings.mode.rawValue,
+            "access_state": String(describing: accessState)
+        ])
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let packageURL = try CameraDiagnostics.shared.makePackage()
+                do {
+                    let result = try await Task.detached(priority: .utility) {
+                        try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)
+                    }.value
+                    diagnosticsShareURL = nil
+                    publishDiagnosticsStatus("iCloud Drive/ShotGuide/ShotGuideLogs에 업로드를 요청했습니다.")
+                    CameraDiagnostics.shared.record("diagnostics_icloud_export_queued", fields: [
+                        "filename": result.destinationURL.lastPathComponent,
+                        "folder": ShotGuideDiagnosticsICloudExporter.folderName,
+                        "container": ShotGuideDiagnosticsICloudExporter.containerIdentifier
+                    ])
+                    monitorDiagnosticsUpload(at: result.destinationURL)
+                } catch {
+                    diagnosticsShareURL = packageURL
+                    publishDiagnosticsStatus("iCloud Drive를 사용할 수 없어 로컬 공유 화면을 열었습니다.")
+                    CameraDiagnostics.shared.record(
+                        error: error,
+                        event: "diagnostics_icloud_export_failed",
+                        fields: ["local_package": packageURL.lastPathComponent]
+                    )
+                }
+            } catch {
+                diagnosticsExportStatus = nil
+                publishError(error)
+            }
+        }
+    }
+
+    func dismissDiagnosticsShare() {
+        diagnosticsShareURL = nil
     }
 
     func setMode(_ mode: CameraMode) {
@@ -385,6 +442,10 @@ final class CameraCaptureController: ObservableObject {
 
     private func startCapture() {
         startupTask?.cancel()
+        CameraDiagnostics.shared.record("camera_start_requested", fields: [
+            "mode": settings.mode.rawValue,
+            "position": settings.position.rawValue
+        ])
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
             capability = Self.simulatorDemoCapability
@@ -399,15 +460,32 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             await captureService.setVideoFrameSink(sensorDriver)
             do {
+                let requestedDualCapture = settings.mode == .dualCapture
                 var startupSettings = settings
                 if startupSettings.mode == .dualCapture { startupSettings.mode = .video }
                 var discovered = try await captureService.start(settings: startupSettings)
                 let dualReport = await multiCamService.capabilityReport()
                 discovered.supportsDualCapture = dualReport.isSupported
                 capability = discovered
-                if settings.mode == .dualCapture, dualReport.isSupported {
+                if requestedDualCapture {
+                    guard dualReport.isSupported else {
+                        settings = startupSettings
+                        Self.saveSettings(startupSettings)
+                        publishError(CaptureError.unsupported(
+                            dualReport.reason ?? "이 기기의 전·후면 카메라 조합은 MultiCam을 지원하지 않습니다."
+                        ))
+                        accessState = .ready
+                        levelMonitor.start()
+                        updateVideoRotation()
+                        return
+                    }
                     await captureService.stop()
-                    _ = try await multiCamService.start()
+                    do {
+                        _ = try await multiCamService.start()
+                    } catch {
+                        await recoverSingleCameraAfterDualFailure(error)
+                        return
+                    }
                 }
                 accessState = .ready
                 levelMonitor.start()
@@ -440,8 +518,37 @@ final class CameraCaptureController: ObservableObject {
                     capability = discovered
                 }
             } catch {
-                publishError(error)
+                if updated.mode == .dualCapture {
+                    await recoverSingleCameraAfterDualFailure(error)
+                } else {
+                    publishError(error)
+                }
             }
+        }
+    }
+
+    private func recoverSingleCameraAfterDualFailure(_ dualError: Error) async {
+        CameraDiagnostics.shared.record(
+            error: dualError,
+            event: "multicam_fallback_started"
+        )
+        try? await multiCamService.stop()
+        var fallback = settings
+        fallback.mode = .video
+        do {
+            var discovered = try await captureService.start(settings: fallback)
+            discovered.supportsDualCapture = false
+            settings = fallback
+            Self.saveSettings(fallback)
+            capability = discovered
+            accessState = .ready
+            levelMonitor.start()
+            updateVideoRotation()
+            CameraDiagnostics.shared.record("multicam_fallback_succeeded")
+            publishError(dualError)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "multicam_fallback_failed")
+            updateAccessState(from: error)
         }
     }
 
@@ -638,7 +745,39 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func publishError(_ error: Error) {
-        lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let description = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        CameraDiagnostics.shared.record(error: error, event: "camera_error_presented", fields: [
+            "mode": settings.mode.rawValue,
+            "position": settings.position.rawValue,
+            "access_state": String(describing: accessState)
+        ])
+        let diagnosticID = String(CameraDiagnostics.shared.sessionIdentifier.prefix(8))
+        lastError = "\(description)\n진단 ID: \(diagnosticID)"
+    }
+
+    private func publishDiagnosticsStatus(_ message: String) {
+        diagnosticsExportStatus = message
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, diagnosticsExportStatus == message else { return }
+            diagnosticsExportStatus = nil
+        }
+    }
+
+    private func monitorDiagnosticsUpload(at url: URL) {
+        Task.detached(priority: .utility) {
+            for delay in [1, 6, 13] {
+                try? await Task.sleep(for: .seconds(delay))
+                let status = ShotGuideDiagnosticsICloudExporter.uploadStatus(at: url)
+                CameraDiagnostics.shared.record("diagnostics_icloud_upload_status", fields: [
+                    "filename": url.lastPathComponent,
+                    "is_ubiquitous": String(status.isUbiquitousItem),
+                    "is_uploading": String(status.isUploading),
+                    "is_uploaded": String(status.isUploaded),
+                    "error": status.errorDescription ?? "none"
+                ])
+            }
+        }
     }
 
     private func updateSystemCameraContext() {
@@ -655,11 +794,30 @@ final class CameraCaptureController: ObservableObject {
         let notifications = NotificationCenter.default
         sessionObservers = [
             notifications.addObserver(
+                forName: AVCaptureSession.wasInterruptedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                Task { @MainActor [weak self] in
+                    let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?
+                        .stringValue ?? "unknown"
+                    CameraDiagnostics.shared.record("capture_session_interrupted", fields: [
+                        "session": self?.sessionName(for: notification.object) ?? "unknown",
+                        "reason": reason
+                    ])
+                }
+            },
+            notifications.addObserver(
                 forName: AVCaptureSession.interruptionEndedNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.resumePreview() }
+            ) { [weak self] notification in
+                Task { @MainActor [weak self] in
+                    CameraDiagnostics.shared.record("capture_session_interruption_ended", fields: [
+                        "session": self?.sessionName(for: notification.object) ?? "unknown"
+                    ])
+                    self?.resumePreview()
+                }
             },
             notifications.addObserver(
                 forName: AVCaptureSession.runtimeErrorNotification,
@@ -667,9 +825,14 @@ final class CameraCaptureController: ObservableObject {
                 queue: .main
             ) { [weak self] notification in
                 Task { @MainActor [weak self] in
+                    var fields = [
+                        "session": self?.sessionName(for: notification.object) ?? "unknown"
+                    ]
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
+                        fields["error"] = error.localizedDescription
                         self?.publishError(error)
                     }
+                    CameraDiagnostics.shared.record("capture_session_runtime_error", fields: fields)
                     self?.resumePreview()
                 }
             },
@@ -683,6 +846,14 @@ final class CameraCaptureController: ObservableObject {
         ]
     }
 
+    private func sessionName(for object: Any?) -> String {
+        if let session = object as? AVCaptureSession {
+            if session === dualPreviewSession { return "multicam" }
+            if session === previewSession { return "single" }
+        }
+        return "unknown"
+    }
+
     private func updateVideoRotation() {
         let angle: CGFloat
         switch UIDevice.current.orientation {
@@ -692,6 +863,16 @@ final class CameraCaptureController: ObservableObject {
         default: angle = 90
         }
         Task { await captureService.setVideoRotationAngle(angle) }
+    }
+
+    private static func authorizationName(_ status: AVAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "not_determined"
+        case .restricted: return "restricted"
+        case .denied: return "denied"
+        case .authorized: return "authorized"
+        @unknown default: return "unknown"
+        }
     }
 
     private static func videoThumbnail(at url: URL) async -> UIImage? {

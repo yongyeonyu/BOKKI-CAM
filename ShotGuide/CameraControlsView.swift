@@ -98,6 +98,7 @@ struct CameraControlsView: View {
     let onPhotoDuringRecording: () -> Void
     let onBurst: () -> Void
     let onQuickTake: () -> Void
+    let onDiagnostics: () -> Void
     let onAdvancedSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
@@ -134,6 +135,7 @@ struct CameraControlsView: View {
         onPhotoDuringRecording: @escaping () -> Void = {},
         onBurst: @escaping () -> Void = {},
         onQuickTake: @escaping () -> Void = {},
+        onDiagnostics: @escaping () -> Void = {},
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
@@ -155,6 +157,7 @@ struct CameraControlsView: View {
         self.onPhotoDuringRecording = onPhotoDuringRecording
         self.onBurst = onBurst
         self.onQuickTake = onQuickTake
+        self.onDiagnostics = onDiagnostics
         self.onAdvancedSettings = onAdvancedSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
@@ -408,6 +411,13 @@ struct CameraControlsView: View {
                     }
                     videoFormatControls
                 }
+                Button(action: onDiagnostics) {
+                    Label("진단 로그 iCloud 저장", systemImage: "icloud.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("button.camera.export_diagnostics")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)

@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import ShotGuide
 
@@ -184,5 +185,94 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(manifest.frontOffsetSeconds, 0, accuracy: 0.0001)
         XCTAssertEqual(manifest.backOffsetSeconds, 0.033, accuracy: 0.0001)
+    }
+
+    func testDualCapturePairSelectorAdmitsIPadCenterStageUltraWideCamera() {
+        let frontUltraWide = DualCaptureDeviceDescriptor(
+            id: "ipad-front-ultrawide",
+            position: .front,
+            deviceType: AVCaptureDevice.DeviceType.builtInUltraWideCamera.rawValue,
+            isVirtual: false
+        )
+        let backWide = DualCaptureDeviceDescriptor(
+            id: "ipad-back-wide",
+            position: .back,
+            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            isVirtual: false
+        )
+        XCTAssertEqual(
+            DualCaptureDevicePairSelector.select(from: [[frontUltraWide, backWide]]),
+            DualCaptureDevicePairSelection(
+                frontID: frontUltraWide.id,
+                backID: backWide.id
+            )
+        )
+    }
+
+    func testDualCapturePairSelectorRejectsCamerasOutsideSameSupportedSet() {
+        let front = DualCaptureDeviceDescriptor(
+            id: "front",
+            position: .front,
+            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            isVirtual: false
+        )
+        let back = DualCaptureDeviceDescriptor(
+            id: "back",
+            position: .back,
+            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            isVirtual: false
+        )
+        XCTAssertNil(DualCaptureDevicePairSelector.select(from: [[front], [back]]))
+    }
+
+    func testCameraDiagnosticsWritesJSONLAndBuildsExportPackage() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDiagnosticsTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let diagnostics = CameraDiagnostics(
+            baseDirectoryURL: root,
+            sessionIdentifier: "TEST-SESSION"
+        )
+        diagnostics.record("multicam_test_event", fields: ["front_type": "ultra_wide"])
+        let packageURL = try diagnostics.makePackage(now: Date(timeIntervalSince1970: 0))
+        let lines = try String(contentsOf: packageURL, encoding: .utf8)
+            .split(separator: "\n")
+        let entries = try lines.map {
+            try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0.utf8))
+        }
+        XCTAssertTrue(entries.contains { entry in
+            entry.event == "multicam_test_event"
+                && entry.sessionID == "TEST-SESSION"
+                && entry.fields["front_type"] == "ultra_wide"
+        })
+    }
+
+    func testDiagnosticsICloudExporterUsesPublicDocumentsFolderAndAvoidsCollisions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideICloudTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let packageURL = root.appendingPathComponent("ShotGuideLogs-test.jsonl")
+        try Data("{}\n".utf8).write(to: packageURL)
+        let container = root.appendingPathComponent("iCloudContainer", isDirectory: true)
+        let transfer: ShotGuideDiagnosticsICloudExporter.UbiquityTransfer = { source, destination in
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+
+        let first = try ShotGuideDiagnosticsICloudExporter.export(
+            packageURL: packageURL,
+            ubiquityContainerURL: container,
+            transferItem: transfer
+        )
+        let second = try ShotGuideDiagnosticsICloudExporter.export(
+            packageURL: packageURL,
+            ubiquityContainerURL: container,
+            transferItem: transfer
+        )
+
+        XCTAssertEqual(first.folderURL.lastPathComponent, "ShotGuideLogs")
+        XCTAssertEqual(first.folderURL.deletingLastPathComponent().lastPathComponent, "Documents")
+        XCTAssertEqual(first.destinationURL.lastPathComponent, "ShotGuideLogs-test.jsonl")
+        XCTAssertEqual(second.destinationURL.lastPathComponent, "ShotGuideLogs-test-2.jsonl")
     }
 }

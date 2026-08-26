@@ -106,6 +106,72 @@ enum DualCaptureSupportPolicy {
     }
 }
 
+struct DualCaptureDeviceDescriptor: Equatable, Sendable {
+    enum Position: String, Sendable {
+        case front
+        case back
+        case unspecified
+    }
+
+    let id: String
+    let position: Position
+    let deviceType: String
+    let isVirtual: Bool
+}
+
+struct DualCaptureDevicePairSelection: Equatable, Sendable {
+    let frontID: String
+    let backID: String
+}
+
+/// Selects only a pair Apple explicitly lists as valid for simultaneous use.
+/// The preference for physical wide cameras keeps the initial graph cost low,
+/// while still admitting the Ultra Wide Center Stage camera used by iPad.
+enum DualCaptureDevicePairSelector {
+    static func select(
+        from supportedSets: [[DualCaptureDeviceDescriptor]]
+    ) -> DualCaptureDevicePairSelection? {
+        var candidates: [(selection: DualCaptureDevicePairSelection, score: Int)] = []
+        for set in supportedSets {
+            let fronts = set.filter { $0.position == .front }
+            let backs = set.filter { $0.position == .back }
+            for front in fronts {
+                for back in backs {
+                    candidates.append((
+                        DualCaptureDevicePairSelection(frontID: front.id, backID: back.id),
+                        rank(front) + rank(back)
+                    ))
+                }
+            }
+        }
+        return candidates.min {
+            if $0.score != $1.score { return $0.score < $1.score }
+            if $0.selection.frontID != $1.selection.frontID {
+                return $0.selection.frontID < $1.selection.frontID
+            }
+            return $0.selection.backID < $1.selection.backID
+        }?.selection
+    }
+
+    private static func rank(_ device: DualCaptureDeviceDescriptor) -> Int {
+        let virtualPenalty = device.isVirtual ? 100 : 0
+        let typeRank: Int
+        switch device.deviceType {
+        case AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue:
+            typeRank = 0
+        case AVCaptureDevice.DeviceType.builtInUltraWideCamera.rawValue:
+            typeRank = 1
+        case AVCaptureDevice.DeviceType.builtInTrueDepthCamera.rawValue:
+            typeRank = 2
+        case AVCaptureDevice.DeviceType.builtInTelephotoCamera.rawValue:
+            typeRank = 3
+        default:
+            typeRank = 10
+        }
+        return virtualPenalty + typeRank
+    }
+}
+
 private enum DualCaptureCameraSide: Sendable {
     case front
     case back
@@ -155,12 +221,24 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         guard !didFinish, let timestamp = sampleTimestamp(sampleBuffer) else { return }
         switch side {
         case .front:
-            if frontFirst == nil { frontFirst = timestamp }
+            if frontFirst == nil {
+                frontFirst = timestamp
+                CameraDiagnostics.shared.record("multicam_first_video_sample", fields: [
+                    "side": "front",
+                    "pts_seconds": String(timestamp.seconds)
+                ])
+            }
             if !didStart { frontPending.append(sampleBuffer) }
             else { append(sampleBuffer, to: frontInput) }
             frontCount += 1
         case .back:
-            if backFirst == nil { backFirst = timestamp }
+            if backFirst == nil {
+                backFirst = timestamp
+                CameraDiagnostics.shared.record("multicam_first_video_sample", fields: [
+                    "side": "back",
+                    "pts_seconds": String(timestamp.seconds)
+                ])
+            }
             if !didStart { backPending.append(sampleBuffer) }
             else { append(sampleBuffer, to: backInput) }
             backCount += 1
@@ -172,7 +250,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !didFinish, includeAudio, let timestamp = sampleTimestamp(sampleBuffer) else { return }
-        if audioFirst == nil { audioFirst = timestamp }
+        if audioFirst == nil {
+            audioFirst = timestamp
+            CameraDiagnostics.shared.record("multicam_first_audio_sample", fields: [
+                "pts_seconds": String(timestamp.seconds)
+            ])
+        }
         if !didStart { audioPending.append(sampleBuffer) }
         else {
             append(sampleBuffer, to: frontAudioInput)
@@ -218,9 +301,19 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             group.notify(queue: .global(qos: .userInitiated)) {
                 let failed = writers.first { $0.status == .failed }
                 if let error = failed?.error {
+                    CameraDiagnostics.shared.record(error: error, event: "multicam_writer_finish_failed")
                     continuation.resume(throwing: error)
                     return
                 }
+                CameraDiagnostics.shared.record("multicam_recording_finished", fields: [
+                    "common_start_seconds": String(commonStart.seconds),
+                    "front_first_seconds": String(frontFirst.seconds),
+                    "back_first_seconds": String(backFirst.seconds),
+                    "audio_first_seconds": audioFirst.map { String($0.seconds) } ?? "none",
+                    "front_frame_count": String(frontCount),
+                    "back_frame_count": String(backCount),
+                    "audio_sample_count": String(audioCount)
+                ])
                 continuation.resume(returning: DualCaptureSyncManifest(
                     commonStartSeconds: commonStart.seconds,
                     frontFirstSampleSeconds: frontFirst.seconds,
@@ -313,7 +406,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             backPending.removeAll(keepingCapacity: false)
             audioPending.removeAll(keepingCapacity: false)
         } catch {
-            return
+            CameraDiagnostics.shared.record(error: error, event: "multicam_writer_start_failed")
         }
     }
 
@@ -404,20 +497,21 @@ actor MultiCamCaptureService {
     }
 
     func capabilityReport() -> DualCaptureCapabilityReport {
-        let front = findCamera(position: .front)
-        let back = findCamera(position: .back)
-        let canAddOutputs = configured || (session.canAddOutput(frontOutput) && session.canAddOutput(backOutput))
+        let discovery = discoverCameraPair()
+        let front = frontInput?.device ?? discovery.front
+        let back = backInput?.device ?? discovery.back
+        let canAddOutputs = (front != nil && back != nil)
+            && (configured || (session.canAddOutput(frontOutput) && session.canAddOutput(backOutput)))
         let base = DualCaptureSupportPolicy.evaluate(
             isMultiCamSupported: AVCaptureMultiCamSession.isMultiCamSupported,
-            hasFrontCamera: front != nil,
-            hasBackCamera: back != nil,
+            hasFrontCamera: discovery.devices.contains { $0.position == .front },
+            hasBackCamera: discovery.devices.contains { $0.position == .back },
             canAddIndependentOutputs: canAddOutputs,
             supportsAudio: AVCaptureDevice.default(for: .audio) != nil,
-            hardwareCost: nil,
-            systemPressureCost: nil
+            hardwareCost: configured ? session.hardwareCost : nil,
+            systemPressureCost: configured ? session.systemPressureCost : nil
         )
-        guard base.isSupported else { return base }
-        return DualCaptureCapabilityReport(
+        let report = base.isSupported ? DualCaptureCapabilityReport(
             isSupported: true,
             frontCameraID: front?.uniqueID,
             backCameraID: back?.uniqueID,
@@ -428,28 +522,64 @@ actor MultiCamCaptureService {
             hardwareCost: session.hardwareCost,
             systemPressureCost: session.systemPressureCost,
             reason: base.reason
-        )
+        ) : base
+        CameraDiagnostics.shared.record("multicam_capability_report", fields: [
+            "is_multicam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported),
+            "is_supported": String(report.isSupported),
+            "reason": report.reason ?? "none",
+            "discovered_devices": discovery.deviceSummary,
+            "supported_device_sets": discovery.supportedSetSummary,
+            "selected_front": front.map(Self.deviceSummary) ?? "none",
+            "selected_back": back.map(Self.deviceSummary) ?? "none",
+            "hardware_cost": configured ? String(session.hardwareCost) : "not_configured",
+            "system_pressure_cost": configured ? String(session.systemPressureCost) : "not_configured"
+        ])
+        return report
     }
 
     func start() async throws -> DualCaptureCapabilityReport {
+        CameraDiagnostics.shared.record("multicam_start_requested", fields: [
+            "is_multicam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported)
+        ])
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw CaptureError.unsupported("이 기기는 멀티캠을 지원하지 않습니다.")
         }
-        let authorization = await requestAuthorization()
-        guard authorization else { throw CaptureError.cameraDenied }
-        try configureIfNeeded()
+        try await requestAuthorization()
+        do {
+            try configureIfNeeded()
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "multicam_configuration_failed")
+            throw error
+        }
         let report = capabilityReport()
         guard report.isSupported else {
             throw CaptureError.unsupported(report.reason ?? "멀티캠 비용 한도를 초과했습니다.")
         }
         if !session.isRunning { session.startRunning() }
-        guard session.isRunning else { throw CaptureError.cameraUnavailable }
+        guard session.isRunning else {
+            let error = CaptureError.configurationFailed(
+                "MultiCam 세션이 시작되지 않았습니다. 하드웨어 비용 \(session.hardwareCost), 시스템 압력 \(session.systemPressureCost)."
+            )
+            CameraDiagnostics.shared.record(error: error, event: "multicam_session_start_failed", fields: [
+                "hardware_cost": String(session.hardwareCost),
+                "system_pressure_cost": String(session.systemPressureCost)
+            ])
+            throw error
+        }
+        CameraDiagnostics.shared.record("multicam_session_started", fields: [
+            "front_camera": frontInput.map { Self.deviceSummary($0.device) } ?? "none",
+            "back_camera": backInput.map { Self.deviceSummary($0.device) } ?? "none",
+            "audio_enabled": String(audioInput != nil),
+            "hardware_cost": String(session.hardwareCost),
+            "system_pressure_cost": String(session.systemPressureCost)
+        ])
         return report
     }
 
     func stop() async throws {
         if isRecording { _ = try await stopRecording() }
         if session.isRunning { session.stopRunning() }
+        CameraDiagnostics.shared.record("multicam_session_stopped")
     }
 
     func startRecording() throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
@@ -477,6 +607,11 @@ actor MultiCamCaptureService {
         backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
         audioOutput.setSampleBufferDelegate(audioDelegate, queue: audioQueue)
         isRecording = true
+        CameraDiagnostics.shared.record("multicam_recording_started", fields: [
+            "audio_enabled": String(includeAudio),
+            "front_camera_id": frontInput?.device.uniqueID ?? "none",
+            "back_camera_id": backInput?.device.uniqueID ?? "none"
+        ])
         return (frontURL, backURL, audioURL)
     }
 
@@ -502,32 +637,84 @@ actor MultiCamCaptureService {
         )
     }
 
-    private func requestAuthorization() async -> Bool {
-        let videoStatus = AVCaptureDevice.authorizationStatus(for: .video)
-        let videoGranted: Bool
-        if videoStatus == .authorized { videoGranted = true }
-        else if videoStatus == .notDetermined {
-            videoGranted = await AVCaptureDevice.requestAccess(for: .video)
-        } else { videoGranted = false }
-        guard videoGranted else { return false }
-        if AVCaptureDevice.default(for: .audio) != nil,
-           AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+    private func requestAuthorization() async throws {
+        var videoStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        if videoStatus == .notDetermined {
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            videoStatus = granted ? .authorized : .denied
         }
-        return true
+        CameraDiagnostics.shared.record("multicam_video_authorization", fields: [
+            "status": Self.authorizationName(videoStatus)
+        ])
+        switch videoStatus {
+        case .authorized:
+            break
+        case .restricted:
+            throw CaptureError.cameraRestricted
+        case .denied, .notDetermined:
+            throw CaptureError.cameraDenied
+        @unknown default:
+            throw CaptureError.cameraDenied
+        }
+
+        guard AVCaptureDevice.default(for: .audio) != nil else {
+            CameraDiagnostics.shared.record("multicam_audio_authorization", fields: [
+                "status": "no_audio_device"
+            ])
+            return
+        }
+        var audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        if audioStatus == .notDetermined {
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            audioStatus = granted ? .authorized : .denied
+        }
+        CameraDiagnostics.shared.record("multicam_audio_authorization", fields: [
+            "status": Self.authorizationName(audioStatus)
+        ])
     }
 
     private func configureIfNeeded() throws {
         guard !configured else { return }
-        guard let front = findCamera(position: .front), let back = findCamera(position: .back) else {
-            throw CaptureError.cameraUnavailable
+        let discovery = discoverCameraPair()
+        guard let front = discovery.front, let back = discovery.back else {
+            throw CaptureError.unsupported(
+                "이 iPad에서 Apple이 허용한 전·후면 MultiCam 조합을 찾지 못했습니다."
+            )
         }
+        try ensureMultiCamFormat(on: front)
+        try ensureMultiCamFormat(on: back)
         let frontInput = try AVCaptureDeviceInput(device: front)
         let backInput = try AVCaptureDeviceInput(device: back)
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        guard session.canAddInput(frontInput), session.canAddInput(backInput),
-              session.canAddOutput(frontOutput), session.canAddOutput(backOutput) else {
+        var succeeded = false
+        defer {
+            if !succeeded {
+                if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
+                if session.outputs.contains(where: { $0 === frontOutput }) { session.removeOutput(frontOutput) }
+                if session.outputs.contains(where: { $0 === backOutput }) { session.removeOutput(backOutput) }
+                if session.inputs.contains(where: { $0 === frontInput }) { session.removeInput(frontInput) }
+                if session.inputs.contains(where: { $0 === backInput }) { session.removeInput(backInput) }
+                if let audioInput, session.inputs.contains(where: { $0 === audioInput }) {
+                    session.removeInput(audioInput)
+                }
+                self.audioInput = nil
+            }
+            session.commitConfiguration()
+        }
+
+        let canAddFrontInput = session.canAddInput(frontInput)
+        let canAddBackInput = session.canAddInput(backInput)
+        let canAddFrontOutput = session.canAddOutput(frontOutput)
+        let canAddBackOutput = session.canAddOutput(backOutput)
+        CameraDiagnostics.shared.record("multicam_graph_preflight", fields: [
+            "front_device": Self.deviceSummary(front),
+            "back_device": Self.deviceSummary(back),
+            "can_add_front_input": String(canAddFrontInput),
+            "can_add_back_input": String(canAddBackInput),
+            "can_add_front_output": String(canAddFrontOutput),
+            "can_add_back_output": String(canAddBackOutput)
+        ])
+        guard canAddFrontInput, canAddBackInput, canAddFrontOutput, canAddBackOutput else {
             throw CaptureError.unsupported("전면·후면 멀티캠 그래프를 구성할 수 없습니다.")
         }
         session.addInputWithNoConnections(frontInput)
@@ -543,19 +730,37 @@ actor MultiCamCaptureService {
            session.canAddInput(audioInput), session.canAddOutput(audioOutput) {
             session.addInputWithNoConnections(audioInput)
             session.addOutputWithNoConnections(audioOutput)
-            guard let port = audioInput.ports.first(where: { $0.mediaType == .audio }) else {
-                throw CaptureError.unsupported("오디오 입력 포트를 찾을 수 없습니다.")
+            if let port = audioInput.ports.first(where: { $0.mediaType == .audio }) {
+                let connection = AVCaptureConnection(inputPorts: [port], output: audioOutput)
+                if session.canAddConnection(connection) {
+                    session.addConnection(connection)
+                    self.audioInput = audioInput
+                } else {
+                    session.removeOutput(audioOutput)
+                    session.removeInput(audioInput)
+                    CameraDiagnostics.shared.record("multicam_audio_graph_skipped", fields: [
+                        "reason": "connection_rejected"
+                    ])
+                }
+            } else {
+                session.removeOutput(audioOutput)
+                session.removeInput(audioInput)
+                CameraDiagnostics.shared.record("multicam_audio_graph_skipped", fields: [
+                    "reason": "missing_audio_port"
+                ])
             }
-            let connection = AVCaptureConnection(inputPorts: [port], output: audioOutput)
-            guard session.canAddConnection(connection) else {
-                throw CaptureError.unsupported("오디오 연결을 구성할 수 없습니다.")
-            }
-            session.addConnection(connection)
-            self.audioInput = audioInput
         }
         self.frontInput = frontInput
         self.backInput = backInput
         configured = true
+        succeeded = true
+        CameraDiagnostics.shared.record("multicam_graph_configured", fields: [
+            "front_device": Self.deviceSummary(front),
+            "back_device": Self.deviceSummary(back),
+            "audio_enabled": String(audioInput != nil),
+            "hardware_cost": String(session.hardwareCost),
+            "system_pressure_cost": String(session.systemPressureCost)
+        ])
     }
 
     private func addVideoConnection(input: AVCaptureDeviceInput, output: AVCaptureVideoDataOutput) throws {
@@ -567,18 +772,116 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported("멀티캠 비디오 연결을 구성할 수 없습니다.")
         }
         session.addConnection(connection)
+        CameraDiagnostics.shared.record("multicam_video_connection_added", fields: [
+            "device": Self.deviceSummary(input.device),
+            "port_count": String(input.ports.count)
+        ])
     }
 
-    private func findCamera(position: AVCaptureDevice.Position) -> AVCaptureDevice? {
-        let types: [AVCaptureDevice.DeviceType] = position == .front
-            ? [.builtInTrueDepthCamera, .builtInWideAngleCamera]
-            : [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera]
+    private struct CameraPairDiscovery {
+        let devices: [AVCaptureDevice]
+        let front: AVCaptureDevice?
+        let back: AVCaptureDevice?
+        let deviceSummary: String
+        let supportedSetSummary: String
+    }
+
+    private func discoverCameraPair() -> CameraPairDiscovery {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInWideAngleCamera,
+            .builtInUltraWideCamera,
+            .builtInTelephotoCamera,
+            .builtInTrueDepthCamera,
+            .builtInDualCamera,
+            .builtInDualWideCamera,
+            .builtInTripleCamera
+        ]
         let discovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: types,
             mediaType: .video,
-            position: position
+            position: .unspecified
         )
-        return discovery.devices.first
+        let supportedSets = discovery.supportedMultiCamDeviceSets.map(Array.init)
+        let descriptors = supportedSets.map { $0.map(Self.descriptor) }
+        let selection = DualCaptureDevicePairSelector.select(from: descriptors)
+        let devicesByID = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
+        let setSummary = supportedSets.enumerated().map { index, set in
+            "set\(index)=[\(set.map(Self.deviceSummary).sorted().joined(separator: ","))]"
+        }.joined(separator: ";")
+        return CameraPairDiscovery(
+            devices: discovery.devices,
+            front: selection.flatMap { devicesByID[$0.frontID] },
+            back: selection.flatMap { devicesByID[$0.backID] },
+            deviceSummary: discovery.devices.map(Self.deviceSummary).joined(separator: ";"),
+            supportedSetSummary: setSummary.isEmpty ? "none" : setSummary
+        )
+    }
+
+    private func ensureMultiCamFormat(on device: AVCaptureDevice) throws {
+        guard !device.activeFormat.isMultiCamSupported else { return }
+        let supported = device.formats.filter(\.isMultiCamSupported)
+        guard !supported.isEmpty else {
+            throw CaptureError.unsupported("\(device.localizedName)에 MultiCam 지원 포맷이 없습니다.")
+        }
+        let preferred = supported.filter {
+            let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let pixels = Int(dimensions.width) * Int(dimensions.height)
+            return pixels <= 1_920 * 1_080
+                && $0.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+        }.max {
+            let left = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let right = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return Int(left.width) * Int(left.height) < Int(right.width) * Int(right.height)
+        } ?? supported[0]
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = preferred
+        if preferred.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
+            let duration = CMTime(value: 1, timescale: 30)
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(preferred.formatDescription)
+        CameraDiagnostics.shared.record("multicam_format_selected", fields: [
+            "device": Self.deviceSummary(device),
+            "width": String(dimensions.width),
+            "height": String(dimensions.height),
+            "target_fps": "30"
+        ])
+    }
+
+    private static func descriptor(_ device: AVCaptureDevice) -> DualCaptureDeviceDescriptor {
+        let position: DualCaptureDeviceDescriptor.Position = switch device.position {
+        case .front: .front
+        case .back: .back
+        default: .unspecified
+        }
+        return DualCaptureDeviceDescriptor(
+            id: device.uniqueID,
+            position: position,
+            deviceType: device.deviceType.rawValue,
+            isVirtual: device.isVirtualDevice
+        )
+    }
+
+    private static func deviceSummary(_ device: AVCaptureDevice) -> String {
+        let position = switch device.position {
+        case .front: "front"
+        case .back: "back"
+        default: "unspecified"
+        }
+        let multiCamFormats = device.formats.lazy.filter(\.isMultiCamSupported).count
+        return "\(position)|\(device.deviceType.rawValue)|\(device.localizedName)|id=\(device.uniqueID)|virtual=\(device.isVirtualDevice)|multicam_formats=\(multiCamFormats)"
+    }
+
+    private static func authorizationName(_ status: AVAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "not_determined"
+        case .restricted: return "restricted"
+        case .denied: return "denied"
+        case .authorized: return "authorized"
+        @unknown default: return "unknown"
+        }
     }
 
     private func makeTakeDirectory() throws -> URL {
