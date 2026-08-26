@@ -31,10 +31,20 @@ struct GuideEditorView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                CameraPreview(
-                    session: camera.previewSession,
-                    mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera
-                )
+                Group {
+                    if camera.settings.mode == .dualCapture {
+                        MultiCamPreview(
+                            session: camera.dualPreviewSession,
+                            layout: camera.dualPreviewLayout,
+                            gridEnabled: camera.settings.gridEnabled
+                        )
+                    } else {
+                        CameraPreview(
+                            session: camera.previewSession,
+                            mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera
+                        )
+                    }
+                }
                     .ignoresSafeArea()
                     .onCameraCaptureEvent(
                         isEnabled: camera.accessState == .ready && !camera.isBusy,
@@ -57,8 +67,8 @@ struct GuideEditorView: View {
                     }
 
                 CameraLevelFramingOverlay(
-                    gridEnabled: camera.settings.gridEnabled,
-                    levelEnabled: camera.settings.levelEnabled,
+                    gridEnabled: camera.settings.mode == .dualCapture ? false : camera.settings.gridEnabled,
+                    levelEnabled: camera.settings.mode == .dualCapture ? false : camera.settings.levelEnabled,
                     monitor: camera.levelMonitor
                 )
                 .ignoresSafeArea()

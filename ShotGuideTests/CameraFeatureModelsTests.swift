@@ -142,4 +142,47 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(payload.lensPosition, 0.42)
         XCTAssertTrue(payload.nativeOriginalPreserved)
     }
+
+    func testDualCapturePolicyIsCapabilityAndCostGated() {
+        let supported = DualCaptureSupportPolicy.evaluate(
+            isMultiCamSupported: true,
+            hasFrontCamera: true,
+            hasBackCamera: true,
+            canAddIndependentOutputs: true,
+            supportsAudio: true,
+            hardwareCost: 0.8,
+            systemPressureCost: 0.4
+        )
+        XCTAssertTrue(supported.isSupported)
+        XCTAssertTrue(supported.supportsIndependentVideoOutputs)
+        XCTAssertNil(supported.reason)
+
+        let overBudget = DualCaptureSupportPolicy.evaluate(
+            isMultiCamSupported: true,
+            hasFrontCamera: true,
+            hasBackCamera: true,
+            canAddIndependentOutputs: true,
+            supportsAudio: true,
+            hardwareCost: 1.01,
+            systemPressureCost: 0
+        )
+        XCTAssertFalse(overBudget.isSupported)
+    }
+
+    func testDualCaptureManifestReportsNonNegativeOffsetsFromSharedEpoch() {
+        let manifest = DualCaptureSyncManifest(
+            commonStartSeconds: 4,
+            frontFirstSampleSeconds: 4,
+            backFirstSampleSeconds: 4.033,
+            audioFirstSampleSeconds: 4,
+            frontFrameCount: 2,
+            backFrameCount: 2,
+            audioSampleCount: 4,
+            frontVideoURL: URL(fileURLWithPath: "/tmp/front.mov"),
+            backVideoURL: URL(fileURLWithPath: "/tmp/back.mov"),
+            audioURL: URL(fileURLWithPath: "/tmp/audio.m4a")
+        )
+        XCTAssertEqual(manifest.frontOffsetSeconds, 0, accuracy: 0.0001)
+        XCTAssertEqual(manifest.backOffsetSeconds, 0.033, accuracy: 0.0001)
+    }
 }

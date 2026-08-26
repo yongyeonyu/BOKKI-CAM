@@ -24,6 +24,7 @@ final class CameraCaptureController: ObservableObject {
     /// The session is exposed only for the hardware-backed preview layer.
     /// Session mutations remain serialized inside `CameraCaptureService`.
     var previewSession: AVCaptureSession { captureService.session }
+    var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
 
     @Published private(set) var accessState: CameraAccessState = .checking
     @Published private(set) var capability = CaptureCapability.unavailable
@@ -41,8 +42,10 @@ final class CameraCaptureController: ObservableObject {
     @Published var lastError: String?
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
+    @Published var dualPreviewLayout: DualCapturePreviewLayout = .backMain
 
     private let captureService = CameraCaptureService()
+    private let multiCamService = MultiCamCaptureService()
     private let frameProcessor = CameraFrameProcessor()
     private let burstMerger = CameraBurstMerger()
     private let qualityLab = CameraQualityLab()
@@ -101,6 +104,7 @@ final class CameraCaptureController: ObservableObject {
         cancelPanorama()
         levelMonitor.stop()
         Task { await captureService.stop() }
+        Task { try? await multiCamService.stop() }
     }
 
     func setMode(_ mode: CameraMode) {
@@ -183,6 +187,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func flipCamera() {
+        if settings.mode == .dualCapture {
+            dualPreviewLayout = dualPreviewLayout == .backMain ? .frontMain : .backMain
+            return
+        }
         guard !isRecording else { return }
         var updated = settings
         updated.position = settings.position == .back ? .front : .back
@@ -286,7 +294,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func toggleRecordingPause() {
-        guard isRecording, !isBusy else { return }
+        guard isRecording, !isBusy, settings.mode != .dualCapture else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -306,7 +314,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capturePhotoDuringRecording() {
-        guard isRecording, !isBusy else { return }
+        guard isRecording, !isBusy, settings.mode != .dualCapture else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -391,8 +399,16 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             await captureService.setVideoFrameSink(sensorDriver)
             do {
-                let discovered = try await captureService.start(settings: settings)
+                var startupSettings = settings
+                if startupSettings.mode == .dualCapture { startupSettings.mode = .video }
+                var discovered = try await captureService.start(settings: startupSettings)
+                let dualReport = await multiCamService.capabilityReport()
+                discovered.supportsDualCapture = dualReport.isSupported
                 capability = discovered
+                if settings.mode == .dualCapture, dualReport.isSupported {
+                    await captureService.stop()
+                    _ = try await multiCamService.start()
+                }
                 accessState = .ready
                 levelMonitor.start()
                 updateVideoRotation()
@@ -413,7 +429,16 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                capability = try await captureService.start(settings: updated)
+                if updated.mode == .dualCapture {
+                    await captureService.stop()
+                    let report = try await multiCamService.start()
+                    capability.supportsDualCapture = report.isSupported
+                } else {
+                    try? await multiCamService.stop()
+                    var discovered = try await captureService.start(settings: updated)
+                    discovered.supportsDualCapture = (await multiCamService.capabilityReport()).isSupported
+                    capability = discovered
+                }
             } catch {
                 publishError(error)
             }
@@ -430,7 +455,11 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await captureService.startRecording(settings: captureSettings)
+                if captureSettings.mode == .dualCapture {
+                    _ = try await multiCamService.startRecording()
+                } else {
+                    try await captureService.startRecording(settings: captureSettings)
+                }
                 isRecording = true
                 isRecordingPaused = false
                 isBusy = false
@@ -450,7 +479,28 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await captureService.stopRecording()
+                let result: CaptureResult
+                if settings.mode == .dualCapture {
+                    let take = try await multiCamService.stopRecording()
+                    if settings.saveToPhotos {
+                        try await saveDualVideosToPhotoLibrary(take)
+                    }
+                    result = CaptureResult(
+                        kind: .video,
+                        fileURL: take.backVideoURL,
+                        mode: .dualCapture,
+                        metadata: [
+                            "frontVideoURL": take.frontVideoURL.path,
+                            "audioURL": take.audioURL?.path ?? "",
+                            "syncManifestURL": take.frontVideoURL.deletingLastPathComponent()
+                                .appendingPathComponent("sync.json").path,
+                            "guideComposited": "false"
+                        ],
+                        savedToPhotos: settings.saveToPhotos
+                    )
+                } else {
+                    result = try await captureService.stopRecording()
+                }
                 recentResult = result
                 if let url = result.fileURL {
                     recentThumbnail = await Self.videoThumbnail(at: url)
@@ -482,6 +532,13 @@ final class CameraCaptureController: ObservableObject {
     private func stopRecordingTimer() {
         recordingTimer?.invalidate()
         recordingTimer = nil
+    }
+
+    private func saveDualVideosToPhotoLibrary(_ take: DualCaptureTake) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: take.frontVideoURL)
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: take.backVideoURL)
+        }
     }
 
     private func startPanorama() {

@@ -104,12 +104,12 @@ struct CameraControlsView: View {
     let onSettingsChanged: (CaptureSettings) -> Void
 
     private var visibleModes: [CameraMode] {
-        availableModes.filter { $0 != .dualCapture }
+        availableModes
     }
 
     private var displayedModes: [CameraMode] {
         if mode == .photo || mode == .video {
-            return [.video, .photo].filter(visibleModes.contains)
+            return [.dualCapture, .video, .photo].filter(visibleModes.contains)
         }
         guard let index = visibleModes.firstIndex(of: mode) else { return [mode] }
         let lower = max(visibleModes.startIndex, index - 1)
@@ -352,7 +352,7 @@ struct CameraControlsView: View {
 
     private var statusPill: some View {
         HStack(spacing: 6) {
-            if isRecording {
+            if isRecording && mode != .dualCapture {
                 Circle()
                     .fill(.red)
                     .frame(width: 7, height: 7)
@@ -882,6 +882,7 @@ struct CameraControlsView: View {
         switch mode {
         case .photo: return "사진"
         case .video: return "비디오"
+        case .dualCapture: return "듀얼"
         default: return mode.title
         }
     }
