@@ -72,6 +72,41 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(settings.saveToPhotos)
         XCTAssertTrue(settings.autoMacroEnabled)
         XCTAssertFalse(settings.focusExposureLocked)
+        XCTAssertEqual(settings.cinematicFocusBehavior, .automatic)
+        XCTAssertGreaterThan(settings.simulatedAperture, 0)
+        XCTAssertEqual(settings.exposureControlMode, .automatic)
+        XCTAssertEqual(settings.focusControlMode, .automatic)
+        XCTAssertEqual(settings.whiteBalanceControlMode, .automatic)
+        XCTAssertGreaterThan(settings.manualISO, 0)
+        XCTAssertGreaterThan(settings.manualExposureDurationSeconds, 0)
+        XCTAssertFalse(settings.histogramEnabled)
+        XCTAssertFalse(settings.zebraEnabled)
+        XCTAssertFalse(settings.focusPeakingEnabled)
+    }
+
+    func testCinematicCapabilityAndSubjectStateRemainDataDriven() {
+        var capability = CaptureCapability.unavailable
+        capability.supportsCinematic = true
+        capability.cinematicMinimumAperture = 1.4
+        capability.cinematicMaximumAperture = 16
+        capability.cinematicMinimumZoomFactor = 1
+        capability.cinematicMaximumZoomFactor = 3
+        capability.cinematicMinimumFrameRate = 24
+        capability.cinematicMaximumFrameRate = 30
+        XCTAssertTrue(capability.supports(.cinematic))
+        XCTAssertEqual(capability.cinematicMinimumAperture, 1.4)
+        XCTAssertEqual(capability.cinematicMaximumFrameRate, 30)
+
+        let subject = CinematicSubject(
+            objectID: 42,
+            groupID: 7,
+            bounds: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4),
+            type: "human-body",
+            focusMode: "strong",
+            isFixedFocus: false
+        )
+        XCTAssertEqual(subject.id, 42)
+        XCTAssertEqual(subject.focusMode, "strong")
     }
 
     func testPhotoQualityCapabilitiesAreCapabilityGated() {
@@ -189,6 +224,34 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(manifest.frontOffsetSeconds, 0, accuracy: 0.0001)
         XCTAssertEqual(manifest.backOffsetSeconds, 0.033, accuracy: 0.0001)
+    }
+
+    func testMultiCamPreviewMaskRoundTripsAndOlderConfigurationStillDecodes() throws {
+        var configuration = MultiCamPreviewConfiguration.backMain
+        configuration.pipMask = .circle
+        let decoded = try JSONDecoder().decode(
+            MultiCamPreviewConfiguration.self,
+            from: JSONEncoder().encode(configuration)
+        )
+        XCTAssertEqual(decoded.pipMask, .circle)
+
+        let legacy = Data(#"{"mode":"pictureInPicture","mainPane":"back","pipRect":{"x":0.66,"y":0.04,"width":0.3,"height":0.24},"frontGridEnabled":true,"backGridEnabled":true,"pipCornerRadius":18,"paneSpacing":1}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(MultiCamPreviewConfiguration.self, from: legacy)
+        XCTAssertNil(legacyDecoded.pipMask)
+    }
+
+    func testDualAspectCropConfigurationClampsAndRoundTrips() throws {
+        let center = DualAspectCropCenter(x: 1.4, y: -0.2).clamped()
+        XCTAssertEqual(center, DualAspectCropCenter(x: 1, y: 0))
+        let configuration = DualAspectPreviewConfiguration(
+            verticalCenter: center,
+            horizontalCenter: .center
+        )
+        let decoded = try JSONDecoder().decode(
+            DualAspectPreviewConfiguration.self,
+            from: JSONEncoder().encode(configuration)
+        )
+        XCTAssertEqual(decoded, configuration)
     }
 
     func testDualCapturePairSelectorAdmitsIPadCenterStageUltraWideCamera() {

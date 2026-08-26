@@ -54,7 +54,12 @@ final class CameraCaptureController: ObservableObject {
     @Published var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
         didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
     }
+    @Published var dualAspectPreviewConfiguration = DualAspectPreviewConfiguration() {
+        didSet { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) }
+    }
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
+    @Published private(set) var dualPreviewGeneration = 0
+    @Published private(set) var cinematicSubjects: [CinematicSubject] = []
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
@@ -69,6 +74,7 @@ final class CameraCaptureController: ObservableObject {
     private var startupTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
+    private var cinematicSubjectTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var sessionObservers: [NSObjectProtocol] = []
@@ -77,6 +83,7 @@ final class CameraCaptureController: ObservableObject {
     init() {
         settings = Self.loadSettings()
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
+        dualAspectPreviewConfiguration = Self.loadDualAspectPreviewConfiguration()
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -88,6 +95,12 @@ final class CameraCaptureController: ObservableObject {
             self?.recentThumbnail = thumbnail
         }
         photoLibrarySync.start()
+        cinematicSubjectTask = Task { [weak self, stream = captureService.cinematicSubjects] in
+            for await subjects in stream {
+                guard let self, !Task.isCancelled else { return }
+                cinematicSubjects = settings.mode == .cinematic ? subjects : []
+            }
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -114,6 +127,7 @@ final class CameraCaptureController: ObservableObject {
         startupTask?.cancel()
         captureTask?.cancel()
         exposureTask?.cancel()
+        cinematicSubjectTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -129,6 +143,11 @@ final class CameraCaptureController: ObservableObject {
 
     var availableLenses: [CameraLens] {
         capability.lenses.filter { $0.position == settings.position }
+    }
+
+    var activePreviewLUT: CameraLUTItem? {
+        guard selectedLUTIdentifier != "identity", lutIntensity > 0 else { return nil }
+        return availableLUTs.first { $0.id == selectedLUTIdentifier }
     }
 
     func start() {
@@ -197,6 +216,7 @@ final class CameraCaptureController: ObservableObject {
         guard !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
         var updated = settings
         updated.mode = mode
+        if mode != .cinematic { cinematicSubjects = [] }
         switch mode {
         case .slowMotion:
             updated.videoResolution = .hd1080
@@ -224,6 +244,14 @@ final class CameraCaptureController: ObservableObject {
 
     func applySettings(_ updated: CaptureSettings) {
         let previous = settings
+        let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
+            || previous.manualISO != updated.manualISO
+            || previous.manualExposureDurationSeconds != updated.manualExposureDurationSeconds
+            || previous.focusControlMode != updated.focusControlMode
+            || previous.manualFocusPosition != updated.manualFocusPosition
+            || previous.whiteBalanceControlMode != updated.whiteBalanceControlMode
+            || previous.whiteBalanceTemperature != updated.whiteBalanceTemperature
+            || previous.whiteBalanceTint != updated.whiteBalanceTint
         let needsReconfiguration = previous.mode != updated.mode
             || previous.position != updated.position
             || previous.lensID != updated.lensID
@@ -235,6 +263,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.photoCodec != updated.photoCodec
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
+            || previous.simulatedAperture != updated.simulatedAperture
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
@@ -247,7 +276,14 @@ final class CameraCaptureController: ObservableObject {
             scheduleExposureBias(updated.exposureBias)
         }
         if previous.torchLevel != updated.torchLevel {
-            Task { try? await captureService.setTorchLevel(updated.torchLevel) }
+            Task { [weak self] in
+                guard let self else { return }
+                if updated.mode.usesMultiCamSession {
+                    try? await multiCamService.setTorchLevel(updated.torchLevel, side: .back)
+                } else {
+                    try? await captureService.setTorchLevel(updated.torchLevel)
+                }
+            }
         }
         if previous.focusExposureLocked != updated.focusExposureLocked {
             Task { [weak self] in
@@ -256,6 +292,41 @@ final class CameraCaptureController: ObservableObject {
                 } catch {
                     self?.publishError(error)
                 }
+            }
+        }
+        if previous.cinematicFocusBehavior != updated.cinematicFocusBehavior,
+           updated.mode == .cinematic,
+           !needsReconfiguration {
+            Task { [weak self] in
+                do {
+                    try await self?.captureService.setCinematicFocusBehavior(
+                        updated.cinematicFocusBehavior
+                    )
+                } catch {
+                    self?.publishError(error)
+                }
+            }
+        }
+        if manualControlsChanged, !needsReconfiguration, !updated.mode.usesMultiCamSession {
+            Task { [weak self] in
+                do {
+                    try await self?.captureService.applyManualControls(updated)
+                } catch {
+                    self?.publishError(error)
+                }
+            }
+        }
+    }
+
+    func focusCinematicSubject(_ objectID: Int) {
+        guard settings.mode == .cinematic else { return }
+        settings.cinematicFocusBehavior = .tracking
+        Self.saveSettings(settings)
+        Task { [weak self] in
+            do {
+                try await self?.captureService.focusCinematicSubject(objectID: objectID)
+            } catch {
+                self?.publishError(error)
             }
         }
     }
@@ -281,8 +352,18 @@ final class CameraCaptureController: ObservableObject {
         dualPreviewConfiguration = updated
     }
 
+    func toggleDualPreviewMask() {
+        var updated = dualPreviewConfiguration
+        updated.pipMask = updated.pipMask == .circle ? .roundedRectangle : .circle
+        dualPreviewConfiguration = updated
+    }
+
     func updateDualPreviewConfiguration(_ configuration: MultiCamPreviewConfiguration) {
         dualPreviewConfiguration = configuration
+    }
+
+    func updateDualAspectPreviewConfiguration(_ configuration: DualAspectPreviewConfiguration) {
+        dualAspectPreviewConfiguration = configuration
     }
 
     func setDualActivePane(_ pane: MultiCamPreviewPane) {
@@ -597,6 +678,7 @@ final class CameraCaptureController: ObservableObject {
                     await captureService.stop()
                     do {
                         _ = try await multiCamService.start()
+                        dualPreviewGeneration += 1
                     } catch {
                         await recoverSingleCameraAfterDualFailure(error)
                         return
@@ -625,6 +707,7 @@ final class CameraCaptureController: ObservableObject {
                 if updated.mode.usesMultiCamSession {
                     await captureService.stop()
                     let report = try await multiCamService.start()
+                    dualPreviewGeneration += 1
                     capability.supportsDualCapture = report.isSupported
                     capability.supportsCreator = report.isSupported
                 } else {
@@ -763,7 +846,12 @@ final class CameraCaptureController: ObservableObject {
                     result = try await captureService.stopRecording()
                     if settings.mode == .dualAspect, let sourceURL = result.fileURL {
                         do {
-                            let set = try await dualAspectProcessor.process(sourceURL: sourceURL)
+                            let cropConfiguration = dualAspectPreviewConfiguration
+                            let set = try await dualAspectProcessor.process(
+                                sourceURL: sourceURL,
+                                verticalCenter: cropConfiguration.verticalCenter.point,
+                                horizontalCenter: cropConfiguration.horizontalCenter.point
+                            )
                             if settings.saveToPhotos {
                                 try await saveDualAspectVideosToPhotoLibrary(set)
                             }
@@ -1155,6 +1243,40 @@ final class CameraCaptureController: ObservableObject {
         settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
         settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
         settings.autoMacroEnabled = defaults.object(forKey: "camera.autoMacro") as? Bool ?? settings.autoMacroEnabled
+        settings.simulatedAperture = (defaults.object(forKey: "camera.cinematic.aperture") as? NSNumber)?.floatValue
+            ?? settings.simulatedAperture
+        if let focusBehavior = defaults.string(forKey: "camera.cinematic.focusBehavior")
+            .flatMap(CaptureCinematicFocusBehavior.init(rawValue:)) {
+            settings.cinematicFocusBehavior = focusBehavior
+        }
+        if let exposureMode = defaults.string(forKey: "camera.pro.exposureMode")
+            .flatMap(CaptureExposureControlMode.init(rawValue:)) {
+            settings.exposureControlMode = exposureMode
+        }
+        settings.manualISO = (defaults.object(forKey: "camera.pro.iso") as? NSNumber)?.floatValue
+            ?? settings.manualISO
+        settings.manualExposureDurationSeconds = (defaults.object(forKey: "camera.pro.shutter") as? NSNumber)?.doubleValue
+            ?? settings.manualExposureDurationSeconds
+        if let focusMode = defaults.string(forKey: "camera.pro.focusMode")
+            .flatMap(CaptureFocusControlMode.init(rawValue:)) {
+            settings.focusControlMode = focusMode
+        }
+        settings.manualFocusPosition = (defaults.object(forKey: "camera.pro.focusPosition") as? NSNumber)?.floatValue
+            ?? settings.manualFocusPosition
+        if let whiteBalanceMode = defaults.string(forKey: "camera.pro.whiteBalanceMode")
+            .flatMap(CaptureWhiteBalanceControlMode.init(rawValue:)) {
+            settings.whiteBalanceControlMode = whiteBalanceMode
+        }
+        settings.whiteBalanceTemperature = (defaults.object(forKey: "camera.pro.temperature") as? NSNumber)?.floatValue
+            ?? settings.whiteBalanceTemperature
+        settings.whiteBalanceTint = (defaults.object(forKey: "camera.pro.tint") as? NSNumber)?.floatValue
+            ?? settings.whiteBalanceTint
+        settings.histogramEnabled = defaults.object(forKey: "camera.pro.histogram") as? Bool
+            ?? settings.histogramEnabled
+        settings.zebraEnabled = defaults.object(forKey: "camera.pro.zebra") as? Bool
+            ?? settings.zebraEnabled
+        settings.focusPeakingEnabled = defaults.object(forKey: "camera.pro.focusPeaking") as? Bool
+            ?? settings.focusPeakingEnabled
         return settings
     }
 
@@ -1168,6 +1290,19 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")
         defaults.set(settings.focusExposureLocked, forKey: "camera.focusExposureLocked")
         defaults.set(settings.autoMacroEnabled, forKey: "camera.autoMacro")
+        defaults.set(settings.simulatedAperture, forKey: "camera.cinematic.aperture")
+        defaults.set(settings.cinematicFocusBehavior.rawValue, forKey: "camera.cinematic.focusBehavior")
+        defaults.set(settings.exposureControlMode.rawValue, forKey: "camera.pro.exposureMode")
+        defaults.set(settings.manualISO, forKey: "camera.pro.iso")
+        defaults.set(settings.manualExposureDurationSeconds, forKey: "camera.pro.shutter")
+        defaults.set(settings.focusControlMode.rawValue, forKey: "camera.pro.focusMode")
+        defaults.set(settings.manualFocusPosition, forKey: "camera.pro.focusPosition")
+        defaults.set(settings.whiteBalanceControlMode.rawValue, forKey: "camera.pro.whiteBalanceMode")
+        defaults.set(settings.whiteBalanceTemperature, forKey: "camera.pro.temperature")
+        defaults.set(settings.whiteBalanceTint, forKey: "camera.pro.tint")
+        defaults.set(settings.histogramEnabled, forKey: "camera.pro.histogram")
+        defaults.set(settings.zebraEnabled, forKey: "camera.pro.zebra")
+        defaults.set(settings.focusPeakingEnabled, forKey: "camera.pro.focusPeaking")
     }
 
     private static func loadDualPreviewConfiguration(
@@ -1187,6 +1322,25 @@ final class CameraCaptureController: ObservableObject {
     ) {
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: "camera.multicam.previewConfiguration")
+    }
+
+    private static func loadDualAspectPreviewConfiguration(
+        defaults: UserDefaults = .standard
+    ) -> DualAspectPreviewConfiguration {
+        guard let data = defaults.data(forKey: "camera.dualAspect.previewConfiguration"),
+              let configuration = try? JSONDecoder().decode(
+                DualAspectPreviewConfiguration.self,
+                from: data
+              ) else { return DualAspectPreviewConfiguration() }
+        return configuration
+    }
+
+    private static func saveDualAspectPreviewConfiguration(
+        _ configuration: DualAspectPreviewConfiguration,
+        defaults: UserDefaults = .standard
+    ) {
+        guard let data = try? JSONEncoder().encode(configuration) else { return }
+        defaults.set(data, forKey: "camera.dualAspect.previewConfiguration")
     }
 
 #if targetEnvironment(simulator)
@@ -1221,6 +1375,21 @@ final class CameraCaptureController: ObservableObject {
         capability.supportsHDR = true
         capability.supportsSlowMotion = true
         capability.supportsCinematic = true
+        capability.cinematicMinimumAperture = 1.4
+        capability.cinematicMaximumAperture = 16
+        capability.cinematicDefaultAperture = 4.5
+        capability.cinematicMinimumZoomFactor = 1
+        capability.cinematicMaximumZoomFactor = 3
+        capability.cinematicMinimumFrameRate = 24
+        capability.cinematicMaximumFrameRate = 30
+        capability.minimumISO = 25
+        capability.maximumISO = 3_200
+        capability.minimumExposureDurationSeconds = 1.0 / 12_000.0
+        capability.maximumExposureDurationSeconds = 1
+        capability.maximumWhiteBalanceGain = 8
+        capability.supportsManualExposure = true
+        capability.supportsManualFocus = true
+        capability.supportsManualWhiteBalance = true
         capability.supportsDualCapture = true
         capability.supportsDualAspect = true
         capability.supportsCreator = true

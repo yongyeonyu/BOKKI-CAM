@@ -769,6 +769,27 @@ actor MultiCamCaptureService {
         ])
     }
 
+    func setTorchLevel(_ level: Float, side: DualCaptureCameraSide) throws {
+        let device = switch side {
+        case .front: frontInput?.device
+        case .back: backInput?.device
+        }
+        guard let device else { throw CaptureError.notConfigured }
+        guard device.hasTorch else { throw CaptureError.unsupported("선택 카메라 토치") }
+        let clamped = min(max(level, 0), 1)
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if clamped == 0 {
+            device.torchMode = .off
+        } else {
+            try device.setTorchModeOn(level: clamped)
+        }
+        CameraDiagnostics.shared.record("multicam_torch_changed", fields: [
+            "side": side == .front ? "front" : "back",
+            "level": String(clamped)
+        ])
+    }
+
     func startRecording() throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording else { throw CaptureError.alreadyRecording }

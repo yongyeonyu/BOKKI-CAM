@@ -88,4 +88,27 @@ public struct AspectCropCalculator: Sendable {
         let height = sourceWidth / targetRatio
         return CropRect(x: 0, y: (sourceHeight - height) / 2, width: sourceWidth, height: height)
     }
+
+    public func crop(
+        sourceWidth: Double,
+        sourceHeight: Double,
+        target: AspectRatio,
+        centerX: Double,
+        centerY: Double
+    ) -> CropRect {
+        let centered = centeredCrop(
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight,
+            target: target
+        )
+        guard centered.width > 0, centered.height > 0 else { return centered }
+        let normalizedX = min(max(centerX, 0), 1)
+        let normalizedY = min(max(centerY, 0), 1)
+        return CropRect(
+            x: min(max(sourceWidth * normalizedX - centered.width / 2, 0), sourceWidth - centered.width),
+            y: min(max(sourceHeight * normalizedY - centered.height / 2, 0), sourceHeight - centered.height),
+            width: centered.width,
+            height: centered.height
+        )
+    }
 }

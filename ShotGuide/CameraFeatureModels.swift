@@ -216,6 +216,21 @@ struct CaptureCapability: Equatable, Sendable {
     var supportsQuickTake = false
     var supportsAEAFLock = false
     var supportsAutoMacro = false
+    var cinematicMinimumAperture: Float = 0
+    var cinematicMaximumAperture: Float = 0
+    var cinematicDefaultAperture: Float = 0
+    var cinematicMinimumZoomFactor: Double = 0
+    var cinematicMaximumZoomFactor: Double = 0
+    var cinematicMinimumFrameRate: Double = 0
+    var cinematicMaximumFrameRate: Double = 0
+    var minimumISO: Float = 0
+    var maximumISO: Float = 0
+    var minimumExposureDurationSeconds: Double = 0
+    var maximumExposureDurationSeconds: Double = 0
+    var maximumWhiteBalanceGain: Float = 0
+    var supportsManualExposure = false
+    var supportsManualFocus = false
+    var supportsManualWhiteBalance = false
     var supportedPhotoResolutions: [CapturePhotoResolution] = []
     var photoQuality = CapturePhotoQualityCapabilities()
     var supportedVideoCodecs: [CaptureVideoCodec] = []
@@ -329,6 +344,39 @@ enum CaptureStabilization: String, CaseIterable, Hashable, Sendable {
     case auto
 }
 
+enum CaptureCinematicFocusBehavior: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case tracking
+    case fixed
+}
+
+enum CaptureExposureControlMode: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case manual
+}
+
+enum CaptureFocusControlMode: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case manual
+}
+
+enum CaptureWhiteBalanceControlMode: String, CaseIterable, Hashable, Sendable {
+    case automatic
+    case locked
+    case manual
+}
+
+struct CinematicSubject: Identifiable, Equatable, Sendable {
+    let objectID: Int
+    let groupID: Int
+    let bounds: CGRect
+    let type: String
+    let focusMode: String
+    let isFixedFocus: Bool
+
+    var id: Int { objectID }
+}
+
 struct CaptureSettings: Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
@@ -352,6 +400,18 @@ struct CaptureSettings: Equatable, Sendable {
     var hdrEnabled: Bool
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
+    var cinematicFocusBehavior: CaptureCinematicFocusBehavior
+    var exposureControlMode: CaptureExposureControlMode
+    var manualISO: Float
+    var manualExposureDurationSeconds: Double
+    var focusControlMode: CaptureFocusControlMode
+    var manualFocusPosition: Float
+    var whiteBalanceControlMode: CaptureWhiteBalanceControlMode
+    var whiteBalanceTemperature: Float
+    var whiteBalanceTint: Float
+    var histogramEnabled: Bool
+    var zebraEnabled: Bool
+    var focusPeakingEnabled: Bool
     var includeAudio: Bool
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
@@ -381,6 +441,18 @@ struct CaptureSettings: Equatable, Sendable {
         hdrEnabled: true,
         stabilization: .auto,
         simulatedAperture: 4.5,
+        cinematicFocusBehavior: .automatic,
+        exposureControlMode: .automatic,
+        manualISO: 100,
+        manualExposureDurationSeconds: 1.0 / 60.0,
+        focusControlMode: .automatic,
+        manualFocusPosition: 0.5,
+        whiteBalanceControlMode: .automatic,
+        whiteBalanceTemperature: 5_000,
+        whiteBalanceTint: 0,
+        histogramEnabled: false,
+        zebraEnabled: false,
+        focusPeakingEnabled: false,
         includeAudio: true,
         mirrorFrontCamera: true,
         focusExposureLocked: false,

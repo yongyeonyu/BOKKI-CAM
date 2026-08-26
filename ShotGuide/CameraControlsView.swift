@@ -406,6 +406,7 @@ struct CameraControlsView: View {
                                 .tint(.white)
                                 .accessibilityLabel("노출")
                         }
+                        .disabled(settings.exposureControlMode == .manual)
                         adjustmentTile(
                             title: "줌",
                             value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
@@ -418,6 +419,12 @@ struct CameraControlsView: View {
                         }
                     }
                     videoFormatControls
+                    if mode == .cinematic {
+                        cinematicControls
+                    }
+                }
+                if showsProControls {
+                    proControls
                 }
                 Button(action: onDiagnostics) {
                     Label("진단 로그 iCloud 저장", systemImage: "icloud.and.arrow.up")
@@ -466,6 +473,7 @@ struct CameraControlsView: View {
                     }
                 }
             }
+
             adjustmentTile(
                 title: "노출",
                 value: exposureText,
@@ -476,6 +484,7 @@ struct CameraControlsView: View {
                     .tint(.white)
                     .accessibilityLabel("노출")
             }
+            .disabled(settings.exposureControlMode == .manual)
         }
     }
 
@@ -535,6 +544,159 @@ struct CameraControlsView: View {
                 }
                 compactToggle(title: "Audio", symbol: "mic", isOn: audioBinding)
                     .disabled(!capability.supportsAudio)
+            }
+        }
+    }
+
+    private var cinematicControls: some View {
+        VStack(spacing: 10) {
+            adjustmentTile(
+                title: "조리개",
+                value: "f/\(Double(settings.simulatedAperture).formatted(.number.precision(.fractionLength(1))))",
+                symbol: "camera.aperture",
+                action: {
+                    settings.simulatedAperture = capability.cinematicDefaultAperture > 0
+                        ? capability.cinematicDefaultAperture
+                        : 4.5
+                    notifySettingsChanged()
+                }
+            ) {
+                Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
+                    .tint(.white)
+                    .accessibilityLabel("시네마틱 조리개")
+            }
+            .disabled(isRecording)
+
+            settingMenu(
+                title: "초점",
+                value: cinematicFocusTitle(settings.cinematicFocusBehavior)
+            ) {
+                ForEach(CaptureCinematicFocusBehavior.allCases, id: \.self) { behavior in
+                    Button(cinematicFocusTitle(behavior)) {
+                        settings.cinematicFocusBehavior = behavior
+                        notifySettingsChanged()
+                    }
+                }
+            }
+        }
+    }
+
+    private var proControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if capability.supportsManualExposure {
+                    settingMenu(
+                        title: "노출 모드",
+                        value: settings.exposureControlMode == .automatic ? "자동" : "수동"
+                    ) {
+                        Button("자동") {
+                            settings.exposureControlMode = .automatic
+                            notifySettingsChanged()
+                        }
+                        Button("수동") {
+                            settings.exposureControlMode = .manual
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                if capability.supportsManualFocus {
+                    settingMenu(
+                        title: "초점 모드",
+                        value: settings.focusControlMode == .automatic ? "자동" : "수동"
+                    ) {
+                        Button("자동") {
+                            settings.focusControlMode = .automatic
+                            notifySettingsChanged()
+                        }
+                        Button("수동") {
+                            settings.focusControlMode = .manual
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                if capability.supportsManualWhiteBalance {
+                    settingMenu(
+                        title: "WB",
+                        value: whiteBalanceModeTitle(settings.whiteBalanceControlMode)
+                    ) {
+                        ForEach(CaptureWhiteBalanceControlMode.allCases, id: \.self) { whiteBalanceMode in
+                            Button(whiteBalanceModeTitle(whiteBalanceMode)) {
+                                settings.whiteBalanceControlMode = whiteBalanceMode
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                compactToggle(title: "히스토그램", symbol: "chart.bar", isOn: histogramBinding)
+                compactToggle(title: "제브라", symbol: "lines.measurement.horizontal", isOn: zebraBinding)
+                compactToggle(title: "포커스 피킹", symbol: "scope", isOn: focusPeakingBinding)
+            }
+
+            if settings.exposureControlMode == .manual && capability.supportsManualExposure {
+                HStack(spacing: 10) {
+                    adjustmentTile(
+                        title: "ISO",
+                        value: String(Int(settings.manualISO.rounded())),
+                        symbol: "camera.metering.center.weighted",
+                        action: {
+                            settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
+                            notifySettingsChanged()
+                        }
+                    ) {
+                        Slider(value: manualISOBinding, in: manualISORange, step: 1)
+                            .tint(.white)
+                            .accessibilityLabel("수동 ISO")
+                    }
+                    settingMenu(title: "셔터", value: shutterTitle(settings.manualExposureDurationSeconds)) {
+                        ForEach(availableShutterDurations, id: \.self) { duration in
+                            Button(shutterTitle(duration)) {
+                                settings.manualExposureDurationSeconds = duration
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if settings.focusControlMode == .manual && capability.supportsManualFocus {
+                adjustmentTile(
+                    title: "초점",
+                    value: "\(Int(settings.manualFocusPosition * 100))%",
+                    symbol: "viewfinder",
+                    action: { settings.manualFocusPosition = 0.5; notifySettingsChanged() }
+                ) {
+                    Slider(value: manualFocusBinding, in: 0...1, step: 0.005)
+                        .tint(.white)
+                        .accessibilityLabel("수동 초점 위치")
+                }
+            }
+
+            if settings.whiteBalanceControlMode == .manual && capability.supportsManualWhiteBalance {
+                HStack(spacing: 10) {
+                    adjustmentTile(
+                        title: "색온도",
+                        value: "\(Int(settings.whiteBalanceTemperature))K",
+                        symbol: "thermometer.medium",
+                        action: { settings.whiteBalanceTemperature = 5_000; notifySettingsChanged() }
+                    ) {
+                        Slider(value: whiteBalanceTemperatureBinding, in: 2_000...10_000, step: 50)
+                            .tint(.white)
+                            .accessibilityLabel("화이트밸런스 색온도")
+                    }
+                    adjustmentTile(
+                        title: "틴트",
+                        value: String(Int(settings.whiteBalanceTint)),
+                        symbol: "slider.horizontal.3",
+                        action: { settings.whiteBalanceTint = 0; notifySettingsChanged() }
+                    ) {
+                        Slider(value: whiteBalanceTintBinding, in: -150...150, step: 1)
+                            .tint(.white)
+                            .accessibilityLabel("화이트밸런스 틴트")
+                    }
+                }
             }
         }
     }
@@ -819,9 +981,156 @@ struct CameraControlsView: View {
     }
 
     private var zoomRange: ClosedRange<Double> {
+        if mode == .cinematic,
+           capability.cinematicMinimumZoomFactor > 0,
+           capability.cinematicMaximumZoomFactor >= capability.cinematicMinimumZoomFactor {
+            return capability.cinematicMinimumZoomFactor...min(
+                15,
+                capability.cinematicMaximumZoomFactor
+            )
+        }
         let minimum = max(0.1, availableLenses.map(\.minimumZoomFactor).min() ?? 0.5)
         let maximum = min(15, max(minimum, availableLenses.map(\.maximumZoomFactor).max() ?? 10))
         return minimum...maximum
+    }
+
+    private var showsProControls: Bool {
+        mode != .cinematic
+            && !mode.usesMultiCamSession
+            && (capability.supportsManualExposure
+                || capability.supportsManualFocus
+                || capability.supportsManualWhiteBalance)
+    }
+
+    private var manualISORange: ClosedRange<Double> {
+        let minimum = Double(capability.minimumISO)
+        let maximum = Double(capability.maximumISO)
+        return minimum > 0 && maximum >= minimum ? minimum...maximum : 25...3_200
+    }
+
+    private var manualISOBinding: Binding<Double> {
+        Binding(
+            get: { min(max(Double(settings.manualISO), manualISORange.lowerBound), manualISORange.upperBound) },
+            set: {
+                settings.manualISO = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var manualFocusBinding: Binding<Double> {
+        Binding(
+            get: { Double(min(max(settings.manualFocusPosition, 0), 1)) },
+            set: {
+                settings.manualFocusPosition = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var whiteBalanceTemperatureBinding: Binding<Double> {
+        Binding(
+            get: { Double(settings.whiteBalanceTemperature) },
+            set: {
+                settings.whiteBalanceTemperature = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var whiteBalanceTintBinding: Binding<Double> {
+        Binding(
+            get: { Double(settings.whiteBalanceTint) },
+            set: {
+                settings.whiteBalanceTint = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var histogramBinding: Binding<Bool> {
+        Binding(
+            get: { settings.histogramEnabled },
+            set: { settings.histogramEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var zebraBinding: Binding<Bool> {
+        Binding(
+            get: { settings.zebraEnabled },
+            set: { settings.zebraEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var focusPeakingBinding: Binding<Bool> {
+        Binding(
+            get: { settings.focusPeakingEnabled },
+            set: { settings.focusPeakingEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var availableShutterDurations: [Double] {
+        let minimum = capability.minimumExposureDurationSeconds > 0
+            ? capability.minimumExposureDurationSeconds
+            : 1.0 / 12_000.0
+        let hardwareMaximum = capability.maximumExposureDurationSeconds > 0
+            ? capability.maximumExposureDurationSeconds
+            : 1
+        let frameMaximum = mode.requiresVideoRecording && settings.frameRate > 0
+            ? 1.0 / settings.frameRate
+            : hardwareMaximum
+        let maximum = min(hardwareMaximum, frameMaximum)
+        let presets: [Double] = [
+            1.0 / 8_000, 1.0 / 4_000, 1.0 / 2_000, 1.0 / 1_000,
+            1.0 / 500, 1.0 / 250, 1.0 / 120, 1.0 / 100,
+            1.0 / 60, 1.0 / 50, 1.0 / 48, 1.0 / 30, 1.0 / 25, 1.0 / 24,
+            1.0 / 15, 1.0 / 8, 1.0 / 4, 1.0 / 2, 1
+        ]
+        let supported = presets.filter { $0 >= minimum && $0 <= maximum }
+        return supported.isEmpty ? [min(max(settings.manualExposureDurationSeconds, minimum), maximum)] : supported
+    }
+
+    private func shutterTitle(_ duration: Double) -> String {
+        guard duration > 0 else { return "Auto" }
+        if duration >= 1 { return "\(duration.formatted(.number.precision(.fractionLength(1))))s" }
+        return "1/\(Int((1 / duration).rounded()))"
+    }
+
+    private func whiteBalanceModeTitle(_ mode: CaptureWhiteBalanceControlMode) -> String {
+        switch mode {
+        case .automatic: return "자동"
+        case .locked: return "잠금"
+        case .manual: return "수동"
+        }
+    }
+
+    private var cinematicApertureRange: ClosedRange<Double> {
+        let minimum = Double(capability.cinematicMinimumAperture)
+        let maximum = Double(capability.cinematicMaximumAperture)
+        return minimum > 0 && maximum >= minimum ? minimum...maximum : 1.4...16
+    }
+
+    private var cinematicApertureBinding: Binding<Double> {
+        Binding(
+            get: {
+                min(
+                    max(Double(settings.simulatedAperture), cinematicApertureRange.lowerBound),
+                    cinematicApertureRange.upperBound
+                )
+            },
+            set: {
+                settings.simulatedAperture = Float($0)
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private func cinematicFocusTitle(_ behavior: CaptureCinematicFocusBehavior) -> String {
+        switch behavior {
+        case .automatic: return "자동"
+        case .tracking: return "추적"
+        case .fixed: return "고정"
+        }
     }
 
     private func isSelectedZoom(_ factor: Double) -> Bool {
@@ -900,7 +1209,9 @@ struct CameraControlsView: View {
         switch mode {
         case .photo: return "사진"
         case .video: return "비디오"
-        case .dualCapture: return "듀얼"
+        case .dualCapture: return "전·후면"
+        case .dualAspect: return "세로·가로"
+        case .creator: return "크리에이터"
         default: return mode.title
         }
     }
@@ -944,7 +1255,12 @@ struct CameraControlsView: View {
         case .slowMotion:
             return capability.formats.contains(where: { $0.maximumFrameRate >= 240 }) ? [120, 240] : [120]
         case .cinematic:
-            return [24, 30]
+            let minimum = capability.cinematicMinimumFrameRate
+            let maximum = capability.cinematicMaximumFrameRate
+            let supported = [24.0, 25.0, 30.0, 60.0].filter {
+                (minimum == 0 || $0 >= minimum) && (maximum == 0 || $0 <= maximum)
+            }
+            return supported.isEmpty ? [30] : supported
         case .spatialVideo:
             return [30]
         case .timeLapse:

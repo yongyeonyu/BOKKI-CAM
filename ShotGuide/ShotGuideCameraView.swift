@@ -41,18 +41,27 @@ struct GuideEditorView: View {
                 Group {
                     if camera.settings.mode == .dualAspect {
                         DualAspectPreview(
-                            session: camera.previewSession,
-                            gridEnabled: camera.settings.gridEnabled
+                            sensorDriver: camera.sensorDriver,
+                            gridEnabled: camera.settings.gridEnabled,
+                            configuration: camera.dualAspectPreviewConfiguration,
+                            onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
                         )
                     } else if camera.settings.mode.usesMultiCamSession {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
+                            graphGeneration: camera.dualPreviewGeneration,
                             configuration: camera.dualPreviewConfiguration,
                             onActivePaneChanged: camera.setDualActivePane,
                             onConfigurationChanged: camera.updateDualPreviewConfiguration,
                             onFocusRequested: { pane, point in
                                 camera.focusAndExpose(at: point, pane: pane)
                             }
+                        )
+                    } else if let lut = camera.activePreviewLUT {
+                        LUTCameraPreview(
+                            sensorDriver: camera.sensorDriver,
+                            item: lut,
+                            intensity: camera.lutIntensity
                         )
                     } else {
                         CameraPreview(
@@ -92,11 +101,34 @@ struct GuideEditorView: View {
                 )
                 .ignoresSafeArea()
 
+                if !camera.settings.mode.usesMultiCamSession,
+                   camera.settings.histogramEnabled
+                    || camera.settings.zebraEnabled
+                    || camera.settings.focusPeakingEnabled {
+                    CameraAnalysisOverlay(
+                        sensorDriver: camera.sensorDriver,
+                        histogramEnabled: camera.settings.histogramEnabled,
+                        zebraEnabled: camera.settings.zebraEnabled,
+                        focusPeakingEnabled: camera.settings.focusPeakingEnabled
+                    )
+                    .ignoresSafeArea()
+                }
+
+                if camera.settings.mode == .cinematic {
+                    CinematicSubjectOverlay(
+                        subjects: camera.cinematicSubjects,
+                        onSelect: camera.focusCinematicSubject
+                    )
+                    .ignoresSafeArea()
+                }
+
                 if camera.settings.mode.usesMultiCamSession {
                     DualPreviewLayoutBar(
                         selected: camera.dualPreviewConfiguration.mode,
+                        mask: camera.dualPreviewConfiguration.pipMask ?? .roundedRectangle,
                         onSelect: camera.setDualPreviewMode,
-                        onSwap: camera.flipCamera
+                        onSwap: camera.flipCamera,
+                        onToggleMask: camera.toggleDualPreviewMask
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 156)
@@ -341,6 +373,41 @@ struct GuideEditorView: View {
     }()
 }
 
+private struct CinematicSubjectOverlay: View {
+    let subjects: [CinematicSubject]
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            ForEach(subjects) { subject in
+                let rect = CGRect(
+                    x: subject.bounds.minX * proxy.size.width,
+                    y: subject.bounds.minY * proxy.size.height,
+                    width: subject.bounds.width * proxy.size.width,
+                    height: subject.bounds.height * proxy.size.height
+                )
+                Button {
+                    onSelect(subject.objectID)
+                } label: {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(
+                            subject.isFixedFocus ? Color.cyan
+                                : subject.focusMode == "strong" ? Color.yellow : Color.white,
+                            lineWidth: subject.focusMode == "strong" || subject.isFixedFocus ? 2 : 1
+                        )
+                        .background(Color.clear)
+                }
+                .buttonStyle(.plain)
+                .frame(width: max(36, rect.width), height: max(36, rect.height))
+                .position(x: rect.midX, y: rect.midY)
+                .accessibilityLabel("시네마틱 피사체")
+                .accessibilityValue(subject.isFixedFocus ? "고정 초점" : subject.focusMode)
+                .accessibilityHint("이 피사체를 강하게 추적합니다")
+            }
+        }
+    }
+}
+
 private struct CameraLUTPickerView: View {
     @Environment(\.dismiss) private var dismiss
     let items: [CameraLUTItem]
@@ -437,8 +504,10 @@ private struct CameraLUTPickerView: View {
 
 private struct DualPreviewLayoutBar: View {
     let selected: MultiCamPreviewLayoutMode
+    let mask: MultiCamPreviewMask
     let onSelect: (MultiCamPreviewLayoutMode) -> Void
     let onSwap: () -> Void
+    let onToggleMask: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -460,6 +529,12 @@ private struct DualPreviewLayoutBar: View {
                     .frame(width: 32, height: 30)
             }
             .accessibilityLabel("전면과 후면 화면 교환")
+            Button(action: onToggleMask) {
+                Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
+                    .frame(width: 32, height: 30)
+            }
+            .disabled(selected != .pictureInPicture)
+            .accessibilityLabel(mask == .circle ? "PiP 둥근 사각형" : "PiP 원형")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)

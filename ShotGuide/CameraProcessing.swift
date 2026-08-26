@@ -28,7 +28,11 @@ struct DualAspectCaptureSet: Codable, Equatable, Sendable {
 }
 
 actor DualAspectVideoProcessor {
-    func process(sourceURL: URL) async throws -> DualAspectCaptureSet {
+    func process(
+        sourceURL: URL,
+        verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
         let masterURL = directory.appendingPathComponent("master.mov")
@@ -50,15 +54,19 @@ actor DualAspectVideoProcessor {
         }
 
         let calculator = AspectCropCalculator()
-        let verticalCrop = calculator.centeredCrop(
+        let verticalCrop = calculator.crop(
             sourceWidth: displayRect.width,
             sourceHeight: displayRect.height,
-            target: .nineBySixteen
+            target: .nineBySixteen,
+            centerX: verticalCenter.x,
+            centerY: verticalCenter.y
         )
-        let horizontalCrop = calculator.centeredCrop(
+        let horizontalCrop = calculator.crop(
             sourceWidth: displayRect.width,
             sourceHeight: displayRect.height,
-            target: .sixteenByNine
+            target: .sixteenByNine,
+            centerX: horizontalCenter.x,
+            centerY: horizontalCenter.y
         )
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
