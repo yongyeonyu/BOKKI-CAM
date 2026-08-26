@@ -59,6 +59,8 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
     @Published private(set) var dualPreviewGeneration = 0
+    @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
+    @Published private(set) var videoRotationAngle: CGFloat = 90
     @Published private(set) var cinematicSubjects: [CinematicSubject] = []
 
     private let captureService = CameraCaptureService()
@@ -72,6 +74,7 @@ final class CameraCaptureController: ObservableObject {
     private let lutVideoProcessor = CameraLUTVideoProcessor()
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private var startupTask: Task<Void, Never>?
+    private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
@@ -79,6 +82,10 @@ final class CameraCaptureController: ObservableObject {
     private var panoramaTimer: Timer?
     private var sessionObservers: [NSObjectProtocol] = []
     private var remoteCoordinator: CameraRemoteCoordinator?
+    private var isLifecycleActive = false
+    private var hasActiveCaptureSession = false
+    private var lifecycleGeneration = 0
+    private var lastValidDeviceOrientation: UIDeviceOrientation = .portrait
 
     init() {
         settings = Self.loadSettings()
@@ -125,6 +132,7 @@ final class CameraCaptureController: ObservableObject {
 
     deinit {
         startupTask?.cancel()
+        shutdownTask?.cancel()
         captureTask?.cancel()
         exposureTask?.cancel()
         cinematicSubjectTask?.cancel()
@@ -151,23 +159,35 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func start() {
+        isLifecycleActive = true
         startCapture()
     }
 
     func resumePreview() {
+        isLifecycleActive = true
         startCapture()
     }
 
     func stop() {
+        isLifecycleActive = false
+        hasActiveCaptureSession = false
+        lifecycleGeneration &+= 1
         startupTask?.cancel()
+        startupTask = nil
         cancelPanorama()
         levelMonitor.stop()
         CameraDiagnostics.shared.record("camera_controller_stop", fields: [
             "mode": settings.mode.rawValue,
             "is_recording": String(isRecording)
         ])
-        Task { await captureService.stop() }
-        Task { try? await multiCamService.stop() }
+        let previousShutdown = shutdownTask
+        let captureService = captureService
+        let multiCamService = multiCamService
+        shutdownTask = Task {
+            await previousShutdown?.value
+            await captureService.stop()
+            try? await multiCamService.stop()
+        }
     }
 
     func exportDiagnostics() {
@@ -423,7 +443,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func captureDevicePoint(from point: CGPoint) -> CGPoint {
         let transformed: CGPoint
-        switch UIDevice.current.orientation {
+        switch effectiveDeviceOrientation() {
         case .landscapeLeft:
             transformed = point
         case .landscapeRight:
@@ -636,7 +656,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func startCapture() {
-        startupTask?.cancel()
+        guard isLifecycleActive else { return }
+        guard startupTask == nil, !hasActiveCaptureSession else { return }
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
             "position": settings.position.rawValue
@@ -645,6 +668,7 @@ final class CameraCaptureController: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
             capability = Self.simulatorDemoCapability
             accessState = .ready
+            hasActiveCaptureSession = true
             levelMonitor.start()
             if !availableModes.contains(settings.mode) { settings.mode = .photo }
             return
@@ -653,12 +677,25 @@ final class CameraCaptureController: ObservableObject {
         accessState = .checking
         startupTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if lifecycleGeneration == generation {
+                    startupTask = nil
+                }
+            }
+            await shutdownTask?.value
+            guard !Task.isCancelled else { return }
             await captureService.setVideoFrameSink(sensorDriver)
             do {
+                guard isLifecycleActive, lifecycleGeneration == generation else { return }
                 let requestedDualCapture = settings.mode.usesMultiCamSession
                 var startupSettings = settings
                 if startupSettings.mode.usesMultiCamSession { startupSettings.mode = .video }
                 var discovered = try await captureService.start(settings: startupSettings)
+                if !requestedDualCapture { await reconcileSingleCaptureSettings() }
+                guard isLifecycleActive, lifecycleGeneration == generation else {
+                    await captureService.stop()
+                    return
+                }
                 let dualReport = await multiCamService.capabilityReport()
                 discovered.supportsDualCapture = dualReport.isSupported
                 discovered.supportsCreator = dualReport.isSupported
@@ -671,19 +708,24 @@ final class CameraCaptureController: ObservableObject {
                             dualReport.reason ?? "이 기기의 전·후면 카메라 조합은 MultiCam을 지원하지 않습니다."
                         ))
                         accessState = .ready
+                        hasActiveCaptureSession = true
                         levelMonitor.start()
                         updateVideoRotation()
                         return
                     }
                     await captureService.stop()
                     do {
-                        _ = try await multiCamService.start()
+                        _ = try await multiCamService.start(
+                            configuration: dualVideoConfiguration(for: settings)
+                        )
+                        await reconcileDualVideoConfiguration()
                         dualPreviewGeneration += 1
                     } catch {
                         await recoverSingleCameraAfterDualFailure(error)
                         return
                     }
                 }
+                hasActiveCaptureSession = true
                 accessState = .ready
                 levelMonitor.start()
                 updateVideoRotation()
@@ -691,9 +733,74 @@ final class CameraCaptureController: ObservableObject {
                     setMode(.photo)
                 }
             } catch {
-                updateAccessState(from: error)
+                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                await recoverFromStartFailure(error, generation: generation)
             }
         }
+    }
+
+    /// A mode/format failure must not turn a usable camera into an access
+    /// error. Keep the camera surface alive in Photo mode and let the caller
+    /// explicitly retry the originally selected mode after a transient device
+    /// or interruption change.
+    private func recoverFromStartFailure(_ error: Error, generation: Int) async {
+        switch error {
+        case CaptureError.cameraRestricted, CaptureError.cameraDenied:
+            updateAccessState(from: error)
+            return
+        default:
+            break
+        }
+
+        CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo")
+        var fallback = settings
+        fallback.mode = .photo
+        fallback.lensID = nil
+        fallback.livePhotoEnabled = false
+        do {
+            let discovered = try await captureService.start(settings: fallback)
+            guard isLifecycleActive, lifecycleGeneration == generation else {
+                await captureService.stop()
+                return
+            }
+            settings = fallback
+            Self.saveSettings(fallback)
+            capability = discovered
+            hasActiveCaptureSession = true
+            accessState = .ready
+            levelMonitor.start()
+            updateVideoRotation()
+            publishError(error)
+            CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded")
+        } catch {
+            guard isLifecycleActive, lifecycleGeneration == generation else { return }
+            switch error {
+            case CaptureError.cameraRestricted, CaptureError.cameraDenied, CaptureError.cameraUnavailable:
+                updateAccessState(from: error)
+            default:
+                accessState = .ready
+            }
+            publishError(error)
+            CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo_failed")
+        }
+    }
+
+    func retryCameraStart() {
+        stop()
+        isLifecycleActive = true
+        startCapture()
+    }
+
+    func returnToPhotoMode() {
+        var fallback = settings
+        fallback.mode = .photo
+        fallback.position = .back
+        fallback.lensID = nil
+        fallback.frameRate = 30
+        fallback.livePhotoEnabled = false
+        settings = fallback
+        Self.saveSettings(fallback)
+        retryCameraStart()
     }
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
@@ -701,23 +808,46 @@ final class CameraCaptureController: ObservableObject {
         Self.saveSettings(updated)
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
-        Task { [weak self] in
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
+        let previousTask = startupTask
+        previousTask?.cancel()
+        startupTask = Task { [weak self] in
             guard let self else { return }
+            await previousTask?.value
+            defer {
+                if lifecycleGeneration == generation {
+                    startupTask = nil
+                }
+            }
+            guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else { return }
             do {
                 if updated.mode.usesMultiCamSession {
                     await captureService.stop()
-                    let report = try await multiCamService.start()
+                    try Task.checkCancellation()
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    let report = try await multiCamService.start(
+                        configuration: dualVideoConfiguration(for: updated)
+                    )
+                    await reconcileDualVideoConfiguration()
                     dualPreviewGeneration += 1
                     capability.supportsDualCapture = report.isSupported
                     capability.supportsCreator = report.isSupported
                 } else {
                     try? await multiCamService.stop()
+                    try Task.checkCancellation()
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     var discovered = try await captureService.start(settings: updated)
+                    await reconcileSingleCaptureSettings()
                     let dualSupported = (await multiCamService.capabilityReport()).isSupported
                     discovered.supportsDualCapture = dualSupported
                     discovered.supportsCreator = dualSupported
                     capability = discovered
+                    availableDualVideoOptions = []
                 }
+                hasActiveCaptureSession = true
+            } catch is CancellationError {
+                return
             } catch {
                 if updated.mode.usesMultiCamSession {
                     await recoverSingleCameraAfterDualFailure(error)
@@ -726,6 +856,45 @@ final class CameraCaptureController: ObservableObject {
                 }
             }
         }
+    }
+
+    private func dualVideoConfiguration(
+        for captureSettings: CaptureSettings
+    ) -> DualCaptureVideoConfiguration {
+        DualCaptureVideoConfiguration(
+            resolution: captureSettings.videoResolution,
+            frameRate: captureSettings.frameRate,
+            codec: captureSettings.videoCodec
+        )
+    }
+
+    private func reconcileSingleCaptureSettings() async {
+        guard settings.mode == .slowMotion else { return }
+        let applied = await captureService.currentCaptureSettings()
+        guard applied.frameRate != settings.frameRate else { return }
+        settings.frameRate = applied.frameRate
+        Self.saveSettings(settings)
+        CameraDiagnostics.shared.record("slow_motion_controls_reconciled", fields: [
+            "applied_fps": String(applied.frameRate)
+        ])
+    }
+
+    private func reconcileDualVideoConfiguration() async {
+        availableDualVideoOptions = await multiCamService.supportedVideoOptions()
+        guard let applied = await multiCamService.currentVideoConfiguration() else { return }
+        var reconciled = settings
+        reconciled.videoResolution = applied.applied.resolution
+        reconciled.frameRate = applied.applied.frameRate
+        reconciled.videoCodec = applied.applied.codec
+        guard reconciled != settings else { return }
+        settings = reconciled
+        Self.saveSettings(reconciled)
+        CameraDiagnostics.shared.record("multicam_controls_reconciled", fields: [
+            "resolution": reconciled.videoResolution.rawValue,
+            "frame_rate": String(reconciled.frameRate),
+            "codec": reconciled.videoCodec.rawValue,
+            "fallback": String(applied.didFallback)
+        ])
     }
 
     private func recoverSingleCameraAfterDualFailure(_ dualError: Error) async {
@@ -743,6 +912,8 @@ final class CameraCaptureController: ObservableObject {
             settings = fallback
             Self.saveSettings(fallback)
             capability = discovered
+            availableDualVideoOptions = []
+            hasActiveCaptureSession = true
             accessState = .ready
             levelMonitor.start()
             updateVideoRotation()
@@ -1060,6 +1231,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func updateAccessState(from error: Error) {
+        hasActiveCaptureSession = false
         switch error {
         case CaptureError.cameraRestricted:
             accessState = .restricted
@@ -1143,7 +1315,6 @@ final class CameraCaptureController: ObservableObject {
                     CameraDiagnostics.shared.record("capture_session_interruption_ended", fields: [
                         "session": self?.sessionName(for: notification.object) ?? "unknown"
                     ])
-                    self?.resumePreview()
                 }
             },
             notifications.addObserver(
@@ -1160,7 +1331,13 @@ final class CameraCaptureController: ObservableObject {
                         self?.publishError(error)
                     }
                     CameraDiagnostics.shared.record("capture_session_runtime_error", fields: fields)
-                    self?.resumePreview()
+                    guard let self,
+                          self.isLifecycleActive,
+                          !self.isRecording,
+                          self.isCurrentSession(notification.object) else { return }
+                    self.hasActiveCaptureSession = false
+                    self.accessState = .checking
+                    self.startCapture()
                 }
             },
             notifications.addObserver(
@@ -1181,15 +1358,42 @@ final class CameraCaptureController: ObservableObject {
         return "unknown"
     }
 
+    private func isCurrentSession(_ object: Any?) -> Bool {
+        guard let session = object as? AVCaptureSession else { return false }
+        return settings.mode.usesMultiCamSession
+            ? session === dualPreviewSession
+            : session === previewSession
+    }
+
     private func updateVideoRotation() {
+        let orientation = effectiveDeviceOrientation()
         let angle: CGFloat
-        switch UIDevice.current.orientation {
+        switch orientation {
         case .landscapeLeft: angle = 0
         case .landscapeRight: angle = 180
         case .portraitUpsideDown: angle = 270
         default: angle = 90
         }
-        Task { await captureService.setVideoRotationAngle(angle) }
+        videoRotationAngle = angle
+        CameraDiagnostics.shared.record("camera_orientation_applied", fields: [
+            "orientation": String(orientation.rawValue),
+            "rotation_angle": String(describing: angle)
+        ])
+        Task {
+            await captureService.setVideoRotationAngle(angle)
+            await multiCamService.setRecordingRotationAngle(angle)
+        }
+    }
+
+    private func effectiveDeviceOrientation() -> UIDeviceOrientation {
+        let orientation = UIDevice.current.orientation
+        switch orientation {
+        case .portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight:
+            lastValidDeviceOrientation = orientation
+        default:
+            break
+        }
+        return lastValidDeviceOrientation
     }
 
     private static func authorizationName(_ status: AVAuthorizationStatus) -> String {
@@ -1489,32 +1693,22 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
             return
         }
 
-        if asset.mediaType == .video {
-            let requestOptions = PHVideoRequestOptions()
-            requestOptions.deliveryMode = .fastFormat
-            imageManager.requestAVAsset(forVideo: asset, options: requestOptions) { [weak self] avAsset, _, _ in
-                guard let avAsset,
-                      let image = Self.videoThumbnail(from: avAsset)
-                else { return }
-                Task { @MainActor [weak self] in
-                    self?.publish(image, for: asset.localIdentifier)
-                }
-            }
-        } else {
-            let requestOptions = PHImageRequestOptions()
-            requestOptions.deliveryMode = .highQualityFormat
-            requestOptions.resizeMode = .fast
-            requestOptions.isSynchronous = false
-            imageManager.requestImage(
-                for: asset,
-                targetSize: CGSize(width: 144, height: 144),
-                contentMode: .aspectFill,
-                options: requestOptions
-            ) { [weak self] image, _ in
-                guard let image else { return }
-                Task { @MainActor [weak self] in
-                    self?.publish(image, for: asset.localIdentifier)
-                }
+        let requestOptions = PHImageRequestOptions()
+        requestOptions.deliveryMode = .highQualityFormat
+        requestOptions.resizeMode = .fast
+        requestOptions.isNetworkAccessAllowed = true
+        requestOptions.isSynchronous = false
+        imageManager.requestImage(
+            for: asset,
+            targetSize: CGSize(width: 144, height: 144),
+            contentMode: .aspectFill,
+            options: requestOptions
+        ) { [weak self] image, info in
+            guard let image,
+                  (info?[PHImageCancelledKey] as? Bool) != true,
+                  info?[PHImageErrorKey] == nil else { return }
+            Task { @MainActor [weak self] in
+                self?.publish(image, for: asset.localIdentifier)
             }
         }
     }
@@ -1528,16 +1722,6 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    private nonisolated static func videoThumbnail(from asset: AVAsset) -> UIImage? {
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 144, height: 144)
-        guard let image = try? generator.copyCGImage(
-            at: .zero,
-            actualTime: nil
-        ) else { return nil }
-        return UIImage(cgImage: image)
-    }
 }
 
 @MainActor

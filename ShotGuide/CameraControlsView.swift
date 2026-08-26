@@ -94,6 +94,7 @@ struct CameraControlsView: View {
     let capability: CaptureCapability
     let availableModes: [CameraMode]
     let availableLenses: [CameraLens]
+    let dualVideoOptions: [DualCaptureVideoOption]
     let recentThumbnail: Image?
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
@@ -129,6 +130,7 @@ struct CameraControlsView: View {
         capability: CaptureCapability = .unavailable,
         availableModes: [CameraMode] = CameraMode.allCases,
         availableLenses: [CameraLens] = [],
+        dualVideoOptions: [DualCaptureVideoOption] = [],
         recentThumbnail: Image? = nil,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
@@ -152,6 +154,7 @@ struct CameraControlsView: View {
         self.capability = capability
         self.availableModes = availableModes
         self.availableLenses = availableLenses
+        self.dualVideoOptions = dualVideoOptions
         self.recentThumbnail = recentThumbnail
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
@@ -264,19 +267,20 @@ struct CameraControlsView: View {
     private var videoFormatControl: some View {
         Menu {
             Section("Resolution") {
-                ForEach(availableVideoResolutions, id: \.self) { resolution in
+                ForEach(videoResolutionChoices, id: \.self) { resolution in
                     Button(videoResolutionLabel(resolution)) {
-                        settings.videoResolution = resolution
-                        notifySettingsChanged()
+                        setVideoResolution(resolution)
                     }
+                    .disabled(!supportsVideoResolution(resolution))
                 }
             }
             Section("Frame rate") {
-                ForEach(availableFrameRates, id: \.self) { frameRate in
+                ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                     Button("\(Int(frameRate)) FPS") {
                         settings.frameRate = frameRate
                         notifySettingsChanged()
                     }
+                    .disabled(!supportsFrameRate(frameRate))
                 }
             }
         } label: {
@@ -322,6 +326,41 @@ struct CameraControlsView: View {
             resolutions.append(.uhd4K)
         }
         return resolutions
+    }
+
+    private var videoResolutionChoices: [CaptureVideoResolution] {
+        mode.usesMultiCamSession ? CaptureVideoResolution.allCases : availableVideoResolutions
+    }
+
+    private func supportsVideoResolution(_ resolution: CaptureVideoResolution) -> Bool {
+        guard mode.usesMultiCamSession else { return availableVideoResolutions.contains(resolution) }
+        if resolution == .automatic { return !dualVideoOptions.isEmpty }
+        return dualVideoOptions.contains { $0.resolution == resolution }
+    }
+
+    private var videoFrameRateChoices: [Double] {
+        mode.usesMultiCamSession ? [24, 25, 30, 60] : availableFrameRates
+    }
+
+    private func supportsFrameRate(_ frameRate: Double) -> Bool {
+        guard mode.usesMultiCamSession else { return availableFrameRates.contains(frameRate) }
+        return dualVideoOptions.contains {
+            $0.frameRate == frameRate
+                && (settings.videoResolution == .automatic || $0.resolution == settings.videoResolution)
+        }
+    }
+
+    private func setVideoResolution(_ resolution: CaptureVideoResolution) {
+        settings.videoResolution = resolution
+        if mode.usesMultiCamSession {
+            let supportedRates = dualVideoOptions
+                .filter { resolution == .automatic || $0.resolution == resolution }
+                .map(\.frameRate)
+            if !supportedRates.contains(settings.frameRate), let replacement = supportedRates.max() {
+                settings.frameRate = replacement
+            }
+        }
+        notifySettingsChanged()
     }
 
     private var topActionCapsule: some View {
@@ -519,19 +558,20 @@ struct CameraControlsView: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 settingMenu(title: "Resolution", value: currentVideoResolutionTitle) {
-                    ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
+                    ForEach(videoResolutionChoices, id: \.self) { resolution in
                         Button(videoResolutionLabel(resolution)) {
-                            settings.videoResolution = resolution
-                            notifySettingsChanged()
+                            setVideoResolution(resolution)
                         }
+                        .disabled(!supportsVideoResolution(resolution))
                     }
                 }
                 settingMenu(title: "FPS", value: "\(Int(settings.frameRate))") {
-                    ForEach(availableFrameRates, id: \.self) { frameRate in
+                    ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                         Button("\(Int(frameRate)) fps") {
                             settings.frameRate = frameRate
                             notifySettingsChanged()
                         }
+                        .disabled(!supportsFrameRate(frameRate))
                     }
                 }
                 settingMenu(title: "Codec", value: currentVideoCodecTitle) {
@@ -540,6 +580,7 @@ struct CameraControlsView: View {
                             settings.videoCodec = codec
                             notifySettingsChanged()
                         }
+                        .disabled(mode.usesMultiCamSession && codec == .proRes422)
                     }
                 }
                 compactToggle(title: "Audio", symbol: "mic", isOn: audioBinding)
@@ -730,17 +771,21 @@ struct CameraControlsView: View {
     }
 
     private var modePicker: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             ForEach(displayedModes) { candidate in
                 Button {
                     mode = candidate
                 } label: {
                     Text(modeDisplayTitle(candidate))
-                        .font(.subheadline.weight(mode == candidate ? .semibold : .medium))
-                        .lineLimit(1)
+                        .font(.system(size: 13, weight: mode == candidate ? .semibold : .medium))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .allowsTightening(true)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(mode == candidate ? .yellow : .white.opacity(0.9))
-                        .padding(.horizontal, 15)
-                        .frame(minHeight: 42)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background {
                             if mode == candidate {
                                 Capsule()

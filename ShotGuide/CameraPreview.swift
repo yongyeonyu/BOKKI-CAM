@@ -68,23 +68,26 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let mirrored: Bool
+    let rotationAngle: CGFloat
 
     init(
         session: AVCaptureSession,
-        mirrored: Bool = false
+        mirrored: Bool = false,
+        rotationAngle: CGFloat = 90
     ) {
         self.session = session
         self.mirrored = mirrored
+        self.rotationAngle = rotationAngle
     }
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView(frame: .zero)
-        view.configure(session: session, mirrored: mirrored)
+        view.configure(session: session, mirrored: mirrored, rotationAngle: rotationAngle)
         return view
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
-        uiView.configure(session: session, mirrored: mirrored)
+        uiView.configure(session: session, mirrored: mirrored, rotationAngle: rotationAngle)
     }
 }
 
@@ -96,6 +99,7 @@ final class CameraPreviewView: UIView {
     }
 
     private var isMirrored = false
+    private var rotationAngle: CGFloat = 90
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -109,11 +113,12 @@ final class CameraPreviewView: UIView {
         previewLayer.videoGravity = .resizeAspectFill
     }
 
-    func configure(session: AVCaptureSession, mirrored: Bool) {
+    func configure(session: AVCaptureSession, mirrored: Bool, rotationAngle: CGFloat) {
         if previewLayer.session !== session {
             previewLayer.session = session
         }
         isMirrored = mirrored
+        self.rotationAngle = rotationAngle
         updateConnection()
     }
 
@@ -125,19 +130,8 @@ final class CameraPreviewView: UIView {
 
     private func updateConnection() {
         guard let connection = previewLayer.connection else { return }
-        let angle: CGFloat
-        switch UIDevice.current.orientation {
-        case .landscapeLeft:
-            angle = 0
-        case .landscapeRight:
-            angle = 180
-        case .portraitUpsideDown:
-            angle = 270
-        default:
-            angle = 90
-        }
-        if connection.isVideoRotationAngleSupported(angle) {
-            connection.videoRotationAngle = angle
+        if connection.isVideoRotationAngleSupported(rotationAngle) {
+            connection.videoRotationAngle = rotationAngle
         }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
@@ -636,8 +630,9 @@ struct DualAspectPreview: UIViewRepresentable {
 }
 
 final class DualAspectPreviewView: UIView {
-    private let verticalPane = AspectPreviewPane(title: "9:16", ratio: 9.0 / 16.0)
-    private let horizontalPane = AspectPreviewPane(title: "16:9", ratio: 16.0 / 9.0)
+    private let renderer: DualAspectMetalRenderer
+    private let verticalPane: AspectPreviewPane
+    private let horizontalPane: AspectPreviewPane
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
     private var reportedFirstFrame = false
@@ -645,6 +640,10 @@ final class DualAspectPreviewView: UIView {
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
 
     override init(frame: CGRect) {
+        let renderer = DualAspectMetalRenderer()
+        self.renderer = renderer
+        verticalPane = AspectPreviewPane(title: "9:16", ratio: 9.0 / 16.0, renderer: renderer)
+        horizontalPane = AspectPreviewPane(title: "16:9", ratio: 16.0 / 9.0, renderer: renderer)
         super.init(frame: frame)
         backgroundColor = .black
         addSubview(verticalPane)
@@ -653,11 +652,7 @@ final class DualAspectPreviewView: UIView {
     }
 
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        backgroundColor = .black
-        addSubview(verticalPane)
-        addSubview(horizontalPane)
-        configureCropCallbacks()
+        fatalError("init(coder:) has not been implemented")
     }
 
     func configure(
@@ -712,14 +707,18 @@ final class DualAspectPreviewView: UIView {
     }
 
     private func display(_ sampleBuffer: CMSampleBuffer) {
-        verticalPane.enqueue(sampleBuffer)
-        horizontalPane.enqueue(sampleBuffer)
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        verticalPane.display(image, timestamp: timestamp)
+        horizontalPane.display(image, timestamp: timestamp)
         guard !reportedFirstFrame else { return }
         reportedFirstFrame = true
         CameraDiagnostics.shared.record("dual_aspect_preview_first_frame", fields: [
-            "pts_seconds": String(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))),
-            "vertical_ready": String(verticalPane.isReadyForDisplay),
-            "horizontal_ready": String(horizontalPane.isReadyForDisplay)
+            "pts_seconds": String(CMTimeGetSeconds(timestamp)),
+            "width": String(CVPixelBufferGetWidth(pixelBuffer)),
+            "height": String(CVPixelBufferGetHeight(pixelBuffer)),
+            "renderer": "metal_latest_frame"
         ])
     }
 
@@ -739,31 +738,112 @@ final class DualAspectPreviewView: UIView {
         horizontalPane.setNeedsLayout()
     }
 
-    private final class AspectPreviewPane: UIView {
-        private let displayLayer = AVSampleBufferDisplayLayer()
+    private final class DualAspectMetalRenderer {
+        let device: MTLDevice?
+        let context: CIContext?
+        let commandQueue: MTLCommandQueue?
+        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+            ?? CGColorSpaceCreateDeviceRGB()
+
+        init() {
+            let device = MTLCreateSystemDefaultDevice()
+            self.device = device
+            context = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
+            commandQueue = device?.makeCommandQueue()
+        }
+
+        func render(
+            _ source: CIImage,
+            cropCenter: DualAspectCropCenter,
+            in view: MTKView
+        ) -> Bool {
+            guard let context,
+                  let commandQueue,
+                  let commandBuffer = commandQueue.makeCommandBuffer(),
+                  let drawable = view.currentDrawable,
+                  view.drawableSize.width > 0,
+                  view.drawableSize.height > 0 else { return false }
+            let destination = CGRect(origin: .zero, size: view.drawableSize)
+            let sourceExtent = source.extent.integral
+            let targetRatio = destination.width / destination.height
+            let sourceRatio = sourceExtent.width / max(sourceExtent.height, 1)
+            let cropSize: CGSize
+            if sourceRatio > targetRatio {
+                cropSize = CGSize(width: sourceExtent.height * targetRatio, height: sourceExtent.height)
+            } else {
+                cropSize = CGSize(width: sourceExtent.width, height: sourceExtent.width / targetRatio)
+            }
+            let overflowX = max(0, sourceExtent.width - cropSize.width)
+            let overflowY = max(0, sourceExtent.height - cropSize.height)
+            let cropRect = CGRect(
+                x: sourceExtent.minX + overflowX * cropCenter.x,
+                y: sourceExtent.minY + overflowY * (1 - cropCenter.y),
+                width: cropSize.width,
+                height: cropSize.height
+            ).integral
+            let cropped = source.cropped(to: cropRect)
+            let normalized = cropped.transformed(by: CGAffineTransform(
+                translationX: -cropRect.minX,
+                y: -cropRect.minY
+            ))
+            let scaled = normalized.transformed(by: CGAffineTransform(
+                scaleX: destination.width / max(cropRect.width, 1),
+                y: destination.height / max(cropRect.height, 1)
+            ))
+            context.render(
+                scaled,
+                to: drawable.texture,
+                commandBuffer: commandBuffer,
+                bounds: destination,
+                colorSpace: colorSpace
+            )
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return true
+        }
+    }
+
+    private final class AspectPreviewPane: UIView, MTKViewDelegate {
+        private let stateLock = NSLock()
+        private let metalView: MTKView
+        private let renderer: DualAspectMetalRenderer
         private let contentView = UIView()
         private let gridLayer = CAShapeLayer()
         private let titleLayer = CATextLayer()
         private let ratio: CGFloat
-        private var sourceSize = CGSize(width: 16, height: 9)
+        private var latestImage: CIImage?
+        private var latestTimestamp = CMTime.invalid
+        private var drawRequestPending = false
+        private var didReportFirstRenderedFrame = false
+        private var inputFrameCount = 0
+        private var renderedFrameCount = 0
+        private var lastMetricsDate = Date()
         private var panStartCenter: DualAspectCropCenter?
         var onCropCenterChanged: ((DualAspectCropCenter) -> Void)?
         var cropCenter = DualAspectCropCenter.center {
             didSet {
                 accessibilityValue = "중심 가로 \(Int(cropCenter.x * 100))%, 세로 \(Int(cropCenter.y * 100))%"
-                setNeedsLayout()
+                metalView.setNeedsDisplay()
             }
         }
         var gridEnabled = false { didSet { gridLayer.isHidden = !gridEnabled } }
 
-        init(title: String, ratio: CGFloat) {
+        init(title: String, ratio: CGFloat, renderer: DualAspectMetalRenderer) {
             self.ratio = ratio
+            self.renderer = renderer
+            metalView = MTKView(frame: .zero, device: renderer.device)
             super.init(frame: .zero)
             backgroundColor = .black
             contentView.clipsToBounds = true
             addSubview(contentView)
-            displayLayer.videoGravity = .resizeAspect
-            contentView.layer.addSublayer(displayLayer)
+            metalView.backgroundColor = .black
+            metalView.framebufferOnly = false
+            metalView.colorPixelFormat = .bgra8Unorm_srgb
+            metalView.enableSetNeedsDisplay = true
+            metalView.isPaused = true
+            metalView.autoResizeDrawable = true
+            metalView.delegate = self
+            contentView.addSubview(metalView)
             gridLayer.fillColor = UIColor.clear.cgColor
             gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.38).cgColor
             gridLayer.lineWidth = 0.5
@@ -796,21 +876,7 @@ final class DualAspectPreviewView: UIView {
                 width: size.width,
                 height: size.height
             ).integral
-            let scale = max(
-                contentView.bounds.width / max(sourceSize.width, 1),
-                contentView.bounds.height / max(sourceSize.height, 1)
-            )
-            let renderedSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-            let overflowX = max(0, renderedSize.width - contentView.bounds.width)
-            let overflowY = max(0, renderedSize.height - contentView.bounds.height)
-            displayLayer.frame = CGRect(
-                x: (contentView.bounds.width - renderedSize.width) / 2
-                    - (cropCenter.x - 0.5) * overflowX,
-                y: (contentView.bounds.height - renderedSize.height) / 2
-                    - (cropCenter.y - 0.5) * overflowY,
-                width: renderedSize.width,
-                height: renderedSize.height
-            )
+            metalView.frame = contentView.bounds
             gridLayer.frame = contentView.bounds
             let path = UIBezierPath()
             for fraction in [CGFloat(1) / 3, CGFloat(2) / 3] {
@@ -824,27 +890,56 @@ final class DualAspectPreviewView: UIView {
             titleLayer.cornerRadius = 11
         }
 
-        var isReadyForDisplay: Bool { displayLayer.isReadyForDisplay }
-
-        func enqueue(_ sampleBuffer: CMSampleBuffer) {
-            if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
-                let size = CGSize(
-                    width: CVPixelBufferGetWidth(pixelBuffer),
-                    height: CVPixelBufferGetHeight(pixelBuffer)
-                )
+        func display(_ image: CIImage, timestamp: CMTime) {
+            stateLock.lock()
+            latestImage = image
+            latestTimestamp = timestamp
+            inputFrameCount += 1
+            let shouldRequestDraw = !drawRequestPending
+            drawRequestPending = true
+            stateLock.unlock()
+            if shouldRequestDraw {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, sourceSize != size else { return }
-                    sourceSize = size
-                    setNeedsLayout()
+                    self?.metalView.setNeedsDisplay()
                 }
             }
-            let renderer = displayLayer.sampleBufferRenderer
-            if renderer.requiresFlushToResumeDecoding {
-                renderer.flush()
+        }
+
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+            view.setNeedsDisplay()
+        }
+
+        func draw(in view: MTKView) {
+            stateLock.lock()
+            let image = latestImage
+            let timestamp = latestTimestamp
+            let inputFrames = inputFrameCount
+            drawRequestPending = false
+            stateLock.unlock()
+            guard let image, renderer.render(image, cropCenter: cropCenter, in: view) else { return }
+            renderedFrameCount += 1
+            if !didReportFirstRenderedFrame {
+                didReportFirstRenderedFrame = true
+                CameraDiagnostics.shared.record("dual_aspect_pane_first_frame", fields: [
+                    "ratio": ratio < 1 ? "9:16" : "16:9",
+                    "pts_seconds": String(CMTimeGetSeconds(timestamp)),
+                    "width": String(Int(view.drawableSize.width)),
+                    "height": String(Int(view.drawableSize.height))
+                ])
             }
-            guard renderer.isReadyForMoreMediaData,
-                  let copy = Self.immediateCopy(of: sampleBuffer) else { return }
-            renderer.enqueue(copy)
+            let now = Date()
+            guard now.timeIntervalSince(lastMetricsDate) >= 5 else { return }
+            CameraDiagnostics.shared.record("dual_aspect_preview_metrics", fields: [
+                "ratio": ratio < 1 ? "9:16" : "16:9",
+                "input_frames": String(inputFrames),
+                "rendered_frames": String(renderedFrameCount),
+                "last_pts_seconds": String(CMTimeGetSeconds(timestamp))
+            ])
+            stateLock.lock()
+            inputFrameCount = 0
+            stateLock.unlock()
+            renderedFrameCount = 0
+            lastMetricsDate = now
         }
 
         @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -869,33 +964,14 @@ final class DualAspectPreviewView: UIView {
         }
 
         func flush() {
-            displayLayer.sampleBufferRenderer.flush(
-                removingDisplayedImage: true,
-                completionHandler: nil
-            )
-        }
-
-        private static func immediateCopy(of sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
-            var copy: CMSampleBuffer?
-            guard CMSampleBufferCreateCopy(
-                allocator: kCFAllocatorDefault,
-                sampleBuffer: sampleBuffer,
-                sampleBufferOut: &copy
-            ) == noErr, let copy else { return nil }
-            CMSetAttachment(
-                copy,
-                key: kCMSampleAttachmentKey_DisplayImmediately,
-                value: kCFBooleanTrue,
-                attachmentMode: kCMAttachmentMode_ShouldPropagate
-            )
-            return copy
-        }
-
-        deinit {
-            displayLayer.sampleBufferRenderer.flush(
-                removingDisplayedImage: true,
-                completionHandler: nil
-            )
+            stateLock.lock()
+            latestImage = nil
+            latestTimestamp = .invalid
+            inputFrameCount = 0
+            drawRequestPending = false
+            stateLock.unlock()
+            renderedFrameCount = 0
+            metalView.setNeedsDisplay()
         }
     }
 }
@@ -1034,6 +1110,7 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
 struct MultiCamPreview: UIViewRepresentable {
     let session: AVCaptureMultiCamSession
     let graphGeneration: Int
+    let rotationAngle: CGFloat
     let layout: DualCapturePreviewLayout
     let gridEnabled: Bool
     let configuration: MultiCamPreviewConfiguration
@@ -1048,6 +1125,7 @@ struct MultiCamPreview: UIViewRepresentable {
     ) {
         self.session = session
         self.graphGeneration = 0
+        self.rotationAngle = 90
         self.layout = layout
         self.gridEnabled = gridEnabled
         self.configuration = MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
@@ -1059,6 +1137,7 @@ struct MultiCamPreview: UIViewRepresentable {
     init(
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
+        rotationAngle: CGFloat = 90,
         configuration: MultiCamPreviewConfiguration,
         onActivePaneChanged: ((MultiCamPreviewPane) -> Void)? = nil,
         onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)? = nil,
@@ -1066,6 +1145,7 @@ struct MultiCamPreview: UIViewRepresentable {
     ) {
         self.session = session
         self.graphGeneration = graphGeneration
+        self.rotationAngle = rotationAngle
         self.layout = configuration.mainPane == .front ? .frontMain : .backMain
         self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
         self.configuration = configuration
@@ -1082,6 +1162,7 @@ struct MultiCamPreview: UIViewRepresentable {
         view.configure(
             session: session,
             graphGeneration: graphGeneration,
+            rotationAngle: rotationAngle,
             configuration: configuration
         )
         return view
@@ -1094,6 +1175,7 @@ struct MultiCamPreview: UIViewRepresentable {
         uiView.configure(
             session: session,
             graphGeneration: graphGeneration,
+            rotationAngle: rotationAngle,
             configuration: configuration
         )
     }
@@ -1113,6 +1195,7 @@ final class MultiCamPreviewView: UIView {
     private let frontLayer: AVCaptureVideoPreviewLayer
     private let backLayer: AVCaptureVideoPreviewLayer
     private weak var session: AVCaptureMultiCamSession?
+    private var rotationAngle: CGFloat = 90
     private var configuration = MultiCamPreviewConfiguration.backMain
     private var lastConfiguredConfiguration: MultiCamPreviewConfiguration?
     private(set) var activePane: MultiCamPreviewPane = .back
@@ -1151,6 +1234,7 @@ final class MultiCamPreviewView: UIView {
         configure(
             session: session,
             graphGeneration: 0,
+            rotationAngle: 90,
             configuration: MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
         )
     }
@@ -1158,8 +1242,10 @@ final class MultiCamPreviewView: UIView {
     func configure(
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
+        rotationAngle: CGFloat = 90,
         configuration: MultiCamPreviewConfiguration
     ) {
+        self.rotationAngle = rotationAngle
         if self.session !== session {
             disconnectPreviewLayers()
             self.session = session
@@ -1526,19 +1612,8 @@ final class MultiCamPreviewView: UIView {
 
     private func updateConnection(_ layer: AVCaptureVideoPreviewLayer) {
         guard let connection = layer.connection else { return }
-        let angle: CGFloat
-        switch UIDevice.current.orientation {
-        case .landscapeLeft:
-            angle = 0
-        case .landscapeRight:
-            angle = 180
-        case .portraitUpsideDown:
-            angle = 270
-        default:
-            angle = 90
-        }
-        if connection.isVideoRotationAngleSupported(angle) {
-            connection.videoRotationAngle = angle
+        if connection.isVideoRotationAngleSupported(rotationAngle) {
+            connection.videoRotationAngle = rotationAngle
         }
     }
 

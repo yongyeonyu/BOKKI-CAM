@@ -50,6 +50,7 @@ struct GuideEditorView: View {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
                             graphGeneration: camera.dualPreviewGeneration,
+                            rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualPreviewConfiguration,
                             onActivePaneChanged: camera.setDualActivePane,
                             onConfigurationChanged: camera.updateDualPreviewConfiguration,
@@ -66,7 +67,8 @@ struct GuideEditorView: View {
                     } else {
                         CameraPreview(
                             session: camera.previewSession,
-                            mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera
+                            mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
+                            rotationAngle: camera.videoRotationAngle
                         )
                     }
                 }
@@ -163,6 +165,7 @@ struct GuideEditorView: View {
                     capability: camera.capability,
                     availableModes: camera.availableModes,
                     availableLenses: camera.availableLenses,
+                    dualVideoOptions: camera.availableDualVideoOptions,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
@@ -338,12 +341,20 @@ struct GuideEditorView: View {
             cameraStatusView(
                 symbol: "camera.fill.badge.xmark",
                 title: "카메라를 사용할 수 없음",
-                detail: "기기 카메라와 관리 정책 상태를 확인하세요."
+                detail: "기기 카메라와 관리 정책 상태를 확인하세요.",
+                onReturnToPhoto: camera.returnToPhotoMode,
+                onRetry: camera.retryCameraStart
             )
         }
     }
 
-    private func cameraStatusView(symbol: String, title: String, detail: String) -> some View {
+    private func cameraStatusView(
+        symbol: String,
+        title: String,
+        detail: String,
+        onReturnToPhoto: (() -> Void)? = nil,
+        onRetry: (() -> Void)? = nil
+    ) -> some View {
         VStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 42, weight: .semibold))
@@ -353,6 +364,18 @@ struct GuideEditorView: View {
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.8))
+            if onReturnToPhoto != nil || onRetry != nil {
+                HStack(spacing: 10) {
+                    if let onReturnToPhoto {
+                        Button("사진으로 돌아가기", action: onReturnToPhoto)
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if let onRetry {
+                        Button("다시 시도", action: onRetry)
+                            .buttonStyle(.bordered)
+                    }
+                }
+            }
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

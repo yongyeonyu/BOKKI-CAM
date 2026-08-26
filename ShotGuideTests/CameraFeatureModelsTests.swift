@@ -342,4 +342,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(first.destinationURL.lastPathComponent, "ShotGuideLogs-test.jsonl")
         XCTAssertEqual(second.destinationURL.lastPathComponent, "ShotGuideLogs-test-2.jsonl")
     }
+
+    func testDualCaptureAutomaticQualityPrefersHighestResolutionAtRequestedFPS() {
+        let options = [
+            DualCaptureVideoOption(resolution: .hd1080, frameRate: 60, width: 1_920, height: 1_080),
+            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160),
+            DualCaptureVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080)
+        ]
+        let requested = DualCaptureVideoConfiguration(
+            resolution: .automatic,
+            frameRate: 30,
+            codec: .hevc
+        )
+
+        XCTAssertEqual(
+            MultiCamCaptureService.rankedFallbacks(for: requested, options: options).first,
+            options[1]
+        )
+    }
+
+    func testDualCaptureExplicitQualityNeverExceedsRequestedLimits() {
+        let options = [
+            DualCaptureVideoOption(resolution: .hd720, frameRate: 60, width: 1_280, height: 720),
+            DualCaptureVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080),
+            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160)
+        ]
+        let requested = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            codec: .h264
+        )
+        let ranked = MultiCamCaptureService.rankedFallbacks(for: requested, options: options)
+
+        XCTAssertEqual(ranked.first, options[1])
+        XCTAssertFalse(ranked.contains(options[0]))
+        XCTAssertFalse(ranked.contains(options[2]))
+    }
 }

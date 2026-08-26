@@ -3,6 +3,8 @@ import Photos
 import SwiftUI
 import UIKit
 
+private let photoLibraryImageManager = PHCachingImageManager()
+
 enum PhotoLibraryAccessState: Equatable {
     case checking
     case authorized
@@ -86,6 +88,10 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
             loaded.append(PhotoLibraryAsset(id: asset.localIdentifier, asset: asset, kind: kind))
         }
         assets = loaded
+        CameraDiagnostics.shared.record("photo_library_refresh", fields: [
+            "asset_count": String(loaded.count),
+            "access": accessState == .limited ? "limited" : "authorized"
+        ])
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
@@ -107,42 +113,130 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
 }
 
 @MainActor
+private enum PhotoLibraryLoadState: Equatable {
+    case idle
+    case loading(progress: Double?)
+    case loaded
+    case failed(String)
+    case cancelled
+}
+
+private enum PhotoLibraryPaging {
+    static func prefetchIndices(selection: Int, count: Int) -> Set<Int> {
+        guard count > 0 else { return [] }
+        let lowerBound = max(0, selection - 1)
+        let upperBound = min(count - 1, selection + 1)
+        return Set(lowerBound...upperBound)
+    }
+
+    static func targetSize(viewport: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(
+            width: max(1, ceil(viewport.width * scale)),
+            height: max(1, ceil(viewport.height * scale))
+        )
+    }
+}
+
+@MainActor
 private final class PhotoLibraryImageLoader: ObservableObject {
     @Published private(set) var image: UIImage?
-    private let imageManager = PHCachingImageManager()
+    @Published private(set) var state: PhotoLibraryLoadState = .idle
     private var requestID: PHImageRequestID?
     private var assetID: String?
+    private var targetSize: CGSize = .zero
 
-    func load(_ asset: PHAsset) {
-        guard assetID != asset.localIdentifier else { return }
+    static func updatePrefetch(
+        assets: [PhotoLibraryAsset],
+        selection: Int,
+        targetSize: CGSize
+    ) {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        let indices = PhotoLibraryPaging.prefetchIndices(selection: selection, count: assets.count)
+        let prefetchAssets: [PHAsset] = indices.compactMap { index -> PHAsset? in
+            guard assets.indices.contains(index), assets[index].kind == .photo else { return nil }
+            return assets[index].asset
+        }
+        photoLibraryImageManager.stopCachingImagesForAllAssets()
+        guard !prefetchAssets.isEmpty else { return }
+        photoLibraryImageManager.startCachingImages(
+            for: prefetchAssets,
+            targetSize: targetSize,
+            contentMode: .aspectFit,
+            options: options
+        )
+    }
+
+    func load(_ asset: PHAsset, targetSize: CGSize) {
+        guard assetID != asset.localIdentifier || self.targetSize != targetSize || state != .loaded else { return }
         if let requestID {
-            imageManager.cancelImageRequest(requestID)
+            photoLibraryImageManager.cancelImageRequest(requestID)
         }
         assetID = asset.localIdentifier
+        self.targetSize = targetSize
         image = nil
+        state = .loading(progress: nil)
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
-        options.resizeMode = .none
+        options.resizeMode = .exact
         options.isNetworkAccessAllowed = true
         options.isSynchronous = false
-        requestID = imageManager.requestImage(
-            for: asset,
-            targetSize: PHImageManagerMaximumSize,
-            contentMode: .aspectFit,
-            options: options
-        ) { [weak self] image, _ in
-            guard let image else { return }
+        options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.assetID == asset.localIdentifier else { return }
-                self.image = image
+                self.state = .loading(progress: max(0, min(1, progress)))
             }
+        }
+        requestID = photoLibraryImageManager.requestImage(
+            for: asset,
+            targetSize: targetSize,
+            contentMode: .aspectFit,
+            options: options
+        ) { [weak self] image, info in
+            let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
+            let error = info?[PHImageErrorKey] as? Error
+            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+            Task { @MainActor [weak self] in
+                guard let self, self.assetID == asset.localIdentifier else { return }
+                if cancelled {
+                    self.state = .cancelled
+                    CameraDiagnostics.shared.record("photo_library_image_cancelled")
+                } else if let error {
+                    self.state = .failed(error.localizedDescription)
+                    CameraDiagnostics.shared.record("photo_library_image_failed", fields: [
+                        "reason": "photo_request_error"
+                    ])
+                } else if let image {
+                    self.image = image
+                    self.state = degraded ? .loading(progress: nil) : .loaded
+                } else if !degraded {
+                    self.state = .failed("사진을 불러오지 못했습니다.")
+                    CameraDiagnostics.shared.record("photo_library_image_failed", fields: [
+                        "reason": "empty_result"
+                    ])
+                }
+            }
+        }
+    }
+
+    func cancel() {
+        if let requestID {
+            photoLibraryImageManager.cancelImageRequest(requestID)
+            self.requestID = nil
+        }
+        if state != .loaded {
+            assetID = nil
+            state = .cancelled
+            CameraDiagnostics.shared.record("photo_library_image_cancelled")
         }
     }
 
     deinit {
         if let requestID {
-            imageManager.cancelImageRequest(requestID)
+            photoLibraryImageManager.cancelImageRequest(requestID)
         }
     }
 }
@@ -150,6 +244,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
 @MainActor
 private final class PhotoLibraryVideoLoader: ObservableObject {
     @Published private(set) var player: AVPlayer?
+    @Published private(set) var state: PhotoLibraryLoadState = .idle
     private let imageManager = PHCachingImageManager()
     private let playbackCoordinator: PhotoLibraryPlaybackCoordinator
     private var requestID: PHImageRequestID?
@@ -160,19 +255,47 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     }
 
     func load(_ asset: PHAsset) {
-        guard assetID != asset.localIdentifier else { return }
+        guard assetID != asset.localIdentifier || state != .loaded else { return }
         stop()
         assetID = asset.localIdentifier
+        state = .loading(progress: nil)
 
         let options = PHVideoRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = true
-        requestID = imageManager.requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, _ in
-            guard let avAsset else { return }
+        options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.assetID == asset.localIdentifier else { return }
+                self.state = .loading(progress: max(0, min(1, progress)))
+            }
+        }
+        requestID = imageManager.requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, info in
+            let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
+            let error = info?[PHImageErrorKey] as? Error
+            Task { @MainActor [weak self] in
+                guard let self, self.assetID == asset.localIdentifier else { return }
+                if cancelled {
+                    self.state = .cancelled
+                    CameraDiagnostics.shared.record("photo_library_video_cancelled")
+                    return
+                }
+                if let error {
+                    self.state = .failed(error.localizedDescription)
+                    CameraDiagnostics.shared.record("photo_library_video_failed", fields: [
+                        "reason": "video_request_error"
+                    ])
+                    return
+                }
+                guard let avAsset else {
+                    self.state = .failed("비디오를 불러오지 못했습니다.")
+                    CameraDiagnostics.shared.record("photo_library_video_failed", fields: [
+                        "reason": "empty_result"
+                    ])
+                    return
+                }
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: avAsset))
                 self.player = player
+                self.state = .loaded
                 self.playbackCoordinator.register(player)
                 player.play()
             }
@@ -190,6 +313,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         }
         player = nil
         assetID = nil
+        state = .cancelled
     }
 
     deinit {
@@ -218,9 +342,11 @@ private final class PhotoLibraryPlaybackCoordinator: ObservableObject {
 
 struct PhotoLibraryView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @StateObject private var store = PhotoLibraryMediaStore()
     @StateObject private var playbackCoordinator = PhotoLibraryPlaybackCoordinator()
     @State private var selection = 0
+    @State private var selectedAssetID: String?
     @State private var gestureAxis: AlbumGestureAxis?
     @State private var horizontalDrag: CGFloat = 0
     @State private var dismissTranslation: CGFloat = 0
@@ -232,8 +358,14 @@ struct PhotoLibraryView: View {
             content
         }
         .task { await store.start() }
-        .onChange(of: store.assets.count) { _, count in
-            selection = min(selection, max(count - 1, 0))
+        .onChange(of: store.assets) { oldAssets, newAssets in
+            let previousID = selectedAssetID ?? oldAssets[safe: selection]?.id
+            if let previousID, let newSelection = newAssets.firstIndex(where: { $0.id == previousID }) {
+                selection = newSelection
+            } else {
+                selection = min(selection, max(newAssets.count - 1, 0))
+            }
+            selectedAssetID = newAssets[safe: selection]?.id
         }
         .preferredColorScheme(.dark)
     }
@@ -260,19 +392,35 @@ struct PhotoLibraryView: View {
 
     private var viewer: some View {
         GeometryReader { proxy in
-            ZStack(alignment: .top) {
-                HStack(spacing: 0) {
-                    ForEach(Array(store.assets.enumerated()), id: \.element.id) { index, asset in
-                        PhotoLibraryAssetPage(
-                            asset: asset,
-                            isActive: index == selection,
-                            playbackCoordinator: playbackCoordinator
-                        )
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
+            let viewport = proxy.size
+            let targetSize = PhotoLibraryPaging.targetSize(viewport: viewport, scale: displayScale)
+            ZStack(alignment: .topLeading) {
+                LazyHStack(spacing: 0) {
+                    ForEach(store.assets.indices, id: \.self) { index in
+                        assetPage(at: index, viewport: viewport, targetSize: targetSize)
                     }
                 }
-                .offset(x: -CGFloat(selection) * proxy.size.width + horizontalDrag)
+                .frame(
+                    width: viewport.width * CGFloat(store.assets.count),
+                    height: viewport.height,
+                    alignment: .leading
+                )
+                .offset(x: -CGFloat(selection) * viewport.width + horizontalDrag)
+                .onAppear {
+                    PhotoLibraryImageLoader.updatePrefetch(
+                        assets: store.assets,
+                        selection: selection,
+                        targetSize: targetSize
+                    )
+                }
+                .onChange(of: selection) { _, newSelection in
+                    selectedAssetID = store.assets[safe: newSelection]?.id
+                    PhotoLibraryImageLoader.updatePrefetch(
+                        assets: store.assets,
+                        selection: newSelection,
+                        targetSize: targetSize
+                    )
+                }
 
                 HStack {
                     Button("완료") { close() }
@@ -285,15 +433,32 @@ struct PhotoLibraryView: View {
                         .accessibilityLabel("\(selection + 1) / \(store.assets.count)")
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.top, proxy.safeAreaInsets.top + 8)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: viewport.width, height: viewport.height)
             .contentShape(Rectangle())
             .offset(y: dismissTranslation)
             .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))
-            .gesture(albumGesture(width: proxy.size.width, height: proxy.size.height))
+            .highPriorityGesture(albumGesture(width: proxy.size.width, height: proxy.size.height))
         }
         .ignoresSafeArea()
+    }
+
+    private func assetPage(
+        at index: Int,
+        viewport: CGSize,
+        targetSize: CGSize
+    ) -> some View {
+        let asset = store.assets[index]
+        return PhotoLibraryAssetPage(
+            asset: asset,
+            isActive: index == selection,
+            isPrefetchTarget: abs(index - selection) <= 1,
+            targetSize: targetSize,
+            playbackCoordinator: playbackCoordinator
+        )
+        .frame(width: viewport.width, height: viewport.height)
+        .clipped()
     }
 
     private func albumGesture(width: CGFloat, height: CGFloat) -> some Gesture {
@@ -321,10 +486,7 @@ struct PhotoLibraryView: View {
                 }
             }
             .onEnded { value in
-                defer {
-                    gestureAxis = nil
-                    horizontalDrag = 0
-                }
+                defer { gestureAxis = nil }
 
                 switch gestureAxis {
                 case .horizontal:
@@ -342,8 +504,10 @@ struct PhotoLibraryView: View {
                     }
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
                         selection = nextSelection
+                        horizontalDrag = 0
                     }
                 case .vertical:
+                    horizontalDrag = 0
                     let projected = value.predictedEndTranslation.height
                     let shouldDismiss = value.translation.height > max(height * 0.2, 120) || projected > height * 0.35
                     if shouldDismiss {
@@ -361,7 +525,9 @@ struct PhotoLibraryView: View {
                         }
                     }
                 case .none:
-                    break
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.9)) {
+                        horizontalDrag = 0
+                    }
                 }
             }
     }
@@ -393,15 +559,27 @@ private enum AlbumGestureAxis {
     case vertical
 }
 
+private extension Collection {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
 private struct PhotoLibraryAssetPage: View {
     let asset: PhotoLibraryAsset
     let isActive: Bool
+    let isPrefetchTarget: Bool
+    let targetSize: CGSize
     let playbackCoordinator: PhotoLibraryPlaybackCoordinator
 
     var body: some View {
         switch asset.kind {
         case .photo:
-            PhotoLibraryImagePage(asset: asset.asset)
+            PhotoLibraryImagePage(
+                asset: asset.asset,
+                shouldLoad: isPrefetchTarget,
+                targetSize: targetSize
+            )
         case .video:
             PhotoLibraryVideoPage(
                 asset: asset.asset,
@@ -414,6 +592,8 @@ private struct PhotoLibraryAssetPage: View {
 
 private struct PhotoLibraryImagePage: View {
     let asset: PHAsset
+    let shouldLoad: Bool
+    let targetSize: CGSize
     @StateObject private var loader = PhotoLibraryImageLoader()
 
     var body: some View {
@@ -422,12 +602,27 @@ private struct PhotoLibraryImagePage: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+            } else if case .failed(let message) = loader.state {
+                PhotoLibraryRetryView(message: message) {
+                    loader.load(asset, targetSize: targetSize)
+                }
+            } else if case .cancelled = loader.state, shouldLoad {
+                ProgressView().tint(.white)
+            } else if case .loading(let progress) = loader.state {
+                PhotoLibraryLoadProgressView(progress: progress)
             } else {
                 ProgressView().tint(.white)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: asset.localIdentifier) { loader.load(asset) }
+        .task(id: "\(asset.localIdentifier)-\(Int(targetSize.width))-\(Int(targetSize.height))-\(shouldLoad)") {
+            if shouldLoad {
+                loader.load(asset, targetSize: targetSize)
+            } else {
+                loader.cancel()
+            }
+        }
+        .onDisappear { loader.cancel() }
         .accessibilityLabel("사진")
     }
 }
@@ -452,6 +647,12 @@ private struct PhotoLibraryVideoPage: View {
             if let player = loader.player {
                 VideoPlayer(player: player)
                     .onDisappear { loader.stop() }
+            } else if case .failed(let message) = loader.state {
+                PhotoLibraryRetryView(message: message) {
+                    loader.load(asset)
+                }
+            } else if case .loading(let progress) = loader.state {
+                PhotoLibraryLoadProgressView(progress: progress)
             } else {
                 ProgressView().tint(.white)
             }
@@ -469,6 +670,47 @@ private struct PhotoLibraryVideoPage: View {
                 loader.stop()
             }
         }
+        .onDisappear { loader.stop() }
         .accessibilityLabel("비디오")
+    }
+}
+
+private struct PhotoLibraryRetryView: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "icloud.slash")
+                .font(.title2)
+            Text(message)
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+            Button("다시 시도", action: retry)
+                .buttonStyle(.bordered)
+        }
+        .foregroundStyle(.white.opacity(0.9))
+        .padding(24)
+    }
+}
+
+private struct PhotoLibraryLoadProgressView: View {
+    let progress: Double?
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let progress {
+                ProgressView(value: progress)
+                    .tint(.white)
+                    .frame(width: 160)
+                Text("iCloud에서 불러오는 중 \(Int(progress * 100))%")
+            } else {
+                ProgressView().tint(.white)
+                Text("iCloud에서 불러오는 중")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.white.opacity(0.9))
+        .padding(24)
     }
 }
