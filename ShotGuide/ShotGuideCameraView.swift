@@ -79,6 +79,10 @@ struct GuideEditorView: View {
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualPreviewConfiguration,
+                            frontSensorDriver: camera.dualFrontSensorDriver,
+                            backSensorDriver: camera.dualBackSensorDriver,
+                            lutItem: camera.activeDualPreviewLUT,
+                            lutIntensity: camera.lutIntensity,
                             onActivePaneChanged: camera.setDualActivePane,
                             onConfigurationChanged: camera.updateDualPreviewConfiguration,
                             onFocusRequested: { pane, point in
@@ -121,6 +125,16 @@ struct GuideEditorView: View {
                         }
                     }
 
+                if camera.settings.frontScreenLightEnabled,
+                   camera.settings.position == .front || camera.settings.mode.usesMultiCamSession {
+                    Rectangle()
+                        .strokeBorder(.white.opacity(0.94), lineWidth: 24)
+                        .ignoresSafeArea()
+                        .blendMode(.screen)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 CameraLevelFramingOverlay(
                     gridEnabled: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
@@ -138,12 +152,18 @@ struct GuideEditorView: View {
                    camera.settings.mode != .multiPhoto,
                    camera.settings.histogramEnabled
                     || camera.settings.zebraEnabled
-                    || camera.settings.focusPeakingEnabled {
+                    || camera.settings.focusPeakingEnabled
+                    || camera.settings.waveformEnabled
+                    || camera.settings.rgbParadeEnabled
+                    || camera.settings.vectorscopeEnabled {
                     CameraAnalysisOverlay(
                         sensorDriver: camera.sensorDriver,
                         histogramEnabled: camera.settings.histogramEnabled,
                         zebraEnabled: camera.settings.zebraEnabled,
-                        focusPeakingEnabled: camera.settings.focusPeakingEnabled
+                        focusPeakingEnabled: camera.settings.focusPeakingEnabled,
+                        waveformEnabled: camera.settings.waveformEnabled,
+                        rgbParadeEnabled: camera.settings.rgbParadeEnabled,
+                        vectorscopeEnabled: camera.settings.vectorscopeEnabled
                     )
                     .ignoresSafeArea()
                 }

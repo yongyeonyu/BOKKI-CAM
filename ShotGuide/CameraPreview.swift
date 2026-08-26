@@ -358,6 +358,9 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
     let histogramEnabled: Bool
     let zebraEnabled: Bool
     let focusPeakingEnabled: Bool
+    let waveformEnabled: Bool
+    let rgbParadeEnabled: Bool
+    let vectorscopeEnabled: Bool
 
     func makeUIView(context: Context) -> CameraAnalysisOverlayView {
         let view = CameraAnalysisOverlayView(frame: .zero)
@@ -365,7 +368,10 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
             sensorDriver: sensorDriver,
             histogramEnabled: histogramEnabled,
             zebraEnabled: zebraEnabled,
-            focusPeakingEnabled: focusPeakingEnabled
+            focusPeakingEnabled: focusPeakingEnabled,
+            waveformEnabled: waveformEnabled,
+            rgbParadeEnabled: rgbParadeEnabled,
+            vectorscopeEnabled: vectorscopeEnabled
         )
         return view
     }
@@ -375,7 +381,10 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
             sensorDriver: sensorDriver,
             histogramEnabled: histogramEnabled,
             zebraEnabled: zebraEnabled,
-            focusPeakingEnabled: focusPeakingEnabled
+            focusPeakingEnabled: focusPeakingEnabled,
+            waveformEnabled: waveformEnabled,
+            rgbParadeEnabled: rgbParadeEnabled,
+            vectorscopeEnabled: vectorscopeEnabled
         )
     }
 
@@ -391,12 +400,23 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue?
     private let histogramBackdrop = CAShapeLayer()
     private let histogramLayer = CAShapeLayer()
+    private let waveformBackdrop = CAShapeLayer()
+    private let waveformLayer = CAShapeLayer()
+    private let paradeBackdrop = CAShapeLayer()
+    private let redParadeLayer = CAShapeLayer()
+    private let greenParadeLayer = CAShapeLayer()
+    private let blueParadeLayer = CAShapeLayer()
+    private let vectorscopeBackdrop = CAShapeLayer()
+    private let vectorscopeLayer = CAShapeLayer()
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
     private var latestImage: CIImage?
     private var histogramEnabled = false
     private var zebraEnabled = false
     private var focusPeakingEnabled = false
+    private var waveformEnabled = false
+    private var rgbParadeEnabled = false
+    private var vectorscopeEnabled = false
     private var frameIndex = 0
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
@@ -429,6 +449,30 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         histogramLayer.lineWidth = 1.5
         histogramLayer.lineJoin = .round
         layer.addSublayer(histogramLayer)
+
+        for backdrop in [waveformBackdrop, paradeBackdrop, vectorscopeBackdrop] {
+            backdrop.fillColor = UIColor.black.withAlphaComponent(0.48).cgColor
+            backdrop.strokeColor = UIColor.white.withAlphaComponent(0.24).cgColor
+            backdrop.lineWidth = 1
+            layer.addSublayer(backdrop)
+        }
+        waveformLayer.fillColor = UIColor.clear.cgColor
+        waveformLayer.strokeColor = UIColor.cyan.cgColor
+        waveformLayer.lineWidth = 1.2
+        layer.addSublayer(waveformLayer)
+        for (scopeLayer, color) in [
+            (redParadeLayer, UIColor.systemRed),
+            (greenParadeLayer, UIColor.systemGreen),
+            (blueParadeLayer, UIColor.systemBlue)
+        ] {
+            scopeLayer.fillColor = UIColor.clear.cgColor
+            scopeLayer.strokeColor = color.cgColor
+            scopeLayer.lineWidth = 1
+            layer.addSublayer(scopeLayer)
+        }
+        vectorscopeLayer.fillColor = UIColor.cyan.withAlphaComponent(0.75).cgColor
+        vectorscopeLayer.strokeColor = UIColor.clear.cgColor
+        layer.addSublayer(vectorscopeLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -443,22 +487,64 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             cornerRadius: 8
         ).cgPath
         histogramLayer.frame = histogramFrame.insetBy(dx: 6, dy: 6)
+        var nextY = histogramEnabled ? histogramFrame.maxY + 8 : histogramFrame.minY
+        nextY = layoutScope(
+            backdrop: waveformBackdrop,
+            contentLayers: [waveformLayer],
+            enabled: waveformEnabled,
+            y: nextY
+        )
+        nextY = layoutScope(
+            backdrop: paradeBackdrop,
+            contentLayers: [redParadeLayer, greenParadeLayer, blueParadeLayer],
+            enabled: rgbParadeEnabled,
+            y: nextY
+        )
+        _ = layoutScope(
+            backdrop: vectorscopeBackdrop,
+            contentLayers: [vectorscopeLayer],
+            enabled: vectorscopeEnabled,
+            y: nextY
+        )
+    }
+
+    private func layoutScope(
+        backdrop: CAShapeLayer,
+        contentLayers: [CAShapeLayer],
+        enabled: Bool,
+        y: CGFloat
+    ) -> CGFloat {
+        backdrop.isHidden = !enabled
+        contentLayers.forEach { $0.isHidden = !enabled }
+        guard enabled else { return y }
+        let frame = CGRect(x: 18, y: y, width: 144, height: 64)
+        backdrop.frame = frame
+        backdrop.path = UIBezierPath(roundedRect: backdrop.bounds, cornerRadius: 8).cgPath
+        contentLayers.forEach { $0.frame = frame.insetBy(dx: 6, dy: 6) }
+        return frame.maxY + 8
     }
 
     func configure(
         sensorDriver: CameraSensorDriver,
         histogramEnabled: Bool,
         zebraEnabled: Bool,
-        focusPeakingEnabled: Bool
+        focusPeakingEnabled: Bool,
+        waveformEnabled: Bool,
+        rgbParadeEnabled: Bool,
+        vectorscopeEnabled: Bool
     ) {
         stateLock.lock()
         self.histogramEnabled = histogramEnabled
         self.zebraEnabled = zebraEnabled
         self.focusPeakingEnabled = focusPeakingEnabled
+        self.waveformEnabled = waveformEnabled
+        self.rgbParadeEnabled = rgbParadeEnabled
+        self.vectorscopeEnabled = vectorscopeEnabled
         stateLock.unlock()
         histogramBackdrop.isHidden = !histogramEnabled
         histogramLayer.isHidden = !histogramEnabled
         metalView.isHidden = !zebraEnabled && !focusPeakingEnabled
+        setNeedsLayout()
         if self.sensorDriver !== sensorDriver {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
@@ -493,12 +579,16 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         frameIndex += 1
         let shouldMeasureHistogram = histogramEnabled && frameIndex.isMultiple(of: 6)
+        let shouldMeasureScopes = (waveformEnabled || rgbParadeEnabled || vectorscopeEnabled)
+            && frameIndex.isMultiple(of: 6)
         let shouldDraw = zebraEnabled || focusPeakingEnabled
         stateLock.unlock()
         let histogram = shouldMeasureHistogram ? Self.luminanceHistogram(pixelBuffer) : nil
+        let scopes = shouldMeasureScopes ? Self.scopeMeasurements(pixelBuffer) : nil
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if let histogram { updateHistogram(histogram) }
+            if let scopes { updateScopes(scopes) }
             if shouldDraw { metalView.setNeedsDisplay() }
         }
     }
@@ -592,6 +682,211 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             else { path.addLine(to: CGPoint(x: x, y: y)) }
         }
         histogramLayer.path = path.cgPath
+    }
+
+    private struct ScopeMeasurements {
+        let waveform: [CGFloat]
+        let red: [CGFloat]
+        let green: [CGFloat]
+        let blue: [CGFloat]
+        let chromaPoints: [CGPoint]
+    }
+
+    private func updateScopes(_ scopes: ScopeMeasurements) {
+        waveformLayer.path = Self.scopePath(
+            values: scopes.waveform,
+            bounds: waveformLayer.bounds,
+            horizontalRange: 0...1
+        ).cgPath
+        redParadeLayer.path = Self.scopePath(
+            values: scopes.red,
+            bounds: redParadeLayer.bounds,
+            horizontalRange: 0...(1.0 / 3.0)
+        ).cgPath
+        greenParadeLayer.path = Self.scopePath(
+            values: scopes.green,
+            bounds: greenParadeLayer.bounds,
+            horizontalRange: (1.0 / 3.0)...(2.0 / 3.0)
+        ).cgPath
+        blueParadeLayer.path = Self.scopePath(
+            values: scopes.blue,
+            bounds: blueParadeLayer.bounds,
+            horizontalRange: (2.0 / 3.0)...1
+        ).cgPath
+        let vectorPath = UIBezierPath()
+        for point in scopes.chromaPoints {
+            let center = CGPoint(
+                x: point.x * vectorscopeLayer.bounds.width,
+                y: point.y * vectorscopeLayer.bounds.height
+            )
+            vectorPath.append(UIBezierPath(
+                ovalIn: CGRect(x: center.x - 0.75, y: center.y - 0.75, width: 1.5, height: 1.5)
+            ))
+        }
+        vectorscopeLayer.path = vectorPath.cgPath
+    }
+
+    private static func scopePath(
+        values: [CGFloat],
+        bounds: CGRect,
+        horizontalRange: ClosedRange<CGFloat>
+    ) -> UIBezierPath {
+        let path = UIBezierPath()
+        guard !values.isEmpty else { return path }
+        for (index, value) in values.enumerated() {
+            let fraction = CGFloat(index) / CGFloat(max(values.count - 1, 1))
+            let normalizedX = horizontalRange.lowerBound
+                + fraction * (horizontalRange.upperBound - horizontalRange.lowerBound)
+            let point = CGPoint(
+                x: normalizedX * bounds.width,
+                y: (1 - min(max(value, 0), 1)) * bounds.height
+            )
+            if index == 0 { path.move(to: point) }
+            else { path.addLine(to: point) }
+        }
+        return path
+    }
+
+    private static func scopeMeasurements(_ pixelBuffer: CVPixelBuffer) -> ScopeMeasurements {
+        let bins = 48
+        var luma = [Double](repeating: 0, count: bins)
+        var red = [Double](repeating: 0, count: bins)
+        var green = [Double](repeating: 0, count: bins)
+        var blue = [Double](repeating: 0, count: bins)
+        var counts = [Int](repeating: 0, count: bins)
+        var chromaPoints: [CGPoint] = []
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let isBiPlanar = CVPixelBufferIsPlanar(pixelBuffer)
+            && CVPixelBufferGetPlaneCount(pixelBuffer) >= 2
+        let width = isBiPlanar
+            ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            : CVPixelBufferGetWidth(pixelBuffer)
+        let height = isBiPlanar
+            ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            : CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else {
+            return ScopeMeasurements(waveform: [], red: [], green: [], blue: [], chromaPoints: [])
+        }
+        let stepX = max(1, width / 96)
+        let stepY = max(1, height / 72)
+        var sampleIndex = 0
+
+        if isBiPlanar,
+           let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
+           let cbcrBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) {
+            let yBytes = yBase.assumingMemoryBound(to: UInt8.self)
+            let cbcrBytes = cbcrBase.assumingMemoryBound(to: UInt8.self)
+            let yRowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            let cbcrRowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+            for y in stride(from: 0, to: height, by: stepY) {
+                let yRow = yBytes.advanced(by: y * yRowBytes)
+                let cbcrRow = cbcrBytes.advanced(by: min(y / 2, max(height / 2 - 1, 0)) * cbcrRowBytes)
+                for x in stride(from: 0, to: width, by: stepX) {
+                    let luminance = Double(yRow[x]) / 255
+                    let chromaOffset = min((x / 2) * 2, max(cbcrRowBytes - 2, 0))
+                    let cbValue = Double(cbcrRow[chromaOffset]) / 255
+                    let crValue = Double(cbcrRow[chromaOffset + 1]) / 255
+                    let cb = cbValue - 0.5
+                    let cr = crValue - 0.5
+                    let r = min(max(luminance + 1.5748 * cr, 0), 1)
+                    let g = min(max(luminance - 0.1873 * cb - 0.4681 * cr, 0), 1)
+                    let b = min(max(luminance + 1.8556 * cb, 0), 1)
+                    accumulateScopeSample(
+                        x: x,
+                        width: width,
+                        luminance: luminance,
+                        redValue: r,
+                        greenValue: g,
+                        blueValue: b,
+                        cb: cbValue,
+                        cr: crValue,
+                        sampleIndex: sampleIndex,
+                        luma: &luma,
+                        red: &red,
+                        green: &green,
+                        blue: &blue,
+                        counts: &counts,
+                        chromaPoints: &chromaPoints
+                    )
+                    sampleIndex += 1
+                }
+            }
+        } else if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            for y in stride(from: 0, to: height, by: stepY) {
+                let row = bytes.advanced(by: y * rowBytes)
+                for x in stride(from: 0, to: width, by: stepX) {
+                    let pixel = row.advanced(by: x * 4)
+                    let b = Double(pixel[0]) / 255
+                    let g = Double(pixel[1]) / 255
+                    let r = Double(pixel[2]) / 255
+                    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let cb = min(max(0.5 - 0.1146 * r - 0.3854 * g + 0.5 * b, 0), 1)
+                    let cr = min(max(0.5 + 0.5 * r - 0.4542 * g - 0.0458 * b, 0), 1)
+                    accumulateScopeSample(
+                        x: x,
+                        width: width,
+                        luminance: luminance,
+                        redValue: r,
+                        greenValue: g,
+                        blueValue: b,
+                        cb: cb,
+                        cr: cr,
+                        sampleIndex: sampleIndex,
+                        luma: &luma,
+                        red: &red,
+                        green: &green,
+                        blue: &blue,
+                        counts: &counts,
+                        chromaPoints: &chromaPoints
+                    )
+                    sampleIndex += 1
+                }
+            }
+        }
+
+        func normalized(_ values: [Double]) -> [CGFloat] {
+            values.enumerated().map { index, value in
+                CGFloat(value / Double(max(counts[index], 1)))
+            }
+        }
+        return ScopeMeasurements(
+            waveform: normalized(luma),
+            red: normalized(red),
+            green: normalized(green),
+            blue: normalized(blue),
+            chromaPoints: chromaPoints
+        )
+    }
+
+    private static func accumulateScopeSample(
+        x: Int,
+        width: Int,
+        luminance: Double,
+        redValue: Double,
+        greenValue: Double,
+        blueValue: Double,
+        cb: Double,
+        cr: Double,
+        sampleIndex: Int,
+        luma: inout [Double],
+        red: inout [Double],
+        green: inout [Double],
+        blue: inout [Double],
+        counts: inout [Int],
+        chromaPoints: inout [CGPoint]
+    ) {
+        let bin = min(x * luma.count / max(width, 1), luma.count - 1)
+        luma[bin] += luminance
+        red[bin] += redValue
+        green[bin] += greenValue
+        blue[bin] += blueValue
+        counts[bin] += 1
+        if chromaPoints.count < 128, sampleIndex.isMultiple(of: 11) {
+            chromaPoints.append(CGPoint(x: cb, y: 1 - cr))
+        }
     }
 
     private static func luminanceHistogram(_ pixelBuffer: CVPixelBuffer) -> [CGFloat] {
@@ -1269,6 +1564,10 @@ struct MultiCamPreview: UIViewRepresentable {
     let layout: DualCapturePreviewLayout
     let gridEnabled: Bool
     let configuration: MultiCamPreviewConfiguration
+    let frontSensorDriver: CameraSensorDriver?
+    let backSensorDriver: CameraSensorDriver?
+    let lutItem: CameraLUTItem?
+    let lutIntensity: Double
     let onActivePaneChanged: ((MultiCamPreviewPane) -> Void)?
     let onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)?
     let onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
@@ -1284,6 +1583,10 @@ struct MultiCamPreview: UIViewRepresentable {
         self.layout = layout
         self.gridEnabled = gridEnabled
         self.configuration = MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
+        self.frontSensorDriver = nil
+        self.backSensorDriver = nil
+        self.lutItem = nil
+        self.lutIntensity = 1
         self.onActivePaneChanged = nil
         self.onConfigurationChanged = nil
         self.onFocusRequested = nil
@@ -1294,6 +1597,10 @@ struct MultiCamPreview: UIViewRepresentable {
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         configuration: MultiCamPreviewConfiguration,
+        frontSensorDriver: CameraSensorDriver? = nil,
+        backSensorDriver: CameraSensorDriver? = nil,
+        lutItem: CameraLUTItem? = nil,
+        lutIntensity: Double = 1,
         onActivePaneChanged: ((MultiCamPreviewPane) -> Void)? = nil,
         onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)? = nil,
         onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil
@@ -1304,6 +1611,10 @@ struct MultiCamPreview: UIViewRepresentable {
         self.layout = configuration.mainPane == .front ? .frontMain : .backMain
         self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
         self.configuration = configuration
+        self.frontSensorDriver = frontSensorDriver
+        self.backSensorDriver = backSensorDriver
+        self.lutItem = lutItem
+        self.lutIntensity = lutIntensity
         self.onActivePaneChanged = onActivePaneChanged
         self.onConfigurationChanged = onConfigurationChanged
         self.onFocusRequested = onFocusRequested
@@ -1318,7 +1629,11 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
-            configuration: configuration
+            configuration: configuration,
+            frontSensorDriver: frontSensorDriver,
+            backSensorDriver: backSensorDriver,
+            lutItem: lutItem,
+            lutIntensity: lutIntensity
         )
         return view
     }
@@ -1331,7 +1646,11 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
-            configuration: configuration
+            configuration: configuration,
+            frontSensorDriver: frontSensorDriver,
+            backSensorDriver: backSensorDriver,
+            lutItem: lutItem,
+            lutIntensity: lutIntensity
         )
     }
 
@@ -1361,6 +1680,8 @@ final class MultiCamPreviewView: UIView {
     private var pipPanStartRect: MultiCamPreviewNormalizedRect?
     private var pipPinchStartRect: MultiCamPreviewNormalizedRect?
     private var previewConnectionStates: [AVCaptureDevice.Position: PreviewConnectionState] = [:]
+    private var frontLUTView: LUTCameraPreviewView?
+    private var backLUTView: LUTCameraPreviewView?
     private lazy var paneTapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handlePaneTap(_:)))
     private lazy var pipPanRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
     private lazy var pipPinchRecognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePiPPinch(_:)))
@@ -1398,7 +1719,11 @@ final class MultiCamPreviewView: UIView {
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
-        configuration: MultiCamPreviewConfiguration
+        configuration: MultiCamPreviewConfiguration,
+        frontSensorDriver: CameraSensorDriver? = nil,
+        backSensorDriver: CameraSensorDriver? = nil,
+        lutItem: CameraLUTItem? = nil,
+        lutIntensity: Double = 1
     ) {
         self.rotationAngle = rotationAngle
         if self.session !== session {
@@ -1427,7 +1752,42 @@ final class MultiCamPreviewView: UIView {
         }
         frontLayerView.gridEnabled = self.configuration.frontGridEnabled
         backLayerView.gridEnabled = self.configuration.backGridEnabled
+        configureLUTPreview(
+            frontSensorDriver: frontSensorDriver,
+            backSensorDriver: backSensorDriver,
+            item: lutItem,
+            intensity: lutIntensity
+        )
         setNeedsLayout()
+    }
+
+    private func configureLUTPreview(
+        frontSensorDriver: CameraSensorDriver?,
+        backSensorDriver: CameraSensorDriver?,
+        item: CameraLUTItem?,
+        intensity: Double
+    ) {
+        guard let item, let frontSensorDriver, let backSensorDriver else {
+            frontLUTView?.disconnect()
+            backLUTView?.disconnect()
+            frontLUTView?.removeFromSuperview()
+            backLUTView?.removeFromSuperview()
+            frontLUTView = nil
+            backLUTView = nil
+            return
+        }
+        if frontLUTView == nil {
+            let view = LUTCameraPreviewView(frame: .zero)
+            frontLayerView.installContentOverlay(view)
+            frontLUTView = view
+        }
+        if backLUTView == nil {
+            let view = LUTCameraPreviewView(frame: .zero)
+            backLayerView.installContentOverlay(view)
+            backLUTView = view
+        }
+        frontLUTView?.configure(sensorDriver: frontSensorDriver, item: item, intensity: intensity)
+        backLUTView?.configure(sensorDriver: backSensorDriver, item: item, intensity: intensity)
     }
 
     override func layoutSubviews() {
@@ -1723,6 +2083,12 @@ final class MultiCamPreviewView: UIView {
 
     func disconnect() {
         disconnectPreviewLayers()
+        frontLUTView?.disconnect()
+        backLUTView?.disconnect()
+        frontLUTView?.removeFromSuperview()
+        backLUTView?.removeFromSuperview()
+        frontLUTView = nil
+        backLUTView = nil
         session = nil
         previewConnectionStates.removeAll()
     }
@@ -1760,6 +2126,7 @@ final class MultiCamPreviewView: UIView {
     private final class PreviewLayerContainer: UIView {
         private let gridLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
+        private weak var contentOverlay: UIView?
         var gridEnabled = false {
             didSet { gridLayer.isHidden = !gridEnabled }
         }
@@ -1785,6 +2152,7 @@ final class MultiCamPreviewView: UIView {
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.sublayers?.first?.frame = bounds
+            contentOverlay?.frame = bounds
             gridLayer.frame = bounds
             let path = UIBezierPath()
             for fraction in [CGFloat(1) / 3, CGFloat(2) / 3] {
@@ -1794,6 +2162,15 @@ final class MultiCamPreviewView: UIView {
                 path.addLine(to: CGPoint(x: bounds.width, y: bounds.height * fraction))
             }
             gridLayer.path = path.cgPath
+        }
+
+        func installContentOverlay(_ overlay: UIView) {
+            contentOverlay?.removeFromSuperview()
+            contentOverlay = overlay
+            addSubview(overlay)
+            layer.addSublayer(gridLayer)
+            layer.addSublayer(focusLayer)
+            setNeedsLayout()
         }
 
         func setFocusPoint(_ normalizedPoint: CGPoint?) {

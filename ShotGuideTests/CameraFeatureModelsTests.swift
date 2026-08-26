@@ -84,6 +84,10 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.histogramEnabled)
         XCTAssertFalse(settings.zebraEnabled)
         XCTAssertFalse(settings.focusPeakingEnabled)
+        XCTAssertFalse(settings.waveformEnabled)
+        XCTAssertFalse(settings.rgbParadeEnabled)
+        XCTAssertFalse(settings.vectorscopeEnabled)
+        XCTAssertFalse(settings.frontScreenLightEnabled)
     }
 
     func testCinematicCapabilityAndSubjectStateRemainDataDriven() {

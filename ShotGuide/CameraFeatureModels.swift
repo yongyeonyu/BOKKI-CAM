@@ -428,6 +428,10 @@ struct CaptureSettings: Equatable, Sendable {
     var histogramEnabled: Bool
     var zebraEnabled: Bool
     var focusPeakingEnabled: Bool
+    var waveformEnabled: Bool
+    var rgbParadeEnabled: Bool
+    var vectorscopeEnabled: Bool
+    var frontScreenLightEnabled: Bool
     var includeAudio: Bool
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
@@ -469,6 +473,10 @@ struct CaptureSettings: Equatable, Sendable {
         histogramEnabled: false,
         zebraEnabled: false,
         focusPeakingEnabled: false,
+        waveformEnabled: false,
+        rgbParadeEnabled: false,
+        vectorscopeEnabled: false,
+        frontScreenLightEnabled: false,
         includeAudio: true,
         mirrorFrontCamera: true,
         focusExposureLocked: false,

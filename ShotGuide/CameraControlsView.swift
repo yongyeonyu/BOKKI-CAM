@@ -721,6 +721,23 @@ struct CameraControlsView: View {
                 compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
             }
 
+            HStack(spacing: 10) {
+                compactToggle(title: cameraUIString("camera.analysis.waveform"), symbol: "waveform.path.ecg", isOn: waveformBinding)
+                compactToggle(title: cameraUIString("camera.analysis.rgbParade"), symbol: "chart.line.uptrend.xyaxis", isOn: rgbParadeBinding)
+                compactToggle(title: cameraUIString("camera.analysis.vectorscope"), symbol: "circle.hexagongrid", isOn: vectorscopeBinding)
+            }
+
+            if settings.position == .front || mode.usesMultiCamSession {
+                HStack(spacing: 10) {
+                    compactToggle(
+                        title: cameraUIString("camera.control.frontScreenLight"),
+                        symbol: "sun.max.fill",
+                        isOn: frontScreenLightBinding
+                    )
+                    Spacer(minLength: 0)
+                }
+            }
+
             if settings.exposureControlMode == .manual && capability.supportsManualExposure {
                 HStack(spacing: 10) {
                     adjustmentTile(
@@ -1158,6 +1175,34 @@ struct CameraControlsView: View {
         Binding(
             get: { settings.focusPeakingEnabled },
             set: { settings.focusPeakingEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var waveformBinding: Binding<Bool> {
+        Binding(
+            get: { settings.waveformEnabled },
+            set: { settings.waveformEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var rgbParadeBinding: Binding<Bool> {
+        Binding(
+            get: { settings.rgbParadeEnabled },
+            set: { settings.rgbParadeEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var vectorscopeBinding: Binding<Bool> {
+        Binding(
+            get: { settings.vectorscopeEnabled },
+            set: { settings.vectorscopeEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private var frontScreenLightBinding: Binding<Bool> {
+        Binding(
+            get: { settings.frontScreenLightEnabled },
+            set: { settings.frontScreenLightEnabled = $0; notifySettingsChanged() }
         )
     }
 

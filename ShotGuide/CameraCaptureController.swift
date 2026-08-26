@@ -32,6 +32,8 @@ final class CameraCaptureController: ObservableObject {
     /// Session mutations remain serialized inside `CameraCaptureService`.
     var previewSession: AVCaptureSession { captureService.session }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
+    var dualFrontSensorDriver: CameraSensorDriver { multiCamService.frontSensorDriver }
+    var dualBackSensorDriver: CameraSensorDriver { multiCamService.backSensorDriver }
     var dualAspectPreviewSensorDriver: CameraSensorDriver {
         dualAspectIndependentGraphActive ? dualAspectLensService.verticalSensorDriver : sensorDriver
     }
@@ -89,6 +91,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
+    @Published private(set) var dualHighCostPreviewEnabled = true
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
@@ -107,6 +110,7 @@ final class CameraCaptureController: ObservableObject {
     private var captureTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
+    private var dualResourceMonitorTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var panoramaDirection = 1.0
@@ -198,6 +202,7 @@ final class CameraCaptureController: ObservableObject {
         captureTask?.cancel()
         exposureTask?.cancel()
         cinematicSubjectTask?.cancel()
+        dualResourceMonitorTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -220,6 +225,10 @@ final class CameraCaptureController: ObservableObject {
         return availableLUTs.first { $0.id == selectedLUTIdentifier }
     }
 
+    var activeDualPreviewLUT: CameraLUTItem? {
+        dualHighCostPreviewEnabled ? activePreviewLUT : nil
+    }
+
     func start() {
         isLifecycleActive = true
         startCapture()
@@ -238,6 +247,8 @@ final class CameraCaptureController: ObservableObject {
         startupTask = nil
         captureTask?.cancel()
         captureTask = nil
+        dualResourceMonitorTask?.cancel()
+        dualResourceMonitorTask = nil
         cancelPanorama()
         levelMonitor.stop()
         CameraDiagnostics.shared.record("camera_controller_stop", fields: [
@@ -1281,7 +1292,8 @@ final class CameraCaptureController: ObservableObject {
         DualCaptureVideoConfiguration(
             resolution: captureSettings.videoResolution,
             frameRate: captureSettings.frameRate,
-            codec: captureSettings.videoCodec
+            codec: captureSettings.videoCodec,
+            hdrEnabled: captureSettings.hdrEnabled
         )
     }
 
@@ -1370,6 +1382,11 @@ final class CameraCaptureController: ObservableObject {
                 isBusy = false
                 recordingDuration = 0
                 startRecordingTimer()
+                if captureSettings.mode.usesMultiCamSession,
+                   !(captureSettings.mode == .dualAspect
+                        && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses) {
+                    startDualResourceMonitor()
+                }
             } catch {
                 isBusy = false
                 if requestedSettings != nil { isQuickTake = false }
@@ -1380,6 +1397,8 @@ final class CameraCaptureController: ObservableObject {
 
     private func stopRecording(restorePreviewSettings: Bool = false) {
         isBusy = true
+        dualResourceMonitorTask?.cancel()
+        dualResourceMonitorTask = nil
         stopRecordingTimer()
         Task { [weak self] in
             guard let self else { return }
@@ -1412,6 +1431,7 @@ final class CameraCaptureController: ObservableObject {
                     )
                 } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording()
+                    let appliedConfiguration = await multiCamService.currentVideoConfiguration()
                     if settings.saveToPhotos {
                         try await saveDualVideosToPhotoLibrary(take)
                     }
@@ -1422,6 +1442,10 @@ final class CameraCaptureController: ObservableObject {
                         "audioStemURLs": take.audioStemURLs.map(\.path).joined(separator: ";"),
                         "syncManifestURL": take.frontVideoURL.deletingLastPathComponent()
                             .appendingPathComponent("sync.json").path,
+                        "appliedResolution": appliedConfiguration?.applied.resolution.rawValue ?? "unknown",
+                        "appliedFrameRate": appliedConfiguration.map { String($0.applied.frameRate) } ?? "unknown",
+                        "appliedCodec": appliedConfiguration?.applied.codec.rawValue ?? "unknown",
+                        "hdrApplied": appliedConfiguration.map { String($0.applied.hdrEnabled) } ?? "false",
                         "guideComposited": "false"
                     ]
                     if let item = selectedVideoLUT {
@@ -1557,6 +1581,25 @@ final class CameraCaptureController: ObservableObject {
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.recordingDuration += 0.25
+            }
+        }
+    }
+
+    private func startDualResourceMonitor() {
+        dualResourceMonitorTask?.cancel()
+        dualResourceMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled, isRecording else { return }
+                let decision = await multiCamService.handleResourcePressure()
+                dualHighCostPreviewEnabled = decision.usesHighCostPreview
+                guard decision.shouldSafelyFinishRecording, !isBusy else { continue }
+                CameraDiagnostics.shared.record("multicam_recording_safe_finish_requested", fields: [
+                    "tier": decision.tier.rawValue,
+                    "reasons": decision.reasons.joined(separator: ",")
+                ])
+                stopRecording()
+                return
             }
         }
     }
@@ -1990,6 +2033,8 @@ final class CameraCaptureController: ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.sensorDriver.discardBufferedFrames()
+                    self?.dualFrontSensorDriver.discardBufferedFrames()
+                    self?.dualBackSensorDriver.discardBufferedFrames()
                     if self?.settings.mode == .multiPhoto, self?.isBusy != true {
                         self?.multiPhotoThumbnails.removeAll(keepingCapacity: false)
                     }
@@ -2013,6 +2058,7 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let decision = await multiCamService.handleResourcePressure(memoryWarning: memoryWarning)
+            dualHighCostPreviewEnabled = decision.usesHighCostPreview
             if decision.shouldSafelyFinishRecording, isRecording {
                 CameraDiagnostics.shared.record("multicam_recording_safe_finish_requested", fields: [
                     "tier": decision.tier.rawValue,
@@ -2158,6 +2204,14 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.zebraEnabled
         settings.focusPeakingEnabled = defaults.object(forKey: "camera.pro.focusPeaking") as? Bool
             ?? settings.focusPeakingEnabled
+        settings.waveformEnabled = defaults.object(forKey: "camera.pro.waveform") as? Bool
+            ?? settings.waveformEnabled
+        settings.rgbParadeEnabled = defaults.object(forKey: "camera.pro.rgbParade") as? Bool
+            ?? settings.rgbParadeEnabled
+        settings.vectorscopeEnabled = defaults.object(forKey: "camera.pro.vectorscope") as? Bool
+            ?? settings.vectorscopeEnabled
+        settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
+            ?? settings.frontScreenLightEnabled
         return settings
     }
 
@@ -2184,6 +2238,10 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.histogramEnabled, forKey: "camera.pro.histogram")
         defaults.set(settings.zebraEnabled, forKey: "camera.pro.zebra")
         defaults.set(settings.focusPeakingEnabled, forKey: "camera.pro.focusPeaking")
+        defaults.set(settings.waveformEnabled, forKey: "camera.pro.waveform")
+        defaults.set(settings.rgbParadeEnabled, forKey: "camera.pro.rgbParade")
+        defaults.set(settings.vectorscopeEnabled, forKey: "camera.pro.vectorscope")
+        defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
     }
 
     private static func loadDualPreviewConfiguration(
