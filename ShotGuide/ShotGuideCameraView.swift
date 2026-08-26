@@ -35,17 +35,44 @@ struct GuideEditorView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let portraitLayout = proxy.size.height >= proxy.size.width
+            let multiPhotoPreviewTop = proxy.safeAreaInsets.top + (portraitLayout ? 126 : 82)
+            let multiPhotoPreviewBottom = proxy.safeAreaInsets.bottom + (portraitLayout ? 138 : 104)
+            let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 Group {
-                    if camera.settings.mode == .dualAspect {
+                    if camera.settings.mode == .multiPhoto {
+                        MultiPhotoPreview(
+                            service: camera.multiPhotoCaptureService,
+                            roles: camera.multiPhotoRoles,
+                            layout: camera.multiPhotoPreviewLayout,
+                            thumbnails: camera.multiPhotoThumbnails,
+                            capturePlan: camera.multiPhotoPlan,
+                            onPreviewError: camera.reportMultiPhotoPreviewError
+                        )
+                        .id(camera.multiPhotoPreviewGeneration)
+                        .padding(.top, multiPhotoPreviewTop)
+                        .padding(.bottom, multiPhotoPreviewBottom)
+                    } else if camera.settings.mode == .dualAspect {
                         DualAspectPreview(
-                            sensorDriver: camera.sensorDriver,
+                            sensorDriver: camera.dualAspectPreviewSensorDriver,
+                            secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
                             gridEnabled: camera.settings.gridEnabled,
                             configuration: camera.dualAspectPreviewConfiguration,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
                         )
+                        .overlay(alignment: .top) {
+                            if !camera.dualAspectLensOptions.isEmpty {
+                                DualAspectLensPickerBar(
+                                    options: camera.dualAspectLensOptions,
+                                    configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
+                                    onSelect: camera.setDualAspectLens
+                                )
+                                .padding(.top, 86)
+                            }
+                        }
                     } else if camera.settings.mode.usesMultiCamSession {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
@@ -68,7 +95,8 @@ struct GuideEditorView: View {
                         CameraPreview(
                             session: camera.previewSession,
                             mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
-                            rotationAngle: camera.videoRotationAngle
+                            rotationAngle: camera.videoRotationAngle,
+                            coordinateConverter: camera.previewCoordinateConverter
                         )
                     }
                 }
@@ -81,13 +109,12 @@ struct GuideEditorView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { location in
-                        guard !camera.settings.mode.usesMultiCamSession else { return }
-                        let normalized = CGPoint(
-                            x: min(max(location.x / max(proxy.size.width, 1), 0), 1),
-                            y: min(max(location.y / max(proxy.size.height, 1), 0), 1)
-                        )
+                        guard !camera.settings.mode.usesMultiCamSession,
+                              camera.settings.mode != .multiPhoto else { return }
+                        guard let devicePoint = camera.previewCoordinateConverter
+                            .captureDevicePoint(fromLayerPoint: location) else { return }
                         focusPoint = location
-                        camera.focusAndExpose(at: normalized)
+                        camera.focusAndExpose(atDevicePoint: devicePoint)
                         Task {
                             try? await Task.sleep(for: .seconds(1))
                             await MainActor.run { focusPoint = nil }
@@ -95,15 +122,20 @@ struct GuideEditorView: View {
                     }
 
                 CameraLevelFramingOverlay(
-                    gridEnabled: camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect
+                    gridEnabled: camera.settings.mode.usesMultiCamSession
+                        || camera.settings.mode == .dualAspect
+                        || camera.settings.mode == .multiPhoto
                         ? false : camera.settings.gridEnabled,
-                    levelEnabled: camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect
+                    levelEnabled: camera.settings.mode.usesMultiCamSession
+                        || camera.settings.mode == .dualAspect
+                        || camera.settings.mode == .multiPhoto
                         ? false : camera.settings.levelEnabled,
                     monitor: camera.levelMonitor
                 )
                 .ignoresSafeArea()
 
                 if !camera.settings.mode.usesMultiCamSession,
+                   camera.settings.mode != .multiPhoto,
                    camera.settings.histogramEnabled
                     || camera.settings.zebraEnabled
                     || camera.settings.focusPeakingEnabled {
@@ -119,7 +151,17 @@ struct GuideEditorView: View {
                 if camera.settings.mode == .cinematic {
                     CinematicSubjectOverlay(
                         subjects: camera.cinematicSubjects,
+                        coordinateConverter: camera.previewCoordinateConverter,
                         onSelect: camera.focusCinematicSubject
+                    )
+                    .ignoresSafeArea()
+                }
+
+                if camera.settings.mode == .pano {
+                    PanoramaGuideOverlay(
+                        isCapturing: camera.isPanoramaCapturing,
+                        progress: camera.panoramaProgress,
+                        onToggleDirection: camera.togglePanoramaDirection
                     )
                     .ignoresSafeArea()
                 }
@@ -134,6 +176,16 @@ struct GuideEditorView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 156)
+                    .padding(.horizontal, 18)
+                }
+
+                if camera.settings.mode == .multiPhoto {
+                    MultiPhotoPreviewLayoutBar(
+                        selected: camera.multiPhotoPreviewLayout,
+                        onSelect: camera.setMultiPhotoPreviewLayout
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, multiPhotoLayoutBarTop)
                     .padding(.horizontal, 18)
                 }
 
@@ -167,6 +219,11 @@ struct GuideEditorView: View {
                     availableLenses: camera.availableLenses,
                     dualVideoOptions: camera.availableDualVideoOptions,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
+                    recentResult: camera.recentResult,
+                    isCaptureDisabled: (camera.settings.mode == .dualAspect
+                        && !camera.dualAspectLensCaptureEnabled)
+                        || (camera.settings.mode == .multiPhoto
+                            && !camera.multiPhotoCaptureEnabled),
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
                     onRecentCapture: { showingRecentCapture = true },
@@ -186,6 +243,19 @@ struct GuideEditorView: View {
                 .ignoresSafeArea(edges: .bottom)
 
                 captureStatusOverlay
+                if camera.settings.mode == .dualAspect,
+                   !camera.dualAspectLensCaptureEnabled,
+                   let reason = camera.dualAspectLensSupport.reason {
+                    Text(reason)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 150)
+                }
                 cameraAccessOverlay
                 diagnosticsStatusOverlay
             }
@@ -233,8 +303,8 @@ struct GuideEditorView: View {
             )
         }
         .alert("ShotGuide", isPresented: errorPresented) {
-            Button("진단 로그 저장") { camera.exportDiagnostics() }
-            Button("확인", role: .cancel) { camera.lastError = nil }
+            Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
+            Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
         } message: {
             Text(camera.lastError ?? "")
         }
@@ -283,7 +353,7 @@ struct GuideEditorView: View {
                 .font(.system(size: 76, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 8)
-                .accessibilityLabel("\(countdown) seconds")
+                .accessibilityLabel("\(countdown) \(cameraUIString("camera.value.seconds"))")
         } else if camera.isRecording {
             Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
                 .font(.headline.monospacedDigit())
@@ -322,26 +392,26 @@ struct GuideEditorView: View {
         case .checking:
             cameraStatusView(
                 symbol: "camera",
-                title: "카메라 확인 중",
-                detail: "카메라 접근 상태를 확인하고 있습니다."
+                title: cameraUIString("camera.access.state.checking"),
+                detail: cameraUIString("camera.access.detail.checking")
             )
         case .restricted:
             cameraStatusView(
                 symbol: "lock.shield",
-                title: "관리 정책으로 카메라가 제한됨",
-                detail: "MDM 관리자에게 com.taption.shotguide를 allowedCameraRestrictionBundleIDs에 추가하도록 요청하세요."
+                title: cameraUIString("camera.access.state.restricted"),
+                detail: cameraUIString("camera.access.detail.restricted")
             )
         case .denied:
             cameraStatusView(
                 symbol: "camera.fill.badge.xmark",
-                title: "카메라 권한이 꺼져 있음",
-                detail: "설정의 개인정보 보호 및 보안 > 카메라에서 ShotGuide를 허용하세요."
+                title: cameraUIString("camera.access.state.denied"),
+                detail: cameraUIString("camera.access.detail.denied")
             )
         case .unavailable:
             cameraStatusView(
                 symbol: "camera.fill.badge.xmark",
-                title: "카메라를 사용할 수 없음",
-                detail: "기기 카메라와 관리 정책 상태를 확인하세요.",
+                title: cameraUIString("camera.access.state.unavailable"),
+                detail: cameraUIString("camera.access.detail.unavailable"),
                 onReturnToPhoto: camera.returnToPhotoMode,
                 onRetry: camera.retryCameraStart
             )
@@ -367,11 +437,11 @@ struct GuideEditorView: View {
             if onReturnToPhoto != nil || onRetry != nil {
                 HStack(spacing: 10) {
                     if let onReturnToPhoto {
-                        Button("사진으로 돌아가기", action: onReturnToPhoto)
+                        Button(cameraUIString("camera.action.returnToPhoto"), action: onReturnToPhoto)
                             .buttonStyle(.borderedProminent)
                     }
                     if let onRetry {
-                        Button("다시 시도", action: onRetry)
+                        Button(cameraUIString("camera.action.retry"), action: onRetry)
                             .buttonStyle(.bordered)
                     }
                 }
@@ -398,19 +468,18 @@ struct GuideEditorView: View {
 
 private struct CinematicSubjectOverlay: View {
     let subjects: [CinematicSubject]
-    let onSelect: (Int) -> Void
+    let coordinateConverter: CameraPreviewCoordinateConverter
+    let onSelect: (CinematicSubject) -> Void
 
     var body: some View {
         GeometryReader { proxy in
             ForEach(subjects) { subject in
-                let rect = CGRect(
-                    x: subject.bounds.minX * proxy.size.width,
-                    y: subject.bounds.minY * proxy.size.height,
-                    width: subject.bounds.width * proxy.size.width,
-                    height: subject.bounds.height * proxy.size.height
+                let rect = coordinateConverter.layerRect(
+                    fromMetadataRect: subject.bounds,
+                    fallbackSize: proxy.size
                 )
                 Button {
-                    onSelect(subject.objectID)
+                    onSelect(subject)
                 } label: {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(
@@ -423,9 +492,9 @@ private struct CinematicSubjectOverlay: View {
                 .buttonStyle(.plain)
                 .frame(width: max(36, rect.width), height: max(36, rect.height))
                 .position(x: rect.midX, y: rect.midY)
-                .accessibilityLabel("시네마틱 피사체")
-                .accessibilityValue(subject.isFixedFocus ? "고정 초점" : subject.focusMode)
-                .accessibilityHint("이 피사체를 강하게 추적합니다")
+                .accessibilityLabel(cameraUIString("camera.cinematic.subject"))
+                .accessibilityValue(subject.isFixedFocus ? cameraUIString("camera.value.fixedFocus") : subject.focusMode)
+                .accessibilityHint(cameraUIString("camera.cinematic.subjectHint"))
             }
         }
     }
@@ -464,8 +533,8 @@ private struct CameraLUTPickerView: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .accessibilityLabel("\(item.name) LUT")
-                            .accessibilityValue(selectedIdentifier == item.id ? "선택됨" : "")
+                            .accessibilityLabel("\(item.name) \(cameraUIString("camera.lut.label"))")
+                            .accessibilityValue(selectedIdentifier == item.id ? cameraUIString("camera.value.selected") : "")
                         }
                     }
                     .padding(.horizontal, 18)
@@ -473,7 +542,7 @@ private struct CameraLUTPickerView: View {
 
                 VStack(spacing: 8) {
                     HStack {
-                        Text("강도")
+                        Text(cameraUIString("camera.lut.intensity"))
                         Spacer()
                         Text("\(Int(intensity * 100))%")
                             .monospacedDigit()
@@ -483,7 +552,7 @@ private struct CameraLUTPickerView: View {
                 }
                 .padding(.horizontal, 20)
 
-                Text("원본은 항상 보존되고 사진에는 LUT 파생본이 별도로 저장됩니다. Apple Log 공식 LUT은 재배포하지 않으며 보유한 .cube 파일을 가져올 수 있습니다.")
+                Text(cameraUIString("camera.lut.disclaimer"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
@@ -491,13 +560,13 @@ private struct CameraLUTPickerView: View {
                 Spacer()
             }
             .padding(.top, 20)
-            .navigationTitle("LUT")
+            .navigationTitle(cameraUIString("camera.lut.title"))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("가져오기") { importing = true }
+                    Button(cameraUIString("camera.action.import")) { importing = true }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("완료") { dismiss() }
+                    Button(cameraUIString("camera.action.done")) { dismiss() }
                 }
             }
         }
@@ -551,13 +620,15 @@ private struct DualPreviewLayoutBar: View {
                 Image(systemName: "arrow.triangle.2.circlepath.camera")
                     .frame(width: 32, height: 30)
             }
-            .accessibilityLabel("전면과 후면 화면 교환")
+            .accessibilityLabel(cameraUIString("camera.dual.swap"))
             Button(action: onToggleMask) {
                 Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
                     .frame(width: 32, height: 30)
             }
             .disabled(selected != .pictureInPicture)
-            .accessibilityLabel(mask == .circle ? "PiP 둥근 사각형" : "PiP 원형")
+            .accessibilityLabel(mask == .circle
+                ? cameraUIString("camera.dual.maskCircle")
+                : cameraUIString("camera.dual.maskRounded"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -576,9 +647,9 @@ private struct DualPreviewLayoutBar: View {
 
     private func label(for mode: MultiCamPreviewLayoutMode) -> String {
         switch mode {
-        case .pictureInPicture: "화면 속 화면"
-        case .speaker: "메인과 보조 화면"
-        case .equalSplit: "동일 비율 분할"
+        case .pictureInPicture: cameraUIString("camera.dual.layout.pictureInPicture")
+        case .speaker: cameraUIString("camera.dual.layout.speaker")
+        case .equalSplit: cameraUIString("camera.dual.layout.equalSplit")
         }
     }
 }
@@ -599,7 +670,7 @@ private struct CreatorTeleprompterOverlay: View {
                 let travel = isRecording ? elapsed * speed : 0
                 ZStack(alignment: .topTrailing) {
                     Color.black.opacity(opacity * 0.58)
-                    Text(script.isEmpty ? "탭하여 텔레프롬프터 대본을 입력하세요." : script)
+                    Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
                         .font(.system(size: fontSize, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -611,7 +682,7 @@ private struct CreatorTeleprompterOverlay: View {
                             Image(systemName: "text.badge.plus")
                                 .padding(12)
                         }
-                        .accessibilityLabel("텔레프롬프터 설정")
+                        .accessibilityLabel(cameraUIString("camera.creator.settings"))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -635,23 +706,23 @@ private struct CreatorTeleprompterSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("대본") {
+                Section(cameraUIString("camera.creator.script")) {
                     TextEditor(text: $script)
                         .frame(minHeight: 220)
                 }
-                Section("표시") {
-                    LabeledContent("글자 크기", value: "\(Int(fontSize))")
+                Section(cameraUIString("camera.creator.display")) {
+                    LabeledContent(cameraUIString("camera.creator.fontSize"), value: "\(Int(fontSize))")
                     Slider(value: $fontSize, in: 20...60, step: 1)
-                    LabeledContent("스크롤 속도", value: "\(Int(speed))")
+                    LabeledContent(cameraUIString("camera.creator.scrollSpeed"), value: "\(Int(speed))")
                     Slider(value: $speed, in: 12...100, step: 1)
-                    LabeledContent("배경 투명도", value: "\(Int(opacity * 100))%")
+                    LabeledContent(cameraUIString("camera.creator.backgroundOpacity"), value: "\(Int(opacity * 100))%")
                     Slider(value: $opacity, in: 0.35...1, step: 0.05)
                 }
             }
-            .navigationTitle("Creator")
+            .navigationTitle(cameraUIString("camera.mode.creator"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("완료") { dismiss() }
+                    Button(cameraUIString("camera.action.done")) { dismiss() }
                 }
             }
         }
@@ -685,13 +756,19 @@ private struct FocusReticle: View {
 private struct PanoramaGuideOverlay: View {
     let isCapturing: Bool
     let progress: PanoramaCaptureProgress
+    let onToggleDirection: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
             Spacer()
             HStack(spacing: 10) {
-                Image(systemName: progress.direction < 0 ? "arrow.left" : "arrow.right")
-                Text(isCapturing ? "Move iPhone continuously" : "Tap the shutter, then move iPhone continuously")
+                Button(action: onToggleDirection) {
+                    Image(systemName: progress.direction < 0 ? "arrow.left" : "arrow.right")
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .disabled(isCapturing)
+                Text(statusText)
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
@@ -704,6 +781,14 @@ private struct PanoramaGuideOverlay: View {
         .shadow(color: .black.opacity(0.8), radius: 3)
         .accessibilityElement(children: .combine)
     }
+
+    private var statusText: String {
+        guard isCapturing else { return cameraUIString("camera.pano.startHint") }
+        if progress.isMovingWrongDirection { return cameraUIString("camera.pano.wrongDirection") }
+        if progress.isMovingTooFast { return cameraUIString("camera.pano.tooFast") }
+        if progress.isOffLevel { return cameraUIString("camera.pano.keepLevel") }
+        return cameraUIString("camera.pano.move")
+    }
 }
 
 private struct DiagnosticsShareFallbackView: View {
@@ -715,26 +800,26 @@ private struct DiagnosticsShareFallbackView: View {
             VStack(spacing: 22) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 44))
-                Text("iCloud Drive 직접 업로드를 사용할 수 없습니다.")
+                Text(cameraUIString("camera.diagnostics.fallbackTitle"))
                     .font(.headline)
                     .multilineTextAlignment(.center)
-                Text("아래 버튼으로 진단 로그를 iCloud Drive 또는 원하는 위치에 저장할 수 있습니다.")
+                Text(cameraUIString("camera.diagnostics.fallbackMessage"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 ShareLink(item: url) {
-                    Label("진단 로그 공유", systemImage: "square.and.arrow.up")
+                    Label(cameraUIString("camera.diagnostics.share"), systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 Spacer()
             }
             .padding(24)
-            .navigationTitle("진단 로그")
+            .navigationTitle(cameraUIString("camera.diagnostics.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("닫기", action: onDismiss)
+                    Button(cameraUIString("camera.action.close"), action: onDismiss)
                 }
             }
         }
@@ -876,6 +961,58 @@ private extension CameraProcessingStyle {
         case .highContrast: return "High Contrast"
         case .monochrome: return "Monochrome"
         }
+    }
+}
+
+private struct DualAspectLensPickerBar: View {
+    let options: [CameraLens]
+    let configuration: DualAspectLensConfiguration
+    let onSelect: (String, DualAspectPreviewPane) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            picker(
+                title: cameraUIString("camera.dualAspect.vertical"),
+                selectedID: configuration.verticalLensID,
+                pane: .vertical
+            )
+            picker(
+                title: cameraUIString("camera.dualAspect.horizontal"),
+                selectedID: configuration.horizontalLensID,
+                pane: .horizontal
+            )
+        }
+        .padding(8)
+        .background(.black.opacity(0.62), in: Capsule())
+    }
+
+    private func picker(
+        title: String,
+        selectedID: String?,
+        pane: DualAspectPreviewPane
+    ) -> some View {
+        Menu {
+            ForEach(options) { lens in
+                Button {
+                    onSelect(lens.id, pane)
+                } label: {
+                    Label(lens.localizedName, systemImage: lens.id == selectedID ? "checkmark" : "camera")
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Text(options.first(where: { $0.id == selectedID })?.title
+                    ?? cameraUIString("camera.value.select"))
+                    .fontWeight(.semibold)
+            }
+            .font(.caption)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(.white.opacity(0.16), in: Capsule())
+        }
+        .accessibilityLabel("\(title) \(cameraUIString("camera.dualAspect.rearLens"))")
     }
 }
 

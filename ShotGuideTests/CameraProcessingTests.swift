@@ -212,6 +212,24 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8])
     }
 
+    func testPanoramaProgressDetectsDirectionSpeedAndLevel() throws {
+        let engine = PanoramaCaptureEngine()
+        let buffer = try makePixelBuffer(width: 64, height: 32)
+        engine.start(yaw: 0, level: 0, direction: -1)
+        _ = engine.append(pixelBuffer: buffer, yaw: 0, level: 0, timestamp: 1)
+        let wrong = engine.append(
+            pixelBuffer: buffer,
+            yaw: 0.03,
+            level: 0.2,
+            timestamp: 1.01
+        )
+        XCTAssertTrue(wrong.isMovingWrongDirection)
+        XCTAssertTrue(wrong.isMovingTooFast)
+        XCTAssertTrue(wrong.isOffLevel)
+        XCTAssertLessThan(wrong.alignmentConfidence, 1)
+        engine.cancel()
+    }
+
     private func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

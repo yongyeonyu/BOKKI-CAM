@@ -27,6 +27,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     private static let maximumLogBytes = 8 * 1_024 * 1_024
     private static let retainedTailBytes = 4 * 1_024 * 1_024
     private static let retainedPackageCount = 6
+    private static let cinematicFocusBreadcrumbKey = "camera.cinematic.pendingFocusAttempt"
 
     init(
         fileManager: FileManager = .default,
@@ -58,6 +59,25 @@ final class CameraDiagnostics: @unchecked Sendable {
             "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
             "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState)
         ])
+        if let pending = UserDefaults.standard.dictionary(
+            forKey: Self.cinematicFocusBreadcrumbKey
+        ) as? [String: String] {
+            record("previous_cinematic_focus_terminated", fields: pending)
+            UserDefaults.standard.removeObject(forKey: Self.cinematicFocusBreadcrumbKey)
+        }
+    }
+
+    func beginCinematicFocusAttempt(fields: [String: String]) {
+        var breadcrumb = fields
+        breadcrumb["session_id"] = sessionIdentifier
+        breadcrumb["began_at"] = ISO8601DateFormatter().string(from: Date())
+        UserDefaults.standard.set(breadcrumb, forKey: Self.cinematicFocusBreadcrumbKey)
+        record("cinematic_subject_focus_attempt", fields: fields)
+    }
+
+    func completeCinematicFocusAttempt(fields: [String: String]) {
+        record("cinematic_subject_focus_result", fields: fields)
+        UserDefaults.standard.removeObject(forKey: Self.cinematicFocusBreadcrumbKey)
     }
 
     func record(_ event: String, fields: [String: String] = [:]) {

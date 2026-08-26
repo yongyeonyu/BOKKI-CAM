@@ -13,6 +13,7 @@ enum CameraMode: String, CaseIterable, Identifiable, Sendable {
     case timeLapse
     case spatialVideo
     case dualCapture
+    case multiPhoto
     case dualAspect
     case creator
 
@@ -23,7 +24,7 @@ enum CameraMode: String, CaseIterable, Identifiable, Sendable {
         case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo,
              .dualCapture, .dualAspect, .creator:
             return true
-        case .photo, .portrait, .pano, .spatialPhoto:
+        case .photo, .portrait, .pano, .spatialPhoto, .multiPhoto:
             return false
         }
     }
@@ -200,6 +201,7 @@ struct CaptureCapability: Equatable, Sendable {
     var supportsCinematic = false
     var supportsSlowMotion = false
     var supportsDualCapture = false
+    var supportsMultiPhoto = false
     var supportsDualAspect = false
     var supportsCreator = false
     var supportsPano = false
@@ -245,6 +247,7 @@ struct CaptureCapability: Equatable, Sendable {
         if supportsCinematic { modes.append(.cinematic) }
         modes.append(.video)
         if supportsDualCapture { modes.append(.dualCapture) }
+        if supportsMultiPhoto { modes.append(.multiPhoto) }
         if supportsDualAspect { modes.append(.dualAspect) }
         if supportsCreator { modes.append(.creator) }
         modes.append(.photo)
@@ -267,6 +270,7 @@ struct CaptureCapability: Equatable, Sendable {
         case .timeLapse: return hasBackCamera || hasFrontCamera
         case .spatialVideo: return supportsSpatialVideo
         case .dualCapture: return supportsDualCapture
+        case .multiPhoto: return supportsMultiPhoto
         case .dualAspect: return supportsDualAspect
         case .creator: return supportsCreator
         }
@@ -375,6 +379,18 @@ struct CinematicSubject: Identifiable, Equatable, Sendable {
     let isFixedFocus: Bool
 
     var id: Int { objectID }
+}
+
+struct CinematicFocusCommand: Equatable, Sendable {
+    let objectID: Int?
+    let normalizedPoint: CGPoint
+    let behavior: CaptureCinematicFocusBehavior
+}
+
+enum CinematicFocusResult: Equatable, Sendable {
+    case trackedObject(Int, strong: Bool)
+    case trackedPoint(CGPoint, weak: Bool)
+    case fixedPoint(CGPoint)
 }
 
 struct CaptureSettings: Equatable, Sendable {

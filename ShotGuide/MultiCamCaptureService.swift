@@ -295,6 +295,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var didStart = false
     private var didFinish = false
     private let pendingVideoLimit = 6
+    private var appendAttempts = 0
+    private var backPressureDrops = 0
 
     init(
         frontURL: URL,
@@ -458,6 +460,13 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
+    func backPressureRate() -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        guard appendAttempts > 0 else { return 0 }
+        return Double(backPressureDrops) / Double(appendAttempts)
+    }
+
     private func startIfReadyLocked() {
         guard !didStart, let frontFirst, let backFirst else { return }
         let expectedAudioRouteIDs = Set(audioRoutes.map(\.routeID))
@@ -592,8 +601,13 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     }
 
     private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
-        guard let input, input.isReadyForMoreMediaData else { return }
-        _ = input.append(sampleBuffer)
+        guard let input else { return }
+        appendAttempts += 1
+        guard input.isReadyForMoreMediaData else {
+            backPressureDrops += 1
+            return
+        }
+        if !input.append(sampleBuffer) { backPressureDrops += 1 }
     }
 
     private func appendIfAtOrAfterEpoch(
@@ -725,6 +739,8 @@ actor MultiCamCaptureService {
     private var appliedVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     private var validatedVideoOptions: [DualCaptureVideoOption]?
     private var recordingRotationAngle: CGFloat = 90
+    private var receivedMemoryWarning = false
+    private let resourceGovernor = DualCaptureResourceGovernor()
 
     init() {
         session = AVCaptureMultiCamSession()
@@ -794,7 +810,25 @@ actor MultiCamCaptureService {
                 validatedVideoOptions = try validateVideoOptions()
             }
             requestedVideoConfiguration = configuration
-            appliedVideoConfiguration = try applyVideoConfiguration(configuration)
+            var decision = resourceDecision()
+            var constrained = constrainedConfiguration(configuration, decision: decision)
+            var applied = try applyVideoConfiguration(constrained)
+            decision = resourceDecision()
+            let postflight = constrainedConfiguration(configuration, decision: decision)
+            if postflight != constrained {
+                constrained = postflight
+                applied = try applyVideoConfiguration(constrained)
+            }
+            appliedVideoConfiguration = DualCaptureAppliedVideoConfiguration(
+                requested: configuration,
+                applied: applied.applied,
+                frontWidth: applied.frontWidth,
+                frontHeight: applied.frontHeight,
+                backWidth: applied.backWidth,
+                backHeight: applied.backHeight,
+                didFallback: applied.didFallback || constrained != configuration
+            )
+            recordResourceDecision(decision)
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "multicam_configuration_failed")
             throw error
@@ -837,6 +871,13 @@ actor MultiCamCaptureService {
         appliedVideoConfiguration
     }
 
+    func handleResourcePressure(memoryWarning: Bool = false) -> DualCaptureResourceDecision {
+        if memoryWarning { receivedMemoryWarning = true }
+        let decision = resourceDecision()
+        recordResourceDecision(decision)
+        return decision
+    }
+
     func setRecordingRotationAngle(_ angle: CGFloat) {
         guard !isRecording, [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
@@ -848,7 +889,96 @@ actor MultiCamCaptureService {
     func stop() async throws {
         if isRecording { _ = try await stopRecording() }
         if session.isRunning { session.stopRunning() }
+        receivedMemoryWarning = false
         CameraDiagnostics.shared.record("multicam_session_stopped")
+    }
+
+    func reset() async throws {
+        try await stop()
+        frontOutput.setSampleBufferDelegate(nil, queue: nil)
+        backOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
+        session.beginConfiguration()
+        session.outputs.forEach(session.removeOutput)
+        session.inputs.forEach(session.removeInput)
+        session.commitConfiguration()
+
+        frontInput = nil
+        backInput = nil
+        audioInput = nil
+        audioRoutes.removeAll(keepingCapacity: false)
+        frontAudioRouteID = nil
+        backAudioRouteID = nil
+        delegates.removeAll(keepingCapacity: false)
+        recorder = nil
+        appliedVideoConfiguration = nil
+        validatedVideoOptions = nil
+        configured = false
+        CameraDiagnostics.shared.record("multicam_graph_reset")
+    }
+
+    private func resourceDecision() -> DualCaptureResourceDecision {
+        resourceGovernor.decide(snapshot: DualCaptureResourceSnapshot(
+            activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
+            thermalState: Self.resourceThermalState(ProcessInfo.processInfo.thermalState),
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            hardwareCost: configured ? session.hardwareCost : nil,
+            systemPressureCost: configured ? session.systemPressureCost : nil,
+            droppedFrameRate: 0,
+            encoderBackPressure: recorder?.backPressureRate() ?? 0,
+            memoryWarning: receivedMemoryWarning
+        ))
+    }
+
+    private func constrainedConfiguration(
+        _ configuration: DualCaptureVideoConfiguration,
+        decision: DualCaptureResourceDecision
+    ) -> DualCaptureVideoConfiguration {
+        let resolution: CaptureVideoResolution
+        let frameRate: Double
+        switch decision.tier {
+        case .maximum:
+            return configuration
+        case .enhanced:
+            resolution = configuration.resolution
+            frameRate = min(configuration.frameRate, 30)
+        case .balanced:
+            resolution = configuration.resolution == .uhd4K ? .hd1080 : configuration.resolution
+            frameRate = min(configuration.frameRate, 30)
+        case .survival:
+            resolution = .hd720
+            frameRate = min(configuration.frameRate, 30)
+        }
+        return DualCaptureVideoConfiguration(
+            resolution: resolution,
+            frameRate: frameRate,
+            codec: configuration.codec == .proRes422 ? .hevc : configuration.codec
+        )
+    }
+
+    private func recordResourceDecision(_ decision: DualCaptureResourceDecision) {
+        CameraDiagnostics.shared.record("multicam_resource_decision", fields: [
+            "tier": decision.tier.rawValue,
+            "workers": String(decision.maxConcurrentWorkers),
+            "high_cost_preview": String(decision.usesHighCostPreview),
+            "machine_learning": String(decision.usesMachineLearning),
+            "reduce_fps": String(decision.shouldReduceFrameRate),
+            "reduce_resolution": String(decision.shouldReduceResolution),
+            "safe_finish": String(decision.shouldSafelyFinishRecording),
+            "reasons": decision.reasons.joined(separator: ",")
+        ])
+    }
+
+    private static func resourceThermalState(
+        _ state: ProcessInfo.ThermalState
+    ) -> DualCaptureThermalState {
+        switch state {
+        case .nominal: .nominal
+        case .fair: .fair
+        case .serious: .serious
+        case .critical: .critical
+        @unknown default: .serious
+        }
     }
 
     func focusAndExpose(at devicePoint: CGPoint, side: DualCaptureCameraSide) throws {
@@ -1713,5 +1843,328 @@ actor MultiCamCaptureService {
         let directory = root.appendingPathComponent("Take-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+}
+
+/// Owns the rear physical-camera pair used by Dual Aspect when the two panes
+/// select different lenses. It intentionally has no single-lens fallback:
+/// callers must surface an unsupported report and disable capture controls.
+actor DualAspectLensCaptureService {
+    nonisolated let session: AVCaptureMultiCamSession
+    nonisolated let verticalSensorDriver: CameraSensorDriver
+    nonisolated let horizontalSensorDriver: CameraSensorDriver
+
+    private let verticalOutput = AVCaptureVideoDataOutput()
+    private let horizontalOutput = AVCaptureVideoDataOutput()
+    private let verticalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.vertical")
+    private let horizontalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.horizontal")
+    private var verticalInput: AVCaptureDeviceInput?
+    private var horizontalInput: AVCaptureDeviceInput?
+    private var delegates: [DualAspectSampleBufferDelegate] = []
+    private var recorder: DualCaptureRecordingCoordinator?
+    private var configured = false
+    private var isRecording = false
+    private var frameRate = 30.0
+    private var rotationAngle: CGFloat = 90
+
+    init() {
+        session = AVCaptureMultiCamSession()
+        verticalSensorDriver = CameraSensorDriver()
+        horizontalSensorDriver = CameraSensorDriver()
+    }
+
+    func supportReport(
+        verticalLensID: String?,
+        horizontalLensID: String?
+    ) -> DualAspectLensSupportReport {
+        guard AVCaptureMultiCamSession.isMultiCamSupported else {
+            return .unavailable("이 기기는 후면 다중 카메라를 지원하지 않습니다.")
+        }
+        guard let verticalLensID, let horizontalLensID else {
+            return .unavailable("세로·가로 후면 렌즈를 각각 선택해야 합니다.")
+        }
+        guard verticalLensID != horizontalLensID else {
+            return .unavailable("세로·가로에 서로 다른 물리 렌즈를 선택해야 합니다.")
+        }
+        let devices = discoverPhysicalRearDevices()
+        guard let vertical = devices.first(where: { $0.uniqueID == verticalLensID }),
+              let horizontal = devices.first(where: { $0.uniqueID == horizontalLensID }) else {
+            return .unavailable("선택한 후면 물리 렌즈를 현재 기기에서 찾을 수 없습니다.")
+        }
+        let supportedSets = AVCaptureDevice.DiscoverySession(
+            deviceTypes: Self.rearDeviceTypes,
+            mediaType: .video,
+            position: .unspecified
+        ).supportedMultiCamDeviceSets
+        guard supportedSets.contains(where: { set in
+            let ids = Set(set.map(\.uniqueID))
+            return ids.contains(vertical.uniqueID) && ids.contains(horizontal.uniqueID)
+        }) else {
+            return .unavailable("선택한 두 후면 렌즈 조합은 이 기기에서 동시에 사용할 수 없습니다.")
+        }
+        let hardwareCost = configured ? session.hardwareCost : nil
+        let systemPressureCost = configured ? session.systemPressureCost : nil
+        let withinBudget = (hardwareCost.map { $0 <= 1 } ?? true)
+            && (systemPressureCost.map { $0 <= 1 } ?? true)
+        return DualAspectLensSupportReport(
+            isSupported: withinBudget,
+            verticalLensID: vertical.uniqueID,
+            horizontalLensID: horizontal.uniqueID,
+            hardwareCost: hardwareCost,
+            systemPressureCost: systemPressureCost,
+            reason: withinBudget ? nil : "선택한 두 후면 렌즈의 하드웨어 비용이 한도를 초과합니다."
+        )
+    }
+
+    func start(
+        verticalLensID: String?,
+        horizontalLensID: String?,
+        frameRate: Double,
+        rotationAngle: CGFloat
+    ) throws -> DualAspectLensSupportReport {
+        let report = supportReport(
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID
+        )
+        guard report.isSupported,
+              let verticalLensID,
+              let horizontalLensID else {
+            throw CaptureError.unsupported(report.reason ?? "후면 렌즈 조합을 사용할 수 없습니다.")
+        }
+        guard let vertical = discoverPhysicalRearDevices().first(where: { $0.uniqueID == verticalLensID }),
+              let horizontal = discoverPhysicalRearDevices().first(where: { $0.uniqueID == horizontalLensID }) else {
+            throw CaptureError.unsupported("선택한 후면 물리 렌즈를 찾을 수 없습니다.")
+        }
+        guard !configured, !isRecording else {
+            throw CaptureError.configurationFailed("Dual Aspect 후면 렌즈 그래프가 이미 실행 중입니다.")
+        }
+        self.frameRate = max(1, frameRate)
+        self.rotationAngle = rotationAngle
+        try configureGraph(vertical: vertical, horizontal: horizontal)
+        configured = true
+        let configuredReport = supportReport(
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID
+        )
+        guard configuredReport.hardwareCost.map({ $0 <= 1 }) ?? true,
+              configuredReport.systemPressureCost.map({ $0 <= 1 }) ?? true else {
+            try stop()
+            throw CaptureError.unsupported("선택한 두 후면 렌즈의 하드웨어 비용이 한도를 초과합니다.")
+        }
+        verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
+        horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
+        session.startRunning()
+        guard session.isRunning else {
+            try stop()
+            throw CaptureError.configurationFailed("Dual Aspect 후면 렌즈 세션을 시작할 수 없습니다.")
+        }
+        CameraDiagnostics.shared.record("dual_aspect_lens_graph_started", fields: [
+            "vertical_lens_id": verticalLensID,
+            "horizontal_lens_id": horizontalLensID,
+            "hardware_cost": String(session.hardwareCost),
+            "system_pressure_cost": String(session.systemPressureCost)
+        ])
+        return supportReport(verticalLensID: verticalLensID, horizontalLensID: horizontalLensID)
+    }
+
+    func startRecording() throws {
+        guard configured, session.isRunning else { throw CaptureError.notConfigured }
+        guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
+        let directory = try makeTakeDirectory()
+        let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
+        let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: verticalURL,
+            backURL: horizontalURL,
+            audioRoutes: [],
+            frontAudioRouteID: nil,
+            backAudioRouteID: nil,
+            stemURLs: [:],
+            videoCodec: .hevc,
+            frameRate: frameRate,
+            videoRotationAngle: rotationAngle
+        )
+        recorder = coordinator
+        let verticalDelegate = DualAspectSampleBufferDelegate(
+            driver: verticalSensorDriver,
+            side: .front,
+            recorder: coordinator
+        )
+        let horizontalDelegate = DualAspectSampleBufferDelegate(
+            driver: horizontalSensorDriver,
+            side: .back,
+            recorder: coordinator
+        )
+        delegates = [verticalDelegate, horizontalDelegate]
+        verticalOutput.setSampleBufferDelegate(verticalDelegate, queue: verticalQueue)
+        horizontalOutput.setSampleBufferDelegate(horizontalDelegate, queue: horizontalQueue)
+        isRecording = true
+        CameraDiagnostics.shared.record("dual_aspect_lens_recording_started", fields: [
+            "vertical_lens_id": verticalInput?.device.uniqueID ?? "none",
+            "horizontal_lens_id": horizontalInput?.device.uniqueID ?? "none",
+            "frame_rate": String(frameRate)
+        ])
+    }
+
+    func stopRecording() async throws -> DualCaptureTake {
+        guard isRecording, let recorder else { throw CaptureError.notRecording }
+        isRecording = false
+        verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
+        horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
+        let manifest = try await recorder.finish()
+        let manifestURL = manifest.frontVideoURL.deletingLastPathComponent().appendingPathComponent("sync.json")
+        try JSONEncoder().encode(manifest).write(to: manifestURL, options: .atomic)
+        self.recorder = nil
+        delegates.removeAll()
+        return DualCaptureTake(
+            frontVideoURL: manifest.frontVideoURL,
+            backVideoURL: manifest.backVideoURL,
+            audioURL: nil,
+            audioStemURLs: [],
+            manifest: manifest
+        )
+    }
+
+    func stop() throws {
+        if isRecording {
+            throw CaptureError.captureFailed("녹화 중인 Dual Aspect 렌즈 그래프는 먼저 녹화를 종료해야 합니다.")
+        }
+        verticalOutput.setSampleBufferDelegate(nil, queue: nil)
+        horizontalOutput.setSampleBufferDelegate(nil, queue: nil)
+        delegates.removeAll()
+        if session.isRunning { session.stopRunning() }
+        session.beginConfiguration()
+        if let verticalInput, session.inputs.contains(where: { $0 === verticalInput }) { session.removeInput(verticalInput) }
+        if let horizontalInput, session.inputs.contains(where: { $0 === horizontalInput }) { session.removeInput(horizontalInput) }
+        if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
+        if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
+        session.commitConfiguration()
+        verticalInput = nil
+        horizontalInput = nil
+        configured = false
+        CameraDiagnostics.shared.record("dual_aspect_lens_graph_stopped")
+    }
+
+    private func configureGraph(
+        vertical: AVCaptureDevice,
+        horizontal: AVCaptureDevice
+    ) throws {
+        let verticalInput = try AVCaptureDeviceInput(device: vertical)
+        let horizontalInput = try AVCaptureDeviceInput(device: horizontal)
+        try configureFormat(vertical, frameRate: frameRate)
+        try configureFormat(horizontal, frameRate: frameRate)
+        session.beginConfiguration()
+        var succeeded = false
+        defer {
+            if !succeeded {
+                if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
+                if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
+                if session.inputs.contains(where: { $0 === verticalInput }) { session.removeInput(verticalInput) }
+                if session.inputs.contains(where: { $0 === horizontalInput }) { session.removeInput(horizontalInput) }
+            }
+            session.commitConfiguration()
+        }
+        guard session.canAddInput(verticalInput), session.canAddInput(horizontalInput),
+              session.canAddOutput(verticalOutput), session.canAddOutput(horizontalOutput) else {
+            throw CaptureError.unsupported("Dual Aspect 후면 렌즈 그래프를 구성할 수 없습니다.")
+        }
+        session.addInputWithNoConnections(verticalInput)
+        session.addInputWithNoConnections(horizontalInput)
+        session.addOutputWithNoConnections(verticalOutput)
+        session.addOutputWithNoConnections(horizontalOutput)
+        try addConnection(input: verticalInput, output: verticalOutput)
+        try addConnection(input: horizontalInput, output: horizontalOutput)
+        self.verticalInput = verticalInput
+        self.horizontalInput = horizontalInput
+        succeeded = true
+    }
+
+    private func addConnection(
+        input: AVCaptureDeviceInput,
+        output: AVCaptureVideoDataOutput
+    ) throws {
+        guard let port = input.ports.first(where: { $0.mediaType == .video }) else {
+            throw CaptureError.unsupported("후면 렌즈 비디오 포트를 찾을 수 없습니다.")
+        }
+        let connection = AVCaptureConnection(inputPorts: [port], output: output)
+        guard session.canAddConnection(connection) else {
+            throw CaptureError.unsupported("후면 렌즈 preview connection을 구성할 수 없습니다.")
+        }
+        if connection.isVideoRotationAngleSupported(rotationAngle) {
+            connection.videoRotationAngle = rotationAngle
+        }
+        session.addConnection(connection)
+    }
+
+    private func configureFormat(_ device: AVCaptureDevice, frameRate: Double) throws {
+        let candidate = device.formats
+            .filter(\.isMultiCamSupported)
+            .filter { format in
+                format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
+                }
+            }
+            .max { lhs, rhs in
+                let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+                let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+                return Int64(left.width) * Int64(left.height) < Int64(right.width) * Int64(right.height)
+            }
+        guard let candidate else {
+            throw CaptureError.unsupported("선택한 후면 렌즈가 요청 FPS를 지원하지 않습니다.")
+        }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = candidate
+        let duration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(frameRate.rounded()))))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+    }
+
+    private func discoverPhysicalRearDevices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: Self.rearDeviceTypes,
+            mediaType: .video,
+            position: .back
+        ).devices.filter { !$0.isVirtualDevice && $0.constituentDevices.isEmpty }
+    }
+
+    private static let rearDeviceTypes: [AVCaptureDevice.DeviceType] = [
+        .builtInWideAngleCamera,
+        .builtInUltraWideCamera,
+        .builtInTelephotoCamera
+    ]
+
+    private func makeTakeDirectory() throws -> URL {
+        let root = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/DualAspectCaptures", isDirectory: true)
+        let directory = root.appendingPathComponent("Take-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
+
+private final class DualAspectSampleBufferDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private let driver: CameraSensorDriver
+    private let side: DualCaptureCameraSide
+    private let recorder: DualCaptureRecordingCoordinator
+
+    init(driver: CameraSensorDriver, side: DualCaptureCameraSide, recorder: DualCaptureRecordingCoordinator) {
+        self.driver = driver
+        self.side = side
+        self.recorder = recorder
+        super.init()
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        driver.captureOutput(output, didOutput: sampleBuffer, from: connection)
+        recorder.appendVideo(sampleBuffer, side: side)
     }
 }

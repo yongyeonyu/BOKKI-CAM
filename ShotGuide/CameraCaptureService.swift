@@ -282,6 +282,35 @@ actor CameraCaptureService {
         if session.isRunning { session.stopRunning() }
     }
 
+    /// Releases the current capture graph after a lifecycle or session-family
+    /// transition. The next `start` rebuilds every connection on the actor's
+    /// serialized executor, so an old renderer cannot keep receiving frames.
+    func reset() {
+        if session.isRunning { session.stopRunning() }
+        videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
+        session.beginConfiguration()
+        for control in captureControls where session.controls.contains(control) {
+            session.removeControl(control)
+        }
+        session.outputs.forEach(session.removeOutput)
+        session.inputs.forEach(session.removeInput)
+        session.commitConfiguration()
+
+        currentVideoInput = nil
+        currentAudioInput = nil
+        photoDelegate = nil
+        movieDelegate = nil
+        movieContinuation = nil
+        recordingSettings = nil
+        recordingURL = nil
+        captureControls.removeAll(keepingCapacity: false)
+        activeGraph = nil
+        hardwareSupportsLivePhoto = false
+        configuredCaptureFrameRate = 0
+        isConfigured = false
+        lifecycle = .idle
+    }
+
     func setVideoFrameSink(
         _ sink: AVCaptureVideoDataOutputSampleBufferDelegate?,
         queue: DispatchQueue? = nil
@@ -1042,6 +1071,8 @@ actor CameraCaptureService {
         let normalizedPoint = CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
         if currentSettings.mode == .cinematic,
            currentVideoInput?.isCinematicVideoCaptureEnabled == true {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             switch currentSettings.cinematicFocusBehavior {
             case .automatic:
                 device.setCinematicVideoTrackingFocus(at: normalizedPoint, focusMode: .weak)
@@ -1179,29 +1210,79 @@ actor CameraCaptureService {
     func setCinematicFocusBehavior(_ behavior: CaptureCinematicFocusBehavior) throws {
         guard currentSettings.mode == .cinematic,
               let input = currentVideoInput,
-              input.isCinematicVideoCaptureEnabled else {
+              input.isCinematicVideoCaptureEnabled,
+              let device = currentVideoInput?.device else {
             throw CaptureError.unsupported("시네마틱 초점")
         }
+        let point = currentSettings.focusPoint ?? CGPoint(x: 0.5, y: 0.5)
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        switch behavior {
+        case .automatic:
+            device.setCinematicVideoTrackingFocus(at: point, focusMode: .weak)
+        case .tracking:
+            device.setCinematicVideoTrackingFocus(at: point, focusMode: .strong)
+        case .fixed:
+            device.setCinematicVideoFixedFocus(at: point, focusMode: .strong)
+        }
         currentSettings.cinematicFocusBehavior = behavior
-        guard behavior == .automatic, let device = currentVideoInput?.device else { return }
-        device.setCinematicVideoTrackingFocus(
-            at: currentSettings.focusPoint ?? CGPoint(x: 0.5, y: 0.5),
-            focusMode: .weak
-        )
     }
 
-    func focusCinematicSubject(objectID: Int) throws {
+    func focusCinematicSubject(command: CinematicFocusCommand) throws -> CinematicFocusResult {
         guard currentSettings.mode == .cinematic,
               let input = currentVideoInput,
               input.isCinematicVideoCaptureEnabled,
               let device = currentVideoInput?.device else {
             throw CaptureError.unsupported("시네마틱 피사체 추적")
         }
-        device.setCinematicVideoTrackingFocus(detectedObjectID: objectID, focusMode: .strong)
-        currentSettings.cinematicFocusBehavior = .tracking
-        CameraDiagnostics.shared.record("cinematic_subject_focus_requested", fields: [
-            "object_id": String(objectID)
+
+        let point = CGPoint(
+            x: min(max(command.normalizedPoint.x, 0), 1),
+            y: min(max(command.normalizedPoint.y, 0), 1)
+        )
+        CameraDiagnostics.shared.beginCinematicFocusAttempt(fields: [
+            "object_id": command.objectID.map(String.init) ?? "none",
+            "point_x": String(describing: point.x),
+            "point_y": String(describing: point.y),
+            "behavior": command.behavior.rawValue
         ])
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        let result: CinematicFocusResult
+        if command.behavior == .fixed {
+            device.setCinematicVideoFixedFocus(at: point, focusMode: .strong)
+            result = .fixedPoint(point)
+        } else if let objectID = command.objectID,
+                  cinematicMetadataMonitor.contains(objectID: objectID) {
+            let strong = command.behavior == .tracking
+            device.setCinematicVideoTrackingFocus(
+                detectedObjectID: objectID,
+                focusMode: strong ? .strong : .weak
+            )
+            result = .trackedObject(objectID, strong: strong)
+        } else {
+            device.setCinematicVideoTrackingFocus(at: point, focusMode: .weak)
+            result = .trackedPoint(point, weak: true)
+        }
+        currentSettings.cinematicFocusBehavior = command.behavior
+        currentSettings.focusPoint = point
+        let resultName: String
+        switch result {
+        case .trackedObject:
+            resultName = "object"
+        case .trackedPoint:
+            resultName = "weak_point"
+        case .fixedPoint:
+            resultName = "fixed_point"
+        }
+        CameraDiagnostics.shared.completeCinematicFocusAttempt(fields: [
+            "result": resultName,
+            "object_id": command.objectID.map(String.init) ?? "none",
+            "behavior": command.behavior.rawValue
+        ])
+        return result
     }
 
     func setVideoRotationAngle(_ angle: CGFloat) {
@@ -1575,7 +1656,7 @@ actor CameraCaptureService {
         configuredCaptureFrameRate = 0
         let preferredFormat: AVCaptureDevice.Format?
         switch settings.mode {
-        case .photo, .pano:
+        case .photo, .pano, .multiPhoto:
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
         case .portrait:
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true, settings: settings)
@@ -2435,6 +2516,9 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
 
 private final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputObjectsDelegate {
     private let continuation: AsyncStream<[CinematicSubject]>.Continuation
+    private let lock = NSLock()
+    private var currentObjectIDs: Set<Int> = []
+    private var lastUpdateUptime: TimeInterval = 0
 
     init(continuation: AsyncStream<[CinematicSubject]>.Continuation) {
         self.continuation = continuation
@@ -2445,12 +2529,19 @@ private final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputO
         continuation.finish()
     }
 
+    func contains(objectID: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime - lastUpdateUptime < 1
+            && currentObjectIDs.contains(objectID)
+    }
+
     func metadataOutput(
         _ output: AVCaptureMetadataOutput,
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        continuation.yield(metadataObjects.compactMap { object in
+        let subjects: [CinematicSubject] = metadataObjects.compactMap { object -> CinematicSubject? in
             guard object.objectID >= 0, !object.bounds.isEmpty else { return nil }
             let focusMode = switch object.cinematicVideoFocusMode {
             case .none: "none"
@@ -2466,7 +2557,12 @@ private final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputO
                 focusMode: focusMode,
                 isFixedFocus: object.isFixedFocus
             )
-        })
+        }
+        lock.lock()
+        currentObjectIDs = Set(subjects.map { $0.objectID })
+        lastUpdateUptime = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+        continuation.yield(subjects)
     }
 }
 

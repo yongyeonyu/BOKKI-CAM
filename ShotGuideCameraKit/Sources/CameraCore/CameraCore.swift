@@ -57,6 +57,159 @@ public struct CameraLens: Codable, Hashable, Sendable {
     }
 }
 
+/// A physical camera role that can participate in a multi-photo capture.
+public enum MultiCameraRole: String, CaseIterable, Codable, Hashable, Sendable {
+    case backUltraWide
+    case backWide
+    case backTelephoto
+    case front
+}
+
+/// A discovered camera used when evaluating the device's multi-camera contract.
+/// Virtual triple/dual devices are retained for diagnostics but never count as
+/// constituent sensors in a supported simultaneous set.
+public struct MultiCameraDevice: Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let role: MultiCameraRole
+    public let isVirtualDevice: Bool
+
+    public init(id: String, role: MultiCameraRole, isVirtualDevice: Bool = false) {
+        self.id = id
+        self.role = role
+        self.isVirtualDevice = isVirtualDevice
+    }
+}
+
+/// Capability data supplied by the AVFoundation discovery layer.  This model
+/// deliberately uses opaque device IDs so CameraCore stays independent of
+/// AVFoundation and remains straightforward to persist and test.
+public struct MultiCameraCapability: Codable, Equatable, Sendable {
+    public let devices: [MultiCameraDevice]
+    public let supportedSimultaneousDeviceSets: [[String]]
+
+    public init(devices: [MultiCameraDevice] = [], supportedSimultaneousDeviceSets: [[String]] = []) {
+        self.devices = devices
+        self.supportedSimultaneousDeviceSets = Self.normalizedSets(supportedSimultaneousDeviceSets)
+    }
+
+    public var physicalDevices: [MultiCameraDevice] {
+        devices.filter { !$0.isVirtualDevice }
+    }
+
+    public func deviceID(for role: MultiCameraRole) -> String? {
+        physicalDevices.first(where: { $0.role == role })?.id
+    }
+
+    /// Returns the exact physical device set that can provide the requested
+    /// roles, or nil when the requested roles are not simultaneously supported.
+    public func deviceIDs(for roles: [MultiCameraRole]) -> [String]? {
+        guard !roles.isEmpty, Set(roles).count == roles.count else { return nil }
+        let requestedRoles = Set(roles)
+        return supportedSimultaneousDeviceSets.first { ids in
+            guard ids.count == roles.count, Set(ids).count == ids.count else { return false }
+            let setDevices = ids.compactMap { id in physicalDevices.first(where: { $0.id == id }) }
+            return setDevices.count == ids.count && Set(setDevices.map(\.role)) == requestedRoles
+        }.flatMap { ids in
+            let setDevices = ids.compactMap { id in physicalDevices.first(where: { $0.id == id }) }
+            let resolved = roles.compactMap { role in setDevices.first(where: { $0.role == role })?.id }
+            return resolved.count == roles.count ? resolved : nil
+        }
+    }
+
+    public func supportsSimultaneous(roles: [MultiCameraRole]) -> Bool {
+        deviceIDs(for: roles) != nil
+    }
+
+    private static func normalizedSets(_ sets: [[String]]) -> [[String]] {
+        var seen = Set<[String]>()
+        return sets
+            .map { $0.sorted() }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .sorted { $0.lexicographicallyPrecedes($1) }
+    }
+}
+
+public enum MultiPhotoCapturePlanKind: String, Codable, Sendable {
+    case simultaneous
+    case sequential
+    case unavailable
+}
+
+public struct MultiPhotoCapturePhase: Codable, Equatable, Sendable {
+    public let roles: [MultiCameraRole]
+    public let deviceIDs: [String]
+
+    public init(roles: [MultiCameraRole], deviceIDs: [String]) {
+        self.roles = roles
+        self.deviceIDs = deviceIDs
+    }
+}
+
+public struct MultiPhotoCapturePlan: Codable, Equatable, Sendable {
+    public let kind: MultiPhotoCapturePlanKind
+    public let phases: [MultiPhotoCapturePhase]
+    public let isExactSimultaneous: Bool
+    public let reason: String?
+
+    public init(kind: MultiPhotoCapturePlanKind, phases: [MultiPhotoCapturePhase] = [], isExactSimultaneous: Bool, reason: String? = nil) {
+        self.kind = kind
+        self.phases = phases
+        self.isExactSimultaneous = isExactSimultaneous
+        self.reason = reason
+    }
+}
+
+public enum MultiPhotoFallback: String, Codable, Sendable {
+    case rearThreeThenFront
+}
+
+/// Produces a capability-qualified capture plan without opening an
+/// AVCapture session.  On an iPhone 14 Pro capability snapshot, the requested
+/// four roles resolve to rear ultra-wide/wide/telephoto followed by front.
+public struct MultiPhotoCapturePlanner: Sendable {
+    private let capability: MultiCameraCapability
+
+    public init(capability: MultiCameraCapability) {
+        self.capability = capability
+    }
+
+    public func plan(for roles: [MultiCameraRole], fallback: MultiPhotoFallback = .rearThreeThenFront) -> MultiPhotoCapturePlan {
+        let requested = orderedUnique(roles)
+        guard requested.count == roles.count, !requested.isEmpty else {
+            return MultiPhotoCapturePlan(kind: .unavailable, isExactSimultaneous: false, reason: "invalid_requested_roles")
+        }
+
+        if let ids = capability.deviceIDs(for: requested) {
+            return MultiPhotoCapturePlan(
+                kind: .simultaneous,
+                phases: [MultiPhotoCapturePhase(roles: requested, deviceIDs: ids)],
+                isExactSimultaneous: true
+            )
+        }
+
+        guard fallback == .rearThreeThenFront,
+              Set(requested) == Set(MultiCameraRole.allCases),
+              let rearIDs = capability.deviceIDs(for: [.backUltraWide, .backWide, .backTelephoto]),
+              let frontID = capability.deviceID(for: .front) else {
+            return MultiPhotoCapturePlan(kind: .unavailable, isExactSimultaneous: false, reason: "requested_roles_not_supported")
+        }
+
+        return MultiPhotoCapturePlan(
+            kind: .sequential,
+            phases: [
+                MultiPhotoCapturePhase(roles: [.backUltraWide, .backWide, .backTelephoto], deviceIDs: rearIDs),
+                MultiPhotoCapturePhase(roles: [.front], deviceIDs: [frontID])
+            ],
+            isExactSimultaneous: false,
+            reason: "four_camera_simultaneous_set_unavailable"
+        )
+    }
+
+    private func orderedUnique(_ roles: [MultiCameraRole]) -> [MultiCameraRole] {
+        MultiCameraRole.allCases.filter { roles.contains($0) }
+    }
+}
+
 public struct VideoFormat: Codable, Hashable, Sendable {
     public let id: String
     public let width: Int
@@ -239,6 +392,151 @@ public struct CaptureAsset: Codable, Equatable, Sendable {
         self.firstPresentationTimestamp = firstPresentationTimestamp
     }
 }
+
+/// A photo captured for one physical role in a multi-photo take.  The
+/// timestamp delta is persisted rather than inferred later so sequential
+/// fallbacks remain distinguishable from a truly simultaneous shutter epoch.
+public struct MultiPhotoAsset: Codable, Equatable, Sendable {
+    public let id: String
+    public let role: MultiCameraRole
+    public let deviceID: String
+    public let url: URL
+    public let captureTimestamp: CaptureClock
+    public let hostTimestamp: CaptureClock
+    public let presentationTimestampDeltaNanoseconds: Int64
+    public let hostTimestampDeltaNanoseconds: Int64
+
+    /// Kept for manifests created before the two clock domains were split.
+    public var timestampDeltaNanoseconds: Int64 { hostTimestampDeltaNanoseconds }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, role, deviceID, url, captureTimestamp, hostTimestamp
+        case presentationTimestampDeltaNanoseconds
+        case hostTimestampDeltaNanoseconds
+        case timestampDeltaNanoseconds
+    }
+
+    public init(
+        id: String,
+        role: MultiCameraRole,
+        deviceID: String,
+        url: URL,
+        captureTimestamp: CaptureClock,
+        hostTimestamp: CaptureClock? = nil,
+        presentationTimestampDeltaNanoseconds: Int64,
+        hostTimestampDeltaNanoseconds: Int64
+    ) {
+        self.id = id
+        self.role = role
+        self.deviceID = deviceID
+        self.url = url
+        self.captureTimestamp = captureTimestamp
+        self.hostTimestamp = hostTimestamp ?? captureTimestamp
+        self.presentationTimestampDeltaNanoseconds = presentationTimestampDeltaNanoseconds
+        self.hostTimestampDeltaNanoseconds = hostTimestampDeltaNanoseconds
+    }
+
+    public init(
+        id: String,
+        role: MultiCameraRole,
+        deviceID: String,
+        url: URL,
+        captureTimestamp: CaptureClock,
+        hostTimestamp: CaptureClock? = nil,
+        timestampDeltaNanoseconds: Int64
+    ) {
+        self.init(
+            id: id,
+            role: role,
+            deviceID: deviceID,
+            url: url,
+            captureTimestamp: captureTimestamp,
+            hostTimestamp: hostTimestamp,
+            presentationTimestampDeltaNanoseconds: timestampDeltaNanoseconds,
+            hostTimestampDeltaNanoseconds: timestampDeltaNanoseconds
+        )
+    }
+
+    public init(
+        id: String,
+        role: MultiCameraRole,
+        deviceID: String,
+        url: URL,
+        captureTimestamp: CaptureClock,
+        hostTimestamp: CaptureClock? = nil,
+        commonStart: CaptureClock
+    ) {
+        let resolvedHostTimestamp = hostTimestamp ?? captureTimestamp
+        self.init(
+            id: id,
+            role: role,
+            deviceID: deviceID,
+            url: url,
+            captureTimestamp: captureTimestamp,
+            hostTimestamp: resolvedHostTimestamp,
+            presentationTimestampDeltaNanoseconds: commonStart.offset(to: captureTimestamp),
+            hostTimestampDeltaNanoseconds: commonStart.offset(to: resolvedHostTimestamp)
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        role = try values.decode(MultiCameraRole.self, forKey: .role)
+        deviceID = try values.decode(String.self, forKey: .deviceID)
+        url = try values.decode(URL.self, forKey: .url)
+        captureTimestamp = try values.decode(CaptureClock.self, forKey: .captureTimestamp)
+        hostTimestamp = try values.decodeIfPresent(CaptureClock.self, forKey: .hostTimestamp)
+            ?? captureTimestamp
+        let legacyDelta = try values.decodeIfPresent(Int64.self, forKey: .timestampDeltaNanoseconds)
+        presentationTimestampDeltaNanoseconds = try values.decodeIfPresent(
+            Int64.self,
+            forKey: .presentationTimestampDeltaNanoseconds
+        ) ?? legacyDelta ?? 0
+        hostTimestampDeltaNanoseconds = try values.decodeIfPresent(
+            Int64.self,
+            forKey: .hostTimestampDeltaNanoseconds
+        ) ?? legacyDelta ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(role, forKey: .role)
+        try values.encode(deviceID, forKey: .deviceID)
+        try values.encode(url, forKey: .url)
+        try values.encode(captureTimestamp, forKey: .captureTimestamp)
+        try values.encode(hostTimestamp, forKey: .hostTimestamp)
+        try values.encode(
+            presentationTimestampDeltaNanoseconds,
+            forKey: .presentationTimestampDeltaNanoseconds
+        )
+        try values.encode(hostTimestampDeltaNanoseconds, forKey: .hostTimestampDeltaNanoseconds)
+        try values.encode(hostTimestampDeltaNanoseconds, forKey: .timestampDeltaNanoseconds)
+    }
+}
+
+/// Codable manifest for a multi-camera photo take.  A sequential 3+1 plan is
+/// represented by one take ID with per-asset timestamps and deltas.
+public struct MultiPhotoTake: Codable, Equatable, Sendable {
+    public let takeID: String
+    public let plan: MultiPhotoCapturePlan
+    public let commonStart: CaptureClock
+    public let assets: [MultiPhotoAsset]
+
+    public init(takeID: String, plan: MultiPhotoCapturePlan, commonStart: CaptureClock, assets: [MultiPhotoAsset] = []) {
+        self.takeID = takeID
+        self.plan = plan
+        self.commonStart = commonStart
+        self.assets = assets
+    }
+
+    public func asset(withID id: String) -> MultiPhotoAsset? {
+        assets.first(where: { $0.id == id })
+    }
+}
+
+public typealias MultiPhotoManifest = MultiPhotoTake
 
 public enum AudioStemRole: String, Codable, Sendable {
     case frontCamera

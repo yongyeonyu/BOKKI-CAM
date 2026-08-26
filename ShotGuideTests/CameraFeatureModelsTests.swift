@@ -5,6 +5,7 @@ import XCTest
 final class CameraFeatureModelsTests: XCTestCase {
     func testModeClassification() {
         XCTAssertTrue(CameraMode.photo.isPhotoMode)
+        XCTAssertTrue(CameraMode.multiPhoto.isPhotoMode)
         XCTAssertTrue(CameraMode.portrait.isPhotoMode)
         XCTAssertFalse(CameraMode.video.isPhotoMode)
         XCTAssertTrue(CameraMode.cinematic.requiresVideoRecording)
@@ -25,9 +26,10 @@ final class CameraFeatureModelsTests: XCTestCase {
         capability.supportsSpatialVideo = true
         capability.supportsDualAspect = true
         capability.supportsCreator = true
+        capability.supportsMultiPhoto = true
         XCTAssertEqual(
             capability.availableModes,
-            [.timeLapse, .slowMotion, .cinematic, .video, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
+            [.timeLapse, .slowMotion, .cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
         )
         XCTAssertFalse(capability.availableModes.contains(.pano))
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))
@@ -224,6 +226,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(manifest.frontOffsetSeconds, 0, accuracy: 0.0001)
         XCTAssertEqual(manifest.backOffsetSeconds, 0.033, accuracy: 0.0001)
+    }
+
+    func testDualAspectLensConfigurationRequiresTwoDistinctLenses() {
+        XCTAssertFalse(DualAspectLensConfiguration().usesIndependentLenses)
+        XCTAssertFalse(
+            DualAspectLensConfiguration(verticalLensID: "wide", horizontalLensID: "wide")
+                .usesIndependentLenses
+        )
+        XCTAssertTrue(
+            DualAspectLensConfiguration(verticalLensID: "wide", horizontalLensID: "ultra")
+                .usesIndependentLenses
+        )
+    }
+
+    func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {
+        let data = try JSONEncoder().encode(
+            DualAspectPreviewConfiguration(
+                verticalCenter: .init(x: 0.2, y: 0.3),
+                horizontalCenter: .init(x: 0.7, y: 0.8)
+            )
+        )
+        let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
+        XCTAssertEqual(decoded.verticalCenter.x, 0.2)
+        XCTAssertNil(decoded.lensConfiguration.verticalLensID)
+        XCTAssertNil(decoded.lensConfiguration.horizontalLensID)
+    }
+
+    func testDualAspectUnavailableReportHasExplicitReason() {
+        let report = DualAspectLensSupportReport.unavailable("렌즈 조합 불가")
+        XCTAssertFalse(report.isSupported)
+        XCTAssertEqual(report.reason, "렌즈 조합 불가")
+        XCTAssertNil(report.hardwareCost)
     }
 
     func testMultiCamPreviewMaskRoundTripsAndOlderConfigurationStillDecodes() throws {

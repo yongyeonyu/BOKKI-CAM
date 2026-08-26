@@ -1,7 +1,13 @@
 @preconcurrency import AVFoundation
 import AVKit
+import enum CameraCore.MultiCameraRole
+import struct CameraCore.MultiPhotoCapturePlan
+import struct CameraCore.MultiPhotoTake
 import Combine
 import CoreMotion
+import class DualCameraEngine.MultiPhotoCaptureService
+import struct DualCameraEngine.MultiPhotoMemoryResult
+import ImageIO
 import Photos
 import SwiftUI
 import UIKit
@@ -20,11 +26,18 @@ enum CameraAccessState: Equatable {
 final class CameraCaptureController: ObservableObject {
     let sensorDriver = CameraSensorDriver()
     let levelMonitor = CameraLevelMonitor()
+    let previewCoordinateConverter = CameraPreviewCoordinateConverter()
 
     /// The session is exposed only for the hardware-backed preview layer.
     /// Session mutations remain serialized inside `CameraCaptureService`.
     var previewSession: AVCaptureSession { captureService.session }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
+    var dualAspectPreviewSensorDriver: CameraSensorDriver {
+        dualAspectIndependentGraphActive ? dualAspectLensService.verticalSensorDriver : sensorDriver
+    }
+    var dualAspectPreviewSecondarySensorDriver: CameraSensorDriver? {
+        dualAspectIndependentGraphActive ? dualAspectLensService.horizontalSensorDriver : nil
+    }
 
     @Published private(set) var accessState: CameraAccessState = .checking
     @Published private(set) var capability = CaptureCapability.unavailable
@@ -57,14 +70,30 @@ final class CameraCaptureController: ObservableObject {
     @Published var dualAspectPreviewConfiguration = DualAspectPreviewConfiguration() {
         didSet { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) }
     }
+    @Published private(set) var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
+        "세로·가로 후면 렌즈를 각각 선택해야 합니다."
+    )
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
     @Published private(set) var dualPreviewGeneration = 0
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var videoRotationAngle: CGFloat = 90
     @Published private(set) var cinematicSubjects: [CinematicSubject] = []
+    @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .grid2x2 {
+        didSet {
+            UserDefaults.standard.set(
+                multiPhotoPreviewLayout.rawValue,
+                forKey: "camera.multiPhoto.previewLayout"
+            )
+        }
+    }
+    @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
+    @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
+    @Published private(set) var multiPhotoPreviewGeneration = 0
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
+    private let dualAspectLensService = DualAspectLensCaptureService()
+    let multiPhotoCaptureService = MultiPhotoCaptureService()
     private let frameProcessor = CameraFrameProcessor()
     private let burstMerger = CameraBurstMerger()
     private let qualityLab = CameraQualityLab()
@@ -80,6 +109,7 @@ final class CameraCaptureController: ObservableObject {
     private var cinematicSubjectTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
+    private var panoramaDirection = 1.0
     private var sessionObservers: [NSObjectProtocol] = []
     private var remoteCoordinator: CameraRemoteCoordinator?
     private var isLifecycleActive = false
@@ -87,10 +117,42 @@ final class CameraCaptureController: ObservableObject {
     private var lifecycleGeneration = 0
     private var lastValidDeviceOrientation: UIDeviceOrientation = .portrait
 
+    var dualAspectLensOptions: [CameraLens] {
+        capability.lenses.filter {
+            $0.position == .back && !$0.isVirtualDevice
+                && [.wide, .ultraWide, .telephoto].contains($0.kind)
+        }
+    }
+
+    var dualAspectLensCaptureEnabled: Bool {
+        settings.mode != .dualAspect
+            || (dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+                && dualAspectLensSupport.isSupported
+                && dualAspectIndependentGraphActive)
+    }
+
+    private var dualAspectIndependentGraphActive: Bool {
+        settings.mode == .dualAspect
+            && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+            && hasActiveCaptureSession
+            && dualAspectLensSupport.isSupported
+    }
+
+    var multiPhotoRoles: [MultiCameraRole] { MultiCameraRole.allCases }
+
+    var multiPhotoCaptureEnabled: Bool {
+        settings.mode != .multiPhoto
+            || (multiPhotoPlan?.kind != .unavailable && hasActiveCaptureSession)
+    }
+
     init() {
         settings = Self.loadSettings()
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
         dualAspectPreviewConfiguration = Self.loadDualAspectPreviewConfiguration()
+        if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
+           let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
+            multiPhotoPreviewLayout = layout
+        }
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -174,6 +236,8 @@ final class CameraCaptureController: ObservableObject {
         lifecycleGeneration &+= 1
         startupTask?.cancel()
         startupTask = nil
+        captureTask?.cancel()
+        captureTask = nil
         cancelPanorama()
         levelMonitor.stop()
         CameraDiagnostics.shared.record("camera_controller_stop", fields: [
@@ -183,10 +247,14 @@ final class CameraCaptureController: ObservableObject {
         let previousShutdown = shutdownTask
         let captureService = captureService
         let multiCamService = multiCamService
+        let dualAspectLensService = dualAspectLensService
+        let multiPhotoCaptureService = multiPhotoCaptureService
         shutdownTask = Task {
             await previousShutdown?.value
-            await captureService.stop()
-            try? await multiCamService.stop()
+            await captureService.reset()
+            try? await multiCamService.reset()
+            try? await dualAspectLensService.stop()
+            try? await multiPhotoCaptureService.stop()
         }
     }
 
@@ -233,7 +301,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
-        guard !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
+        guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
         var updated = settings
         updated.mode = mode
         if mode != .cinematic { cinematicSubjects = [] }
@@ -256,8 +324,24 @@ final class CameraCaptureController: ObservableObject {
             updated.position = .back
             updated.aspectRatio = .fourByThree
             updated.livePhotoEnabled = false
+        case .multiPhoto:
+            updated.position = .back
+            updated.aspectRatio = .fourByThree
+            updated.livePhotoEnabled = false
         default:
             break
+        }
+        if mode == .dualAspect,
+           !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
+            let options = dualAspectLensOptions
+            if options.count >= 2 {
+                var configuration = dualAspectPreviewConfiguration
+                configuration.lensConfiguration = DualAspectLensConfiguration(
+                    verticalLensID: options[0].id,
+                    horizontalLensID: options[1].id
+                )
+                dualAspectPreviewConfiguration = configuration
+            }
         }
         applySettings(updated, requiresReconfiguration: true)
     }
@@ -287,6 +371,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
+        guard !(isBusy && needsReconfiguration) else { return }
         applySettings(updated, requiresReconfiguration: needsReconfiguration)
 
         if previous.zoomFactor != updated.zoomFactor {
@@ -338,13 +423,19 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
-    func focusCinematicSubject(_ objectID: Int) {
+    func focusCinematicSubject(_ subject: CinematicSubject) {
         guard settings.mode == .cinematic else { return }
-        settings.cinematicFocusBehavior = .tracking
-        Self.saveSettings(settings)
+        let command = CinematicFocusCommand(
+            objectID: subject.objectID,
+            normalizedPoint: CGPoint(x: subject.bounds.midX, y: subject.bounds.midY),
+            behavior: .tracking
+        )
         Task { [weak self] in
             do {
-                try await self?.captureService.focusCinematicSubject(objectID: objectID)
+                guard let self else { return }
+                _ = try await captureService.focusCinematicSubject(command: command)
+                settings.cinematicFocusBehavior = .tracking
+                Self.saveSettings(settings)
             } catch {
                 self?.publishError(error)
             }
@@ -352,6 +443,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func flipCamera() {
+        guard settings.mode != .multiPhoto else { return }
         if settings.mode.usesMultiCamSession {
             var updated = dualPreviewConfiguration
             updated.mainPane = updated.mainPane.opposite
@@ -382,7 +474,63 @@ final class CameraCaptureController: ObservableObject {
         dualPreviewConfiguration = configuration
     }
 
+    func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
+        multiPhotoPreviewLayout = layout
+    }
+
+    func reportMultiPhotoPreviewError(_ error: Error) {
+        CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_failed")
+        publishError(error)
+    }
+
     func updateDualAspectPreviewConfiguration(_ configuration: DualAspectPreviewConfiguration) {
+        let lensConfigurationChanged = configuration.lensConfiguration
+            != dualAspectPreviewConfiguration.lensConfiguration
+        dualAspectPreviewConfiguration = configuration
+        if lensConfigurationChanged {
+            refreshDualAspectLensSupport()
+            if settings.mode == .dualAspect, !isRecording {
+                applySettings(settings, requiresReconfiguration: true)
+            }
+        }
+    }
+
+    func setDualAspectLens(_ lensID: String, pane: DualAspectPreviewPane) {
+        guard dualAspectLensOptions.contains(where: { $0.id == lensID }) else { return }
+        var configuration = dualAspectPreviewConfiguration
+        switch pane {
+        case .vertical:
+            configuration.lensConfiguration.verticalLensID = lensID
+        case .horizontal:
+            configuration.lensConfiguration.horizontalLensID = lensID
+        }
+        updateDualAspectPreviewConfiguration(configuration)
+    }
+
+    private func refreshDualAspectLensSupport() {
+        let configuration = dualAspectPreviewConfiguration.lensConfiguration
+        Task { [weak self] in
+            guard let self else { return }
+            dualAspectLensSupport = await dualAspectLensService.supportReport(
+                verticalLensID: configuration.verticalLensID,
+                horizontalLensID: configuration.horizontalLensID
+            )
+        }
+    }
+
+    private func ensureDualAspectLensSelection(from capability: CaptureCapability) {
+        guard settings.mode == .dualAspect,
+              !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses else { return }
+        let options = capability.lenses.filter {
+            $0.position == .back && !$0.isVirtualDevice
+                && [.wide, .ultraWide, .telephoto].contains($0.kind)
+        }
+        guard options.count >= 2 else { return }
+        var configuration = dualAspectPreviewConfiguration
+        configuration.lensConfiguration = DualAspectLensConfiguration(
+            verticalLensID: options[0].id,
+            horizontalLensID: options[1].id
+        )
         dualAspectPreviewConfiguration = configuration
     }
 
@@ -404,7 +552,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func focusAndExpose(at normalizedPoint: CGPoint) {
-        let devicePoint = captureDevicePoint(from: normalizedPoint)
+        focusAndExpose(atDevicePoint: captureDevicePoint(from: normalizedPoint))
+    }
+
+    func focusAndExpose(atDevicePoint devicePoint: CGPoint) {
         Task {
             do {
                 try await captureService.focus(at: devicePoint)
@@ -432,7 +583,7 @@ final class CameraCaptureController: ObservableObject {
                 try Task.checkCancellation()
                 reconcileExposureBias(applied)
             } catch is CancellationError {
-                return
+                CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
             } catch {
                 let applied = await captureService.currentCaptureSettings().exposureBias
                 reconcileExposureBias(applied)
@@ -460,8 +611,18 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capture() {
+        if settings.mode == .multiPhoto {
+            captureMultiPhoto()
+            return
+        }
         if settings.mode == .pano {
             isPanoramaCapturing ? finishPanorama() : startPanorama()
+            return
+        }
+        guard settings.mode != .dualAspect || dualAspectLensCaptureEnabled || isRecording else {
+            publishError(CaptureError.unsupported(
+                dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
+            ))
             return
         }
         if isRecording {
@@ -538,6 +699,124 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    private func captureMultiPhoto() {
+        guard accessState == .ready, !isBusy else { return }
+        guard multiPhotoPlan?.kind != .unavailable, hasActiveCaptureSession else {
+            publishError(CaptureError.unsupported(
+                multiPhotoPlan?.reason ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
+            ))
+            return
+        }
+
+        captureTask?.cancel()
+        let generation = lifecycleGeneration
+        captureTask = Task { [weak self] in
+            guard let self else { return }
+            isBusy = true
+            countdown = nil
+            defer {
+                countdown = nil
+                isBusy = false
+                captureTask = nil
+            }
+            do {
+                if settings.timerDuration > 0 {
+                    for remaining in stride(from: Int(settings.timerDuration), through: 1, by: -1) {
+                        try Task.checkCancellation()
+                        countdown = remaining
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                }
+
+                try validateMultiPhotoCapture(generation: generation)
+                let memoryResult = try await multiPhotoCaptureService.capture(roles: multiPhotoRoles)
+                try validateMultiPhotoCapture(generation: generation)
+                let saveSummary = settings.saveToPhotos
+                    ? await saveMultiPhotoToPhotoLibrary(memoryResult)
+                    : .empty
+                let manifestURL = try persistMultiPhotoManifest(
+                    memoryResult.take,
+                    photoLibraryIdentifiers: saveSummary.identifiers,
+                    photoLibraryFailures: saveSummary.failures
+                )
+                let thumbnails = makeMultiPhotoThumbnails(memoryResult)
+                multiPhotoThumbnails = thumbnails
+                multiPhotoPlan = memoryResult.take.plan
+
+                let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
+                    ?? memoryResult.take.assets.first
+                let heroData = heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
+                let maximumHostDelta = memoryResult.take.assets
+                    .map { abs($0.hostTimestampDeltaNanoseconds) }
+                    .max() ?? 0
+                let maximumPresentationDelta = memoryResult.take.assets
+                    .map { abs($0.presentationTimestampDeltaNanoseconds) }
+                    .max() ?? 0
+                recentResult = CaptureResult(
+                    kind: .photo,
+                    data: heroData,
+                    fileURL: manifestURL,
+                    mode: .multiPhoto,
+                    metadata: [
+                        "takeID": memoryResult.take.takeID,
+                        "capturePlan": memoryResult.take.plan.kind.rawValue,
+                        "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
+                        "assetCount": String(memoryResult.take.assets.count),
+                        "maximumHostDeltaNanoseconds": String(maximumHostDelta),
+                        "maximumPresentationDeltaNanoseconds": String(maximumPresentationDelta),
+                        "photoLibraryFailureCount": String(saveSummary.failures.count),
+                        "manifestURL": manifestURL.path,
+                        "guideComposited": "false"
+                    ],
+                    savedToPhotos: saveSummary.identifiers.count == memoryResult.take.assets.count
+                )
+                recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
+                photoLibrarySync.refresh()
+                CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
+                    "take_id": memoryResult.take.takeID,
+                    "plan": memoryResult.take.plan.kind.rawValue,
+                    "exact_simultaneous": String(memoryResult.take.plan.isExactSimultaneous),
+                    "asset_count": String(memoryResult.take.assets.count),
+                    "maximum_host_delta_nanoseconds": String(maximumHostDelta),
+                    "maximum_presentation_delta_nanoseconds": String(maximumPresentationDelta),
+                    "photo_library_failure_count": String(saveSummary.failures.count),
+                    "manifest": manifestURL.path
+                ])
+            } catch is CancellationError {
+                CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
+                publishError(error)
+            }
+
+            guard isLifecycleActive,
+                  lifecycleGeneration == generation,
+                  settings.mode == .multiPhoto,
+                  !Task.isCancelled else { return }
+            do {
+                multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
+                    roles: multiPhotoRoles
+                )
+                try validateMultiPhotoCapture(generation: generation)
+                multiPhotoPreviewGeneration &+= 1
+                hasActiveCaptureSession = true
+            } catch {
+                hasActiveCaptureSession = false
+                CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_restore_failed")
+                publishError(error)
+            }
+        }
+    }
+
+    private func validateMultiPhotoCapture(generation: Int) throws {
+        try Task.checkCancellation()
+        guard isLifecycleActive,
+              lifecycleGeneration == generation,
+              settings.mode == .multiPhoto else {
+            throw CancellationError()
+        }
+    }
+
     func toggleRecording() {
         guard accessState == .ready, !isBusy else { return }
         if isRecording {
@@ -583,7 +862,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func captureBurst(count: Int = 10) {
-        guard accessState == .ready, settings.mode.isPhotoMode, !isBusy else { return }
+        guard accessState == .ready,
+              settings.mode.isPhotoMode,
+              settings.mode != .multiPhoto,
+              !isBusy else { return }
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -605,7 +887,11 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func startQuickTake() {
-        guard accessState == .ready, settings.mode.isPhotoMode, !isRecording, !isBusy else { return }
+        guard accessState == .ready,
+              settings.mode.isPhotoMode,
+              settings.mode != .multiPhoto,
+              !isRecording,
+              !isBusy else { return }
         var quickSettings = settings
         quickSettings.mode = .video
         quickSettings.livePhotoEnabled = false
@@ -688,18 +974,92 @@ final class CameraCaptureController: ObservableObject {
             do {
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
                 let requestedDualCapture = settings.mode.usesMultiCamSession
+                let requestedMultiPhoto = settings.mode == .multiPhoto
                 var startupSettings = settings
                 if startupSettings.mode.usesMultiCamSession { startupSettings.mode = .video }
+                if requestedMultiPhoto { startupSettings.mode = .photo }
                 var discovered = try await captureService.start(settings: startupSettings)
-                if !requestedDualCapture { await reconcileSingleCaptureSettings() }
+                if !requestedDualCapture && !requestedMultiPhoto {
+                    await reconcileSingleCaptureSettings()
+                }
                 guard isLifecycleActive, lifecycleGeneration == generation else {
-                    await captureService.stop()
+                    await captureService.reset()
                     return
                 }
                 let dualReport = await multiCamService.capabilityReport()
                 discovered.supportsDualCapture = dualReport.isSupported
                 discovered.supportsCreator = dualReport.isSupported
+                let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
+                discovered.supportsMultiPhoto = availableMultiPhotoPlan.kind != .unavailable
+                multiPhotoPlan = availableMultiPhotoPlan
                 capability = discovered
+                ensureDualAspectLensSelection(from: discovered)
+                if requestedMultiPhoto {
+                    guard discovered.supportsMultiPhoto else {
+                        await captureService.reset()
+                        hasActiveCaptureSession = false
+                        accessState = .ready
+                        publishError(CaptureError.unsupported(
+                            availableMultiPhotoPlan.reason
+                                ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
+                        ))
+                        return
+                    }
+                    await captureService.reset()
+                    try? await multiCamService.reset()
+                    try? await dualAspectLensService.stop()
+                    let prepared = try await multiPhotoCaptureService.preparePreview(
+                        roles: multiPhotoRoles
+                    )
+                    multiPhotoPlan = prepared
+                    multiPhotoPreviewGeneration &+= 1
+                    hasActiveCaptureSession = true
+                    accessState = .ready
+                    levelMonitor.start()
+                    updateVideoRotation()
+                    CameraDiagnostics.shared.record("multi_photo_preview_started", fields: [
+                        "plan": prepared.kind.rawValue,
+                        "exact_simultaneous": String(prepared.isExactSimultaneous)
+                    ])
+                    return
+                }
+                let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                if settings.mode == .dualAspect, lensConfiguration.usesIndependentLenses {
+                    await captureService.reset()
+                    let report = await dualAspectLensService.supportReport(
+                        verticalLensID: lensConfiguration.verticalLensID,
+                        horizontalLensID: lensConfiguration.horizontalLensID
+                    )
+                    dualAspectLensSupport = report
+                    guard report.isSupported else {
+                        hasActiveCaptureSession = false
+                        accessState = .ready
+                        levelMonitor.start()
+                        publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
+                        return
+                    }
+                    do {
+                        let started = try await dualAspectLensService.start(
+                            verticalLensID: lensConfiguration.verticalLensID,
+                            horizontalLensID: lensConfiguration.horizontalLensID,
+                            frameRate: settings.frameRate,
+                            rotationAngle: videoRotationAngle
+                        )
+                        dualAspectLensSupport = started
+                        hasActiveCaptureSession = true
+                        accessState = .ready
+                        levelMonitor.start()
+                        updateVideoRotation()
+                        return
+                    } catch {
+                        dualAspectLensSupport = .unavailable(error.localizedDescription)
+                        hasActiveCaptureSession = false
+                        accessState = .ready
+                        levelMonitor.start()
+                        publishError(error)
+                        return
+                    }
+                }
                 if requestedDualCapture {
                     guard dualReport.isSupported else {
                         settings = startupSettings
@@ -713,7 +1073,7 @@ final class CameraCaptureController: ObservableObject {
                         updateVideoRotation()
                         return
                     }
-                    await captureService.stop()
+                    await captureService.reset()
                     do {
                         _ = try await multiCamService.start(
                             configuration: dualVideoConfiguration(for: settings)
@@ -760,7 +1120,7 @@ final class CameraCaptureController: ObservableObject {
         do {
             let discovered = try await captureService.start(settings: fallback)
             guard isLifecycleActive, lifecycleGeneration == generation else {
-                await captureService.stop()
+                await captureService.reset()
                 return
             }
             settings = fallback
@@ -804,6 +1164,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
+        guard !(isBusy && requiresReconfiguration) else { return }
         settings = updated
         Self.saveSettings(updated)
         updateSystemCameraContext()
@@ -822,8 +1183,56 @@ final class CameraCaptureController: ObservableObject {
             }
             guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else { return }
             do {
-                if updated.mode.usesMultiCamSession {
-                    await captureService.stop()
+                let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                if updated.mode == .multiPhoto {
+                    try? await multiCamService.reset()
+                    try? await dualAspectLensService.stop()
+                    await captureService.reset()
+                    try? await multiPhotoCaptureService.stop()
+                    try Task.checkCancellation()
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    let plan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
+                    multiPhotoPlan = plan
+                    capability.supportsMultiPhoto = plan.kind != .unavailable
+                    guard plan.kind != .unavailable else {
+                        hasActiveCaptureSession = false
+                        publishError(CaptureError.unsupported(
+                            plan.reason ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
+                        ))
+                        return
+                    }
+                    multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
+                        roles: multiPhotoRoles
+                    )
+                    multiPhotoPreviewGeneration &+= 1
+                } else if updated.mode == .dualAspect, lensConfiguration.usesIndependentLenses {
+                    try? await multiPhotoCaptureService.stop()
+                    try? await multiCamService.reset()
+                    try? await dualAspectLensService.stop()
+                    await captureService.reset()
+                    let report = await dualAspectLensService.supportReport(
+                        verticalLensID: lensConfiguration.verticalLensID,
+                        horizontalLensID: lensConfiguration.horizontalLensID
+                    )
+                    dualAspectLensSupport = report
+                    guard report.isSupported else {
+                        hasActiveCaptureSession = false
+                        accessState = .ready
+                        publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
+                        return
+                    }
+                    let started = try await dualAspectLensService.start(
+                        verticalLensID: lensConfiguration.verticalLensID,
+                        horizontalLensID: lensConfiguration.horizontalLensID,
+                        frameRate: updated.frameRate,
+                        rotationAngle: videoRotationAngle
+                    )
+                    dualAspectLensSupport = started
+                    hasActiveCaptureSession = true
+                } else if updated.mode.usesMultiCamSession {
+                    try? await multiPhotoCaptureService.stop()
+                    try? await dualAspectLensService.stop()
+                    await captureService.reset()
                     try Task.checkCancellation()
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     let report = try await multiCamService.start(
@@ -834,7 +1243,9 @@ final class CameraCaptureController: ObservableObject {
                     capability.supportsDualCapture = report.isSupported
                     capability.supportsCreator = report.isSupported
                 } else {
-                    try? await multiCamService.stop()
+                    try? await multiPhotoCaptureService.stop()
+                    try? await multiCamService.reset()
+                    try? await dualAspectLensService.stop()
                     try Task.checkCancellation()
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     var discovered = try await captureService.start(settings: updated)
@@ -842,8 +1253,14 @@ final class CameraCaptureController: ObservableObject {
                     let dualSupported = (await multiCamService.capabilityReport()).isSupported
                     discovered.supportsDualCapture = dualSupported
                     discovered.supportsCreator = dualSupported
+                    let plan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
+                    discovered.supportsMultiPhoto = plan.kind != .unavailable
+                    multiPhotoPlan = plan
                     capability = discovered
                     availableDualVideoOptions = []
+                    dualAspectLensSupport = .unavailable(
+                        "세로·가로 후면 렌즈를 각각 선택해야 합니다."
+                    )
                 }
                 hasActiveCaptureSession = true
             } catch is CancellationError {
@@ -902,7 +1319,7 @@ final class CameraCaptureController: ObservableObject {
             error: dualError,
             event: "multicam_fallback_started"
         )
-        try? await multiCamService.stop()
+        try? await multiCamService.reset()
         var fallback = settings
         fallback.mode = .video
         do {
@@ -935,7 +1352,15 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if captureSettings.mode.usesMultiCamSession {
+                if captureSettings.mode == .dualAspect,
+                   dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
+                    guard dualAspectLensCaptureEnabled else {
+                        throw CaptureError.unsupported(
+                            dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
+                        )
+                    }
+                    try await dualAspectLensService.startRecording()
+                } else if captureSettings.mode.usesMultiCamSession {
                     _ = try await multiCamService.startRecording()
                 } else {
                     try await captureService.startRecording(settings: captureSettings)
@@ -960,7 +1385,32 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             do {
                 var result: CaptureResult
-                if settings.mode.usesMultiCamSession {
+                if settings.mode == .dualAspect,
+                   dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
+                    let take = try await dualAspectLensService.stopRecording()
+                    if settings.saveToPhotos {
+                        try await saveDualVideosToPhotoLibrary(take)
+                    }
+                    let manifestURL = take.frontVideoURL.deletingLastPathComponent()
+                        .appendingPathComponent("sync.json")
+                    let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                    result = CaptureResult(
+                        kind: .video,
+                        fileURL: take.frontVideoURL,
+                        pairedVideoURL: take.backVideoURL,
+                        mode: .dualAspect,
+                        metadata: [
+                            "vertical9x16URL": take.frontVideoURL.path,
+                            "horizontal16x9URL": take.backVideoURL.path,
+                            "dualAspectManifestURL": manifestURL.path,
+                            "verticalLensID": lensConfiguration.verticalLensID ?? "",
+                            "horizontalLensID": lensConfiguration.horizontalLensID ?? "",
+                            "independentLensGraph": "true",
+                            "guideComposited": "false"
+                        ],
+                        savedToPhotos: settings.saveToPhotos
+                    )
+                } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording()
                     if settings.saveToPhotos {
                         try await saveDualVideosToPhotoLibrary(take)
@@ -1123,6 +1573,154 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    private func saveMultiPhotoToPhotoLibrary(
+        _ result: MultiPhotoMemoryResult
+    ) async -> MultiPhotoLibrarySaveSummary {
+        let missingAssetIDs = result.take.assets.compactMap { asset in
+            result.dataByAssetID[asset.id] == nil ? asset.id : nil
+        }
+        guard missingAssetIDs.isEmpty else {
+            return MultiPhotoLibrarySaveSummary(
+                identifiers: [:],
+                failures: Dictionary(uniqueKeysWithValues: missingAssetIDs.map {
+                    ($0, "encoded_photo_data_missing")
+                })
+            )
+        }
+        let status = await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard status == .authorized || status == .limited else {
+            return MultiPhotoLibrarySaveSummary(
+                identifiers: [:],
+                failures: Dictionary(uniqueKeysWithValues: result.take.assets.map {
+                    ($0.id, "photo_library_permission_denied")
+                })
+            )
+        }
+        let album: PHAssetCollection
+        do {
+            album = try await ensureMultiPhotoAlbum()
+        } catch {
+            return MultiPhotoLibrarySaveSummary(
+                identifiers: [:],
+                failures: Dictionary(uniqueKeysWithValues: result.take.assets.map {
+                    ($0.id, error.localizedDescription)
+                })
+            )
+        }
+        var identifiers: [String: String] = [:]
+        var failures: [String: String] = [:]
+        for asset in result.take.assets {
+            guard let data = result.dataByAssetID[asset.id] else { continue }
+            var placeholderIdentifier: String?
+            var mutationError: Error?
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    guard let albumChange = PHAssetCollectionChangeRequest(for: album) else {
+                        mutationError = CaptureError.saveFailed("멀티 사진 앨범을 변경할 수 없습니다.")
+                        return
+                    }
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.creationDate = Date()
+                    request.addResource(with: .photo, data: data, options: nil)
+                    guard let placeholder = request.placeholderForCreatedAsset else {
+                        mutationError = CaptureError.saveFailed("사진 자산을 만들 수 없습니다.")
+                        return
+                    }
+                    placeholderIdentifier = placeholder.localIdentifier
+                    albumChange.addAssets([placeholder] as NSArray)
+                }
+                if let mutationError { throw mutationError }
+                guard let placeholderIdentifier else {
+                    throw CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
+                }
+                identifiers[asset.id] = placeholderIdentifier
+            } catch {
+                failures[asset.id] = error.localizedDescription
+            }
+        }
+        return MultiPhotoLibrarySaveSummary(identifiers: identifiers, failures: failures)
+    }
+
+    private func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {
+        let title = "ShotGuide MultiCam"
+        if let existing = fetchPhotoAlbum(named: title) { return existing }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+        }
+        guard let created = fetchPhotoAlbum(named: title) else {
+            throw CaptureError.saveFailed("ShotGuide MultiCam 앨범을 만들 수 없습니다.")
+        }
+        return created
+    }
+
+    private func fetchPhotoAlbum(named title: String) -> PHAssetCollection? {
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "localizedTitle = %@", title)
+        return PHAssetCollection.fetchAssetCollections(
+            with: .album,
+            subtype: .albumRegular,
+            options: options
+        ).firstObject
+    }
+
+    private func persistMultiPhotoManifest(
+        _ take: MultiPhotoTake,
+        photoLibraryIdentifiers: [String: String],
+        photoLibraryFailures: [String: String]
+    ) throws -> URL {
+        let root = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let directory = root
+            .appendingPathComponent("ShotGuide", isDirectory: true)
+            .appendingPathComponent("MultiPhoto", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let url = directory.appendingPathComponent("\(take.takeID).json")
+        let manifest = StoredMultiPhotoManifest(
+            take: take,
+            photoLibraryIdentifiers: photoLibraryIdentifiers,
+            photoLibraryFailures: photoLibraryFailures,
+            savedAt: Date()
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(manifest).write(to: url, options: .atomic)
+        return url
+    }
+
+    private func makeMultiPhotoThumbnails(
+        _ result: MultiPhotoMemoryResult
+    ) -> [MultiCameraRole: UIImage] {
+        var thumbnails: [MultiCameraRole: UIImage] = [:]
+        for asset in result.take.assets {
+            guard let data = result.dataByAssetID[asset.id],
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 640
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                options as CFDictionary
+            ) else { continue }
+            thumbnails[asset.role] = UIImage(cgImage: image)
+        }
+        return thumbnails
+    }
+
     private func saveDualAspectVideosToPhotoLibrary(
         _ set: DualAspectCaptureSet
     ) async throws {
@@ -1148,17 +1746,42 @@ final class CameraCaptureController: ObservableObject {
 
     private func startPanorama() {
         guard accessState == .ready, !isBusy, !isPanoramaCapturing else { return }
-        panoramaEngine.start(yaw: levelMonitor.yaw)
-        panoramaProgress = .zero
+        panoramaEngine.start(
+            yaw: levelMonitor.yaw,
+            level: levelMonitor.angle.radians,
+            direction: panoramaDirection
+        )
+        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
         isPanoramaCapturing = true
+        CameraDiagnostics.shared.record("panorama_started", fields: [
+            "direction": panoramaDirection < 0 ? "left" : "right"
+        ])
         panoramaTimer?.invalidate()
-        panoramaTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        panoramaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let buffer = sensorDriver.currentPixelBuffer() else { return }
-                panoramaProgress = panoramaEngine.append(pixelBuffer: buffer, yaw: levelMonitor.yaw)
+                let previousFrameCount = panoramaProgress.acceptedFrameCount
+                panoramaProgress = panoramaEngine.append(
+                    pixelBuffer: buffer,
+                    yaw: levelMonitor.yaw,
+                    level: levelMonitor.angle.radians
+                )
+                if panoramaProgress.acceptedFrameCount != previousFrameCount {
+                    CameraDiagnostics.shared.record("panorama_frame_accepted", fields: [
+                        "frame_count": String(panoramaProgress.acceptedFrameCount),
+                        "travel_radians": String(panoramaProgress.travelRadians),
+                        "angular_velocity": String(panoramaProgress.angularVelocity)
+                    ])
+                }
                 if panoramaProgress.fraction >= 1 { finishPanorama() }
             }
         }
+    }
+
+    func togglePanoramaDirection() {
+        guard settings.mode == .pano, !isPanoramaCapturing else { return }
+        panoramaDirection *= -1
+        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
     }
 
     private func finishPanorama() {
@@ -1166,6 +1789,13 @@ final class CameraCaptureController: ObservableObject {
         panoramaTimer?.invalidate()
         panoramaTimer = nil
         isPanoramaCapturing = false
+        guard panoramaEngine.canFinish else {
+            panoramaEngine.cancel()
+            panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
+            publishError(PanoramaCaptureError.insufficientFrames)
+            CameraDiagnostics.shared.record("panorama_cancelled_no_travel")
+            return
+        }
         isBusy = true
         Task { [weak self] in
             guard let self else { return }
@@ -1182,10 +1812,16 @@ final class CameraCaptureController: ObservableObject {
                 recentResult = result
                 recentThumbnail = UIImage(data: data)
                 photoLibrarySync.refresh()
+                CameraDiagnostics.shared.record("panorama_saved", fields: [
+                    "frame_count": String(panoramaProgress.acceptedFrameCount),
+                    "travel_radians": String(panoramaProgress.travelRadians),
+                    "byte_count": String(data.count)
+                ])
             } catch {
+                CameraDiagnostics.shared.record(error: error, event: "panorama_failed")
                 publishError(error)
             }
-            panoramaProgress = .zero
+            panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
             isBusy = false
         }
     }
@@ -1195,7 +1831,7 @@ final class CameraCaptureController: ObservableObject {
         panoramaTimer = nil
         panoramaEngine.cancel()
         isPanoramaCapturing = false
-        panoramaProgress = .zero
+        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
     }
 
     private func recordQualitySampleIfEnabled() {
@@ -1346,12 +1982,50 @@ final class CameraCaptureController: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.updateVideoRotation() }
+            },
+            notifications.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sensorDriver.discardBufferedFrames()
+                    if self?.settings.mode == .multiPhoto, self?.isBusy != true {
+                        self?.multiPhotoThumbnails.removeAll(keepingCapacity: false)
+                    }
+                    self?.handleDualResourcePressure(memoryWarning: true)
+                }
+            },
+            notifications.addObserver(
+                forName: ProcessInfo.thermalStateDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleDualResourcePressure(memoryWarning: false)
+                }
             }
         ]
     }
 
+    private func handleDualResourcePressure(memoryWarning: Bool) {
+        guard settings.mode.usesMultiCamSession else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let decision = await multiCamService.handleResourcePressure(memoryWarning: memoryWarning)
+            if decision.shouldSafelyFinishRecording, isRecording {
+                CameraDiagnostics.shared.record("multicam_recording_safe_finish_requested", fields: [
+                    "tier": decision.tier.rawValue,
+                    "reasons": decision.reasons.joined(separator: ",")
+                ])
+                stopRecording()
+            }
+        }
+    }
+
     private func sessionName(for object: Any?) -> String {
         if let session = object as? AVCaptureSession {
+            if session === multiPhotoCaptureService.session { return "multi_photo" }
             if session === dualPreviewSession { return "multicam" }
             if session === previewSession { return "single" }
         }
@@ -1360,6 +2034,9 @@ final class CameraCaptureController: ObservableObject {
 
     private func isCurrentSession(_ object: Any?) -> Bool {
         guard let session = object as? AVCaptureSession else { return false }
+        if settings.mode == .multiPhoto {
+            return session === multiPhotoCaptureService.session
+        }
         return settings.mode.usesMultiCamSession
             ? session === dualPreviewSession
             : session === previewSession
@@ -1615,6 +2292,21 @@ final class CameraCaptureController: ObservableObject {
         return capability
     }
 #endif
+}
+
+private struct StoredMultiPhotoManifest: Encodable {
+    let schemaVersion = 2
+    let take: MultiPhotoTake
+    let photoLibraryIdentifiers: [String: String]
+    let photoLibraryFailures: [String: String]
+    let savedAt: Date
+}
+
+private struct MultiPhotoLibrarySaveSummary {
+    let identifiers: [String: String]
+    let failures: [String: String]
+
+    static let empty = MultiPhotoLibrarySaveSummary(identifiers: [:], failures: [:])
 }
 
 private extension Array where Element == CameraMode {

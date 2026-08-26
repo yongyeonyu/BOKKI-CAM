@@ -1,20 +1,25 @@
 import SwiftUI
 
+func cameraUIString(_ key: String) -> String {
+    String(localized: String.LocalizationValue(key))
+}
+
 extension CameraMode {
     var title: String {
         switch self {
-        case .photo: "Photo"
-        case .portrait: "Portrait"
-        case .pano: "Pano"
-        case .spatialPhoto: "Spatial"
-        case .video: "Video"
-        case .cinematic: "Cinematic"
-        case .slowMotion: "Slo-Mo"
-        case .timeLapse: "Time-Lapse"
-        case .spatialVideo: "Spatial Video"
-        case .dualCapture: "Dual Capture"
-        case .dualAspect: "Dual Aspect"
-        case .creator: "Creator"
+        case .photo: cameraUIString("camera.mode.photo")
+        case .portrait: cameraUIString("camera.mode.portrait")
+        case .pano: cameraUIString("camera.mode.pano")
+        case .spatialPhoto: cameraUIString("camera.mode.spatialPhoto")
+        case .video: cameraUIString("camera.mode.video")
+        case .cinematic: cameraUIString("camera.mode.cinematic")
+        case .slowMotion: cameraUIString("camera.mode.slowMotion")
+        case .timeLapse: cameraUIString("camera.mode.timeLapse")
+        case .spatialVideo: cameraUIString("camera.mode.spatialVideo")
+        case .dualCapture: cameraUIString("camera.mode.dualCapture")
+        case .multiPhoto: cameraUIString("camera.mode.multiPhoto")
+        case .dualAspect: cameraUIString("camera.mode.dualAspect")
+        case .creator: cameraUIString("camera.mode.creator")
         }
     }
 
@@ -26,6 +31,7 @@ extension CameraMode {
         case .slowMotion: "slowmo"
         case .timeLapse: "timelapse"
         case .dualCapture: "rectangle.on.rectangle"
+        case .multiPhoto: "square.grid.2x2"
         case .dualAspect: "rectangle.split.2x1"
         case .creator: "text.bubble"
         }
@@ -38,14 +44,14 @@ extension CameraMode {
 
 extension CameraLens {
     var title: String {
-        if isVirtualDevice { return "Auto" }
+        if isVirtualDevice { return cameraUIString("camera.lens.auto") }
         return "\(nativeZoomFactor.formatted(.number.precision(.fractionLength(nativeZoomFactor < 1 ? 1 : 0))))x"
     }
 
     var accessibilityTitle: String {
         switch kind {
-        case .ultraWide: "Ultra Wide, 0.5 times"
-        case .telephoto: "Telephoto, 3 times"
+        case .ultraWide: cameraUIString("camera.lens.ultraWide")
+        case .telephoto: cameraUIString("camera.lens.telephoto")
         default: localizedName
         }
     }
@@ -65,7 +71,7 @@ extension CaptureSettings {
         } else {
             let resolution: String
             switch videoResolution {
-            case .automatic: resolution = "Auto"
+            case .automatic: resolution = cameraUIString("camera.value.automatic")
             case .hd720: resolution = "720p"
             case .hd1080: resolution = "1080p"
             case .uhd4K: resolution = "4K"
@@ -96,6 +102,8 @@ struct CameraControlsView: View {
     let availableLenses: [CameraLens]
     let dualVideoOptions: [DualCaptureVideoOption]
     let recentThumbnail: Image?
+    let recentResult: CaptureResult?
+    let isCaptureDisabled: Bool
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -132,6 +140,8 @@ struct CameraControlsView: View {
         availableLenses: [CameraLens] = [],
         dualVideoOptions: [DualCaptureVideoOption] = [],
         recentThumbnail: Image? = nil,
+        recentResult: CaptureResult? = nil,
+        isCaptureDisabled: Bool = false,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -156,6 +166,8 @@ struct CameraControlsView: View {
         self.availableLenses = availableLenses
         self.dualVideoOptions = dualVideoOptions
         self.recentThumbnail = recentThumbnail
+        self.recentResult = recentResult
+        self.isCaptureDisabled = isCaptureDisabled
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -197,6 +209,9 @@ struct CameraControlsView: View {
             HStack {
                 exposureStatus
                 Spacer(minLength: 0)
+                if mode == .portrait {
+                    portraitDepthBadge
+                }
             }
             HStack(alignment: .center, spacing: 12) {
                 topFormatControl
@@ -219,16 +234,46 @@ struct CameraControlsView: View {
     }
 
     private var exposureStatus: some View {
-        Text("EV \(exposureText)")
+        Text("\(cameraUIString("camera.status.ev")) \(exposureText)")
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.88))
             .lineLimit(1)
-            .accessibilityLabel("Exposure value \(exposureText)")
+            .accessibilityLabel("\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)")
+    }
+
+    private var portraitDepthBadge: some View {
+        let key: String
+        let symbol: String
+        let isWarning: Bool
+        if !capability.supportsDepth {
+            key = "camera.portrait.depthUnsupported"
+            symbol = "person.crop.circle.badge.xmark"
+            isWarning = true
+        } else if recentResult?.mode == .portrait {
+            let captured = recentResult?.metadata["depthDataAvailable"] == "true"
+            key = captured ? "camera.portrait.depthCaptured" : "camera.portrait.depthMissing"
+            symbol = captured ? "person.crop.circle.fill" : "person.crop.circle.badge.exclamationmark"
+            isWarning = !captured
+        } else {
+            key = "camera.portrait.depthSupported"
+            symbol = "person.crop.circle"
+            isWarning = false
+        }
+        return Label(
+            cameraUIString(key),
+            systemImage: symbol
+        )
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(isWarning ? .orange : .white.opacity(0.88))
+        .padding(.horizontal, 9)
+        .frame(minHeight: 28)
+        .background(.black.opacity(0.4), in: Capsule())
+        .accessibilityLabel(cameraUIString(key))
     }
 
     private var photoFormatControl: some View {
         Menu {
-            Section("포맷") {
+            Section(cameraUIString("camera.menu.format")) {
                 ForEach(availablePhotoCodecs, id: \.self) { codec in
                     Button {
                         setPhotoCodec(codec)
@@ -237,7 +282,7 @@ struct CameraControlsView: View {
                     }
                 }
             }
-            Section("해상도") {
+            Section(cameraUIString("camera.menu.resolution")) {
                 ForEach(availablePhotoResolutions, id: \.self) { resolution in
                     Button {
                         settings.photoResolution = resolution
@@ -261,12 +306,12 @@ struct CameraControlsView: View {
                 .background(.white.opacity(0.22), in: Capsule())
         }
         .disabled(availablePhotoCodecs.isEmpty && availablePhotoResolutions.isEmpty)
-        .accessibilityLabel("Photo format and resolution, \(photoFormatTitle)")
+        .accessibilityLabel("\(cameraUIString("camera.accessibility.photoFormat")), \(photoFormatTitle)")
     }
 
     private var videoFormatControl: some View {
         Menu {
-            Section("Resolution") {
+            Section(cameraUIString("camera.menu.resolution")) {
                 ForEach(videoResolutionChoices, id: \.self) { resolution in
                     Button(videoResolutionLabel(resolution)) {
                         setVideoResolution(resolution)
@@ -274,7 +319,7 @@ struct CameraControlsView: View {
                     .disabled(!supportsVideoResolution(resolution))
                 }
             }
-            Section("Frame rate") {
+            Section(cameraUIString("camera.menu.frameRate")) {
                 ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                     Button("\(Int(frameRate)) FPS") {
                         settings.frameRate = frameRate
@@ -298,7 +343,7 @@ struct CameraControlsView: View {
             .background(.white.opacity(0.22), in: Capsule())
         }
         .disabled(availableVideoResolutions.isEmpty && availableFrameRates.isEmpty)
-        .accessibilityLabel("Video resolution and frame rate, \(currentVideoResolutionTitle), \(Int(settings.frameRate)) FPS")
+        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(Int(settings.frameRate)) FPS")
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -378,18 +423,18 @@ struct CameraControlsView: View {
                 } label: {
                     Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
                 }
-                .accessibilityLabel(settings.livePhotoEnabled ? "Live Photo on" : "Live Photo off")
+                .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             }
             Button(action: onLUT) {
                 Image(systemName: "circle.lefthalf.filled")
             }
-            .accessibilityLabel("LUT와 색상 필터")
+            .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
                 Image(systemName: "circle.grid.3x3.fill")
             }
-            .accessibilityLabel(isExpanded ? "Hide camera controls" : "Show camera controls")
+            .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
@@ -397,7 +442,7 @@ struct CameraControlsView: View {
         .padding(.horizontal, 12)
         .background(.white.opacity(0.22), in: Capsule())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Camera controls")
+        .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
     }
 
     private var statusPill: some View {
@@ -411,7 +456,7 @@ struct CameraControlsView: View {
                 Image(systemName: mode.symbolName)
                     .accessibilityHidden(true)
             } else {
-                Text(isRecording ? "Recording" : mode.title)
+                Text(isRecording ? cameraUIString("camera.status.recording") : mode.title)
                     .font(.caption.weight(.semibold))
             }
             Text("·")
@@ -425,7 +470,7 @@ struct CameraControlsView: View {
         .lineLimit(1)
         .minimumScaleFactor(0.72)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(isRecording ? "Recording, \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
+        .accessibilityLabel(isRecording ? "\(cameraUIString("camera.status.recording")), \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
     }
 
     private var expandedPanel: some View {
@@ -436,25 +481,25 @@ struct CameraControlsView: View {
                 } else {
                     HStack(spacing: 12) {
                         adjustmentTile(
-                            title: "노출",
+                            title: cameraUIString("camera.control.exposure"),
                             value: exposureText,
                             symbol: "sun.max",
                             action: { settings.exposureBias = 0; notifySettingsChanged() }
                         ) {
                             Slider(value: exposureBinding, in: -2...2, step: 0.1)
                                 .tint(.white)
-                                .accessibilityLabel("노출")
+                                .accessibilityLabel(cameraUIString("camera.control.exposure"))
                         }
                         .disabled(settings.exposureControlMode == .manual)
                         adjustmentTile(
-                            title: "줌",
+                            title: cameraUIString("camera.control.zoom"),
                             value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
                             symbol: "plus.magnifyingglass",
                             action: { settings.zoomFactor = 1; notifySettingsChanged() }
                         ) {
                             Slider(value: zoomBinding, in: zoomRange, step: 0.1)
                                 .tint(.white)
-                                .accessibilityLabel("줌")
+                                .accessibilityLabel(cameraUIString("camera.control.zoom"))
                         }
                     }
                     videoFormatControls
@@ -466,7 +511,7 @@ struct CameraControlsView: View {
                     proControls
                 }
                 Button(action: onDiagnostics) {
-                    Label("진단 로그 iCloud 저장", systemImage: "icloud.and.arrow.up")
+                    Label(cameraUIString("camera.diagnostics.save"), systemImage: "icloud.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 40)
                 }
@@ -487,22 +532,22 @@ struct CameraControlsView: View {
             HStack(spacing: 10) {
                 if currentLightSupported {
                     Button(action: cycleLightMode) {
-                        Label("플래시", systemImage: lightEnabled ? "bolt.fill" : "bolt.slash")
+                        Label(cameraUIString("camera.control.flash"), systemImage: lightEnabled ? "bolt.fill" : "bolt.slash")
                     }
                     .buttonStyle(.bordered)
                 }
                 if capability.supportsLivePhoto && settings.photoCodec != .raw {
-                    compactToggle(title: "Live", symbol: "livephoto", isOn: livePhotoBinding)
+                    compactToggle(title: cameraUIString("camera.control.livePhoto"), symbol: "livephoto", isOn: livePhotoBinding)
                 }
-                settingMenu(title: "타이머", value: settings.timerDuration == 0 ? "끔" : "\(Int(settings.timerDuration))초") {
+                settingMenu(title: cameraUIString("camera.control.timer"), value: settings.timerDuration == 0 ? cameraUIString("camera.value.off") : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))") {
                     ForEach([0, 3, 10], id: \.self) { seconds in
-                        Button(seconds == 0 ? "끔" : "\(seconds)초") {
+                        Button(seconds == 0 ? cameraUIString("camera.value.off") : "\(seconds)\(cameraUIString("camera.value.seconds"))") {
                             settings.timerDuration = TimeInterval(seconds)
                             notifySettingsChanged()
                         }
                     }
                 }
-                settingMenu(title: "비율", value: settings.aspectRatio.rawValue) {
+                settingMenu(title: cameraUIString("camera.control.aspectRatio"), value: settings.aspectRatio.rawValue) {
                     ForEach(CameraAspectRatio.allCases) { ratio in
                         Button(ratio.rawValue) {
                             settings.aspectRatio = ratio
@@ -514,14 +559,14 @@ struct CameraControlsView: View {
             }
 
             adjustmentTile(
-                title: "노출",
+                title: cameraUIString("camera.control.exposure"),
                 value: exposureText,
                 symbol: "sun.max",
                 action: { settings.exposureBias = 0; notifySettingsChanged() }
             ) {
                 Slider(value: exposureBinding, in: -2...2, step: 0.1)
                     .tint(.white)
-                    .accessibilityLabel("노출")
+                    .accessibilityLabel(cameraUIString("camera.control.exposure"))
             }
             .disabled(settings.exposureControlMode == .manual)
         }
@@ -543,7 +588,7 @@ struct CameraControlsView: View {
                             in: Circle()
                         )
                 }
-                .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1)))) times zoom")
+                .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
                 .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
             }
         }
@@ -551,13 +596,13 @@ struct CameraControlsView: View {
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Camera lenses")
+        .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
     }
 
     private var videoFormatControls: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                settingMenu(title: "Resolution", value: currentVideoResolutionTitle) {
+                settingMenu(title: cameraUIString("camera.menu.resolution"), value: currentVideoResolutionTitle) {
                     ForEach(videoResolutionChoices, id: \.self) { resolution in
                         Button(videoResolutionLabel(resolution)) {
                             setVideoResolution(resolution)
@@ -565,7 +610,7 @@ struct CameraControlsView: View {
                         .disabled(!supportsVideoResolution(resolution))
                     }
                 }
-                settingMenu(title: "FPS", value: "\(Int(settings.frameRate))") {
+                settingMenu(title: cameraUIString("camera.menu.fps"), value: "\(Int(settings.frameRate))") {
                     ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                         Button("\(Int(frameRate)) fps") {
                             settings.frameRate = frameRate
@@ -574,7 +619,7 @@ struct CameraControlsView: View {
                         .disabled(!supportsFrameRate(frameRate))
                     }
                 }
-                settingMenu(title: "Codec", value: currentVideoCodecTitle) {
+                settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
                     ForEach(capability.supportedVideoCodecs, id: \.self) { codec in
                         Button(videoCodecLabel(codec)) {
                             settings.videoCodec = codec
@@ -583,7 +628,7 @@ struct CameraControlsView: View {
                         .disabled(mode.usesMultiCamSession && codec == .proRes422)
                     }
                 }
-                compactToggle(title: "Audio", symbol: "mic", isOn: audioBinding)
+                compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
                     .disabled(!capability.supportsAudio)
             }
         }
@@ -592,7 +637,7 @@ struct CameraControlsView: View {
     private var cinematicControls: some View {
         VStack(spacing: 10) {
             adjustmentTile(
-                title: "조리개",
+                title: cameraUIString("camera.control.aperture"),
                 value: "f/\(Double(settings.simulatedAperture).formatted(.number.precision(.fractionLength(1))))",
                 symbol: "camera.aperture",
                 action: {
@@ -604,12 +649,12 @@ struct CameraControlsView: View {
             ) {
                 Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
                     .tint(.white)
-                    .accessibilityLabel("시네마틱 조리개")
+                    .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
             }
             .disabled(isRecording)
 
             settingMenu(
-                title: "초점",
+                title: cameraUIString("camera.control.focus"),
                 value: cinematicFocusTitle(settings.cinematicFocusBehavior)
             ) {
                 ForEach(CaptureCinematicFocusBehavior.allCases, id: \.self) { behavior in
@@ -627,14 +672,14 @@ struct CameraControlsView: View {
             HStack(spacing: 10) {
                 if capability.supportsManualExposure {
                     settingMenu(
-                        title: "노출 모드",
-                        value: settings.exposureControlMode == .automatic ? "자동" : "수동"
+                        title: cameraUIString("camera.control.exposureMode"),
+                        value: settings.exposureControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
                     ) {
-                        Button("자동") {
+                        Button(cameraUIString("camera.value.automatic")) {
                             settings.exposureControlMode = .automatic
                             notifySettingsChanged()
                         }
-                        Button("수동") {
+                        Button(cameraUIString("camera.value.manual")) {
                             settings.exposureControlMode = .manual
                             notifySettingsChanged()
                         }
@@ -642,14 +687,14 @@ struct CameraControlsView: View {
                 }
                 if capability.supportsManualFocus {
                     settingMenu(
-                        title: "초점 모드",
-                        value: settings.focusControlMode == .automatic ? "자동" : "수동"
+                        title: cameraUIString("camera.control.focusMode"),
+                        value: settings.focusControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
                     ) {
-                        Button("자동") {
+                        Button(cameraUIString("camera.value.automatic")) {
                             settings.focusControlMode = .automatic
                             notifySettingsChanged()
                         }
-                        Button("수동") {
+                        Button(cameraUIString("camera.value.manual")) {
                             settings.focusControlMode = .manual
                             notifySettingsChanged()
                         }
@@ -671,9 +716,9 @@ struct CameraControlsView: View {
             }
 
             HStack(spacing: 10) {
-                compactToggle(title: "히스토그램", symbol: "chart.bar", isOn: histogramBinding)
-                compactToggle(title: "제브라", symbol: "lines.measurement.horizontal", isOn: zebraBinding)
-                compactToggle(title: "포커스 피킹", symbol: "scope", isOn: focusPeakingBinding)
+                compactToggle(title: cameraUIString("camera.analysis.histogram"), symbol: "chart.bar", isOn: histogramBinding)
+                compactToggle(title: cameraUIString("camera.analysis.zebra"), symbol: "lines.measurement.horizontal", isOn: zebraBinding)
+                compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
             }
 
             if settings.exposureControlMode == .manual && capability.supportsManualExposure {
@@ -689,9 +734,9 @@ struct CameraControlsView: View {
                     ) {
                         Slider(value: manualISOBinding, in: manualISORange, step: 1)
                             .tint(.white)
-                            .accessibilityLabel("수동 ISO")
+                            .accessibilityLabel(cameraUIString("camera.accessibility.manualISO"))
                     }
-                    settingMenu(title: "셔터", value: shutterTitle(settings.manualExposureDurationSeconds)) {
+                    settingMenu(title: cameraUIString("camera.control.shutter"), value: shutterTitle(settings.manualExposureDurationSeconds)) {
                         ForEach(availableShutterDurations, id: \.self) { duration in
                             Button(shutterTitle(duration)) {
                                 settings.manualExposureDurationSeconds = duration
@@ -704,38 +749,38 @@ struct CameraControlsView: View {
 
             if settings.focusControlMode == .manual && capability.supportsManualFocus {
                 adjustmentTile(
-                    title: "초점",
+                    title: cameraUIString("camera.control.focus"),
                     value: "\(Int(settings.manualFocusPosition * 100))%",
                     symbol: "viewfinder",
                     action: { settings.manualFocusPosition = 0.5; notifySettingsChanged() }
                 ) {
                     Slider(value: manualFocusBinding, in: 0...1, step: 0.005)
                         .tint(.white)
-                        .accessibilityLabel("수동 초점 위치")
+                        .accessibilityLabel(cameraUIString("camera.accessibility.manualFocus"))
                 }
             }
 
             if settings.whiteBalanceControlMode == .manual && capability.supportsManualWhiteBalance {
                 HStack(spacing: 10) {
                     adjustmentTile(
-                        title: "색온도",
+                        title: cameraUIString("camera.control.temperature"),
                         value: "\(Int(settings.whiteBalanceTemperature))K",
                         symbol: "thermometer.medium",
                         action: { settings.whiteBalanceTemperature = 5_000; notifySettingsChanged() }
                     ) {
                         Slider(value: whiteBalanceTemperatureBinding, in: 2_000...10_000, step: 50)
                             .tint(.white)
-                            .accessibilityLabel("화이트밸런스 색온도")
+                            .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTemperature"))
                     }
                     adjustmentTile(
-                        title: "틴트",
+                        title: cameraUIString("camera.control.tint"),
                         value: String(Int(settings.whiteBalanceTint)),
                         symbol: "slider.horizontal.3",
                         action: { settings.whiteBalanceTint = 0; notifySettingsChanged() }
                     ) {
                         Slider(value: whiteBalanceTintBinding, in: -150...150, step: 1)
                             .tint(.white)
-                            .accessibilityLabel("화이트밸런스 틴트")
+                            .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTint"))
                     }
                 }
             }
@@ -794,13 +839,13 @@ struct CameraControlsView: View {
                             }
                         }
                     }
-                .accessibilityLabel("\(candidate.title) mode")
+                .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
                 .accessibilityAddTraits(mode == candidate ? .isSelected : [])
             }
         }
         .frame(width: 210, height: 48)
         .background(.white.opacity(0.12), in: Capsule())
-        .accessibilityLabel("Camera modes")
+        .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onEnded { value in
@@ -826,7 +871,7 @@ struct CameraControlsView: View {
                             .frame(width: 52, height: 52)
                             .background(.black.opacity(0.42), in: Circle())
                     }
-                    .accessibilityLabel(isRecordingPaused ? "Resume recording" : "Pause recording")
+                    .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
 
                     Spacer(minLength: 0)
 
@@ -836,7 +881,7 @@ struct CameraControlsView: View {
                             .frame(width: 52, height: 52)
                             .background(.black.opacity(0.42), in: Circle())
                     }
-                    .accessibilityLabel("Take photo while recording")
+                    .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -850,7 +895,7 @@ struct CameraControlsView: View {
                 LongPressGesture(minimumDuration: 0.35)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { value in
-                        guard mode.isPhotoMode, capability.supportsQuickTake else { return }
+                        guard !isCaptureDisabled, mode.isPhotoMode, capability.supportsQuickTake else { return }
                         if case .second(true, _) = value, !quickTakeGestureStarted {
                             quickTakeGestureStarted = true
                             onQuickTake()
@@ -865,8 +910,10 @@ struct CameraControlsView: View {
                         }
                     }
             )
-            .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? "Stop recording" : "Start recording") : "Take photo")
-            .accessibilityHint((mode.usesVideoShutter || isRecording) ? "Captures video in the selected mode" : "Captures a photo without guide overlays")
+            .disabled(isCaptureDisabled)
+            .opacity(isCaptureDisabled ? 0.5 : 1)
+            .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start")) : cameraUIString("camera.capture.photo"))
+            .accessibilityHint((mode.usesVideoShutter || isRecording) ? cameraUIString("camera.capture.videoHint") : cameraUIString("camera.capture.photoHint"))
 
         }
         .padding(.horizontal, 28)
@@ -885,7 +932,7 @@ struct CameraControlsView: View {
                     .frame(width: 52, height: 52)
                     .background(.black.opacity(0.42), in: Circle())
             }
-            .accessibilityLabel("Flip camera")
+            .accessibilityLabel(cameraUIString("camera.capture.flip"))
         }
         .padding(.horizontal, 22)
         .padding(.top, 8)
@@ -914,8 +961,8 @@ struct CameraControlsView: View {
                 Circle().stroke(.white.opacity(0.34), lineWidth: 1)
             }
         }
-        .accessibilityLabel(recentThumbnail == nil ? "Photos" : "Most recent capture")
-        .accessibilityHint("Opens your recent captures")
+        .accessibilityLabel(recentThumbnail == nil ? cameraUIString("camera.capture.photos") : cameraUIString("camera.capture.recent"))
+        .accessibilityHint(cameraUIString("camera.capture.recentHint"))
     }
 
     @ViewBuilder
@@ -1136,16 +1183,16 @@ struct CameraControlsView: View {
     }
 
     private func shutterTitle(_ duration: Double) -> String {
-        guard duration > 0 else { return "Auto" }
+        guard duration > 0 else { return cameraUIString("camera.value.automatic") }
         if duration >= 1 { return "\(duration.formatted(.number.precision(.fractionLength(1))))s" }
         return "1/\(Int((1 / duration).rounded()))"
     }
 
     private func whiteBalanceModeTitle(_ mode: CaptureWhiteBalanceControlMode) -> String {
         switch mode {
-        case .automatic: return "자동"
-        case .locked: return "잠금"
-        case .manual: return "수동"
+        case .automatic: return cameraUIString("camera.value.automatic")
+        case .locked: return cameraUIString("camera.value.locked")
+        case .manual: return cameraUIString("camera.value.manual")
         }
     }
 
@@ -1172,9 +1219,9 @@ struct CameraControlsView: View {
 
     private func cinematicFocusTitle(_ behavior: CaptureCinematicFocusBehavior) -> String {
         switch behavior {
-        case .automatic: return "자동"
-        case .tracking: return "추적"
-        case .fixed: return "고정"
+        case .automatic: return cameraUIString("camera.value.automatic")
+        case .tracking: return cameraUIString("camera.value.tracking")
+        case .fixed: return cameraUIString("camera.value.fixed")
         }
     }
 
@@ -1207,12 +1254,12 @@ struct CameraControlsView: View {
 
     private var lightAccessibilityLabel: String {
         if mode.requiresVideoRecording {
-            return lightEnabled ? "Torch on" : "Torch off"
+            return lightEnabled ? cameraUIString("camera.torch.on") : cameraUIString("camera.torch.off")
         }
         switch settings.flashMode {
-        case .off: return "Flash off"
-        case .auto: return "Flash auto"
-        case .on: return "Flash on"
+        case .off: return cameraUIString("camera.flash.off")
+        case .auto: return cameraUIString("camera.flash.auto")
+        case .on: return cameraUIString("camera.flash.on")
         }
     }
 
@@ -1251,19 +1298,12 @@ struct CameraControlsView: View {
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {
-        switch mode {
-        case .photo: return "사진"
-        case .video: return "비디오"
-        case .dualCapture: return "전·후면"
-        case .dualAspect: return "세로·가로"
-        case .creator: return "크리에이터"
-        default: return mode.title
-        }
+        mode.title
     }
 
     private func photoResolutionLabel(_ resolution: CapturePhotoResolution) -> String {
         switch resolution {
-        case .automatic: return "Auto"
+        case .automatic: return cameraUIString("camera.value.automatic")
         case .megapixels12: return "12 MP"
         case .megapixels24: return "24 MP"
         case .megapixels48: return "48 MP"
@@ -1276,7 +1316,7 @@ struct CameraControlsView: View {
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
         switch resolution {
-        case .automatic: return "Auto"
+        case .automatic: return cameraUIString("camera.value.automatic")
         case .hd720: return "720p"
         case .hd1080: return "1080p"
         case .uhd4K: return "4K"
@@ -1407,7 +1447,9 @@ struct CameraFramingOverlay: View {
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(gridEnabled || levelEnabled ? "Framing guides visible" : "Framing guides hidden")
+        .accessibilityLabel(cameraUIString(gridEnabled || levelEnabled
+            ? "camera.accessibility.framingVisible"
+            : "camera.accessibility.framingHidden"))
     }
 
     private func grid(in size: CGSize) -> some View {

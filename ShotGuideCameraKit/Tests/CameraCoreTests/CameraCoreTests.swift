@@ -29,4 +29,146 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertFalse(CameraMode.dualAspect == .photo)
         XCTAssertFalse(CameraMode.portrait.recordsVideo)
     }
+
+    func testMultiCameraCapabilityMatchesPhysicalRolesOnly() {
+        let capability = MultiCameraCapability(
+            devices: [
+                MultiCameraDevice(id: "back-ultra", role: .backUltraWide),
+                MultiCameraDevice(id: "back-wide", role: .backWide),
+                MultiCameraDevice(id: "back-tele", role: .backTelephoto),
+                MultiCameraDevice(id: "front", role: .front),
+                MultiCameraDevice(id: "virtual-triple", role: .backWide, isVirtualDevice: true)
+            ],
+            supportedSimultaneousDeviceSets: [
+                ["back-wide", "front"],
+                ["back-ultra", "back-wide", "back-tele"],
+                ["virtual-triple", "front"]
+            ]
+        )
+
+        XCTAssertTrue(capability.supportsSimultaneous(roles: [.backUltraWide, .backWide, .backTelephoto]))
+        XCTAssertTrue(capability.supportsSimultaneous(roles: [.front, .backWide]))
+        XCTAssertFalse(capability.supportsSimultaneous(roles: MultiCameraRole.allCases))
+        XCTAssertFalse(capability.supportsSimultaneous(roles: [.backWide, .backWide]))
+
+        let virtualOnlyCapability = MultiCameraCapability(
+            devices: [
+                MultiCameraDevice(id: "virtual-triple", role: .backWide, isVirtualDevice: true),
+                MultiCameraDevice(id: "front", role: .front)
+            ],
+            supportedSimultaneousDeviceSets: [["virtual-triple", "front"]]
+        )
+        XCTAssertFalse(virtualOnlyCapability.supportsSimultaneous(roles: [.backWide, .front]))
+    }
+
+    func testFourCameraCapabilityFallsBackToRearThreeThenFront() {
+        let capability = MultiCameraCapability(
+            devices: [
+                MultiCameraDevice(id: "back-ultra", role: .backUltraWide),
+                MultiCameraDevice(id: "back-wide", role: .backWide),
+                MultiCameraDevice(id: "back-tele", role: .backTelephoto),
+                MultiCameraDevice(id: "front", role: .front)
+            ],
+            supportedSimultaneousDeviceSets: [
+                ["back-ultra", "back-wide", "back-tele"],
+                ["back-wide", "front"]
+            ]
+        )
+
+        let plan = MultiPhotoCapturePlanner(capability: capability).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(plan.kind, .sequential)
+        XCTAssertFalse(plan.isExactSimultaneous)
+        XCTAssertEqual(plan.reason, "four_camera_simultaneous_set_unavailable")
+        XCTAssertEqual(plan.phases.map(\.roles), [
+            [.backUltraWide, .backWide, .backTelephoto],
+            [.front]
+        ])
+        XCTAssertEqual(plan.phases.map(\.deviceIDs), [
+            ["back-ultra", "back-wide", "back-tele"],
+            ["front"]
+        ])
+    }
+
+    func testFourCameraCapabilityUsesExactSimultaneousPlanWhenAvailable() {
+        let devices = MultiCameraRole.allCases.map {
+            MultiCameraDevice(id: $0.rawValue, role: $0)
+        }
+        let capability = MultiCameraCapability(
+            devices: devices,
+            supportedSimultaneousDeviceSets: [MultiCameraRole.allCases.map(\.rawValue)]
+        )
+
+        let plan = MultiPhotoCapturePlanner(capability: capability).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(plan.kind, .simultaneous)
+        XCTAssertTrue(plan.isExactSimultaneous)
+        XCTAssertEqual(plan.phases.count, 1)
+    }
+
+    func testMultiPhotoTakeManifestRoundTripsTimestampDeltas() throws {
+        let commonStart = CaptureClock(nanoseconds: 10_000_000_000)
+        let plan = MultiPhotoCapturePlan(
+            kind: .sequential,
+            phases: [
+                MultiPhotoCapturePhase(roles: [.backUltraWide, .backWide, .backTelephoto], deviceIDs: ["u", "w", "t"]),
+                MultiPhotoCapturePhase(roles: [.front], deviceIDs: ["f"])
+            ],
+            isExactSimultaneous: false,
+            reason: "four_camera_simultaneous_set_unavailable"
+        )
+        let rear = MultiPhotoAsset(
+            id: "rear-wide-photo",
+            role: .backWide,
+            deviceID: "w",
+            url: URL(fileURLWithPath: "/tmp/rear-wide.heic"),
+            captureTimestamp: commonStart,
+            commonStart: commonStart
+        )
+        let frontTimestamp = CaptureClock(nanoseconds: 10_250_000_000)
+        let front = MultiPhotoAsset(
+            id: "front-photo",
+            role: .front,
+            deviceID: "f",
+            url: URL(fileURLWithPath: "/tmp/front.heic"),
+            captureTimestamp: frontTimestamp,
+            commonStart: commonStart
+        )
+        let take = MultiPhotoTake(takeID: "take-1", plan: plan, commonStart: commonStart, assets: [rear, front])
+        let copy = try JSONDecoder().decode(MultiPhotoTake.self, from: JSONEncoder().encode(take))
+
+        XCTAssertEqual(copy, take)
+        XCTAssertEqual(copy.asset(withID: "front-photo")?.timestampDeltaNanoseconds, 250_000_000)
+        XCTAssertEqual(
+            copy.asset(withID: "front-photo")?.presentationTimestampDeltaNanoseconds,
+            250_000_000
+        )
+        XCTAssertEqual(
+            copy.asset(withID: "front-photo")?.hostTimestampDeltaNanoseconds,
+            250_000_000
+        )
+        XCTAssertEqual(copy.asset(withID: "rear-wide-photo")?.timestampDeltaNanoseconds, 0)
+        let manifest: MultiPhotoManifest = copy
+        XCTAssertEqual(manifest, take)
+    }
+
+    func testMultiPhotoAssetKeepsPresentationAndHostClockDeltasSeparate() throws {
+        let asset = MultiPhotoAsset(
+            id: "front-photo",
+            role: .front,
+            deviceID: "front",
+            url: URL(fileURLWithPath: "/tmp/front.heic"),
+            captureTimestamp: CaptureClock(nanoseconds: 8_010_000_000),
+            hostTimestamp: CaptureClock(nanoseconds: 50_090_000_000),
+            presentationTimestampDeltaNanoseconds: 10_000_000,
+            hostTimestampDeltaNanoseconds: 90_000_000
+        )
+
+        let copy = try JSONDecoder().decode(
+            MultiPhotoAsset.self,
+            from: JSONEncoder().encode(asset)
+        )
+
+        XCTAssertEqual(copy.presentationTimestampDeltaNanoseconds, 10_000_000)
+        XCTAssertEqual(copy.hostTimestampDeltaNanoseconds, 90_000_000)
+        XCTAssertEqual(copy.timestampDeltaNanoseconds, 90_000_000)
+    }
 }
