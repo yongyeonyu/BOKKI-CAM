@@ -183,86 +183,157 @@ struct CameraControlsView: View {
     }
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 12) {
-            topFormatControl
-            Spacer(minLength: 0)
-
-            topActionCapsule
+        VStack(spacing: 10) {
+            HStack {
+                exposureStatus
+                Spacer(minLength: 0)
+            }
+            HStack(alignment: .center, spacing: 12) {
+                topFormatControl
+                Spacer(minLength: 0)
+                topActionCapsule
+            }
         }
         .padding(.horizontal, 18)
         .padding(.top, 12)
-        .padding(.bottom, 24)
-        .background {
-            LinearGradient(
-                colors: [.black.opacity(0.62), .black.opacity(0.22), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
+        .padding(.bottom, 18)
     }
 
     @ViewBuilder
     private var topFormatControl: some View {
         if mode.requiresVideoRecording {
-            HStack(spacing: 0) {
-                Menu {
-                    ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
-                        Button(videoResolutionLabel(resolution)) {
-                            settings.videoResolution = resolution
-                            notifySettingsChanged()
-                        }
-                    }
-                } label: {
-                    VStack(spacing: 1) {
-                        Text(currentVideoResolutionTitle)
-                            .font(.subheadline.weight(.semibold))
-                        Text("RESOLUTION")
-                            .font(.system(size: 7, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.58))
-                    }
-                    .frame(minWidth: 54, minHeight: 38)
-                }
-
-                Divider().frame(height: 22).overlay(.white.opacity(0.18))
-
-                Menu {
-                    ForEach(availableFrameRates, id: \.self) { frameRate in
-                        Button("\(Int(frameRate)) FPS") {
-                            settings.frameRate = frameRate
-                            notifySettingsChanged()
-                        }
-                    }
-                } label: {
-                    VStack(spacing: 1) {
-                        Text("\(Int(settings.frameRate))")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                        Text("FPS")
-                            .font(.system(size: 7, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.58))
-                    }
-                    .frame(minWidth: 54, minHeight: 38)
-                }
-            }
-            .padding(.horizontal, 6)
-            .background(.black.opacity(0.46), in: Capsule())
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Video format")
+            videoFormatControl
         } else {
-            HStack(spacing: 8) {
-                Text(photoFormatTitle)
-                    .font(.caption.weight(.semibold))
+            photoFormatControl
+        }
+    }
+
+    private var exposureStatus: some View {
+        Text("EV \(exposureText)")
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.88))
+            .lineLimit(1)
+            .accessibilityLabel("Exposure value \(exposureText)")
+    }
+
+    private var photoFormatControl: some View {
+        Menu {
+            Section("포맷") {
+                ForEach(availablePhotoCodecs, id: \.self) { codec in
+                    Button {
+                        setPhotoCodec(codec)
+                    } label: {
+                        Label(codec.rawValue.uppercased(), systemImage: settings.photoCodec == codec ? "checkmark" : "")
+                    }
+                }
             }
-            .padding(.horizontal, 14)
+            Section("해상도") {
+                ForEach(availablePhotoResolutions, id: \.self) { resolution in
+                    Button {
+                        settings.photoResolution = resolution
+                        notifySettingsChanged()
+                    } label: {
+                        Label(photoResolutionLabel(resolution), systemImage: settings.photoResolution == resolution ? "checkmark" : "")
+                    }
+                }
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(photoCodecTitle)
+                    .font(.subheadline.weight(.semibold))
+                Text(photoMegapixelTitle)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.76))
+            }
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 38)
+                .background(.white.opacity(0.22), in: Capsule())
+        }
+        .disabled(availablePhotoCodecs.isEmpty && availablePhotoResolutions.isEmpty)
+        .accessibilityLabel("Photo format and resolution, \(photoFormatTitle)")
+    }
+
+    private var videoFormatControl: some View {
+        Menu {
+            Section("Resolution") {
+                ForEach(availableVideoResolutions, id: \.self) { resolution in
+                    Button(videoResolutionLabel(resolution)) {
+                        settings.videoResolution = resolution
+                        notifySettingsChanged()
+                    }
+                }
+            }
+            Section("Frame rate") {
+                ForEach(availableFrameRates, id: \.self) { frameRate in
+                    Button("\(Int(frameRate)) FPS") {
+                        settings.frameRate = frameRate
+                        notifySettingsChanged()
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(currentVideoResolutionTitle)
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.5))
+                Text("\(Int(settings.frameRate))")
+                    .monospacedDigit()
+            }
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
             .frame(minHeight: 38)
             .background(.white.opacity(0.22), in: Capsule())
         }
+        .disabled(availableVideoResolutions.isEmpty && availableFrameRates.isEmpty)
+        .accessibilityLabel("Video resolution and frame rate, \(currentVideoResolutionTitle), \(Int(settings.frameRate)) FPS")
+    }
+
+    private var availablePhotoCodecs: [CapturePhotoCodec] {
+        guard capability.hasFrontCamera || capability.hasBackCamera else { return [] }
+        var codecs: [CapturePhotoCodec] = [.jpeg]
+        if capability.photoQuality.supportsHEIF { codecs.insert(.heif, at: 0) }
+        if capability.supportsRAW { codecs.append(.raw) }
+        return codecs
+    }
+
+    private var availablePhotoResolutions: [CapturePhotoResolution] {
+        capability.supportedPhotoResolutions
+    }
+
+    private var availableVideoResolutions: [CaptureVideoResolution] {
+        guard capability.hasFrontCamera || capability.hasBackCamera else { return [] }
+        var resolutions: [CaptureVideoResolution] = [.automatic]
+        if capability.formats.contains(where: { max($0.width, $0.height) >= 1280 }) {
+            resolutions.append(.hd720)
+        }
+        if capability.formats.contains(where: { max($0.width, $0.height) >= 1920 }) {
+            resolutions.append(.hd1080)
+        }
+        if capability.formats.contains(where: { max($0.width, $0.height) >= 3840 }) {
+            resolutions.append(.uhd4K)
+        }
+        return resolutions
     }
 
     private var topActionCapsule: some View {
         HStack(spacing: 12) {
-            Image(systemName: "moon.fill")
-            Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
-            Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+            if currentLightSupported {
+                Button(action: cycleLightMode) {
+                    Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
+                }
+                .accessibilityLabel(lightAccessibilityLabel)
+            }
+            if capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw {
+                Button {
+                    settings.livePhotoEnabled.toggle()
+                    notifySettingsChanged()
+                } label: {
+                    Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+                }
+                .accessibilityLabel(settings.livePhotoEnabled ? "Live Photo on" : "Live Photo off")
+            }
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
@@ -310,50 +381,31 @@ struct CameraControlsView: View {
     private var expandedPanel: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 14) {
-                HStack(spacing: 12) {
-                    adjustmentTile(
-                        title: "Exposure",
-                        value: exposureText,
-                        symbol: "sun.max",
-                        action: { settings.exposureBias = 0; notifySettingsChanged() }
-                    ) {
-                        Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                            .tint(.white)
-                            .accessibilityLabel("Exposure")
-                    }
-
-                    adjustmentTile(
-                        title: "Zoom",
-                        value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
-                        symbol: "plus.magnifyingglass",
-                        action: { settings.zoomFactor = 1; notifySettingsChanged() }
-                    ) {
-                        Slider(value: zoomBinding, in: zoomRange, step: 0.1)
-                            .tint(.white)
-                            .accessibilityLabel("Zoom")
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    compactToggle(
-                        title: mode.requiresVideoRecording ? "Torch" : "Flash",
-                        symbol: lightEnabled ? "bolt.fill" : "bolt.slash",
-                        isOn: lightBinding
-                    )
-                    .disabled(mode.requiresVideoRecording ? !capability.supportsTorch : !capability.supportsFlash)
-                    compactToggle(title: "Grid", symbol: "grid", isOn: gridBinding)
-                    compactToggle(title: "Level", symbol: "level", isOn: levelBinding)
-                    compactToggle(title: "AE/AF", symbol: "lock", isOn: focusLockBinding)
-                        .disabled(!capability.supportsAEAFLock)
-                    if capability.supportsHDR {
-                        compactToggle(title: "HDR", symbol: "camera.filters", isOn: hdrBinding)
-                    }
-                }
-
                 if mode.isPhotoMode {
-                    photoFormatControls
-                    photoActionControls
+                    photoCameraControls
                 } else {
+                    HStack(spacing: 12) {
+                        adjustmentTile(
+                            title: "노출",
+                            value: exposureText,
+                            symbol: "sun.max",
+                            action: { settings.exposureBias = 0; notifySettingsChanged() }
+                        ) {
+                            Slider(value: exposureBinding, in: -2...2, step: 0.1)
+                                .tint(.white)
+                                .accessibilityLabel("노출")
+                        }
+                        adjustmentTile(
+                            title: "줌",
+                            value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
+                            symbol: "plus.magnifyingglass",
+                            action: { settings.zoomFactor = 1; notifySettingsChanged() }
+                        ) {
+                            Slider(value: zoomBinding, in: zoomRange, step: 0.1)
+                                .tint(.white)
+                                .accessibilityLabel("줌")
+                        }
+                    }
                     videoFormatControls
                 }
             }
@@ -364,6 +416,49 @@ struct CameraControlsView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private var photoCameraControls: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                if currentLightSupported {
+                    Button(action: cycleLightMode) {
+                        Label("플래시", systemImage: lightEnabled ? "bolt.fill" : "bolt.slash")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if capability.supportsLivePhoto && settings.photoCodec != .raw {
+                    compactToggle(title: "Live", symbol: "livephoto", isOn: livePhotoBinding)
+                }
+                settingMenu(title: "타이머", value: settings.timerDuration == 0 ? "끔" : "\(Int(settings.timerDuration))초") {
+                    ForEach([0, 3, 10], id: \.self) { seconds in
+                        Button(seconds == 0 ? "끔" : "\(seconds)초") {
+                            settings.timerDuration = TimeInterval(seconds)
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+                settingMenu(title: "비율", value: settings.aspectRatio.rawValue) {
+                    ForEach(CameraAspectRatio.allCases) { ratio in
+                        Button(ratio.rawValue) {
+                            settings.aspectRatio = ratio
+                            if ratio != .fourByThree { settings.livePhotoEnabled = false }
+                            notifySettingsChanged()
+                        }
+                    }
+                }
+            }
+            adjustmentTile(
+                title: "노출",
+                value: exposureText,
+                symbol: "sun.max",
+                action: { settings.exposureBias = 0; notifySettingsChanged() }
+            ) {
+                Slider(value: exposureBinding, in: -2...2, step: 0.1)
+                    .tint(.white)
+                    .accessibilityLabel("노출")
+            }
+        }
     }
 
     private var lensStrip: some View {
@@ -391,64 +486,6 @@ struct CameraControlsView: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Camera lenses")
-    }
-
-    private var photoFormatControls: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                settingMenu(title: "Ratio", value: settings.aspectRatio.rawValue) {
-                    ForEach(CameraAspectRatio.allCases) { ratio in
-                        Button(ratio.rawValue) {
-                            settings.aspectRatio = ratio
-                            if ratio != .fourByThree { settings.livePhotoEnabled = false }
-                            notifySettingsChanged()
-                        }
-                    }
-                }
-                settingMenu(title: "Timer", value: settings.timerDuration == 0 ? "Off" : "\(Int(settings.timerDuration))s") {
-                    ForEach([0, 3, 10], id: \.self) { seconds in
-                        Button(seconds == 0 ? "Off" : "\(seconds)s") {
-                            settings.timerDuration = TimeInterval(seconds)
-                            notifySettingsChanged()
-                        }
-                    }
-                }
-                settingMenu(title: "Codec", value: settings.photoCodec.rawValue.uppercased()) {
-                    Button("HEIF") { setPhotoCodec(.heif) }
-                    Button("JPEG") { setPhotoCodec(.jpeg) }
-                    if capability.supportsRAW { Button("RAW") { setPhotoCodec(.raw) } }
-                }
-                settingMenu(title: "Size", value: currentPhotoResolutionTitle) {
-                    ForEach(capability.supportedPhotoResolutions, id: \.self) { resolution in
-                        Button(photoResolutionLabel(resolution)) {
-                            settings.photoResolution = resolution
-                            if resolution == .megapixels24 { settings.aspectRatio = .fourByThree }
-                            notifySettingsChanged()
-                        }
-                    }
-                }
-            }
-            HStack(spacing: 10) {
-                if capability.supportsLivePhoto {
-                    compactToggle(title: "Live", symbol: "livephoto", isOn: livePhotoBinding)
-                }
-                if capability.supportsAutoMacro {
-                    compactToggle(title: "Macro", symbol: "camera.macro", isOn: autoMacroBinding)
-                }
-                compactToggle(title: "Mirror", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", isOn: mirrorBinding)
-                    .disabled(settings.position != .front)
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private var photoActionControls: some View {
-        HStack(spacing: 10) {
-            actionButton(title: "Burst 10", symbol: "square.stack.3d.up.fill", action: onBurst)
-                .disabled(!capability.supportsBurst)
-            actionButton(title: "QuickTake", symbol: "video.badge.plus", action: onQuickTake)
-                .disabled(!capability.supportsQuickTake)
-        }
     }
 
     private var videoFormatControls: some View {
@@ -789,21 +826,56 @@ struct CameraControlsView: View {
         mode.requiresVideoRecording ? settings.torchLevel > 0 : settings.flashMode != .off
     }
 
-    private var currentPhotoResolutionTitle: String {
-        photoResolutionLabel(settings.photoResolution)
+    private var currentLightSupported: Bool {
+        if mode.requiresVideoRecording {
+            return capability.supportsTorch && availableLenses.contains(where: \.supportsTorch)
+        }
+        return capability.supportsFlash && availableLenses.contains(where: \.supportsFlash)
+    }
+
+    private var lightAccessibilityLabel: String {
+        if mode.requiresVideoRecording {
+            return lightEnabled ? "Torch on" : "Torch off"
+        }
+        switch settings.flashMode {
+        case .off: return "Flash off"
+        case .auto: return "Flash auto"
+        case .on: return "Flash on"
+        }
+    }
+
+    private func cycleLightMode() {
+        guard currentLightSupported else { return }
+        if mode.requiresVideoRecording {
+            settings.torchLevel = lightEnabled ? 0 : 1
+        } else {
+            switch settings.flashMode {
+            case .off: settings.flashMode = .auto
+            case .auto: settings.flashMode = .on
+            case .on: settings.flashMode = .off
+            }
+        }
+        notifySettingsChanged()
     }
 
     private var photoFormatTitle: String {
-        if settings.photoCodec == .raw { return "RAW" }
-        let megapixels: String
+        "\(photoCodecTitle) \(photoMegapixelTitle)"
+    }
+
+    private var photoCodecTitle: String {
+        settings.photoCodec.rawValue.uppercased()
+    }
+
+    private var photoMegapixelTitle: String {
         switch settings.photoResolution {
-        case .megapixels12: megapixels = "12"
-        case .megapixels24: megapixels = "24"
-        case .megapixels48: megapixels = "48"
+        case .megapixels12: return "12"
+        case .megapixels24: return "24"
+        case .megapixels48: return "48"
         case .automatic:
-            megapixels = capability.supportedPhotoResolutions.contains(.megapixels48) ? "48" : "12"
+            if capability.supportedPhotoResolutions.contains(.megapixels48) { return "48" }
+            if capability.supportedPhotoResolutions.contains(.megapixels24) { return "24" }
+            return "12"
         }
-        return "\(settings.photoCodec.rawValue.uppercased()) \(megapixels)"
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {
@@ -898,60 +970,6 @@ struct CameraControlsView: View {
         )
     }
 
-    private var lightBinding: Binding<Bool> {
-        Binding(
-            get: { lightEnabled },
-            set: {
-                if mode.requiresVideoRecording {
-                    settings.torchLevel = $0 ? 1 : 0
-                } else {
-                    settings.flashMode = $0 ? .auto : .off
-                }
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var gridBinding: Binding<Bool> {
-        Binding(
-            get: { settings.gridEnabled },
-            set: {
-                settings.gridEnabled = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var levelBinding: Binding<Bool> {
-        Binding(
-            get: { settings.levelEnabled },
-            set: {
-                settings.levelEnabled = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var hdrBinding: Binding<Bool> {
-        Binding(
-            get: { settings.hdrEnabled },
-            set: {
-                settings.hdrEnabled = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var focusLockBinding: Binding<Bool> {
-        Binding(
-            get: { settings.focusExposureLocked },
-            set: {
-                settings.focusExposureLocked = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
     private var livePhotoBinding: Binding<Bool> {
         Binding(
             get: { settings.livePhotoEnabled },
@@ -961,26 +979,6 @@ struct CameraControlsView: View {
                     settings.aspectRatio = .fourByThree
                     if settings.photoCodec == .raw { settings.photoCodec = .heif }
                 }
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var autoMacroBinding: Binding<Bool> {
-        Binding(
-            get: { settings.autoMacroEnabled },
-            set: {
-                settings.autoMacroEnabled = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var mirrorBinding: Binding<Bool> {
-        Binding(
-            get: { settings.mirrorFrontCamera },
-            set: {
-                settings.mirrorFrontCamera = $0
                 notifySettingsChanged()
             }
         )

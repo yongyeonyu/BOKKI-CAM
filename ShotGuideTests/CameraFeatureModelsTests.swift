@@ -85,7 +85,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         capability.photoQuality.maximumPhotoHeight = 6048
         XCTAssertTrue(capability.photoQuality.supportsHEIF)
         XCTAssertTrue(capability.photoQuality.supportsResponsiveCapture)
-        XCTAssertEqual(capability.photoQuality.maximumPhotoWidth * capability.photoQuality.maximumPhotoHeight, 48_762_432)
+        XCTAssertEqual(capability.photoQuality.maximumPhotoWidth * capability.photoQuality.maximumPhotoHeight, 48_771_072)
     }
 
     func testResultContainsMediaButNoGuidePayload() {
