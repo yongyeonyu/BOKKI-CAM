@@ -2,11 +2,15 @@
 import AVKit
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoCapturePlan
+import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import Combine
 import CoreMotion
 import class DualCameraEngine.MultiPhotoCaptureService
 import struct DualCameraEngine.MultiPhotoMemoryResult
+import enum DualCameraEngine.DualEncoderTopology
+import enum DualCameraEngine.VideoEncodingQualityFloor
+import enum DualCameraEngine.VideoPerformancePolicy
 import ImageIO
 import Photos
 import SwiftUI
@@ -18,6 +22,97 @@ enum CameraAccessState: Equatable {
     case restricted
     case denied
     case unavailable
+}
+
+enum ActiveCaptureGraph: String, Equatable, Sendable {
+    case none
+    case single
+    case multiCam
+    case dualAspect
+    case multiPhoto
+}
+
+struct CameraLaunchRecoveryState: Equatable {
+    let settings: CaptureSettings
+    let pendingSettings: CaptureSettings?
+    let recoveredFromUncleanLaunch: Bool
+}
+
+struct CameraLaunchJournal {
+    private static let activeKey = "camera.launch.active"
+    private static let recoveryModeKey = "camera.launch.recovery.mode"
+    private static let recoveryPositionKey = "camera.launch.recovery.position"
+    private static let recoveryLensKey = "camera.launch.recovery.lens"
+    private static let recoveryLivePhotoKey = "camera.launch.recovery.livePhoto"
+
+    static func recoveryState(
+        loadedSettings: CaptureSettings,
+        defaults: UserDefaults = .standard
+    ) -> CameraLaunchRecoveryState {
+        let wasUnclean = defaults.bool(forKey: activeKey)
+        let pendingMode = defaults.string(forKey: recoveryModeKey).flatMap(CameraMode.init(rawValue:))
+        var pendingSettings: CaptureSettings?
+
+        if wasUnclean, pendingMode == nil {
+            pendingSettings = loadedSettings
+            persistPending(loadedSettings, defaults: defaults)
+        } else if let pendingMode {
+            var restored = loadedSettings
+            restored.mode = pendingMode
+            if let rawPosition = defaults.string(forKey: recoveryPositionKey),
+               let position = CameraLensPosition(rawValue: rawPosition) {
+                restored.position = position
+            }
+            restored.lensID = defaults.string(forKey: recoveryLensKey)
+            restored.livePhotoEnabled = defaults.bool(forKey: recoveryLivePhotoKey)
+            pendingSettings = restored
+        }
+
+        guard let pendingSettings else {
+            return CameraLaunchRecoveryState(
+                settings: loadedSettings,
+                pendingSettings: nil,
+                recoveredFromUncleanLaunch: false
+            )
+        }
+
+        var safe = loadedSettings
+        safe.mode = .photo
+        safe.position = .back
+        safe.lensID = nil
+        safe.livePhotoEnabled = false
+        return CameraLaunchRecoveryState(
+            settings: safe,
+            pendingSettings: pendingSettings,
+            recoveredFromUncleanLaunch: wasUnclean
+        )
+    }
+
+    static func markActive(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: activeKey)
+    }
+
+    static func markClean(defaults: UserDefaults = .standard) {
+        defaults.set(false, forKey: activeKey)
+    }
+
+    static func clearRecovery(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: recoveryModeKey)
+        defaults.removeObject(forKey: recoveryPositionKey)
+        defaults.removeObject(forKey: recoveryLensKey)
+        defaults.removeObject(forKey: recoveryLivePhotoKey)
+    }
+
+    private static func persistPending(_ settings: CaptureSettings, defaults: UserDefaults) {
+        defaults.set(settings.mode.rawValue, forKey: recoveryModeKey)
+        defaults.set(settings.position.rawValue, forKey: recoveryPositionKey)
+        if let lensID = settings.lensID {
+            defaults.set(lensID, forKey: recoveryLensKey)
+        } else {
+            defaults.removeObject(forKey: recoveryLensKey)
+        }
+        defaults.set(settings.livePhotoEnabled, forKey: recoveryLivePhotoKey)
+    }
 }
 
 /// Main-actor presentation model around the actor-isolated capture service.
@@ -79,6 +174,15 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var dualPreviewGeneration = 0
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var videoRotationAngle: CGFloat = 90
+    @Published var orientationLock: CameraOrientationLock =
+        CameraOrientationLock(
+            rawValue: UserDefaults.standard.string(forKey: "camera.orientation.lock") ?? ""
+        ) ?? .automatic {
+        didSet {
+            UserDefaults.standard.set(orientationLock.rawValue, forKey: "camera.orientation.lock")
+            updateVideoRotation()
+        }
+    }
     @Published private(set) var cinematicSubjects: [CinematicSubject] = []
     @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .grid2x2 {
         didSet {
@@ -92,6 +196,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var dualHighCostPreviewEnabled = true
+    @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
+    @Published private(set) var recoveryModeAvailable: CameraMode?
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
@@ -120,6 +226,8 @@ final class CameraCaptureController: ObservableObject {
     private var hasActiveCaptureSession = false
     private var lifecycleGeneration = 0
     private var lastValidDeviceOrientation: UIDeviceOrientation = .portrait
+    private var pendingRecoverySettings: CaptureSettings?
+    private var runtimeRecoveryAttempts = 0
 
     var dualAspectLensOptions: [CameraLens] {
         capability.lenses.filter {
@@ -130,15 +238,15 @@ final class CameraCaptureController: ObservableObject {
 
     var dualAspectLensCaptureEnabled: Bool {
         settings.mode != .dualAspect
-            || (dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
-                && dualAspectLensSupport.isSupported
-                && dualAspectIndependentGraphActive)
+            || (dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection
+                && (!dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+                    || (dualAspectLensSupport.isSupported && dualAspectIndependentGraphActive)))
     }
 
     private var dualAspectIndependentGraphActive: Bool {
         settings.mode == .dualAspect
             && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
-            && hasActiveCaptureSession
+            && activeCaptureGraph == .dualAspect
             && dualAspectLensSupport.isSupported
     }
 
@@ -150,7 +258,14 @@ final class CameraCaptureController: ObservableObject {
     }
 
     init() {
-        settings = Self.loadSettings()
+        let loadedSettings = Self.loadSettings()
+        let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
+        settings = launchRecovery.settings
+        pendingRecoverySettings = launchRecovery.pendingSettings
+        recoveryModeAvailable = launchRecovery.pendingSettings?.mode
+        if launchRecovery.pendingSettings != nil {
+            Self.saveSettings(launchRecovery.settings)
+        }
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
         dualAspectPreviewConfiguration = Self.loadDualAspectPreviewConfiguration()
         if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
@@ -187,6 +302,8 @@ final class CameraCaptureController: ObservableObject {
         }
         CameraDiagnostics.shared.record("camera_controller_initialized", fields: [
             "initial_mode": settings.mode.rawValue,
+            "recovered_unclean_launch": String(launchRecovery.recoveredFromUncleanLaunch),
+            "pending_recovery_mode": recoveryModeAvailable?.rawValue ?? "none",
             "camera_authorization": Self.authorizationName(
                 AVCaptureDevice.authorizationStatus(for: .video)
             ),
@@ -230,18 +347,24 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func start() {
+        CameraLaunchJournal.markActive()
+        if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
         isLifecycleActive = true
         startCapture()
     }
 
     func resumePreview() {
+        CameraLaunchJournal.markActive()
+        if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
         isLifecycleActive = true
         startCapture()
     }
 
     func stop() {
+        CameraLaunchJournal.markClean()
         isLifecycleActive = false
         hasActiveCaptureSession = false
+        activeCaptureGraph = .none
         lifecycleGeneration &+= 1
         startupTask?.cancel()
         startupTask = nil
@@ -256,16 +379,10 @@ final class CameraCaptureController: ObservableObject {
             "is_recording": String(isRecording)
         ])
         let previousShutdown = shutdownTask
-        let captureService = captureService
-        let multiCamService = multiCamService
-        let dualAspectLensService = dualAspectLensService
-        let multiPhotoCaptureService = multiPhotoCaptureService
-        shutdownTask = Task {
+        shutdownTask = Task { [weak self] in
             await previousShutdown?.value
-            await captureService.reset()
-            try? await multiCamService.reset()
-            try? await dualAspectLensService.stop()
-            try? await multiPhotoCaptureService.stop()
+            guard let self else { return }
+            await resetAllCaptureResources(reason: "lifecycle_stop")
         }
     }
 
@@ -313,6 +430,7 @@ final class CameraCaptureController: ObservableObject {
 
     func setMode(_ mode: CameraMode) {
         guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
+        clearPendingLaunchRecovery()
         var updated = settings
         updated.mode = mode
         if mode != .cinematic { cinematicSubjects = [] }
@@ -343,7 +461,7 @@ final class CameraCaptureController: ObservableObject {
             break
         }
         if mode == .dualAspect,
-           !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
+           !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {
             let options = dualAspectLensOptions
             if options.count >= 2 {
                 var configuration = dualAspectPreviewConfiguration
@@ -373,6 +491,9 @@ final class CameraCaptureController: ObservableObject {
             || previous.videoResolution != updated.videoResolution
             || previous.frameRate != updated.frameRate
             || previous.hdrEnabled != updated.hdrEnabled
+            || previous.videoPerformancePolicy != updated.videoPerformancePolicy
+            || previous.videoEncodingQuality != updated.videoEncodingQuality
+            || previous.dualEncoderTopology != updated.dualEncoderTopology
             || previous.livePhotoEnabled != updated.livePhotoEnabled
             || previous.photoResolution != updated.photoResolution
             || previous.photoCodec != updated.photoCodec
@@ -531,7 +652,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func ensureDualAspectLensSelection(from capability: CaptureCapability) {
         guard settings.mode == .dualAspect,
-              !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses else { return }
+              !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection else { return }
         let options = capability.lenses.filter {
             $0.position == .back && !$0.isVirtualDevice
                 && [.wide, .ultraWide, .telephoto].contains($0.kind)
@@ -746,7 +867,7 @@ final class CameraCaptureController: ObservableObject {
                     ? await saveMultiPhotoToPhotoLibrary(memoryResult)
                     : .empty
                 let manifestURL = try persistMultiPhotoManifest(
-                    memoryResult.take,
+                    memoryResult,
                     photoLibraryIdentifiers: saveSummary.identifiers,
                     photoLibraryFailures: saveSummary.failures
                 )
@@ -771,6 +892,8 @@ final class CameraCaptureController: ObservableObject {
                     metadata: [
                         "takeID": memoryResult.take.takeID,
                         "capturePlan": memoryResult.take.plan.kind.rawValue,
+                        "captureStrategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
+                        "capturePhaseCount": String(memoryResult.manifest.phaseTimings.count),
                         "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
                         "assetCount": String(memoryResult.take.assets.count),
                         "maximumHostDeltaNanoseconds": String(maximumHostDelta),
@@ -786,6 +909,8 @@ final class CameraCaptureController: ObservableObject {
                 CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
                     "take_id": memoryResult.take.takeID,
                     "plan": memoryResult.take.plan.kind.rawValue,
+                    "strategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
+                    "phase_count": String(memoryResult.manifest.phaseTimings.count),
                     "exact_simultaneous": String(memoryResult.take.plan.isExactSimultaneous),
                     "asset_count": String(memoryResult.take.assets.count),
                     "maximum_host_delta_nanoseconds": String(maximumHostDelta),
@@ -957,6 +1082,7 @@ final class CameraCaptureController: ObservableObject {
         guard startupTask == nil, !hasActiveCaptureSession else { return }
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
+        activeCaptureGraph = .none
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
             "position": settings.position.rawValue
@@ -966,6 +1092,7 @@ final class CameraCaptureController: ObservableObject {
             capability = Self.simulatorDemoCapability
             accessState = .ready
             hasActiveCaptureSession = true
+            activeCaptureGraph = .single
             levelMonitor.start()
             if !availableModes.contains(settings.mode) { settings.mode = .photo }
             return
@@ -981,20 +1108,41 @@ final class CameraCaptureController: ObservableObject {
             }
             await shutdownTask?.value
             guard !Task.isCancelled else { return }
-            await captureService.setVideoFrameSink(sensorDriver)
             do {
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                let requestedDualCapture = settings.mode.usesMultiCamSession
-                let requestedMultiPhoto = settings.mode == .multiPhoto
-                var startupSettings = settings
-                if startupSettings.mode.usesMultiCamSession { startupSettings.mode = .video }
-                if requestedMultiPhoto { startupSettings.mode = .photo }
-                var discovered = try await captureService.start(settings: startupSettings)
-                if !requestedDualCapture && !requestedMultiPhoto {
+                await resetAllCaptureResources(reason: "startup")
+                try Task.checkCancellation()
+                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                await captureService.setVideoFrameSink(sensorDriver)
+
+                let requestedMode = settings.mode
+                let requestedDualCapture = requestedMode.usesMultiCamSession
+                let requestedMultiPhoto = requestedMode == .multiPhoto
+                let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                let requestedIndependentDualAspect = requestedMode == .dualAspect
+                    && lensConfiguration.usesIndependentLenses
+                let requiresAdvancedGraph = requestedDualCapture
+                    || requestedMultiPhoto
+                    || requestedIndependentDualAspect
+
+                var discovered: CaptureCapability
+                if requiresAdvancedGraph {
+                    discovered = try await discoverAuthorizedCapabilities()
+                } else {
+                    var singleCaptureSettings = settings
+                    if requestedMode == .dualAspect,
+                       !lensConfiguration.usesIndependentLenses,
+                       let sharedLensID = lensConfiguration.verticalLensID {
+                        singleCaptureSettings.position = .back
+                        singleCaptureSettings.lensID = sharedLensID
+                        settings = singleCaptureSettings
+                        Self.saveSettings(singleCaptureSettings)
+                    }
+                    discovered = try await captureService.start(settings: singleCaptureSettings)
                     await reconcileSingleCaptureSettings()
                 }
                 guard isLifecycleActive, lifecycleGeneration == generation else {
-                    await captureService.reset()
+                    await resetAllCaptureResources(reason: "stale_startup")
                     return
                 }
                 let dualReport = await multiCamService.capabilityReport()
@@ -1007,36 +1155,27 @@ final class CameraCaptureController: ObservableObject {
                 ensureDualAspectLensSelection(from: discovered)
                 if requestedMultiPhoto {
                     guard discovered.supportsMultiPhoto else {
-                        await captureService.reset()
                         hasActiveCaptureSession = false
-                        accessState = .ready
+                        accessState = .unavailable
                         publishError(CaptureError.unsupported(
                             availableMultiPhotoPlan.reason
                                 ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
                         ))
                         return
                     }
-                    await captureService.reset()
-                    try? await multiCamService.reset()
-                    try? await dualAspectLensService.stop()
                     let prepared = try await multiPhotoCaptureService.preparePreview(
                         roles: multiPhotoRoles
                     )
                     multiPhotoPlan = prepared
                     multiPhotoPreviewGeneration &+= 1
-                    hasActiveCaptureSession = true
-                    accessState = .ready
-                    levelMonitor.start()
-                    updateVideoRotation()
+                    try await finishStartup(graph: .multiPhoto, generation: generation)
                     CameraDiagnostics.shared.record("multi_photo_preview_started", fields: [
                         "plan": prepared.kind.rawValue,
                         "exact_simultaneous": String(prepared.isExactSimultaneous)
                     ])
                     return
                 }
-                let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
-                if settings.mode == .dualAspect, lensConfiguration.usesIndependentLenses {
-                    await captureService.reset()
+                if requestedIndependentDualAspect {
                     let report = await dualAspectLensService.supportReport(
                         verticalLensID: lensConfiguration.verticalLensID,
                         horizontalLensID: lensConfiguration.horizontalLensID
@@ -1044,62 +1183,46 @@ final class CameraCaptureController: ObservableObject {
                     dualAspectLensSupport = report
                     guard report.isSupported else {
                         hasActiveCaptureSession = false
-                        accessState = .ready
-                        levelMonitor.start()
+                        accessState = .unavailable
                         publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
                         return
                     }
-                    do {
-                        let started = try await dualAspectLensService.start(
-                            verticalLensID: lensConfiguration.verticalLensID,
-                            horizontalLensID: lensConfiguration.horizontalLensID,
-                            frameRate: settings.frameRate,
-                            rotationAngle: videoRotationAngle
-                        )
-                        dualAspectLensSupport = started
-                        hasActiveCaptureSession = true
-                        accessState = .ready
-                        levelMonitor.start()
-                        updateVideoRotation()
-                        return
-                    } catch {
-                        dualAspectLensSupport = .unavailable(error.localizedDescription)
-                        hasActiveCaptureSession = false
-                        accessState = .ready
-                        levelMonitor.start()
-                        publishError(error)
-                        return
-                    }
+                    let started = try await dualAspectLensService.start(
+                        verticalLensID: lensConfiguration.verticalLensID,
+                        horizontalLensID: lensConfiguration.horizontalLensID,
+                        frameRate: settings.frameRate,
+                        rotationAngle: videoRotationAngle
+                    )
+                    dualAspectLensSupport = started
+                    try await finishStartup(graph: .dualAspect, generation: generation)
+                    return
                 }
                 if requestedDualCapture {
                     guard dualReport.isSupported else {
-                        settings = startupSettings
-                        Self.saveSettings(startupSettings)
+                        var fallback = settings
+                        fallback.mode = .video
+                        fallback.position = .back
+                        fallback.lensID = nil
+                        let fallbackCapability = try await captureService.start(settings: fallback)
+                        settings = fallback
+                        Self.saveSettings(fallback)
+                        capability = fallbackCapability
                         publishError(CaptureError.unsupported(
                             dualReport.reason ?? "이 기기의 전·후면 카메라 조합은 MultiCam을 지원하지 않습니다."
                         ))
-                        accessState = .ready
-                        hasActiveCaptureSession = true
-                        levelMonitor.start()
-                        updateVideoRotation()
+                        try await finishStartup(graph: .single, generation: generation)
                         return
                     }
-                    await captureService.reset()
-                    do {
-                        _ = try await multiCamService.start(
-                            configuration: dualVideoConfiguration(for: settings)
-                        )
-                        await reconcileDualVideoConfiguration()
-                        dualPreviewGeneration += 1
-                    } catch {
-                        await recoverSingleCameraAfterDualFailure(error)
-                        return
-                    }
+                    _ = try await multiCamService.start(
+                        configuration: dualVideoConfiguration(for: settings)
+                    )
+                    await reconcileDualVideoConfiguration()
+                    dualPreviewGeneration += 1
+                    try await finishStartup(graph: .multiCam, generation: generation)
+                    return
                 }
-                hasActiveCaptureSession = true
-                accessState = .ready
-                levelMonitor.start()
-                updateVideoRotation()
+                let singleGraph: ActiveCaptureGraph = requestedMode == .dualAspect ? .dualAspect : .single
+                try await finishStartup(graph: singleGraph, generation: generation)
                 if !availableModes.contains(settings.mode) {
                     setMode(.photo)
                 }
@@ -1108,6 +1231,106 @@ final class CameraCaptureController: ObservableObject {
                 await recoverFromStartFailure(error, generation: generation)
             }
         }
+    }
+
+    private func discoverAuthorizedCapabilities() async throws -> CaptureCapability {
+        switch await captureService.requestAuthorization() {
+        case .authorized:
+            return await captureService.discoverCapabilities()
+        case .restricted:
+            throw CaptureError.cameraRestricted
+        case .denied:
+            throw CaptureError.cameraDenied
+        case .checking, .unavailable:
+            throw CaptureError.cameraUnavailable
+        }
+    }
+
+    private func finishStartup(
+        graph: ActiveCaptureGraph,
+        generation: Int
+    ) async throws {
+        guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
+            throw CancellationError()
+        }
+        activeCaptureGraph = graph
+        let ready: Bool
+        switch graph {
+        case .single:
+            ready = await waitForAdvancingFrames(from: [sensorDriver])
+        case .multiCam:
+            ready = await waitForAdvancingFrames(from: [dualFrontSensorDriver, dualBackSensorDriver])
+        case .dualAspect:
+            let drivers = dualAspectPreviewSecondarySensorDriver.map {
+                [dualAspectPreviewSensorDriver, $0]
+            } ?? [dualAspectPreviewSensorDriver]
+            ready = await waitForAdvancingFrames(from: drivers)
+        case .multiPhoto:
+            try await Task.sleep(for: .milliseconds(300))
+            ready = multiPhotoCaptureService.session.isRunning
+        case .none:
+            ready = false
+        }
+        guard ready else { throw CaptureError.cameraUnavailable }
+        guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
+            throw CancellationError()
+        }
+        hasActiveCaptureSession = true
+        accessState = .ready
+        levelMonitor.start()
+        updateVideoRotation()
+        CameraDiagnostics.shared.record("camera_start_ready", fields: [
+            "graph": graph.rawValue,
+            "generation": String(generation)
+        ])
+    }
+
+    private func waitForAdvancingFrames(
+        from drivers: [CameraSensorDriver],
+        timeout: Duration = .seconds(5)
+    ) async -> Bool {
+        guard !drivers.isEmpty else { return false }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        var lastTimestamps = Array<CMTime?>(repeating: nil, count: drivers.count)
+        var advancingCounts = Array(repeating: 0, count: drivers.count)
+        while clock.now < deadline, !Task.isCancelled {
+            for index in drivers.indices {
+                guard let timestamp = drivers[index].currentPresentationTimestamp(), timestamp.isValid else {
+                    continue
+                }
+                if let previous = lastTimestamps[index], CMTimeCompare(timestamp, previous) > 0 {
+                    advancingCounts[index] += 1
+                }
+                lastTimestamps[index] = timestamp
+            }
+            if advancingCounts.allSatisfy({ $0 >= 2 }) { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        CameraDiagnostics.shared.record("camera_first_frame_timeout", fields: [
+            "drivers": String(drivers.count),
+            "advancing_counts": advancingCounts.map(String.init).joined(separator: ",")
+        ])
+        return false
+    }
+
+    private func resetAllCaptureResources(reason: String) async {
+        activeCaptureGraph = .none
+        hasActiveCaptureSession = false
+        levelMonitor.stop()
+        try? await multiPhotoCaptureService.stop()
+        try? await dualAspectLensService.stop()
+        try? await multiCamService.reset()
+        await captureService.reset()
+        sensorDriver.discardBufferedFrames()
+        dualFrontSensorDriver.discardBufferedFrames()
+        dualBackSensorDriver.discardBufferedFrames()
+        multiPhotoThumbnails.removeAll(keepingCapacity: false)
+        cinematicSubjects = []
+        CameraDiagnostics.shared.record("camera_all_capture_resources_reset", fields: [
+            "reason": reason,
+            "generation": String(lifecycleGeneration)
+        ])
     }
 
     /// A mode/format failure must not turn a usable camera into an access
@@ -1129,6 +1352,8 @@ final class CameraCaptureController: ObservableObject {
         fallback.lensID = nil
         fallback.livePhotoEnabled = false
         do {
+            await resetAllCaptureResources(reason: "startup_fallback")
+            await captureService.setVideoFrameSink(sensorDriver)
             let discovered = try await captureService.start(settings: fallback)
             guard isLifecycleActive, lifecycleGeneration == generation else {
                 await captureService.reset()
@@ -1137,10 +1362,7 @@ final class CameraCaptureController: ObservableObject {
             settings = fallback
             Self.saveSettings(fallback)
             capability = discovered
-            hasActiveCaptureSession = true
-            accessState = .ready
-            levelMonitor.start()
-            updateVideoRotation()
+            try await finishStartup(graph: .single, generation: generation)
             publishError(error)
             CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded")
         } catch {
@@ -1157,12 +1379,25 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func retryCameraStart() {
+        runtimeRecoveryAttempts = 0
         stop()
         isLifecycleActive = true
+        CameraLaunchJournal.markActive()
         startCapture()
     }
 
+    func retryRecoveredMode() {
+        guard let recovered = pendingRecoverySettings else { return }
+        pendingRecoverySettings = nil
+        recoveryModeAvailable = nil
+        CameraLaunchJournal.clearRecovery()
+        settings = recovered
+        Self.saveSettings(recovered)
+        retryCameraStart()
+    }
+
     func returnToPhotoMode() {
+        clearPendingLaunchRecovery()
         var fallback = settings
         fallback.mode = .photo
         fallback.position = .back
@@ -1174,116 +1409,35 @@ final class CameraCaptureController: ObservableObject {
         retryCameraStart()
     }
 
+    private func clearPendingLaunchRecovery() {
+        guard pendingRecoverySettings != nil else { return }
+        pendingRecoverySettings = nil
+        recoveryModeAvailable = nil
+        CameraLaunchJournal.clearRecovery()
+    }
+
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
         guard !(isBusy && requiresReconfiguration) else { return }
         settings = updated
         Self.saveSettings(updated)
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
+
+        accessState = .checking
+        hasActiveCaptureSession = false
+        activeCaptureGraph = .none
         lifecycleGeneration &+= 1
-        let generation = lifecycleGeneration
-        let previousTask = startupTask
-        previousTask?.cancel()
-        startupTask = Task { [weak self] in
+        let previousStartup = startupTask
+        previousStartup?.cancel()
+        startupTask = nil
+        let previousShutdown = shutdownTask
+        shutdownTask = Task { [weak self] in
+            await previousShutdown?.value
+            await previousStartup?.value
             guard let self else { return }
-            await previousTask?.value
-            defer {
-                if lifecycleGeneration == generation {
-                    startupTask = nil
-                }
-            }
-            guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else { return }
-            do {
-                let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
-                if updated.mode == .multiPhoto {
-                    try? await multiCamService.reset()
-                    try? await dualAspectLensService.stop()
-                    await captureService.reset()
-                    try? await multiPhotoCaptureService.stop()
-                    try Task.checkCancellation()
-                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                    let plan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
-                    multiPhotoPlan = plan
-                    capability.supportsMultiPhoto = plan.kind != .unavailable
-                    guard plan.kind != .unavailable else {
-                        hasActiveCaptureSession = false
-                        publishError(CaptureError.unsupported(
-                            plan.reason ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
-                        ))
-                        return
-                    }
-                    multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
-                        roles: multiPhotoRoles
-                    )
-                    multiPhotoPreviewGeneration &+= 1
-                } else if updated.mode == .dualAspect, lensConfiguration.usesIndependentLenses {
-                    try? await multiPhotoCaptureService.stop()
-                    try? await multiCamService.reset()
-                    try? await dualAspectLensService.stop()
-                    await captureService.reset()
-                    let report = await dualAspectLensService.supportReport(
-                        verticalLensID: lensConfiguration.verticalLensID,
-                        horizontalLensID: lensConfiguration.horizontalLensID
-                    )
-                    dualAspectLensSupport = report
-                    guard report.isSupported else {
-                        hasActiveCaptureSession = false
-                        accessState = .ready
-                        publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
-                        return
-                    }
-                    let started = try await dualAspectLensService.start(
-                        verticalLensID: lensConfiguration.verticalLensID,
-                        horizontalLensID: lensConfiguration.horizontalLensID,
-                        frameRate: updated.frameRate,
-                        rotationAngle: videoRotationAngle
-                    )
-                    dualAspectLensSupport = started
-                    hasActiveCaptureSession = true
-                } else if updated.mode.usesMultiCamSession {
-                    try? await multiPhotoCaptureService.stop()
-                    try? await dualAspectLensService.stop()
-                    await captureService.reset()
-                    try Task.checkCancellation()
-                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                    let report = try await multiCamService.start(
-                        configuration: dualVideoConfiguration(for: updated)
-                    )
-                    await reconcileDualVideoConfiguration()
-                    dualPreviewGeneration += 1
-                    capability.supportsDualCapture = report.isSupported
-                    capability.supportsCreator = report.isSupported
-                } else {
-                    try? await multiPhotoCaptureService.stop()
-                    try? await multiCamService.reset()
-                    try? await dualAspectLensService.stop()
-                    try Task.checkCancellation()
-                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                    var discovered = try await captureService.start(settings: updated)
-                    await reconcileSingleCaptureSettings()
-                    let dualSupported = (await multiCamService.capabilityReport()).isSupported
-                    discovered.supportsDualCapture = dualSupported
-                    discovered.supportsCreator = dualSupported
-                    let plan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
-                    discovered.supportsMultiPhoto = plan.kind != .unavailable
-                    multiPhotoPlan = plan
-                    capability = discovered
-                    availableDualVideoOptions = []
-                    dualAspectLensSupport = .unavailable(
-                        "세로·가로 후면 렌즈를 각각 선택해야 합니다."
-                    )
-                }
-                hasActiveCaptureSession = true
-            } catch is CancellationError {
-                return
-            } catch {
-                if updated.mode.usesMultiCamSession {
-                    await recoverSingleCameraAfterDualFailure(error)
-                } else {
-                    publishError(error)
-                }
-            }
+            await resetAllCaptureResources(reason: "settings_reconfiguration")
         }
+        startCapture()
     }
 
     private func dualVideoConfiguration(
@@ -1293,7 +1447,10 @@ final class CameraCaptureController: ObservableObject {
             resolution: captureSettings.videoResolution,
             frameRate: captureSettings.frameRate,
             codec: captureSettings.videoCodec,
-            hdrEnabled: captureSettings.hdrEnabled
+            hdrEnabled: captureSettings.hdrEnabled,
+            performancePolicy: captureSettings.videoPerformancePolicy,
+            encodingQuality: captureSettings.videoEncodingQuality,
+            encoderTopology: captureSettings.dualEncoderTopology
         )
     }
 
@@ -1315,6 +1472,8 @@ final class CameraCaptureController: ObservableObject {
         reconciled.videoResolution = applied.applied.resolution
         reconciled.frameRate = applied.applied.frameRate
         reconciled.videoCodec = applied.applied.codec
+        reconciled.videoPerformancePolicy = applied.applied.performancePolicy
+        reconciled.dualEncoderTopology = applied.applied.encoderTopology
         guard reconciled != settings else { return }
         settings = reconciled
         Self.saveSettings(reconciled)
@@ -1322,36 +1481,12 @@ final class CameraCaptureController: ObservableObject {
             "resolution": reconciled.videoResolution.rawValue,
             "frame_rate": String(reconciled.frameRate),
             "codec": reconciled.videoCodec.rawValue,
+            "performance_policy": reconciled.videoPerformancePolicy.rawValue,
+            "encoding_quality_requested": settings.videoEncodingQuality.rawValue,
+            "encoding_quality_applied": applied.applied.encodingQuality.rawValue,
+            "encoder_topology": reconciled.dualEncoderTopology.rawValue,
             "fallback": String(applied.didFallback)
         ])
-    }
-
-    private func recoverSingleCameraAfterDualFailure(_ dualError: Error) async {
-        CameraDiagnostics.shared.record(
-            error: dualError,
-            event: "multicam_fallback_started"
-        )
-        try? await multiCamService.reset()
-        var fallback = settings
-        fallback.mode = .video
-        do {
-            var discovered = try await captureService.start(settings: fallback)
-            discovered.supportsDualCapture = false
-            discovered.supportsCreator = false
-            settings = fallback
-            Self.saveSettings(fallback)
-            capability = discovered
-            availableDualVideoOptions = []
-            hasActiveCaptureSession = true
-            accessState = .ready
-            levelMonitor.start()
-            updateVideoRotation()
-            CameraDiagnostics.shared.record("multicam_fallback_succeeded")
-            publishError(dualError)
-        } catch {
-            CameraDiagnostics.shared.record(error: error, event: "multicam_fallback_failed")
-            updateAccessState(from: error)
-        }
     }
 
     private func startRecording(settings requestedSettings: CaptureSettings? = nil) {
@@ -1711,7 +1846,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func persistMultiPhotoManifest(
-        _ take: MultiPhotoTake,
+        _ result: MultiPhotoMemoryResult,
         photoLibraryIdentifiers: [String: String],
         photoLibraryFailures: [String: String]
     ) throws -> URL {
@@ -1728,9 +1863,10 @@ final class CameraCaptureController: ObservableObject {
             at: directory,
             withIntermediateDirectories: true
         )
-        let url = directory.appendingPathComponent("\(take.takeID).json")
+        let url = directory.appendingPathComponent("\(result.take.takeID).json")
         let manifest = StoredMultiPhotoManifest(
-            take: take,
+            take: result.take,
+            captureManifest: result.manifest,
             photoLibraryIdentifiers: photoLibraryIdentifiers,
             photoLibraryFailures: photoLibraryFailures,
             savedAt: Date()
@@ -1911,6 +2047,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func updateAccessState(from error: Error) {
         hasActiveCaptureSession = false
+        activeCaptureGraph = .none
         switch error {
         case CaptureError.cameraRestricted:
             accessState = .restricted
@@ -2014,9 +2151,7 @@ final class CameraCaptureController: ObservableObject {
                           self.isLifecycleActive,
                           !self.isRecording,
                           self.isCurrentSession(notification.object) else { return }
-                    self.hasActiveCaptureSession = false
-                    self.accessState = .checking
-                    self.startCapture()
+                    self.recoverFromRuntimeError()
                 }
             },
             notifications.addObserver(
@@ -2053,6 +2188,42 @@ final class CameraCaptureController: ObservableObject {
         ]
     }
 
+    private func recoverFromRuntimeError() {
+        guard runtimeRecoveryAttempts < 1 else {
+            hasActiveCaptureSession = false
+            activeCaptureGraph = .none
+            accessState = .unavailable
+            CameraDiagnostics.shared.record("capture_session_runtime_recovery_exhausted")
+            let previousShutdown = shutdownTask
+            shutdownTask = Task { [weak self] in
+                await previousShutdown?.value
+                guard let self else { return }
+                await resetAllCaptureResources(reason: "runtime_recovery_exhausted")
+            }
+            return
+        }
+
+        runtimeRecoveryAttempts += 1
+        hasActiveCaptureSession = false
+        activeCaptureGraph = .none
+        accessState = .checking
+        lifecycleGeneration &+= 1
+        let previousStartup = startupTask
+        startupTask?.cancel()
+        startupTask = nil
+        let previousShutdown = shutdownTask
+        shutdownTask = Task { [weak self] in
+            await previousShutdown?.value
+            await previousStartup?.value
+            guard let self else { return }
+            await resetAllCaptureResources(reason: "runtime_error_retry")
+        }
+        CameraDiagnostics.shared.record("capture_session_runtime_recovery_started", fields: [
+            "attempt": String(runtimeRecoveryAttempts)
+        ])
+        startCapture()
+    }
+
     private func handleDualResourcePressure(memoryWarning: Bool) {
         guard settings.mode.usesMultiCamSession else { return }
         Task { [weak self] in
@@ -2080,12 +2251,11 @@ final class CameraCaptureController: ObservableObject {
 
     private func isCurrentSession(_ object: Any?) -> Bool {
         guard let session = object as? AVCaptureSession else { return false }
-        if settings.mode == .multiPhoto {
+        if activeCaptureGraph == .multiPhoto {
             return session === multiPhotoCaptureService.session
         }
-        return settings.mode.usesMultiCamSession
-            ? session === dualPreviewSession
-            : session === previewSession
+        if activeCaptureGraph == .multiCam { return session === dualPreviewSession }
+        return session === previewSession
     }
 
     private func updateVideoRotation() {
@@ -2105,10 +2275,24 @@ final class CameraCaptureController: ObservableObject {
         Task {
             await captureService.setVideoRotationAngle(angle)
             await multiCamService.setRecordingRotationAngle(angle)
+            await dualAspectLensService.setRotationAngle(angle)
         }
     }
 
+    func setOrientationLock(_ lock: CameraOrientationLock) {
+        guard orientationLock != lock else { return }
+        orientationLock = lock
+    }
+
     private func effectiveDeviceOrientation() -> UIDeviceOrientation {
+        switch orientationLock {
+        case .portrait:
+            return .portrait
+        case .landscape:
+            return lastValidDeviceOrientation == .landscapeRight ? .landscapeRight : .landscapeLeft
+        case .automatic:
+            break
+        }
         let orientation = UIDevice.current.orientation
         switch orientation {
         case .portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight:
@@ -2212,6 +2396,18 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.vectorscopeEnabled
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
+        if let policy = defaults.string(forKey: "camera.video.performancePolicy")
+            .flatMap(VideoPerformancePolicy.init(rawValue:)) {
+            settings.videoPerformancePolicy = policy
+        }
+        if let quality = defaults.string(forKey: "camera.video.encodingQuality")
+            .flatMap(VideoEncodingQualityFloor.init(rawValue:)) {
+            settings.videoEncodingQuality = quality
+        }
+        if let topology = defaults.string(forKey: "camera.video.encoderTopology")
+            .flatMap(DualEncoderTopology.init(rawValue:)) {
+            settings.dualEncoderTopology = topology
+        }
         return settings
     }
 
@@ -2242,6 +2438,9 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.rgbParadeEnabled, forKey: "camera.pro.rgbParade")
         defaults.set(settings.vectorscopeEnabled, forKey: "camera.pro.vectorscope")
         defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
+        defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
+        defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
+        defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
     }
 
     private static func loadDualPreviewConfiguration(
@@ -2353,8 +2552,9 @@ final class CameraCaptureController: ObservableObject {
 }
 
 private struct StoredMultiPhotoManifest: Encodable {
-    let schemaVersion = 2
+    let schemaVersion = 3
     let take: MultiPhotoTake
+    let captureManifest: MultiPhotoCaptureManifest
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let savedAt: Date

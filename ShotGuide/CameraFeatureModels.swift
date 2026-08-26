@@ -1,5 +1,8 @@
 import AVFoundation
 import CoreGraphics
+import enum DualCameraEngine.DualEncoderTopology
+import enum DualCameraEngine.VideoEncodingQualityFloor
+import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
 
 enum CameraMode: String, CaseIterable, Identifiable, Sendable {
@@ -97,6 +100,25 @@ struct CameraFeaturePolicy: Equatable, Sendable {
 enum CameraLensPosition: String, CaseIterable, Sendable {
     case front
     case back
+}
+
+/// Controls whether the saved media follows the device or stays in a fixed
+/// capture orientation. The capture controller maps this value to the same
+/// rotation used by its preview connections.
+enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
+    case automatic
+    case portrait
+    case landscape
+
+    var id: String { rawValue }
+
+    var localizationKey: String {
+        switch self {
+        case .automatic: return "camera.orientation.automatic"
+        case .portrait: return "camera.orientation.portrait"
+        case .landscape: return "camera.orientation.landscape"
+        }
+    }
 }
 
 enum CameraLensKind: String, Sendable {
@@ -414,6 +436,9 @@ struct CaptureSettings: Equatable, Sendable {
     var frameRate: Double
     var videoCodec: CaptureVideoCodec
     var hdrEnabled: Bool
+    var videoPerformancePolicy: VideoPerformancePolicy
+    var videoEncodingQuality: VideoEncodingQualityFloor
+    var dualEncoderTopology: DualEncoderTopology
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
     var cinematicFocusBehavior: CaptureCinematicFocusBehavior
@@ -459,6 +484,9 @@ struct CaptureSettings: Equatable, Sendable {
         frameRate: 30,
         videoCodec: .hevc,
         hdrEnabled: true,
+        videoPerformancePolicy: .automatic,
+        videoEncodingQuality: .high,
+        dualEncoderTopology: .automatic,
         stabilization: .auto,
         simulatedAperture: 4.5,
         cinematicFocusBehavior: .automatic,

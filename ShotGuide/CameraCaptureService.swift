@@ -292,6 +292,9 @@ actor CameraCaptureService {
         for control in captureControls where session.controls.contains(control) {
             session.removeControl(control)
         }
+        for connection in session.connections {
+            session.removeConnection(connection)
+        }
         session.outputs.forEach(session.removeOutput)
         session.inputs.forEach(session.removeInput)
         session.commitConfiguration()
@@ -1599,12 +1602,11 @@ actor CameraCaptureService {
 
         configureNearFocus(for: device, enabled: settings.autoMacroEnabled)
 
-        if settings.hdrEnabled, device.activeFormat.isVideoHDRSupported {
+        if device.activeFormat.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
-            device.isVideoHDREnabled = true
-        } else if device.isVideoHDREnabled {
-            device.automaticallyAdjustsVideoHDREnabled = false
-            device.isVideoHDREnabled = false
+            if device.isVideoHDREnabled != settings.hdrEnabled {
+                device.isVideoHDREnabled = settings.hdrEnabled
+            }
         }
     }
 

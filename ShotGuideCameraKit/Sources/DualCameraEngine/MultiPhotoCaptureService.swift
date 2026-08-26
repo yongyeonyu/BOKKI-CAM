@@ -39,10 +39,16 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
 /// presented as Photos assets.
 public struct MultiPhotoMemoryResult: Sendable {
     public let take: MultiPhotoTake
+    public let manifest: MultiPhotoCaptureManifest
     public let dataByAssetID: [String: Data]
 
-    public init(take: MultiPhotoTake, dataByAssetID: [String: Data]) {
+    public init(
+        take: MultiPhotoTake,
+        manifest: MultiPhotoCaptureManifest,
+        dataByAssetID: [String: Data]
+    ) {
         self.take = take
+        self.manifest = manifest
         self.dataByAssetID = dataByAssetID
     }
 }
@@ -102,7 +108,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     public func plan(for roles: [MultiCameraRole]) -> MultiPhotoCapturePlan {
-        MultiPhotoCapturePlanner(capability: discoverCapability()).plan(for: roles)
+        AdaptiveMultiPhotoCapturePlanner(capability: discoverAdaptiveCapability()).plan(for: roles)
+    }
+
+    private func discoverAdaptiveCapability() -> MultiPhotoCaptureCapability {
+        let legacy = discoverCapability()
+        return MultiPhotoCaptureCapability(
+            devices: legacy.devices,
+            supportedSets: legacy.supportedSimultaneousDeviceSets.map {
+                MultiPhotoSupportedDeviceSet(deviceIDs: $0)
+            }
+        )
     }
 
     @discardableResult
@@ -112,10 +128,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw MultiPhotoCaptureError.multiCamUnavailable
         }
-        let plan = self.plan(for: roles)
+        var plan = self.plan(for: roles)
         guard let phase = plan.phases.first else { throw MultiPhotoCaptureError.noSupportedPlan }
         try validate(operation)
-        try await configure(phase: phase)
+        do {
+            try await configure(phase: phase)
+        } catch {
+            guard shouldFallBackToSequential(error),
+                  plan.strategy != .sequential,
+                  let fallback = sequentialPlan(for: roles),
+                  let fallbackPhase = fallback.phases.first else {
+                throw error
+            }
+            plan = fallback
+            try await configure(phase: fallbackPhase)
+        }
         try validate(operation)
         try await startSession()
         try validate(operation)
@@ -128,6 +155,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 self.session.beginConfiguration()
+                for connection in self.session.connections {
+                    self.session.removeConnection(connection)
+                }
                 self.session.outputs.forEach(self.session.removeOutput)
                 self.session.inputs.forEach(self.session.removeInput)
                 self.session.commitConfiguration()
@@ -151,6 +181,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
                 self.previewConnections.removeAll(keepingCapacity: true)
                 do {
+                    guard self.session.isRunning, !self.configuredOutputs.isEmpty else {
+                        self.session.commitConfiguration()
+                        continuation.resume()
+                        return
+                    }
                     for configured in self.configuredOutputs {
                         guard let layer = layers[configured.role],
                               let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
@@ -180,39 +215,64 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             throw MultiPhotoCaptureError.multiCamUnavailable
         }
 
-        let capability = discoverCapability()
-        let plan = MultiPhotoCapturePlanner(capability: capability).plan(for: roles)
+        var plan = self.plan(for: roles)
         guard plan.kind != .unavailable else { throw MultiPhotoCaptureError.noSupportedPlan }
 
         let takeID = UUID().uuidString
         let commonStart = hostClock()
         var capturedPhotos: [CapturedPhoto] = []
+        var phaseTimings: [MultiPhotoPhaseTiming] = []
         var retainedBytes = 0
 
-        do {
-            try validate(operation)
-            try await stopSession()
-            for phase in plan.phases {
-                try validate(operation)
-                try await configure(phase: phase)
-                try validate(operation)
-                try await startSession()
-                let phaseStart = hostClock()
-                let captured = try await capturePhase(phase: phase, fallbackTimestamp: phaseStart)
+        var didUseSequentialFallback = false
+        while true {
+            do {
+                capturedPhotos.removeAll(keepingCapacity: true)
+                phaseTimings.removeAll(keepingCapacity: true)
+                retainedBytes = 0
                 try validate(operation)
                 try await stopSession()
+                for (phaseIndex, phase) in plan.phases.enumerated() {
+                    try validate(operation)
+                    try await configure(phase: phase)
+                    try validate(operation)
+                    try await startSession()
+                    let phaseStart = hostClock()
+                    let captured = try await capturePhase(phase: phase, fallbackTimestamp: phaseStart)
+                    try validate(operation)
+                    try await stopSession()
 
-                for item in captured {
-                    retainedBytes += item.data.count
-                    guard retainedBytes <= maxInMemoryBytes else {
-                        throw MultiPhotoCaptureError.memoryLimitExceeded
+                    for item in captured {
+                        retainedBytes += item.data.count
+                        guard retainedBytes <= maxInMemoryBytes else {
+                            throw MultiPhotoCaptureError.memoryLimitExceeded
+                        }
+                        capturedPhotos.append(item)
                     }
-                    capturedPhotos.append(item)
+                    if let first = captured.map(\.presentationTimestamp).min(by: {
+                        $0.nanoseconds < $1.nanoseconds
+                    }), let last = captured.map(\.presentationTimestamp).max(by: {
+                        $0.nanoseconds < $1.nanoseconds
+                    }) {
+                        phaseTimings.append(MultiPhotoPhaseTiming(
+                            phaseIndex: phaseIndex,
+                            firstCaptureTimestamp: first,
+                            lastCaptureTimestamp: last,
+                            actualDurationNanoseconds: first.offset(to: last)
+                        ))
+                    }
                 }
+                break
+            } catch {
+                try? await stopSession()
+                guard !didUseSequentialFallback,
+                      shouldFallBackToSequential(error),
+                      let fallback = sequentialPlan(for: roles) else {
+                    throw error
+                }
+                didUseSequentialFallback = true
+                plan = fallback
             }
-        } catch {
-            try? await stopSession()
-            throw error
         }
 
         guard let presentationStart = capturedPhotos.map(\.presentationTimestamp.nanoseconds).min()
@@ -242,7 +302,46 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             commonStart: commonStart,
             assets: assets
         )
-        return MultiPhotoMemoryResult(take: take, dataByAssetID: dataByAssetID)
+        let manifest = MultiPhotoCaptureManifest(
+            takeID: takeID,
+            plan: measuredPlan,
+            commonStart: commonStart,
+            phaseTimings: phaseTimings,
+            assets: assets
+        )
+        return MultiPhotoMemoryResult(
+            take: take,
+            manifest: manifest,
+            dataByAssetID: dataByAssetID
+        )
+    }
+
+    private func sequentialPlan(for roles: [MultiCameraRole]) -> MultiPhotoCapturePlan? {
+        let capability = discoverCapability()
+        let ordered = MultiCameraRole.allCases.filter { roles.contains($0) }
+        guard ordered.count == roles.count else { return nil }
+        let phases = ordered.compactMap { role -> MultiPhotoCapturePhase? in
+            guard let deviceID = capability.deviceID(for: role) else { return nil }
+            return MultiPhotoCapturePhase(roles: [role], deviceIDs: [deviceID])
+        }
+        guard phases.count == ordered.count else { return nil }
+        return MultiPhotoCapturePlan(
+            kind: .sequential,
+            phases: phases,
+            isExactSimultaneous: false,
+            reason: "resource_budget_sequential_fallback",
+            strategy: .sequential
+        )
+    }
+
+    private func shouldFallBackToSequential(_ error: Error) -> Bool {
+        guard let captureError = error as? MultiPhotoCaptureError else { return false }
+        switch captureError {
+        case .hardwareBudgetExceeded, .cannotAddInput, .cannotAddOutput:
+            return true
+        default:
+            return false
+        }
     }
 
     private func makeDiscoverySession() -> AVCaptureDevice.DiscoverySession {
@@ -286,9 +385,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     }
                     self.session.beginConfiguration()
                     configurationOpen = true
+                    for connection in self.session.connections {
+                        self.session.removeConnection(connection)
+                    }
                     self.previewConnections.removeAll(keepingCapacity: false)
-                    self.session.inputs.forEach(self.session.removeInput)
                     self.session.outputs.forEach(self.session.removeOutput)
+                    self.session.inputs.forEach(self.session.removeInput)
                     self.configuredOutputs.removeAll(keepingCapacity: true)
 
                     for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
@@ -490,7 +592,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             kind: plan.kind,
             phases: plan.phases,
             isExactSimultaneous: false,
-            reason: "measured_pts_delta_exceeded_50ms"
+            reason: "measured_pts_delta_exceeded_50ms",
+            strategy: plan.strategy
         )
     }
 

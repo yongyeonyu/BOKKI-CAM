@@ -71,6 +71,7 @@ actor DualAspectVideoProcessor {
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
 
+        let maximumOutput = displayRect.size
         async let vertical = export(
             asset: asset,
             videoTrack: videoTrack,
@@ -79,7 +80,7 @@ actor DualAspectVideoProcessor {
             displayRect: displayRect,
             preferredTransform: preferredTransform,
             crop: verticalCrop,
-            maximumOutput: CGSize(width: 1080, height: 1920),
+            maximumOutput: maximumOutput,
             aspectRatio: "9:16",
             outputURL: verticalURL
         )
@@ -91,7 +92,7 @@ actor DualAspectVideoProcessor {
             displayRect: displayRect,
             preferredTransform: preferredTransform,
             crop: horizontalCrop,
-            maximumOutput: CGSize(width: 1920, height: 1080),
+            maximumOutput: maximumOutput,
             aspectRatio: "16:9",
             outputURL: horizontalURL
         )

@@ -172,4 +172,133 @@ final class DualCameraEngineTests: XCTestCase {
         )
         XCTAssertEqual(decisionCopy, decision)
     }
+
+    func testSensorMaximumResolutionAndFrameRateAreDifferentModes() {
+        let capability = SensorVideoCapability(
+            deviceID: "wide",
+            position: .back,
+            lensKind: .wide,
+            formats: [
+                SensorVideoFormat(id: "4k30", width: 3_840, height: 2_160, minimumFrameRate: 24, maximumFrameRate: 30),
+                SensorVideoFormat(id: "1080p120", width: 1_920, height: 1_080, minimumFrameRate: 30, maximumFrameRate: 120),
+                SensorVideoFormat(id: "4k60", width: 3_840, height: 2_160, minimumFrameRate: 24, maximumFrameRate: 60)
+            ]
+        )
+
+        XCTAssertEqual(capability.maximumResolutionMode()?.formatID, "4k60")
+        XCTAssertEqual(capability.maximumResolutionMode()?.frameRate, 60)
+        XCTAssertEqual(capability.maximumFrameRateMode()?.formatID, "1080p120")
+        XCTAssertEqual(capability.maximumFrameRateMode()?.frameRate, 120)
+    }
+
+    func testSensorMultiCamFormatsAndParetoFrontier() {
+        let capability = SensorVideoCapability(
+            deviceID: "front",
+            position: .front,
+            lensKind: .trueDepth,
+            formats: [
+                SensorVideoFormat(id: "full", width: 4_000, height: 3_000, minimumFrameRate: 24, maximumFrameRate: 30, supportsMultiCam: false),
+                SensorVideoFormat(id: "dual1080", width: 1_920, height: 1_080, minimumFrameRate: 30, maximumFrameRate: 60, supportsMultiCam: true),
+                SensorVideoFormat(id: "dual4k", width: 3_840, height: 2_160, minimumFrameRate: 24, maximumFrameRate: 30, supportsMultiCam: true)
+            ]
+        )
+
+        XCTAssertNil(capability.maximumResolutionMode(requiringMultiCam: true).map { $0.formatID == "full" ? $0 : nil } ?? nil)
+        XCTAssertEqual(capability.maximumResolutionMode(requiringMultiCam: true)?.formatID, "dual4k")
+        XCTAssertEqual(capability.maximumFrameRateMode(requiringMultiCam: true)?.formatID, "dual1080")
+        XCTAssertEqual(capability.paretoFrontier(requiringMultiCam: true).map(\.formatID), ["dual4k", "dual1080"])
+    }
+
+    func testResolutionPriorityReducesBitrateBeforeFormat() {
+        let front = PerStreamEncodingProfile(
+            streamID: "front",
+            deviceID: "f",
+            formatID: "f4k",
+            width: 3_840,
+            height: 2_160,
+            frameRate: 60,
+            targetBitrateMbps: 80
+        )
+        let back = PerStreamEncodingProfile(
+            streamID: "back",
+            deviceID: "b",
+            formatID: "b4k",
+            width: 3_840,
+            height: 2_160,
+            frameRate: 60,
+            targetBitrateMbps: 100
+        )
+        let decision = DualVideoQualityPolicy().decide(
+            policy: .resolutionAndFrameRatePriority,
+            resource: DualCaptureResourceSnapshot(thermalState: .serious),
+            front: front,
+            back: back
+        )
+
+        XCTAssertTrue(decision.keepsResolutionAndFrameRate)
+        XCTAssertEqual(decision.front.width, front.width)
+        XCTAssertEqual(decision.front.frameRate, front.frameRate)
+        XCTAssertLessThan(decision.front.targetBitrateMbps, front.targetBitrateMbps)
+        XCTAssertEqual(decision.appliedQuality, .economy)
+    }
+
+    func testCriticalResourceRequestsSafeFinish() {
+        let profile = PerStreamEncodingProfile(
+            streamID: "front",
+            deviceID: "f",
+            formatID: "f4k",
+            width: 3_840,
+            height: 2_160,
+            frameRate: 30,
+            targetBitrateMbps: 60
+        )
+        let decision = DualVideoQualityPolicy().decide(
+            policy: .resolutionAndFrameRatePriority,
+            resource: DualCaptureResourceSnapshot(thermalState: .critical),
+            front: profile,
+            back: profile
+        )
+
+        XCTAssertFalse(decision.keepsResolutionAndFrameRate)
+        XCTAssertTrue(decision.shouldSafelyFinish)
+        XCTAssertEqual(decision.appliedQuality, .economy)
+    }
+
+    func testAutomaticEncoderPrefersHardwareHardware() {
+        let hardwareHEVC = VideoEncoderCapability(codec: .hevc, supportsHardware: true, supportsSoftware: true)
+        let softwareH264 = VideoEncoderCapability(codec: .h264, supportsHardware: false, supportsSoftware: true)
+        let decision = DualEncoderTopologyPlanner().choose(
+            front: [hardwareHEVC, softwareH264],
+            back: [hardwareHEVC, softwareH264]
+        )
+
+        XCTAssertTrue(decision.isSupported)
+        XCTAssertEqual(decision.topology, .hardwareHardware)
+        XCTAssertEqual(decision.frontKind, .hardware)
+        XCTAssertEqual(decision.backKind, .hardware)
+    }
+
+    func testHardwareSoftwareIsExplicitAndAV1NeedsAllGates() {
+        let hardwareHEVC = VideoEncoderCapability(codec: .hevc, supportsHardware: true, supportsSoftware: false)
+        let softwareH264 = VideoEncoderCapability(codec: .h264, supportsHardware: false, supportsSoftware: true)
+        let decision = DualEncoderTopologyPlanner().choose(
+            requested: .hardwareSoftware,
+            front: [hardwareHEVC],
+            back: [softwareH264]
+        )
+        XCTAssertTrue(decision.isSupported)
+        XCTAssertEqual(decision.topology, .hardwareSoftware)
+
+        let av1WithoutGate = VideoEncoderCapability(codec: .av1, supportsHardware: true, supportsSoftware: true)
+        XCTAssertFalse(av1WithoutGate.isUsable)
+
+        let av1WithGates = VideoEncoderCapability(
+            codec: .av1,
+            supportsHardware: true,
+            supportsSoftware: true,
+            av1LicenseGatePassed: true,
+            av1PerformanceGatePassed: true
+        )
+        XCTAssertTrue(av1WithGates.isUsable)
+    }
 }

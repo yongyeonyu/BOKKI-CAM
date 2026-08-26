@@ -298,7 +298,11 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MultiPhotoPreviewContainer {
         let view = MultiPhotoPreviewContainer()
-        let layer = AVCaptureVideoPreviewLayer(session: session)
+        // MultiCam graphs own every connection explicitly. Using the regular
+        // session initializer asks AVFoundation to create an implicit preview
+        // connection and raises an Objective-C exception when this session is
+        // already wired with no-connection inputs/outputs.
+        let layer = AVCaptureVideoPreviewLayer(sessionWithNoConnection: session)
         view.videoLayer = layer
         view.role = role
         view.registry = registry
@@ -307,9 +311,6 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: MultiPhotoPreviewContainer, context: Context) {
-        if view.videoLayer?.session !== session {
-            view.videoLayer?.session = session
-        }
         if let layer = view.videoLayer {
             registry.register(layer, for: role)
         }
@@ -318,7 +319,6 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
     static func dismantleUIView(_ view: MultiPhotoPreviewContainer, coordinator: ()) {
         if let layer = view.videoLayer, let role = view.role {
             view.registry?.unregister(layer, for: role)
-            layer.session = nil
         }
         view.videoLayer = nil
     }

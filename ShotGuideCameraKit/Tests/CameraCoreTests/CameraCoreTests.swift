@@ -171,4 +171,133 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(copy.hostTimestampDeltaNanoseconds, 90_000_000)
         XCTAssertEqual(copy.timestampDeltaNanoseconds, 90_000_000)
     }
+
+    func testAdaptivePlannerChoosesSupportedCaptureStrategiesInPriorityOrder() {
+        let devices = MultiCameraRole.allCases.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let all = MultiCameraRole.allCases.map(\.rawValue)
+
+        let exact = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [MultiPhotoSupportedDeviceSet(deviceIDs: all, hardwareCost: 0.8, systemPressureCost: 0.7)]
+        )).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(exact.strategy, .fourSimultaneous)
+        XCTAssertTrue(exact.isExactSimultaneous)
+
+        let rearThree = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "backTelephoto"])]
+        )).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(rearThree.strategy, .threePlusOne)
+        XCTAssertEqual(rearThree.phases.map(\.roles), [[.backUltraWide, .backWide, .backTelephoto], [.front]])
+
+        let twoByTwo = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide"]),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backTelephoto", "front"])
+            ]
+        )).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(twoByTwo.strategy, .twoPlusTwo)
+        XCTAssertEqual(twoByTwo.phases.count, 2)
+
+        let twoPlusOne = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide"])]
+        )).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(twoPlusOne.strategy, .twoPlusOnePlusOne)
+        XCTAssertEqual(twoPlusOne.phases.count, 3)
+
+        let sequential = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: []
+        )).plan(for: MultiCameraRole.allCases)
+        XCTAssertEqual(sequential.strategy, .sequential)
+        XCTAssertFalse(sequential.isExactSimultaneous)
+        XCTAssertEqual(sequential.phases.count, 4)
+    }
+
+    func testAdaptivePlannerIgnoresUnsustainableSetAndKeepsActualCosts() {
+        let devices = MultiCameraRole.allCases.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let plan = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: MultiCameraRole.allCases.map(\.rawValue), hardwareCost: 1.1),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide"], hardwareCost: 0.4, systemPressureCost: 0.3)
+            ]
+        )).plan(for: MultiCameraRole.allCases)
+
+        XCTAssertEqual(plan.strategy, .twoPlusOnePlusOne)
+        XCTAssertEqual(plan.phases.first?.hardwareCost, 0.4)
+        XCTAssertEqual(plan.phases.first?.systemPressureCost, 0.3)
+        XCTAssertEqual(plan.reason, "twoPlusOnePlusOne")
+    }
+
+    func testMultiPhotoManifestPreservesTakeIDPTSAndRoleLUTs() throws {
+        let commonStart = CaptureClock(nanoseconds: 1_000_000_000)
+        let plan = MultiPhotoCapturePlan(
+            kind: .sequential,
+            phases: [MultiPhotoCapturePhase(roles: [.front], deviceIDs: ["front"])],
+            isExactSimultaneous: false,
+            strategy: .sequential
+        )
+        let asset = MultiPhotoAsset(
+            id: "front-1",
+            role: .front,
+            deviceID: "front",
+            url: URL(fileURLWithPath: "/tmp/front.heic"),
+            captureTimestamp: CaptureClock(nanoseconds: 1_250_000_000),
+            commonStart: commonStart
+        )
+        let manifest = MultiPhotoCaptureManifest(
+            takeID: "take-1",
+            plan: plan,
+            commonStart: commonStart,
+            phaseTimings: [MultiPhotoPhaseTiming(
+                phaseIndex: 0,
+                firstCaptureTimestamp: commonStart,
+                lastCaptureTimestamp: asset.captureTimestamp,
+                actualDurationNanoseconds: 250_000_000
+            )],
+            assets: [asset],
+            lutConfiguration: MultiPhotoLUTConfiguration(selections: [
+                MultiPhotoLUTSelection(role: .front, identifier: "front-look", intensity: 0.75)
+            ])
+        )
+        let copy = try JSONDecoder().decode(
+            MultiPhotoCaptureManifest.self,
+            from: JSONEncoder().encode(manifest)
+        )
+
+        XCTAssertEqual(copy, manifest)
+        XCTAssertEqual(copy.actualTimestamp(for: .front), asset.captureTimestamp)
+        XCTAssertEqual(copy.lutConfiguration.identifier(for: .front), "front-look")
+        XCTAssertFalse(copy.isExactSimultaneous)
+    }
+
+    func testFrameDescriptorFactoryProvidesBoundedFourCameraLayouts() {
+        let roles = MultiCameraRole.allCases
+        let factory = MultiPhotoFrameDescriptorFactory()
+        for layout in MultiPhotoViewLayout.allCases {
+            let descriptor = factory.make(layout: layout, roles: roles)
+            XCTAssertEqual(descriptor.tiles.count, 4)
+            for tile in descriptor.tiles {
+                XCTAssertGreaterThanOrEqual(tile.rect.x, 0)
+                XCTAssertGreaterThanOrEqual(tile.rect.y, 0)
+                XCTAssertLessThanOrEqual(tile.rect.x + tile.rect.width, 1)
+                XCTAssertLessThanOrEqual(tile.rect.y + tile.rect.height, 1)
+            }
+        }
+        XCTAssertEqual(
+            factory.make(layout: .grid2x2, roles: roles).tiles.map(\.rect),
+            [
+                .init(x: 0, y: 0, width: 0.5, height: 0.5),
+                .init(x: 0.5, y: 0, width: 0.5, height: 0.5),
+                .init(x: 0, y: 0.5, width: 0.5, height: 0.5),
+                .init(x: 0.5, y: 0.5, width: 0.5, height: 0.5)
+            ]
+        )
+        let clamped = MultiPhotoNormalizedRect(x: 0.8, y: 0.9, width: 0.8, height: 0.8)
+        XCTAssertEqual(clamped.x + clamped.width, 1)
+        XCTAssertEqual(clamped.y + clamped.height, 1)
+    }
 }

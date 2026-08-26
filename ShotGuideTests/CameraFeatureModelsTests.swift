@@ -88,6 +88,61 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.rgbParadeEnabled)
         XCTAssertFalse(settings.vectorscopeEnabled)
         XCTAssertFalse(settings.frontScreenLightEnabled)
+        XCTAssertEqual(settings.videoPerformancePolicy, .automatic)
+        XCTAssertEqual(settings.videoEncodingQuality, .high)
+        XCTAssertEqual(settings.dualEncoderTopology, .automatic)
+    }
+
+    func testLaunchJournalSafeBootsAfterUncleanAdvancedModeLaunch() {
+        let suiteName = "CameraFeatureModelsTests.launch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var requested = CaptureSettings.default
+        requested.mode = .multiPhoto
+        requested.position = .front
+        requested.lensID = "front-camera"
+        requested.livePhotoEnabled = true
+        CameraLaunchJournal.markActive(defaults: defaults)
+
+        let recovery = CameraLaunchJournal.recoveryState(
+            loadedSettings: requested,
+            defaults: defaults
+        )
+
+        XCTAssertTrue(recovery.recoveredFromUncleanLaunch)
+        XCTAssertEqual(recovery.settings.mode, .photo)
+        XCTAssertEqual(recovery.settings.position, .back)
+        XCTAssertNil(recovery.settings.lensID)
+        XCTAssertFalse(recovery.settings.livePhotoEnabled)
+        XCTAssertEqual(recovery.pendingSettings, requested)
+    }
+
+    func testLaunchJournalKeepsRecoveryUntilExplicitlyCleared() {
+        let suiteName = "CameraFeatureModelsTests.recovery.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var requested = CaptureSettings.default
+        requested.mode = .dualAspect
+        CameraLaunchJournal.markActive(defaults: defaults)
+        _ = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
+        CameraLaunchJournal.markClean(defaults: defaults)
+
+        let safeLaunch = CameraLaunchJournal.recoveryState(
+            loadedSettings: .default,
+            defaults: defaults
+        )
+        XCTAssertFalse(safeLaunch.recoveredFromUncleanLaunch)
+        XCTAssertEqual(safeLaunch.pendingSettings?.mode, .dualAspect)
+
+        CameraLaunchJournal.clearRecovery(defaults: defaults)
+        let cleared = CameraLaunchJournal.recoveryState(
+            loadedSettings: .default,
+            defaults: defaults
+        )
+        XCTAssertNil(cleared.pendingSettings)
+        XCTAssertEqual(cleared.settings, .default)
     }
 
     func testCinematicCapabilityAndSubjectStateRemainDataDriven() {
@@ -132,6 +187,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(capability.photoQuality.supportsHEIF)
         XCTAssertTrue(capability.photoQuality.supportsResponsiveCapture)
         XCTAssertEqual(capability.photoQuality.maximumPhotoWidth * capability.photoQuality.maximumPhotoHeight, 48_771_072)
+    }
+
+    func testPhotoLibraryPagingKeepsVisibleWindowBoundedAndClamped() {
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 0, count: 100), [0, 1])
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 50, count: 100), [49, 50, 51])
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 99, count: 100), [98, 99])
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 1000, count: 100), [98, 99])
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: -1, count: 3), [0, 1])
+        XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 0, count: 0), [])
+        XCTAssertEqual(PhotoLibraryPaging.prefetchIndices(selection: 50, count: 100), Set([49, 50, 51]))
     }
 
     func testResultContainsMediaButNoGuidePayload() {
@@ -242,6 +307,22 @@ final class CameraFeatureModelsTests: XCTestCase {
             DualAspectLensConfiguration(verticalLensID: "wide", horizontalLensID: "ultra")
                 .usesIndependentLenses
         )
+    }
+
+    func testDualAspectLensConfigurationUsesOneSelectedLensForSharedMasterCrops() {
+        let configuration = DualAspectLensConfiguration(
+            verticalLensID: "wide",
+            horizontalLensID: "wide"
+        )
+        XCTAssertTrue(configuration.hasLensSelection)
+        XCTAssertFalse(configuration.usesIndependentLenses)
+    }
+
+    func testCameraOrientationLockHasStablePersistedValues() {
+        XCTAssertEqual(CameraOrientationLock.automatic.rawValue, "automatic")
+        XCTAssertEqual(CameraOrientationLock.portrait.rawValue, "portrait")
+        XCTAssertEqual(CameraOrientationLock.landscape.rawValue, "landscape")
+        XCTAssertEqual(CameraOrientationLock.allCases.count, 3)
     }
 
     func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {

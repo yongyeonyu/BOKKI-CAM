@@ -138,10 +138,19 @@ public enum MultiPhotoCapturePlanKind: String, Codable, Sendable {
 public struct MultiPhotoCapturePhase: Codable, Equatable, Sendable {
     public let roles: [MultiCameraRole]
     public let deviceIDs: [String]
+    public let hardwareCost: Double?
+    public let systemPressureCost: Double?
 
-    public init(roles: [MultiCameraRole], deviceIDs: [String]) {
+    public init(
+        roles: [MultiCameraRole],
+        deviceIDs: [String],
+        hardwareCost: Double? = nil,
+        systemPressureCost: Double? = nil
+    ) {
         self.roles = roles
         self.deviceIDs = deviceIDs
+        self.hardwareCost = hardwareCost
+        self.systemPressureCost = systemPressureCost
     }
 }
 
@@ -150,12 +159,20 @@ public struct MultiPhotoCapturePlan: Codable, Equatable, Sendable {
     public let phases: [MultiPhotoCapturePhase]
     public let isExactSimultaneous: Bool
     public let reason: String?
+    public let strategy: MultiPhotoCaptureStrategy?
 
-    public init(kind: MultiPhotoCapturePlanKind, phases: [MultiPhotoCapturePhase] = [], isExactSimultaneous: Bool, reason: String? = nil) {
+    public init(
+        kind: MultiPhotoCapturePlanKind,
+        phases: [MultiPhotoCapturePhase] = [],
+        isExactSimultaneous: Bool,
+        reason: String? = nil,
+        strategy: MultiPhotoCaptureStrategy? = nil
+    ) {
         self.kind = kind
         self.phases = phases
         self.isExactSimultaneous = isExactSimultaneous
         self.reason = reason
+        self.strategy = strategy
     }
 }
 
@@ -183,7 +200,8 @@ public struct MultiPhotoCapturePlanner: Sendable {
             return MultiPhotoCapturePlan(
                 kind: .simultaneous,
                 phases: [MultiPhotoCapturePhase(roles: requested, deviceIDs: ids)],
-                isExactSimultaneous: true
+                isExactSimultaneous: true,
+                strategy: requested.count == 4 ? .fourSimultaneous : nil
             )
         }
 
@@ -201,7 +219,8 @@ public struct MultiPhotoCapturePlanner: Sendable {
                 MultiPhotoCapturePhase(roles: [.front], deviceIDs: [frontID])
             ],
             isExactSimultaneous: false,
-            reason: "four_camera_simultaneous_set_unavailable"
+            reason: "four_camera_simultaneous_set_unavailable",
+            strategy: .threePlusOne
         )
     }
 

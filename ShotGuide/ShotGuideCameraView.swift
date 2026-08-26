@@ -43,7 +43,7 @@ struct GuideEditorView: View {
                 Color.black.ignoresSafeArea()
 
                 Group {
-                    if camera.settings.mode == .multiPhoto {
+                    if camera.activeCaptureGraph == .multiPhoto {
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             roles: camera.multiPhotoRoles,
@@ -55,7 +55,7 @@ struct GuideEditorView: View {
                         .id(camera.multiPhotoPreviewGeneration)
                         .padding(.top, multiPhotoPreviewTop)
                         .padding(.bottom, multiPhotoPreviewBottom)
-                    } else if camera.settings.mode == .dualAspect {
+                    } else if camera.activeCaptureGraph == .dualAspect {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
@@ -73,7 +73,7 @@ struct GuideEditorView: View {
                                 .padding(.top, 86)
                             }
                         }
-                    } else if camera.settings.mode.usesMultiCamSession {
+                    } else if camera.activeCaptureGraph == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
                             graphGeneration: camera.dualPreviewGeneration,
@@ -89,19 +89,23 @@ struct GuideEditorView: View {
                                 camera.focusAndExpose(at: point, pane: pane)
                             }
                         )
-                    } else if let lut = camera.activePreviewLUT {
-                        LUTCameraPreview(
-                            sensorDriver: camera.sensorDriver,
-                            item: lut,
-                            intensity: camera.lutIntensity
-                        )
+                    } else if camera.activeCaptureGraph == .single {
+                        if let lut = camera.activePreviewLUT {
+                            LUTCameraPreview(
+                                sensorDriver: camera.sensorDriver,
+                                item: lut,
+                                intensity: camera.lutIntensity
+                            )
+                        } else {
+                            CameraPreview(
+                                session: camera.previewSession,
+                                mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
+                                rotationAngle: camera.videoRotationAngle,
+                                coordinateConverter: camera.previewCoordinateConverter
+                            )
+                        }
                     } else {
-                        CameraPreview(
-                            session: camera.previewSession,
-                            mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
-                            rotationAngle: camera.videoRotationAngle,
-                            coordinateConverter: camera.previewCoordinateConverter
-                        )
+                        Color.black
                     }
                 }
                     .ignoresSafeArea()
@@ -257,7 +261,9 @@ struct GuideEditorView: View {
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: {},
                     onGuides: {},
-                    onEdit: {}
+                    onEdit: {},
+                    orientationLock: camera.orientationLock,
+                    onOrientationLockChanged: camera.setOrientationLock
                 )
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .ignoresSafeArea(edges: .bottom)
@@ -278,6 +284,7 @@ struct GuideEditorView: View {
                 }
                 cameraAccessOverlay
                 diagnosticsStatusOverlay
+                launchRecoveryOverlay
             }
         }
         .background(.black)
@@ -364,6 +371,29 @@ struct GuideEditorView: View {
             get: { camera.diagnosticsShareURL != nil },
             set: { if !$0 { camera.dismissDiagnosticsShare() } }
         )
+    }
+
+    @ViewBuilder
+    private var launchRecoveryOverlay: some View {
+        if let mode = camera.recoveryModeAvailable, camera.accessState == .ready {
+            Button {
+                camera.retryRecoveredMode()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                    Text("\(cameraUIString("camera.recovery.retry")) · \(mode.title)")
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.black.opacity(0.78), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, 58)
+            .accessibilityHint(cameraUIString("camera.recovery.hint"))
+        }
     }
 
     @ViewBuilder

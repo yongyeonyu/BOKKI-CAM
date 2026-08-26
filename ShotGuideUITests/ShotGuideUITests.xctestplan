@@ -1,0 +1,33 @@
+{
+  "configurations" : [
+    {
+      "id" : "A0000000-0000-0000-0000-000000000001",
+      "name" : "Simulator Smoke",
+      "options" : {
+        "commandLineArgumentEntries" : [
+          {
+            "argument" : "-ShotGuideUITestSoak",
+            "enabled" : false
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:ShotGuide.xcodeproj",
+      "identifier" : "E10000000000000000000001",
+      "name" : "ShotGuide"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:ShotGuide.xcodeproj",
+        "identifier" : "E60000000000000000000001",
+        "name" : "ShotGuideUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

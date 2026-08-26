@@ -8,6 +8,7 @@ import UIKit
 final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var latestBuffer: CVPixelBuffer?
+    private var latestPresentationTimestamp: CMTime?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CMSampleBuffer) -> Void] = [:]
     private let recentBufferLimit = 6
@@ -20,6 +21,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lock.lock()
         latestBuffer = pixelBuffer
+        latestPresentationTimestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         recentBuffers.append(pixelBuffer)
         if recentBuffers.count > recentBufferLimit {
             recentBuffers.removeFirst(recentBuffers.count - recentBufferLimit)
@@ -43,6 +45,13 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         return buffers
     }
 
+    func currentPresentationTimestamp() -> CMTime? {
+        lock.lock()
+        let timestamp = latestPresentationTimestamp
+        lock.unlock()
+        return timestamp
+    }
+
     @discardableResult
     func addLiveFrameHandler(_ handler: @escaping (CMSampleBuffer) -> Void) -> UUID {
         let id = UUID()
@@ -61,6 +70,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     func discardBufferedFrames() {
         lock.lock()
         latestBuffer = nil
+        latestPresentationTimestamp = nil
         recentBuffers.removeAll(keepingCapacity: false)
         lock.unlock()
     }
@@ -950,8 +960,17 @@ struct DualAspectLensConfiguration: Equatable, Codable, Sendable {
         self.horizontalLensID = horizontalLensID
     }
 
+    /// A single physical lens is valid for both panes. In that case the
+    /// capture service fans out one full-resolution master frame and each
+    /// pane derives its own centre crop.
+    var hasLensSelection: Bool {
+        verticalLensID != nil && horizontalLensID != nil
+    }
+
     var usesIndependentLenses: Bool {
-        guard let verticalLensID, let horizontalLensID else { return false }
+        guard hasLensSelection,
+              let verticalLensID,
+              let horizontalLensID else { return false }
         return verticalLensID != horizontalLensID
     }
 }

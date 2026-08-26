@@ -33,6 +33,7 @@
     "camera.control.aperture" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Aperture" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "조리개" } } } },
     "camera.control.aspectRatio" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Aspect ratio" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "비율" } } } },
     "camera.control.audio" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Audio" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "오디오" } } } },
+    "camera.control.orientation" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Orientation" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "방향" } } } },
     "camera.control.exposure" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Exposure" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "노출" } } } },
     "camera.control.exposureMode" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Exposure mode" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "노출 모드" } } } },
     "camera.control.flash" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Flash" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "플래시" } } } },
@@ -47,6 +48,9 @@
     "camera.control.zoom" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Zoom" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "줌" } } } },
     "camera.controls.hide" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Hide camera controls" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "카메라 제어 숨기기" } } } },
     "camera.controls.show" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Show camera controls" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "카메라 제어 표시" } } } },
+    "camera.orientation.automatic" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Automatic" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "자동" } } } },
+    "camera.orientation.landscape" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Landscape" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "가로" } } } },
+    "camera.orientation.portrait" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "세로" } } } },
     "camera.diagnostics.save" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Save diagnostic log to iCloud" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "진단 로그 iCloud 저장" } } } },
     "camera.flash.auto" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Flash auto" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "플래시 자동" } } } },
     "camera.flash.off" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Flash off" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "플래시 끔" } } } },
@@ -158,6 +162,21 @@
     ,"camera.diagnostics.share" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Share Diagnostics" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "진단 로그 공유" } } } }
     ,"camera.diagnostics.title" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Diagnostics" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "진단 로그" } } } }
     ,"camera.action.close" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Close" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "닫기" } } } }
+    ,"camera.recovery.retry" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Retry previous mode" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 모드 다시 시도" } } } }
+    ,"camera.recovery.hint" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Restarts the camera using the mode saved before the unexpected shutdown." } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "비정상 종료 전에 저장된 모드로 카메라를 다시 시작합니다." } } } }
+    ,"camera.menu.performancePolicy" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Performance" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "성능" } } } }
+    ,"camera.menu.encodingQuality" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Encoding" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "인코딩" } } } }
+    ,"camera.menu.encoderTopology" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Encoder" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "인코더" } } } }
+    ,"camera.videoPolicy.automatic" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Automatic" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "자동 균형" } } } }
+    ,"camera.videoPolicy.resolutionFrameRate" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Resolution + FPS" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "해상도·FPS 우선" } } } }
+    ,"camera.videoPolicy.quality" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Quality" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "화질 우선" } } } }
+    ,"camera.videoPolicy.manual" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Manual" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "수동" } } } }
+    ,"camera.encodingQuality.high" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "High" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "높음" } } } }
+    ,"camera.encodingQuality.balanced" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Balanced" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "균형" } } } }
+    ,"camera.encodingQuality.economy" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Economy" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "절약" } } } }
+    ,"camera.encoderTopology.automatic" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "System automatic" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "시스템 자동" } } } }
+    ,"camera.encoderTopology.hardware" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Hardware preferred" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "하드웨어 우선" } } } }
+    ,"camera.encoderTopology.unavailableMixed" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Mixed unavailable" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "혼합 미지원" } } } }
   },
   "version" : "1.0"
 }

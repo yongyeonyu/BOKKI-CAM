@@ -1,3 +1,6 @@
+import enum DualCameraEngine.DualEncoderTopology
+import enum DualCameraEngine.VideoEncodingQualityFloor
+import enum DualCameraEngine.VideoPerformancePolicy
 import SwiftUI
 
 func cameraUIString(_ key: String) -> String {
@@ -117,6 +120,8 @@ struct CameraControlsView: View {
     let onGuides: () -> Void
     let onEdit: () -> Void
     let onSettingsChanged: (CaptureSettings) -> Void
+    let orientationLock: CameraOrientationLock
+    let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
     private var visibleModes: [CameraMode] {
         availableModes
@@ -154,7 +159,9 @@ struct CameraControlsView: View {
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
-        onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in }
+        onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in },
+        orientationLock: CameraOrientationLock = .automatic,
+        onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
     ) {
         _mode = mode
         _settings = settings
@@ -181,6 +188,8 @@ struct CameraControlsView: View {
         self.onGuides = onGuides
         self.onEdit = onEdit
         self.onSettingsChanged = onSettingsChanged
+        self.orientationLock = orientationLock
+        self.onOrientationLockChanged = onOrientationLockChanged
     }
 
     var body: some View {
@@ -476,6 +485,16 @@ struct CameraControlsView: View {
     private var expandedPanel: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 14) {
+                settingMenu(
+                    title: cameraUIString("camera.control.orientation"),
+                    value: cameraUIString(orientationLock.localizationKey)
+                ) {
+                    ForEach(CameraOrientationLock.allCases) { lock in
+                        Button(cameraUIString(lock.localizationKey)) {
+                            onOrientationLockChanged(lock)
+                        }
+                    }
+                }
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
@@ -630,6 +649,44 @@ struct CameraControlsView: View {
                 }
                 compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
                     .disabled(!capability.supportsAudio)
+            }
+            if mode.usesMultiCamSession {
+                HStack(spacing: 10) {
+                    settingMenu(
+                        title: cameraUIString("camera.menu.performancePolicy"),
+                        value: videoPerformancePolicyTitle(settings.videoPerformancePolicy)
+                    ) {
+                        ForEach(VideoPerformancePolicy.allCases, id: \.self) { policy in
+                            Button(videoPerformancePolicyTitle(policy)) {
+                                settings.videoPerformancePolicy = policy
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                    settingMenu(
+                        title: cameraUIString("camera.menu.encodingQuality"),
+                        value: videoEncodingQualityTitle(settings.videoEncodingQuality)
+                    ) {
+                        ForEach(VideoEncodingQualityFloor.allCases, id: \.self) { quality in
+                            Button(videoEncodingQualityTitle(quality)) {
+                                settings.videoEncodingQuality = quality
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                    settingMenu(
+                        title: cameraUIString("camera.menu.encoderTopology"),
+                        value: encoderTopologyTitle(settings.dualEncoderTopology)
+                    ) {
+                        ForEach(DualEncoderTopology.allCases, id: \.self) { topology in
+                            Button(encoderTopologyTitle(topology)) {
+                                settings.dualEncoderTopology = topology
+                                notifySettingsChanged()
+                            }
+                            .disabled(topology == .hardwareSoftware || topology == .softwareHardware)
+                        }
+                    }
+                }
             }
         }
     }
@@ -855,13 +912,15 @@ struct CameraControlsView: View {
                                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
                             }
                         }
-                    }
+                }
                 .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
+                .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
                 .accessibilityAddTraits(mode == candidate ? .isSelected : [])
             }
         }
         .frame(width: 210, height: 48)
         .background(.white.opacity(0.12), in: Capsule())
+        .accessibilityIdentifier("shotguide.camera.modePicker")
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
@@ -931,6 +990,7 @@ struct CameraControlsView: View {
             .opacity(isCaptureDisabled ? 0.5 : 1)
             .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start")) : cameraUIString("camera.capture.photo"))
             .accessibilityHint((mode.usesVideoShutter || isRecording) ? cameraUIString("camera.capture.videoHint") : cameraUIString("camera.capture.photoHint"))
+            .accessibilityIdentifier("shotguide.capture")
 
         }
         .padding(.horizontal, 28)
@@ -980,6 +1040,7 @@ struct CameraControlsView: View {
         }
         .accessibilityLabel(recentThumbnail == nil ? cameraUIString("camera.capture.photos") : cameraUIString("camera.capture.recent"))
         .accessibilityHint(cameraUIString("camera.capture.recentHint"))
+        .accessibilityIdentifier("shotguide.camera.recent")
     }
 
     @ViewBuilder
@@ -1377,6 +1438,32 @@ struct CameraControlsView: View {
         case .h264: return "H.264"
         case .hevc: return "HEVC"
         case .proRes422: return "ProRes"
+        }
+    }
+
+    private func videoPerformancePolicyTitle(_ policy: VideoPerformancePolicy) -> String {
+        switch policy {
+        case .automatic: cameraUIString("camera.videoPolicy.automatic")
+        case .resolutionAndFrameRatePriority: cameraUIString("camera.videoPolicy.resolutionFrameRate")
+        case .qualityPriority: cameraUIString("camera.videoPolicy.quality")
+        case .manual: cameraUIString("camera.videoPolicy.manual")
+        }
+    }
+
+    private func videoEncodingQualityTitle(_ quality: VideoEncodingQualityFloor) -> String {
+        switch quality {
+        case .high: cameraUIString("camera.encodingQuality.high")
+        case .balanced: cameraUIString("camera.encodingQuality.balanced")
+        case .economy: cameraUIString("camera.encodingQuality.economy")
+        }
+    }
+
+    private func encoderTopologyTitle(_ topology: DualEncoderTopology) -> String {
+        switch topology {
+        case .automatic: cameraUIString("camera.encoderTopology.automatic")
+        case .hardwareHardware: cameraUIString("camera.encoderTopology.hardware")
+        case .hardwareSoftware, .softwareHardware:
+            cameraUIString("camera.encoderTopology.unavailableMixed")
         }
     }
 

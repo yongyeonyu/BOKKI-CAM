@@ -1,6 +1,8 @@
 import AVKit
 import Photos
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 private let photoLibraryImageManager = PHCachingImageManager()
@@ -121,12 +123,21 @@ private enum PhotoLibraryLoadState: Equatable {
     case cancelled
 }
 
-private enum PhotoLibraryPaging {
+enum PhotoLibraryPaging {
     static func prefetchIndices(selection: Int, count: Int) -> Set<Int> {
         guard count > 0 else { return [] }
-        let lowerBound = max(0, selection - 1)
-        let upperBound = min(count - 1, selection + 1)
+        let selected = min(max(selection, 0), count - 1)
+        let lowerBound = max(0, selected - 1)
+        let upperBound = min(count - 1, selected + 1)
         return Set(lowerBound...upperBound)
+    }
+
+    static func pageIndices(selection: Int, count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let selected = min(max(selection, 0), count - 1)
+        let lowerBound = max(0, selected - 1)
+        let upperBound = min(count - 1, selected + 1)
+        return Array(lowerBound...upperBound)
     }
 
     static func targetSize(viewport: CGSize, scale: CGFloat) -> CGSize {
@@ -144,6 +155,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     private var requestID: PHImageRequestID?
     private var assetID: String?
     private var targetSize: CGSize = .zero
+    private var timeoutTask: Task<Void, Never>?
 
     static func updatePrefetch(
         assets: [PhotoLibraryAsset],
@@ -178,6 +190,19 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         self.targetSize = targetSize
         image = nil
         state = .loading(progress: nil)
+        timeoutTask?.cancel()
+        timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, let self,
+                  self.assetID == asset.localIdentifier,
+                  self.state != .loaded else { return }
+            if let requestID = self.requestID {
+                photoLibraryImageManager.cancelImageRequest(requestID)
+                self.requestID = nil
+            }
+            self.state = .failed("사진을 불러오는 시간이 초과되었습니다.")
+            CameraDiagnostics.shared.record("photo_library_image_timeout")
+        }
 
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
@@ -201,6 +226,11 @@ private final class PhotoLibraryImageLoader: ObservableObject {
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
             Task { @MainActor [weak self] in
                 guard let self, self.assetID == asset.localIdentifier else { return }
+                let isTerminal = cancelled || error != nil || !degraded
+                if isTerminal {
+                    self.timeoutTask?.cancel()
+                    self.requestID = nil
+                }
                 if cancelled {
                     self.state = .cancelled
                     CameraDiagnostics.shared.record("photo_library_image_cancelled")
@@ -223,11 +253,14 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     }
 
     func cancel() {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        let hadRequest = requestID != nil
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
             self.requestID = nil
         }
-        if state != .loaded {
+        if hadRequest && state != .loaded {
             assetID = nil
             state = .cancelled
             CameraDiagnostics.shared.record("photo_library_image_cancelled")
@@ -235,6 +268,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     }
 
     deinit {
+        timeoutTask?.cancel()
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
         }
@@ -249,6 +283,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     private let playbackCoordinator: PhotoLibraryPlaybackCoordinator
     private var requestID: PHImageRequestID?
     private var assetID: String?
+    private var timeoutTask: Task<Void, Never>?
 
     init(playbackCoordinator: PhotoLibraryPlaybackCoordinator) {
         self.playbackCoordinator = playbackCoordinator
@@ -259,6 +294,19 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         stop()
         assetID = asset.localIdentifier
         state = .loading(progress: nil)
+        timeoutTask?.cancel()
+        timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, let self,
+                  self.assetID == asset.localIdentifier,
+                  self.state != .loaded else { return }
+            if let requestID = self.requestID {
+                self.imageManager.cancelImageRequest(requestID)
+                self.requestID = nil
+            }
+            self.state = .failed("비디오를 불러오는 시간이 초과되었습니다.")
+            CameraDiagnostics.shared.record("photo_library_video_timeout")
+        }
 
         let options = PHVideoRequestOptions()
         options.deliveryMode = .highQualityFormat
@@ -274,6 +322,8 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
             let error = info?[PHImageErrorKey] as? Error
             Task { @MainActor [weak self] in
                 guard let self, self.assetID == asset.localIdentifier else { return }
+                self.timeoutTask?.cancel()
+                self.requestID = nil
                 if cancelled {
                     self.state = .cancelled
                     CameraDiagnostics.shared.record("photo_library_video_cancelled")
@@ -303,6 +353,8 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     }
 
     func stop() {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         if let requestID {
             imageManager.cancelImageRequest(requestID)
             self.requestID = nil
@@ -317,6 +369,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     }
 
     deinit {
+        timeoutTask?.cancel()
         if let requestID {
             imageManager.cancelImageRequest(requestID)
         }
@@ -351,12 +404,18 @@ struct PhotoLibraryView: View {
     @State private var horizontalDrag: CGFloat = 0
     @State private var dismissTranslation: CGFloat = 0
     @State private var isDismissing = false
+    @State private var systemPickerItem: PhotosPickerItem?
+    @State private var systemPickedImage: UIImage?
+    @State private var systemPickedPlayer: AVPlayer?
+    @State private var systemPickedVideoURL: URL?
+    @State private var systemPickerTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             content
         }
+        .accessibilityIdentifier("shotguide.photo.library")
         .task { await store.start() }
         .onChange(of: store.assets) { oldAssets, newAssets in
             let previousID = selectedAssetID ?? oldAssets[safe: selection]?.id
@@ -366,6 +425,12 @@ struct PhotoLibraryView: View {
                 selection = min(selection, max(newAssets.count - 1, 0))
             }
             selectedAssetID = newAssets[safe: selection]?.id
+        }
+        .onChange(of: systemPickerItem) { _, item in
+            loadSystemPickerItem(item)
+        }
+        .onDisappear {
+            clearSystemPickedMedia()
         }
         .preferredColorScheme(.dark)
     }
@@ -382,7 +447,11 @@ struct PhotoLibraryView: View {
         case .restricted:
             accessMessage(title: "사진 접근이 제한됨", detail: "기기 관리 정책에서 사진 접근을 허용해야 합니다.")
         case .authorized, .limited:
-            if store.assets.isEmpty {
+            if let systemPickedImage {
+                systemPickedViewer(image: systemPickedImage)
+            } else if let systemPickedPlayer {
+                systemPickedViewer(player: systemPickedPlayer)
+            } else if store.assets.isEmpty {
                 accessMessage(title: "사진과 비디오가 없음", detail: "기기 사진 앱에 저장된 항목이 여기에 표시됩니다.")
             } else {
                 viewer
@@ -394,18 +463,25 @@ struct PhotoLibraryView: View {
         GeometryReader { proxy in
             let viewport = proxy.size
             let targetSize = PhotoLibraryPaging.targetSize(viewport: viewport, scale: displayScale)
+            let pageIndices = PhotoLibraryPaging.pageIndices(
+                selection: selection,
+                count: store.assets.count
+            )
             ZStack(alignment: .topLeading) {
-                LazyHStack(spacing: 0) {
-                    ForEach(store.assets.indices, id: \.self) { index in
+                HStack(spacing: 0) {
+                    ForEach(pageIndices, id: \.self) { index in
                         assetPage(at: index, viewport: viewport, targetSize: targetSize)
                     }
                 }
                 .frame(
-                    width: viewport.width * CGFloat(store.assets.count),
+                    width: viewport.width * CGFloat(pageIndices.count),
                     height: viewport.height,
                     alignment: .leading
                 )
-                .offset(x: -CGFloat(selection) * viewport.width + horizontalDrag)
+                .offset(
+                    x: -CGFloat(selection - (pageIndices.first ?? selection)) * viewport.width
+                        + horizontalDrag
+                )
                 .onAppear {
                     PhotoLibraryImageLoader.updatePrefetch(
                         assets: store.assets,
@@ -426,7 +502,17 @@ struct PhotoLibraryView: View {
                     Button("완료") { close() }
                         .font(.body.weight(.semibold))
                         .accessibilityHint("사진 보관함을 닫습니다")
+                        .accessibilityIdentifier("shotguide.photo.library.close")
                     Spacer()
+                    PhotosPicker(
+                        selection: $systemPickerItem,
+                        matching: .any(of: [.images, .videos]),
+                        photoLibrary: .shared()
+                    ) {
+                        Image(systemName: "photo.on.rectangle")
+                    }
+                    .accessibilityLabel("시스템 사진에서 선택")
+                    .accessibilityHint("기본 사진 보관함에서 사진 또는 비디오를 엽니다")
                     Text("\(selection + 1) / \(store.assets.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.85))
@@ -537,6 +623,88 @@ struct PhotoLibraryView: View {
         dismiss()
     }
 
+    @ViewBuilder
+    private func systemPickedViewer(image: UIImage) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button("완료") { close() }
+                .font(.body.weight(.semibold))
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .accessibilityIdentifier("shotguide.photo.library.close")
+        }
+    }
+
+    @ViewBuilder
+    private func systemPickedViewer(player: AVPlayer) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            VideoPlayer(player: player)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onAppear { player.play() }
+            Button("완료") { close() }
+                .font(.body.weight(.semibold))
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .accessibilityIdentifier("shotguide.photo.library.close")
+        }
+    }
+
+    private func loadSystemPickerItem(_ item: PhotosPickerItem?) {
+        clearSystemPickedMedia()
+        guard let item else { return }
+
+        systemPickerTask = Task { @MainActor in
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    CameraDiagnostics.shared.record("photo_library_picker_failed", fields: [
+                        "reason": "empty_result"
+                    ])
+                    return
+                }
+                if item.supportedContentTypes.contains(where: { $0.conforms(to: .image) }),
+                   let image = UIImage(data: data) {
+                    systemPickedImage = image
+                    CameraDiagnostics.shared.record("photo_library_picker_loaded", fields: [
+                        "kind": "photo"
+                    ])
+                    return
+                }
+
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "mov"
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("shotguide-picker-\(UUID().uuidString).\(ext)")
+                try data.write(to: url, options: .atomic)
+                let player = AVPlayer(url: url)
+                systemPickedVideoURL = url
+                systemPickedPlayer = player
+                CameraDiagnostics.shared.record("photo_library_picker_loaded", fields: [
+                    "kind": "video"
+                ])
+            } catch is CancellationError {
+                return
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "photo_library_picker_failed")
+            }
+        }
+    }
+
+    private func clearSystemPickedMedia() {
+        systemPickerTask?.cancel()
+        systemPickerTask = nil
+        systemPickedPlayer?.pause()
+        systemPickedPlayer = nil
+        systemPickedImage = nil
+        if let url = systemPickedVideoURL {
+            try? FileManager.default.removeItem(at: url)
+            systemPickedVideoURL = nil
+        }
+    }
+
     private func accessMessage(title: String, detail: String) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "photo.on.rectangle.angled")
@@ -548,6 +716,15 @@ struct PhotoLibraryView: View {
                 .multilineTextAlignment(.center)
             Button("닫기") { dismiss() }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("shotguide.photo.library.close")
+            PhotosPicker(
+                selection: $systemPickerItem,
+                matching: .any(of: [.images, .videos]),
+                photoLibrary: .shared()
+            ) {
+                Label("시스템 사진에서 선택", systemImage: "photo.badge.plus")
+            }
+            .buttonStyle(.bordered)
         }
         .foregroundStyle(.white)
         .padding(28)
