@@ -140,7 +140,9 @@ actor CameraCaptureService {
         result.photoQuality.supportsDeferredDelivery = photoOutput.isAutoDeferredPhotoDeliverySupported
         result.photoQuality.supportsVirtualDeviceFusion = photoOutput.isVirtualDeviceFusionSupported
         result.photoQuality.supportsContentAwareDistortionCorrection = photoOutput.isContentAwareDistortionCorrectionSupported
-        result.photoQuality.supportsStillImageStabilization = photoOutput.isStillImageStabilizationSupported
+        result.photoQuality.supportsStillImageStabilization = devices
+            .flatMap(\.formats)
+            .contains(where: \.isHighPhotoQualitySupported)
         if let maximum = devices
             .flatMap(\.formats)
             .flatMap(\.supportedMaxPhotoDimensions)
@@ -238,20 +240,44 @@ actor CameraCaptureService {
     // MARK: Photo and video capture
 
     func capturePhoto(settings: CaptureSettings? = nil) async throws -> CaptureResult {
-        let requested = settings ?? currentSettings
+        let previousSettings = currentSettings
+        var requested = settings ?? currentSettings
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
         }
         guard !requested.mode.requiresVideoRecording else {
             throw CaptureError.unsupported("사진 모드가 아님")
         }
+        // Preserve the latest interactive focus/exposure points when a
+        // caller passes a settings snapshot that predates the tap gesture.
+        requested.focusPoint = requested.focusPoint ?? currentSettings.focusPoint
+        requested.exposurePoint = requested.exposurePoint ?? currentSettings.exposurePoint
         currentSettings = requested
         if requested.livePhotoEnabled {
             if await requestMicrophoneAuthorization() {
                 try addAudioInputIfNeeded()
             }
         }
-        try configureSession(for: requested)
+        let graphMatches = activeGraph == CaptureGraphDescriptor.forSettings(requested)
+        let inputMatches = currentVideoInput?.device.position == (requested.position == .front ? .front : .back)
+            && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
+        let needsConfiguration = !isConfigured
+            || !graphMatches
+            || !inputMatches
+            || previousSettings.mode != requested.mode
+            || previousSettings.lensID != requested.lensID
+            || previousSettings.photoResolution != requested.photoResolution
+            || previousSettings.photoCodec != requested.photoCodec
+            || previousSettings.livePhotoEnabled != requested.livePhotoEnabled
+            || previousSettings.hdrEnabled != requested.hdrEnabled
+            || previousSettings.autoMacroEnabled != requested.autoMacroEnabled
+        if needsConfiguration {
+            try configureSession(for: requested)
+        } else if let device = currentVideoInput?.device {
+            // Keep a shutter press from rebuilding the graph, while still
+            // applying the latest zoom, focus, exposure and torch controls.
+            try configureDevice(device, for: requested)
+        }
         guard session.isRunning else { throw CaptureError.notConfigured }
 
         if requested.timerDuration > 0 {
@@ -261,6 +287,7 @@ actor CameraCaptureService {
         }
 
         lifecycle = .capturingPhoto
+        try await settleFocusAndExposure(for: requested)
         let result: CaptureResult
         do {
             result = try await performPhotoCapture(requested)
@@ -606,20 +633,15 @@ actor CameraCaptureService {
             throw CaptureError.unsupported("초점 위치")
         }
         try device.lockForConfiguration()
-        do {
-            device.focusPointOfInterest = normalizedPoint
-            configureNearFocus(for: device, enabled: currentSettings.autoMacroEnabled)
-            if device.isFocusModeSupported(.continuousAutoFocus) {
-                device.focusMode = .continuousAutoFocus
-            } else if device.isFocusModeSupported(.autoFocus) {
-                device.focusMode = .autoFocus
-            }
-            currentSettings.focusPoint = device.focusPointOfInterest
-            device.unlockForConfiguration()
-        } catch {
-            device.unlockForConfiguration()
-            throw error
+        device.focusPointOfInterest = normalizedPoint
+        configureNearFocus(for: device, enabled: currentSettings.autoMacroEnabled)
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        } else if device.isFocusModeSupported(.autoFocus) {
+            device.focusMode = .autoFocus
         }
+        currentSettings.focusPoint = device.focusPointOfInterest
+        device.unlockForConfiguration()
 
         // Let the hardware settle before returning. This prevents a rapid
         // focus/exposure gesture from racing the virtual-camera fallback.
@@ -826,8 +848,10 @@ actor CameraCaptureService {
 
         let responsive = zeroShutterLag && photoOutput.isResponsiveCaptureSupported
         photoOutput.isResponsiveCaptureEnabled = responsive
-        photoOutput.isFastCapturePrioritizationEnabled = responsive
-            && photoOutput.isFastCapturePrioritizationSupported
+        // Fast capture prioritization may lower the requested photo quality
+        // during rapid captures. Burst explicitly requests `.speed` per
+        // photo when that trade-off is intentional.
+        photoOutput.isFastCapturePrioritizationEnabled = false
 
         let deferred = usesProcessedPhoto
             && photoOutput.isAutoDeferredPhotoDeliverySupported
@@ -844,6 +868,19 @@ actor CameraCaptureService {
         defer { device.unlockForConfiguration() }
 
         device.videoZoomFactor = hardwareZoomFactor(forDisplayFactor: settings.zoomFactor, device: device)
+
+        if let focusPoint = settings.focusPoint, device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = CGPoint(
+                x: min(max(focusPoint.x, 0), 1),
+                y: min(max(focusPoint.y, 0), 1)
+            )
+        }
+        if let exposurePoint = settings.exposurePoint, device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = CGPoint(
+                x: min(max(exposurePoint.x, 0), 1),
+                y: min(max(exposurePoint.y, 0), 1)
+            )
+        }
 
         let exposureBias = min(max(settings.exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
         device.setExposureTargetBias(exposureBias, completionHandler: nil)
@@ -896,6 +933,22 @@ actor CameraCaptureService {
         }
     }
 
+    /// A still capture can be requested immediately after a session/zoom or
+    /// lens change. Let the public camera controls finish their AF/AE settle
+    /// window first; otherwise close subjects are frequently captured during
+    /// focus travel even though the preview settles a moment later.
+    private func settleFocusAndExposure(for settings: CaptureSettings) async throws {
+        guard settings.mode.isPhotoMode,
+              let device = currentVideoInput?.device else { return }
+
+        let maximumWaits = 16
+        for _ in 0..<maximumWaits {
+            try Task.checkCancellation()
+            guard device.isAdjustingFocus || device.isAdjustingExposure else { return }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+    }
+
     private func configureNearFocus(for device: AVCaptureDevice, enabled: Bool) {
         let isVirtual = device.isVirtualDevice && !device.constituentDevices.isEmpty
         if isVirtual,
@@ -928,9 +981,9 @@ actor CameraCaptureService {
         let preferredFormat: AVCaptureDevice.Format?
         switch settings.mode {
         case .photo, .pano:
-            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false)
+            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
         case .portrait:
-            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true)
+            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true, settings: settings)
         case .video, .timeLapse:
             preferredFormat = preferredVideoFormat(for: device, settings: settings)
         case .cinematic:
@@ -991,13 +1044,67 @@ actor CameraCaptureService {
 
     private func preferredPhotoFormat(
         for device: AVCaptureDevice,
-        requiresDepth: Bool
+        requiresDepth: Bool,
+        settings: CaptureSettings
     ) -> AVCaptureDevice.Format? {
-        device.formats
+        let candidates = device.formats
             .filter { !requiresDepth || !$0.supportedDepthDataFormats.isEmpty }
-            .max { lhs, rhs in
-                maximumPhotoPixelCount(lhs) < maximumPhotoPixelCount(rhs)
+        let targetPixels = targetPhotoPixelCount(for: settings, device: device)
+        let formatsMaintainingTarget = candidates.filter {
+            maximumPhotoPixelCount($0) >= targetPixels
+        }
+        let rankedCandidates = formatsMaintainingTarget.isEmpty ? candidates : formatsMaintainingTarget
+        return rankedCandidates.sorted { lhs, rhs in
+            // The largest still dimension is not a proxy for the best live
+            // camera format. On recent iPhones the 48 MP readout can expose a
+            // small/soft preview. Prefer formats that advertise Apple's
+            // high-quality photo path, then keep the largest sensor readout
+            // for the live preview. The selected maxPhotoDimensions below is
+            // always taken from the chosen format, so the pair is valid.
+            let lhsQualityRank = photoQualityRank(lhs)
+            let rhsQualityRank = photoQualityRank(rhs)
+            if lhsQualityRank != rhsQualityRank {
+                return lhsQualityRank > rhsQualityRank
             }
+            let lhsPreviewPixels = previewPixelCount(lhs)
+            let rhsPreviewPixels = previewPixelCount(rhs)
+            if lhsPreviewPixels != rhsPreviewPixels {
+                return lhsPreviewPixels > rhsPreviewPixels
+            }
+            let lhsFrameRate = lhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            let rhsFrameRate = rhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            if lhsFrameRate != rhsFrameRate {
+                return lhsFrameRate > rhsFrameRate
+            }
+            return maximumPhotoPixelCount(lhs) > maximumPhotoPixelCount(rhs)
+        }.first
+    }
+
+    private func targetPhotoPixelCount(
+        for settings: CaptureSettings,
+        device: AVCaptureDevice
+    ) -> Int64 {
+        switch settings.photoResolution {
+        case .automatic:
+            return device.formats.map(maximumPhotoPixelCount).max() ?? 0
+        case .megapixels12:
+            return 12_000_000
+        case .megapixels24:
+            return 24_000_000
+        case .megapixels48:
+            return 48_000_000
+        }
+    }
+
+    private func photoQualityRank(_ format: AVCaptureDevice.Format) -> Int {
+        if format.isHighestPhotoQualitySupported { return 2 }
+        if format.isHighPhotoQualitySupported { return 1 }
+        return 0
+    }
+
+    private func previewPixelCount(_ format: AVCaptureDevice.Format) -> Int64 {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return Int64(dimensions.width) * Int64(dimensions.height)
     }
 
     private func preferredVideoFormat(

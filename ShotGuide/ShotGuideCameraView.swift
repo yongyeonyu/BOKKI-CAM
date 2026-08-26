@@ -112,8 +112,8 @@ struct GuideEditorView: View {
                 break
             }
         }
-        .sheet(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
-            RecentCaptureView(result: camera.recentResult, thumbnail: camera.recentThumbnail)
+        .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
+            PhotoLibraryView()
         }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button("확인", role: .cancel) { camera.lastError = nil }
@@ -278,38 +278,6 @@ private struct PanoramaGuideOverlay: View {
         .padding(.bottom, 170)
         .shadow(color: .black.opacity(0.8), radius: 3)
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct RecentCaptureView: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let result: CaptureResult?
-    let thumbnail: UIImage?
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if result?.kind == .video, let url = result?.fileURL {
-                    VideoPlayer(player: AVPlayer(url: url))
-                } else if let thumbnail {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    ContentUnavailableView("최근 촬영 없음", systemImage: "photo.on.rectangle")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
-            .navigationTitle("최근 촬영")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("완료") { dismiss() }
-                }
-            }
-        }
     }
 }
 

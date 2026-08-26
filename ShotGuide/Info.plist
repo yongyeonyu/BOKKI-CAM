@@ -23,7 +23,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>ShotGuide saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>ShotGuide shows your most recent captured photo or video.</string>
+	<string>ShotGuide lets you browse photos and videos in your photo library.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
