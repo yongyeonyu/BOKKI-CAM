@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CoreImage
 import CoreMedia
 import Foundation
 import ImageIO
@@ -387,8 +388,27 @@ actor CameraCaptureService {
             livePhotoURL: livePhotoURL,
             prioritization: prioritization
         )
+        let capturedAt = Date()
         let result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
-            let delegate = PhotoCaptureDelegate(settings: settings, livePhotoURL: livePhotoURL) { result in
+            let device = currentVideoInput?.device
+            let nearSubject = settings.mode == .portrait
+                || (settings.autoMacroEnabled && device?.deviceType == .builtInUltraWideCamera)
+            let lowLight = device.map {
+                $0.iso > ($0.activeFormat.maxISO * 0.45)
+                    || CMTimeGetSeconds($0.exposureDuration) > (1.0 / 30.0)
+            } ?? false
+            let focusPlan = AdaptiveFocusStackPlanner.plan(
+                nearSubject: nearSubject,
+                lowLight: lowLight,
+                thermalState: ProcessInfo.processInfo.thermalState
+            )
+            let delegate = PhotoCaptureDelegate(
+                settings: settings,
+                livePhotoURL: livePhotoURL,
+                capturedAt: capturedAt,
+                lensPosition: currentVideoInput?.device.lensPosition,
+                focusStackPlan: focusPlan
+            ) { result in
                 continuation.resume(with: result)
             }
             photoDelegate = delegate
@@ -396,6 +416,7 @@ actor CameraCaptureService {
         }
         photoDelegate = nil
         var transformed = transformedPhotoResult(result, settings: settings)
+        transformed = portraitProcessedResult(transformed, settings: settings)
         if settings.photoCodec == .raw,
            let data = transformed.data,
            let profile = CameraDNGMetadataReader.profile(
@@ -413,10 +434,43 @@ actor CameraCaptureService {
                 mode: transformed.mode,
                 capturedAt: transformed.capturedAt,
                 metadata: metadata,
+                photoPayload: transformed.photoPayload,
                 savedToPhotos: transformed.savedToPhotos
             )
         }
         return transformed
+    }
+
+    private func portraitProcessedResult(
+        _ result: CaptureResult,
+        settings: CaptureSettings
+    ) -> CaptureResult {
+        guard settings.mode == .portrait,
+              settings.photoCodec != .raw,
+              result.metadata["resourceType"] != "photoProxy",
+              result.pairedVideoURL == nil,
+              let payload = result.photoPayload,
+              let depthData = payload.depthData,
+              let processed = DepthBokehRenderer().render(
+                  imageData: payload.imageData,
+                  depthData: depthData,
+                  portraitEffectsMatteData: payload.portraitEffectsMatte,
+                  radius: max(2, min(16, 22 / max(Double(settings.simulatedAperture), 1.2)))
+              ) else { return result }
+        var metadata = result.metadata
+        metadata["shotguideDepthBokehApplied"] = "true"
+        metadata["nativeOriginalPreserved"] = "true"
+        return CaptureResult(
+            kind: result.kind,
+            data: processed,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            photoPayload: payload,
+            savedToPhotos: result.savedToPhotos
+        )
     }
 
     private func transformedPhotoResult(
@@ -442,6 +496,7 @@ actor CameraCaptureService {
             mode: result.mode,
             capturedAt: result.capturedAt,
             metadata: metadata,
+            photoPayload: result.photoPayload,
             savedToPhotos: result.savedToPhotos
         )
     }
@@ -1499,9 +1554,16 @@ private extension CaptureFlashMode {
 
 private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let settings: CaptureSettings
+    private let capturedAt: Date
+    private let lensPosition: Float?
+    private let focusStackPlan: FocusStackPlan
     private let completion: (Result<CaptureResult, Error>) -> Void
     private var photoData: Data?
     private var metadata: [String: String] = [:]
+    private var depthData: Data?
+    private var portraitEffectsMatte: Data?
+    private var calibrationData: Data?
+    private var timestampSeconds: Double = 0
     private var livePhotoURL: URL?
     private var processingError: Error?
     private var didComplete = false
@@ -1509,9 +1571,15 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
     init(
         settings: CaptureSettings,
         livePhotoURL: URL?,
+        capturedAt: Date,
+        lensPosition: Float?,
+        focusStackPlan: FocusStackPlan,
         completion: @escaping (Result<CaptureResult, Error>) -> Void
     ) {
         self.settings = settings
+        self.capturedAt = capturedAt
+        self.lensPosition = lensPosition
+        self.focusStackPlan = focusStackPlan
         self.livePhotoURL = livePhotoURL
         self.completion = completion
         super.init()
@@ -1531,6 +1599,28 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
             return
         }
         photoData = data
+        timestampSeconds = photo.timestamp.seconds
+        if let value = photo.depthData {
+            depthData = auxiliaryImageData(from: value.depthDataMap)
+            metadata["depthDataAvailable"] = "true"
+        } else {
+            metadata["depthDataAvailable"] = "false"
+        }
+        if let value = photo.portraitEffectsMatte {
+            portraitEffectsMatte = auxiliaryImageData(from: value.mattingImage)
+            metadata["portraitEffectsMatteAvailable"] = "true"
+        } else {
+            metadata["portraitEffectsMatteAvailable"] = "false"
+        }
+        if let value = photo.cameraCalibrationData {
+            calibrationData = try? NSKeyedArchiver.archivedData(
+                withRootObject: value,
+                requiringSecureCoding: false
+            )
+            metadata["calibrationDataAvailable"] = "true"
+        } else {
+            metadata["calibrationDataAvailable"] = "false"
+        }
         for (key, value) in photo.metadata {
             metadata[key] = String(describing: value)
         }
@@ -1583,13 +1673,47 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
             completion(.failure(CaptureError.captureFailed("사진 데이터가 없습니다.")))
             return
         }
+        var resultMetadata = metadata
+        resultMetadata["captureTimestampSeconds"] = String(timestampSeconds)
+        resultMetadata["focusStackFrameCountRecommended"] = String(focusStackPlan.frameCount)
+        resultMetadata["focusStackCaptureExecuted"] = "false"
+        if let lensPosition {
+            resultMetadata["lensPosition"] = String(lensPosition)
+        }
+        let payload = PhotoCapturePayload(
+            imageData: photoData,
+            depthData: depthData,
+            portraitEffectsMatte: portraitEffectsMatte,
+            calibrationData: calibrationData,
+            timestampSeconds: timestampSeconds,
+            capturedAt: capturedAt,
+            lensPosition: lensPosition,
+            focusStackPlan: focusStackPlan
+        )
         completion(.success(CaptureResult(
             kind: .photo,
             data: photoData,
             pairedVideoURL: livePhotoURL,
             mode: settings.mode,
-            metadata: metadata
+            capturedAt: capturedAt,
+            metadata: resultMetadata,
+            photoPayload: payload
         )))
+    }
+
+    private func auxiliaryImageData(from pixelBuffer: CVPixelBuffer) -> Data? {
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let cgImage = context.createCGImage(image, from: image.extent) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
     }
 }
 

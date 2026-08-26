@@ -2,6 +2,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 import Vision
 
 /// A processing preset owned by ShotGuide. These names do not claim parity with
@@ -609,6 +610,122 @@ protocol FrameProcessor: AnyObject {
     ) throws
 }
 
+/// Core Image portrait renderer backed by the depth and matte buffers that
+/// AVFoundation exposes on supported devices. The input image is never
+/// mutated; callers can keep the native encoded photo as a fallback.
+final class DepthBokehRenderer {
+    private let context: CIContext
+
+    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+        self.context = context
+    }
+
+    func render(
+        image: CIImage,
+        depthPixelBuffer: CVPixelBuffer,
+        portraitEffectsMattePixelBuffer: CVPixelBuffer? = nil,
+        radius: Double = 4
+    ) -> CIImage? {
+        let depth = normalizedMask(CIImage(cvPixelBuffer: depthPixelBuffer), to: image.extent)
+        guard let depth, !depth.extent.isEmpty else { return nil }
+
+        var mask = depth
+        if let mattePixelBuffer = portraitEffectsMattePixelBuffer {
+            let matte = normalizedMask(
+                CIImage(cvPixelBuffer: mattePixelBuffer),
+                to: image.extent
+            )?.applyingFilter("CIColorInvert")
+            if let matte {
+                mask = matte.applyingFilter("CIMultiplyCompositing", parameters: [
+                    kCIInputBackgroundImageKey: mask
+                ]).cropped(to: image.extent)
+            }
+        }
+
+        let blur = CIFilter(name: "CIMaskedVariableBlur")
+        blur?.setValue(image, forKey: kCIInputImageKey)
+        blur?.setValue(mask, forKey: "inputMask")
+        blur?.setValue(min(max(radius, 0), 24), forKey: kCIInputRadiusKey)
+        return blur?.outputImage?.cropped(to: image.extent)
+    }
+
+    /// Convenience path for payloads persisted by `PhotoCapturePayload`.
+    /// Data is expected to contain an image representation of the auxiliary
+    /// map (PNG/HEIF/TIFF), never private sensor-register data.
+    func render(
+        imageData: Data,
+        depthData: Data?,
+        portraitEffectsMatteData: Data? = nil,
+        radius: Double = 4
+    ) -> Data? {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let depthData,
+              let depthSource = CGImageSourceCreateWithData(depthData as CFData, nil),
+              let depthImage = CGImageSourceCreateImageAtIndex(depthSource, 0, nil),
+              let depthBuffer = makePixelBuffer(from: depthImage),
+              let rendered = render(
+                  image: CIImage(cgImage: image),
+                  depthPixelBuffer: depthBuffer,
+                  portraitEffectsMattePixelBuffer: portraitEffectsMatteData.flatMap {
+                      guard let matteSource = CGImageSourceCreateWithData($0 as CFData, nil),
+                            let matteImage = CGImageSourceCreateImageAtIndex(matteSource, 0, nil)
+                      else { return nil }
+                      return makePixelBuffer(from: matteImage)
+                  },
+                  radius: radius
+              ),
+              let outputImage = context.createCGImage(rendered, from: rendered.extent) else {
+            return nil
+        }
+
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            UTType.heic.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, outputImage, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+
+    private func normalizedMask(_ image: CIImage, to extent: CGRect) -> CIImage? {
+        guard !image.extent.isEmpty else { return nil }
+        let scaled = image
+            .oriented(.up)
+            .transformed(by: CGAffineTransform(
+                scaleX: extent.width / max(image.extent.width, 1),
+                y: extent.height / max(image.extent.height, 1)
+            ))
+            .cropped(to: extent)
+        return scaled.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 0,
+            kCIInputContrastKey: 1.2
+        ])
+    }
+
+    private func makePixelBuffer(from image: CGImage) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            image.width,
+            image.height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &buffer
+        )
+        guard status == kCVReturnSuccess, let buffer else { return nil }
+        context.render(
+            CIImage(cgImage: image),
+            to: buffer,
+            bounds: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+            colorSpace: CGColorSpaceCreateDeviceGray()
+        )
+        return buffer
+    }
+}
+
 /// Public-API Core Image processing. It is intentionally conservative: it
 /// applies local tone and color operations, and only uses depth when the caller
 /// already has a permitted depth buffer. It does not acquire camera frames.
@@ -750,22 +867,11 @@ final class CameraFrameProcessor: FrameProcessor {
         to image: CIImage,
         depthPixelBuffer: CVPixelBuffer
     ) -> CIImage? {
-        let depth = CIImage(cvPixelBuffer: depthPixelBuffer)
-        guard !depth.extent.isEmpty else { return nil }
-
-        let mask = depth
-            .oriented(.up)
-            .transformed(by: CGAffineTransform(
-                scaleX: image.extent.width / max(depth.extent.width, 1),
-                y: image.extent.height / max(depth.extent.height, 1)
-            ))
-            .cropped(to: image.extent)
-
-        let blur = CIFilter(name: "CIMaskedVariableBlur")
-        blur?.setValue(image, forKey: kCIInputImageKey)
-        blur?.setValue(mask, forKey: "inputMask")
-        blur?.setValue(4.0, forKey: kCIInputRadiusKey)
-        return blur?.outputImage?.cropped(to: image.extent)
+        return DepthBokehRenderer(context: context).render(
+            image: image,
+            depthPixelBuffer: depthPixelBuffer,
+            radius: 4
+        )
     }
 
     private func applyStyle(

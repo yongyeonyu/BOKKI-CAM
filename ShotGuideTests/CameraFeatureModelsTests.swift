@@ -99,4 +99,47 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(result.metadata["guide"])
         XCTAssertNil(result.metadata["overlay"])
     }
+
+    func testAdaptiveFocusStackPlannerUsesBoundedPlansAndNativeFallback() {
+        let daylight = AdaptiveFocusStackPlanner.plan(nearSubject: true)
+        XCTAssertEqual(daylight.frameCount, 3)
+        XCTAssertEqual(daylight.focusOffsets.count, 3)
+        XCTAssertTrue(daylight.requiresStableScene)
+        XCTAssertFalse(daylight.usesNativeSingleFrame)
+
+        let uncertain = AdaptiveFocusStackPlanner.plan(nearSubject: true, focusConfidence: 0.5)
+        XCTAssertEqual(uncertain.frameCount, 5)
+
+        let lowLight = AdaptiveFocusStackPlanner.plan(
+            nearSubject: true,
+            lowLight: true,
+            focusConfidence: 0.2
+        )
+        XCTAssertEqual(lowLight.frameCount, 7)
+        XCTAssertEqual(lowLight.focusOffsets.count, 7)
+
+        let moving = AdaptiveFocusStackPlanner.plan(nearSubject: true, motionScore: 0.8)
+        XCTAssertEqual(moving, .nativeSingleFrame)
+        let distant = AdaptiveFocusStackPlanner.plan(nearSubject: false)
+        XCTAssertEqual(distant, .nativeSingleFrame)
+    }
+
+    func testPhotoCapturePayloadPreservesNativeImageAndAuxiliaryValues() throws {
+        let payload = PhotoCapturePayload(
+            imageData: Data([1, 2, 3]),
+            depthData: Data([4]),
+            portraitEffectsMatte: Data([5]),
+            calibrationData: Data([6]),
+            timestampSeconds: 123.5,
+            lensPosition: 0.42,
+            focusStackPlan: .nativeSingleFrame
+        )
+        XCTAssertEqual(payload.imageData, Data([1, 2, 3]))
+        XCTAssertEqual(payload.depthData, Data([4]))
+        XCTAssertEqual(payload.portraitEffectsMatte, Data([5]))
+        XCTAssertEqual(payload.calibrationData, Data([6]))
+        XCTAssertEqual(payload.timestampSeconds, 123.5)
+        XCTAssertEqual(payload.lensPosition, 0.42)
+        XCTAssertTrue(payload.nativeOriginalPreserved)
+    }
 }

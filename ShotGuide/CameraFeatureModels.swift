@@ -389,6 +389,10 @@ struct CaptureResult: Sendable {
     let mode: CameraMode
     let capturedAt: Date
     let metadata: [String: String]
+    /// Native photo plus the public auxiliary capture values used by the
+    /// optional on-device portrait/focus pipeline. The native encoded image
+    /// remains the source of truth when processing cannot be adopted.
+    let photoPayload: PhotoCapturePayload?
     var savedToPhotos: Bool
 
     init(
@@ -399,6 +403,7 @@ struct CaptureResult: Sendable {
         mode: CameraMode,
         capturedAt: Date = Date(),
         metadata: [String: String] = [:],
+        photoPayload: PhotoCapturePayload? = nil,
         savedToPhotos: Bool = false
     ) {
         self.kind = kind
@@ -408,7 +413,119 @@ struct CaptureResult: Sendable {
         self.mode = mode
         self.capturedAt = capturedAt
         self.metadata = metadata
+        self.photoPayload = photoPayload
         self.savedToPhotos = savedToPhotos
+    }
+}
+
+/// A serializable snapshot of the public auxiliary data delivered with a
+/// still capture. Auxiliary maps are kept as data so this value can cross the
+/// capture actor without exposing AVFoundation reference types.
+struct PhotoCapturePayload: Codable, Equatable, Sendable {
+    let imageData: Data
+    let depthData: Data?
+    let portraitEffectsMatte: Data?
+    let calibrationData: Data?
+    let timestampSeconds: Double
+    let capturedAt: Date
+    let lensPosition: Float?
+    let focusStackPlan: FocusStackPlan
+    let nativeOriginalPreserved: Bool
+
+    init(
+        imageData: Data,
+        depthData: Data? = nil,
+        portraitEffectsMatte: Data? = nil,
+        calibrationData: Data? = nil,
+        timestampSeconds: Double = 0,
+        capturedAt: Date = Date(),
+        lensPosition: Float? = nil,
+        focusStackPlan: FocusStackPlan = .nativeSingleFrame,
+        nativeOriginalPreserved: Bool = true
+    ) {
+        self.imageData = imageData
+        self.depthData = depthData
+        self.portraitEffectsMatte = portraitEffectsMatte
+        self.calibrationData = calibrationData
+        self.timestampSeconds = timestampSeconds
+        self.capturedAt = capturedAt
+        self.lensPosition = lensPosition
+        self.focusStackPlan = focusStackPlan
+        self.nativeOriginalPreserved = nativeOriginalPreserved
+    }
+}
+
+/// Adaptive focus-stack decision. A single native frame is selected whenever
+/// the scene is not sufficiently stable or the system is thermally limited.
+struct FocusStackPlan: Codable, Equatable, Sendable {
+    let frameCount: Int
+    let focusOffsets: [Float]
+    let maximumDuration: TimeInterval
+    let requiresStableScene: Bool
+    let usesNativeSingleFrame: Bool
+
+    static let nativeSingleFrame = FocusStackPlan(
+        frameCount: 1,
+        focusOffsets: [0],
+        maximumDuration: 0,
+        requiresStableScene: false,
+        usesNativeSingleFrame: true
+    )
+
+    init(
+        frameCount: Int,
+        focusOffsets: [Float],
+        maximumDuration: TimeInterval,
+        requiresStableScene: Bool,
+        usesNativeSingleFrame: Bool = false
+    ) {
+        let allowedCount: Int
+        switch frameCount {
+        case 3, 5, 7: allowedCount = frameCount
+        default: allowedCount = 1
+        }
+        self.frameCount = allowedCount
+        self.focusOffsets = allowedCount == 1 ? [0] : Array(focusOffsets.prefix(allowedCount))
+        self.maximumDuration = max(0, maximumDuration)
+        self.requiresStableScene = requiresStableScene
+        self.usesNativeSingleFrame = usesNativeSingleFrame || allowedCount == 1
+    }
+}
+
+/// Chooses a bounded stack size using only public scene/device observations.
+/// The planner never forces a multi-frame capture when motion or thermal
+/// pressure makes a native single frame safer.
+enum AdaptiveFocusStackPlanner {
+    static func plan(
+        nearSubject: Bool,
+        lowLight: Bool = false,
+        motionScore: Double = 0,
+        focusConfidence: Double = 1,
+        thermalState: ProcessInfo.ThermalState = .nominal
+    ) -> FocusStackPlan {
+        let motion = min(max(motionScore, 0), 1)
+        let confidence = min(max(focusConfidence, 0), 1)
+        guard nearSubject, motion < 0.35, thermalState != .serious, thermalState != .critical else {
+            return .nativeSingleFrame
+        }
+
+        let count: Int
+        if lowLight && confidence < 0.35 {
+            count = 7
+        } else if confidence < 0.65 {
+            count = 5
+        } else {
+            count = 3
+        }
+        let span: Float = count == 7 ? 0.12 : count == 5 ? 0.10 : 0.08
+        let step = span / Float(max(count - 1, 1))
+        let offsets = (0..<count).map { Float($0) * step - span / 2 }
+        return FocusStackPlan(
+            frameCount: count,
+            focusOffsets: offsets,
+            maximumDuration: count == 7 ? 0.35 : count == 5 ? 0.29 : 0.24,
+            requiresStableScene: true
+        )
     }
 }
 
