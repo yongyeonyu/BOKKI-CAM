@@ -362,12 +362,14 @@ enum CaptureVideoCodec: String, Codable, CaseIterable, Hashable, Sendable {
     case h264
     case hevc
     case proRes422
+    case av1Experimental
 
     var avCodec: AVVideoCodecType {
         switch self {
         case .h264: return .h264
         case .hevc: return .hevc
         case .proRes422: return .proRes422
+        case .av1Experimental: return .hevc
         }
     }
 }
@@ -376,6 +378,7 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Sendable {
     case fourByThree = "4:3"
     case sixteenByNine = "16:9"
     case oneByOne = "1:1"
+    case nineBySixteen = "9:16"
 
     var id: String { rawValue }
 }
@@ -467,6 +470,7 @@ struct CaptureSettings: Equatable, Sendable {
     var levelEnabled: Bool
     var videoResolution: CaptureVideoResolution
     var frameRate: Double
+    var timeLapseIntervalSeconds: Double
     var dualFrontVideoResolution: CaptureVideoResolution
     var dualFrontFrameRate: Double
     var dualBackVideoResolution: CaptureVideoResolution
@@ -519,6 +523,7 @@ struct CaptureSettings: Equatable, Sendable {
         levelEnabled: true,
         videoResolution: .automatic,
         frameRate: 30,
+        timeLapseIntervalSeconds: 0.5,
         dualFrontVideoResolution: .automatic,
         dualFrontFrameRate: 30,
         dualBackVideoResolution: .automatic,

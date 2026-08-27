@@ -31,6 +31,28 @@ struct DualAspectCaptureSet: Codable, Equatable, Sendable {
 actor DualAspectVideoProcessor {
     func process(
         sourceURL: URL,
+        aspectRatio: CameraAspectRatio
+    ) async throws -> DualAspectDerivative {
+        let target: AspectRatio = switch aspectRatio {
+        case .fourByThree: .fourByThree
+        case .sixteenByNine: .sixteenByNine
+        case .oneByOne: .oneByOne
+        case .nineBySixteen: .nineBySixteen
+        }
+        let directory = try makeDirectory(captureID: UUID().uuidString)
+        let outputURL = directory.appendingPathComponent("video-\(aspectRatio.rawValue.replacingOccurrences(of: ":", with: "x")).mov")
+        let derivative = try await export(
+            sourceURL: sourceURL,
+            target: target,
+            center: CGPoint(x: 0.5, y: 0.5),
+            outputURL: outputURL
+        )
+        try? FileManager.default.removeItem(at: sourceURL)
+        return derivative
+    }
+
+    func process(
+        sourceURL: URL,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
     ) async throws -> DualAspectCaptureSet {

@@ -518,7 +518,8 @@ actor CameraCaptureService {
     func saveProcessedPhoto(
         _ data: Data,
         mode: CameraMode,
-        metadata: [String: String]
+        metadata: [String: String],
+        saveToPhotos: Bool? = nil
     ) async throws -> CaptureResult {
         var result = CaptureResult(
             kind: .photo,
@@ -526,7 +527,7 @@ actor CameraCaptureService {
             mode: mode,
             metadata: metadata
         )
-        if currentSettings.saveToPhotos {
+        if saveToPhotos ?? currentSettings.saveToPhotos {
             result.savedToPhotos = try await savePhotoToLibrary(
                 data,
                 pairedVideoURL: nil,
@@ -886,6 +887,7 @@ actor CameraCaptureService {
         case .fourByThree: 4 / 3
         case .sixteenByNine: 16 / 9
         case .oneByOne: 1
+        case .nineBySixteen: 9 / 16
         }
         let targetRatio = image.width >= image.height ? requestedRatio : 1 / requestedRatio
         let currentRatio = CGFloat(image.width) / CGFloat(image.height)
@@ -938,6 +940,7 @@ actor CameraCaptureService {
             let recorder = TimeLapseRecordingCoordinator(
                 outputURL: url,
                 playbackFrameRate: 30,
+                captureIntervalSeconds: requested.timeLapseIntervalSeconds,
                 videoCodec: requested.videoCodec.avCodec,
                 hdrEnabled: requested.hdrEnabled,
                 rotationAngle: videoRotationAngle
@@ -2705,6 +2708,7 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let outputURL: URL
     private let playbackFrameRate: Double
+    private let captureIntervalSeconds: Double
     private let videoCodec: AVVideoCodecType
     private let hdrEnabled: Bool
     private let rotationAngle: CGFloat
@@ -2730,12 +2734,17 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     init(
         outputURL: URL,
         playbackFrameRate: Double,
+        captureIntervalSeconds: Double,
         videoCodec: AVVideoCodecType,
         hdrEnabled: Bool,
         rotationAngle: CGFloat
     ) {
         self.outputURL = outputURL
         self.playbackFrameRate = max(1, playbackFrameRate)
+        self.captureIntervalSeconds = [0.5, 1, 2, 5, 10].contains(captureIntervalSeconds)
+            ? captureIntervalSeconds
+            : 0.5
+        selectedIntervalSeconds = self.captureIntervalSeconds
         self.videoCodec = videoCodec
         self.hdrEnabled = hdrEnabled
         self.rotationAngle = rotationAngle
@@ -2764,10 +2773,9 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         lastSourceSeconds = timestamp
         let elapsed = max(0, timestamp - (firstSourceSeconds ?? timestamp))
         let cadence = TimeLapseCadence(
-            elapsedSeconds: elapsed,
+            captureInterval: captureIntervalSeconds,
             playbackFrameRate: playbackFrameRate
         )
-        selectedIntervalSeconds = cadence.captureInterval
         let policy = TimeLapseFrameAcceptancePolicy(cadence: cadence)
         let decision = policy.evaluate(
             frame: TimeLapseFrameTimestamp(seconds: elapsed),

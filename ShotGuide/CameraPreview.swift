@@ -228,15 +228,29 @@ struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let item: CameraLUTItem
     let intensity: Double
+    let rotationAngle: CGFloat
+    let mirrored: Bool
 
     func makeUIView(context: Context) -> LUTCameraPreviewView {
         let view = LUTCameraPreviewView(frame: .zero)
-        view.configure(sensorDriver: sensorDriver, item: item, intensity: intensity)
+        view.configure(
+            sensorDriver: sensorDriver,
+            item: item,
+            intensity: intensity,
+            rotationAngle: rotationAngle,
+            mirrored: mirrored
+        )
         return view
     }
 
     func updateUIView(_ uiView: LUTCameraPreviewView, context: Context) {
-        uiView.configure(sensorDriver: sensorDriver, item: item, intensity: intensity)
+        uiView.configure(
+            sensorDriver: sensorDriver,
+            item: item,
+            intensity: intensity,
+            rotationAngle: rotationAngle,
+            mirrored: mirrored
+        )
     }
 
     static func dismantleUIView(_ uiView: LUTCameraPreviewView, coordinator: ()) {
@@ -255,6 +269,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var item: CameraLUTItem?
     private var preparedCubeData: Data?
     private var intensity: Double = 1
+    private var rotationAngle: CGFloat = 0
+    private var mirrored = false
+    private var fillsBounds = false
     private var displayRequestPending = false
     private var renderInFlight = false
     private var redrawAfterFlight = false
@@ -289,7 +306,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     func configure(
         sensorDriver: CameraSensorDriver,
         item: CameraLUTItem,
-        intensity: Double
+        intensity: Double,
+        rotationAngle: CGFloat = 0,
+        mirrored: Bool = false,
+        fillsBounds: Bool = false
     ) {
         renderLock.lock()
         let itemChanged = self.item?.id != item.id || preparedCubeData == nil
@@ -299,6 +319,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         let cubeByteCount = preparedCubeData?.count ?? 0
         self.intensity = min(max(intensity, 0), 1)
+        self.rotationAngle = rotationAngle
+        self.mirrored = mirrored
+        self.fillsBounds = fillsBounds
         renderLock.unlock()
         if itemChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
@@ -378,6 +401,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let item = item
         let preparedCubeData = preparedCubeData
         let intensity = intensity
+        let rotationAngle = rotationAngle
+        let mirrored = mirrored
+        let fillsBounds = fillsBounds
         renderLock.unlock()
         guard let source,
               let item,
@@ -390,18 +416,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             finishRender()
             return
         }
+        let oriented = orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
         let filtered = CameraLUTRenderer.filteredImage(
-            source,
+            oriented,
             item: item,
             intensity: intensity,
             colorSpace: colorSpace,
             preparedCubeData: preparedCubeData
-        ) ?? source
+        ) ?? oriented
         let destination = CGRect(origin: .zero, size: view.drawableSize)
-        let scale = min(
-            destination.width / max(filtered.extent.width, 1),
-            destination.height / max(filtered.extent.height, 1)
-        )
+        let scaleX = destination.width / max(filtered.extent.width, 1)
+        let scaleY = destination.height / max(filtered.extent.height, 1)
+        let scale = fillsBounds ? max(scaleX, scaleY) : min(scaleX, scaleY)
         let scaled = filtered.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let translated = scaled.transformed(by: CGAffineTransform(
             translationX: destination.midX - scaled.extent.midX,
@@ -430,6 +456,35 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "width": String(Int(view.drawableSize.width)),
             "height": String(Int(view.drawableSize.height))
         ])
+    }
+
+    private func orientedImage(
+        _ image: CIImage,
+        rotationAngle: CGFloat,
+        mirrored: Bool
+    ) -> CIImage {
+        var output = image
+        let normalizedDegrees = rotationAngle.truncatingRemainder(dividingBy: 360)
+        if normalizedDegrees != 0 {
+            output = output.transformed(by: CGAffineTransform(
+                rotationAngle: normalizedDegrees * .pi / 180
+            ))
+        }
+        output = output.transformed(by: CGAffineTransform(
+            translationX: -output.extent.minX,
+            y: -output.extent.minY
+        ))
+        if mirrored {
+            output = output.transformed(by: CGAffineTransform(
+                a: -1,
+                b: 0,
+                c: 0,
+                d: 1,
+                tx: output.extent.width,
+                ty: 0
+            ))
+        }
+        return output
     }
 
     private func finishRender() {
@@ -1889,8 +1944,22 @@ final class MultiCamPreviewView: UIView {
             backLayerView.installContentOverlay(view)
             backLUTView = view
         }
-        frontLUTView?.configure(sensorDriver: frontSensorDriver, item: item, intensity: intensity)
-        backLUTView?.configure(sensorDriver: backSensorDriver, item: item, intensity: intensity)
+        let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        frontLUTView?.configure(
+            sensorDriver: frontSensorDriver,
+            item: item,
+            intensity: intensity,
+            rotationAngle: rotationAngle,
+            mirrored: true,
+            fillsBounds: pipPane == .front
+        )
+        backLUTView?.configure(
+            sensorDriver: backSensorDriver,
+            item: item,
+            intensity: intensity,
+            rotationAngle: rotationAngle,
+            fillsBounds: pipPane == .back
+        )
     }
 
     override func layoutSubviews() {
@@ -1900,6 +1969,14 @@ final class MultiCamPreviewView: UIView {
         backLayerView.frame = frames[.back] ?? .zero
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
+        if configuration.mode == .pictureInPicture {
+            let pipPane = configuration.mainPane.opposite
+            frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
+            backLayer.videoGravity = pipPane == .back ? .resizeAspectFill : .resizeAspect
+        } else {
+            frontLayer.videoGravity = .resizeAspect
+            backLayer.videoGravity = .resizeAspect
+        }
         frontLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture
             && configuration.mainPane == .back ? pipCornerRadius(for: frontLayerView.bounds) : 0
         backLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture

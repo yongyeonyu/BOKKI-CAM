@@ -919,19 +919,48 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewBasePhase = phases.first
                 self.frontRefreshPhase = phases.dropFirst().first { $0.roles == [.front] }
                 self.previewPolicy = policy
-                guard policy != .rearPinned, phases.count > 1 else {
+                guard phases.count > 1 else {
                     continuation.resume()
                     return
                 }
                 let timer = DispatchSource.makeTimerSource(queue: self.queue)
-                timer.schedule(deadline: .now() + 1.5, repeating: 1.5, leeway: .milliseconds(120))
+                let interval = policy == .rearPinned ? 1.0 : 1.5
+                timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(120))
                 timer.setEventHandler { [weak self] in
-                    self?.advancePreviewCycleOnQueue()
+                    guard let self else { return }
+                    if policy == .rearPinned {
+                        self.refreshFrontPreviewOnQueue()
+                    } else {
+                        self.advancePreviewCycleOnQueue()
+                    }
                 }
                 self.previewCycleTimer = timer
                 timer.resume()
                 continuation.resume()
             }
+        }
+    }
+
+    private func refreshFrontPreviewOnQueue() {
+        guard !captureOperationIsActive,
+              let basePhase = previewBasePhase,
+              let frontPhase = frontRefreshPhase else { return }
+        do {
+            try configurePreviewOnQueue(phase: frontPhase)
+            if !session.isRunning { session.startRunning() }
+            emit("preview_front_refresh_started", ["refresh_roles": "front"])
+            queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                guard let self, !self.captureOperationIsActive else { return }
+                do {
+                    try self.configurePreviewOnQueue(phase: basePhase)
+                    if !self.session.isRunning { self.session.startRunning() }
+                    self.emit("preview_front_refresh_restored", ["refresh_duration_ms": "250"])
+                } catch {
+                    self.emit("preview_front_refresh_failed", ["error": error.localizedDescription])
+                }
+            }
+        } catch {
+            emit("preview_front_refresh_failed", ["error": error.localizedDescription])
         }
     }
 

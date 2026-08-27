@@ -105,7 +105,10 @@ struct GuideEditorView: View {
                             LUTCameraPreview(
                                 sensorDriver: camera.sensorDriver,
                                 item: lut,
-                                intensity: camera.lutIntensity
+                                intensity: camera.lutIntensity,
+                                rotationAngle: camera.videoRotationAngle,
+                                mirrored: camera.settings.position == .front
+                                    && camera.settings.mirrorFrontCamera
                             )
                         } else {
                             CameraPreview(
@@ -229,12 +232,11 @@ struct GuideEditorView: View {
 
                 if camera.settings.mode == .creator {
                     CreatorTeleprompterOverlay(
-                        script: creatorScript,
+                        script: $creatorScript,
                         fontSize: creatorFontSize,
                         speed: creatorSpeed,
                         opacity: creatorOpacity,
-                        isRecording: camera.isRecording,
-                        onEdit: { showingCreatorSettings = true }
+                        isRecording: camera.isRecording
                     )
                     .padding(.horizontal, 32)
                     .padding(.vertical, 230)
@@ -340,25 +342,15 @@ struct GuideEditorView: View {
             )
         }
         .sheet(isPresented: $showingLUTPicker) {
-            if camera.settings.mode == .multiPhoto {
-                MultiPhotoRoleLUTPickerView(
-                    items: camera.availableLUTs,
-                    selection: camera.multiPhotoLUTIdentifier,
-                    onSelect: camera.selectMultiPhotoLUT,
-                    intensity: $camera.lutIntensity,
-                    onImport: camera.importLUT
-                )
-            } else {
-                CameraLUTPickerView(
-                    items: camera.availableLUTs,
-                    selectedIdentifier: Binding(
-                        get: { camera.selectedLUTIdentifier },
-                        set: { camera.selectLUT($0) }
-                    ),
-                    intensity: $camera.lutIntensity,
-                    onImport: camera.importLUT
-                )
-            }
+            CameraLUTPickerView(
+                items: camera.availableLUTs,
+                selectedIdentifier: Binding(
+                    get: { camera.selectedLUTIdentifier },
+                    set: { camera.selectLUT($0) }
+                ),
+                intensity: $camera.lutIntensity,
+                onImport: camera.importLUT
+            )
         }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
@@ -632,16 +624,16 @@ private struct CameraLUTPickerView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 10) {
                         ForEach(items) { item in
                             Button {
                                 selectedIdentifier = item.id
                             } label: {
-                                VStack(spacing: 9) {
+                                HStack(spacing: 14) {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                                         .fill(previewGradient(for: item))
-                                        .frame(width: 112, height: 112)
+                                        .frame(width: 112, height: 72)
                                         .overlay {
                                             if selectedIdentifier == item.id {
                                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -649,11 +641,18 @@ private struct CameraLUTPickerView: View {
                                             }
                                         }
                                     Text(item.name)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
-                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if selectedIdentifier == item.id {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.yellow)
+                                    }
                                 }
+                                .padding(10)
+                                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                             }
+                            .buttonStyle(.plain)
                             .accessibilityLabel("\(item.name) \(cameraUIString("camera.lut.label"))")
                             .accessibilityValue(selectedIdentifier == item.id ? cameraUIString("camera.value.selected") : "")
                         }
@@ -711,81 +710,6 @@ private struct CameraLUTPickerView: View {
             LinearGradient(colors: [.white, .gray, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
         default:
             LinearGradient(colors: [.red, .green, .blue], startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-    }
-}
-
-private struct MultiPhotoRoleLUTPickerView: View {
-    @Environment(\.dismiss) private var dismiss
-    let items: [CameraLUTItem]
-    let selection: (MultiCameraRole) -> String
-    let onSelect: (String, MultiCameraRole) -> Void
-    @Binding var intensity: Double
-    let onImport: (URL) -> Void
-    @State private var importing = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    ForEach(MultiCameraRole.allCases, id: \.self) { role in
-                        HStack {
-                            Text(roleTitle(role))
-                            Spacer()
-                            Menu(lutName(selection(role))) {
-                                ForEach(items) { item in
-                                    Button(item.name) { onSelect(item.id, role) }
-                                }
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityValue(lutName(selection(role)))
-                    }
-                } header: {
-                    Text(cameraUIString("camera.multiPhoto.lutByCamera"))
-                } footer: {
-                    Text(cameraUIString("camera.multiPhoto.lutOriginalNotice"))
-                }
-
-                Section(cameraUIString("camera.lut.intensity")) {
-                    HStack {
-                        Slider(value: $intensity, in: 0...1, step: 0.05)
-                            .tint(.yellow)
-                        Text("\(Int(intensity * 100))%")
-                            .monospacedDigit()
-                    }
-                }
-            }
-            .navigationTitle(cameraUIString("camera.lut.title"))
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(cameraUIString("camera.action.import")) { importing = true }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(cameraUIString("camera.action.done")) { dismiss() }
-                }
-            }
-        }
-        .fileImporter(
-            isPresented: $importing,
-            allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            guard case .success(let urls) = result, let url = urls.first else { return }
-            onImport(url)
-        }
-    }
-
-    private func lutName(_ identifier: String) -> String {
-        items.first(where: { $0.id == identifier })?.name ?? identifier
-    }
-
-    private func roleTitle(_ role: MultiCameraRole) -> String {
-        switch role {
-        case .backUltraWide: cameraUIString("camera.multiPhoto.role.ultraWide")
-        case .backWide: cameraUIString("camera.multiPhoto.role.wide")
-        case .backTelephoto: cameraUIString("camera.multiPhoto.role.telephoto")
-        case .front: cameraUIString("camera.multiPhoto.role.front")
         }
     }
 }
@@ -851,12 +775,11 @@ private struct DualPreviewLayoutBar: View {
 }
 
 private struct CreatorTeleprompterOverlay: View {
-    let script: String
+    @Binding var script: String
     let fontSize: Double
     let speed: Double
     let opacity: Double
     let isRecording: Bool
-    let onEdit: () -> Void
     @State private var startedAt = Date()
 
     var body: some View {
@@ -866,19 +789,21 @@ private struct CreatorTeleprompterOverlay: View {
                 let travel = isRecording ? elapsed * speed : 0
                 ZStack(alignment: .topTrailing) {
                     Color.black.opacity(opacity * 0.58)
-                    Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
-                        .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(24)
-                        .offset(y: isRecording ? proxy.size.height - travel : 0)
-                    if !isRecording {
-                        Button(action: onEdit) {
-                            Image(systemName: "text.badge.plus")
-                                .padding(12)
-                        }
-                        .accessibilityLabel(cameraUIString("camera.creator.settings"))
+                    if isRecording {
+                        Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
+                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(24)
+                            .offset(y: proxy.size.height - travel)
+                    } else {
+                        TextEditor(text: $script)
+                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .scrollContentBackground(.hidden)
+                            .padding(16)
+                            .accessibilityLabel(cameraUIString("camera.creator.script"))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))

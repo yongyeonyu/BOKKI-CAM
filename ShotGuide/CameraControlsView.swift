@@ -410,7 +410,9 @@ struct CameraControlsView: View {
     }
 
     private var videoCodecChoices: [CaptureVideoCodec] {
-        mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
+        var choices = mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
+        choices.append(.av1Experimental)
+        return choices
     }
 
     private func supportsVideoResolution(_ resolution: CaptureVideoResolution) -> Bool {
@@ -796,6 +798,17 @@ struct CameraControlsView: View {
                 }
             }
             HStack(spacing: 10) {
+                settingMenu(
+                    title: cameraUIString("camera.control.aspectRatio"),
+                    value: settings.aspectRatio.rawValue
+                ) {
+                    ForEach(CameraAspectRatio.allCases) { ratio in
+                        Button(ratio.rawValue) {
+                            settings.aspectRatio = ratio
+                            notifySettingsChanged()
+                        }
+                    }
+                }
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
                     ForEach(videoCodecChoices, id: \.self) { codec in
                         Button(videoCodecLabel(codec)) {
@@ -808,6 +821,15 @@ struct CameraControlsView: View {
                 if mode != .timeLapse {
                     compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
                         .disabled(!capability.supportsAudio)
+                } else {
+                    settingMenu(title: "간격", value: timeLapseIntervalTitle) {
+                        ForEach([0.5, 1, 2, 5, 10], id: \.self) { interval in
+                            Button(timeLapseIntervalTitle(interval)) {
+                                settings.timeLapseIntervalSeconds = interval
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
                 }
             }
             if mode.usesMultiCamSession {
@@ -1296,12 +1318,22 @@ struct CameraControlsView: View {
     private func compactToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.semibold))
+                .labelStyle(.titleAndIcon)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
         }
         .toggleStyle(.button)
         .tint(.yellow)
         .accessibilityLabel(title)
+    }
+
+    private var timeLapseIntervalTitle: String {
+        timeLapseIntervalTitle(settings.timeLapseIntervalSeconds)
+    }
+
+    private func timeLapseIntervalTitle(_ interval: Double) -> String {
+        interval == 0.5 ? "0.5초" : "\(Int(interval))초"
     }
 
     private func actionButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -1623,6 +1655,7 @@ struct CameraControlsView: View {
         case .h264: return "H.264"
         case .hevc: return "HEVC"
         case .proRes422: return "ProRes"
+        case .av1Experimental: return "AV1 실험"
         }
     }
 
