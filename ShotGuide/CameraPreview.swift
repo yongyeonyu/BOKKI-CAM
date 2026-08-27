@@ -11,7 +11,13 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var latestPresentationTimestamp: CMTime?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CMSampleBuffer) -> Void] = [:]
-    private let recentBufferLimit = 6
+    private let recentBufferLimit: Int
+
+    init(bufferLimit: Int = 6) {
+        recentBufferLimit = max(2, min(bufferLimit, 12))
+        super.init()
+        recentBuffers.reserveCapacity(recentBufferLimit)
+    }
 
     func captureOutput(
         _ output: AVCaptureOutput,
@@ -229,7 +235,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var liveFrameHandlerID: UUID?
     private var latestImage: CIImage?
     private var item: CameraLUTItem?
+    private var preparedCubeData: Data?
     private var intensity: Double = 1
+    private var displayRequestPending = false
+    private var renderInFlight = false
+    private var redrawAfterFlight = false
     private var reportedFirstFrame = false
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
@@ -264,9 +274,20 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         intensity: Double
     ) {
         renderLock.lock()
+        let itemChanged = self.item?.id != item.id || preparedCubeData == nil
         self.item = item
+        if itemChanged {
+            preparedCubeData = CameraLUTRenderer.prepareCubeData(for: item)
+        }
+        let cubeByteCount = preparedCubeData?.count ?? 0
         self.intensity = min(max(intensity, 0), 1)
         renderLock.unlock()
+        if itemChanged {
+            CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
+                "lut": item.id,
+                "cube_bytes": String(cubeByteCount)
+            ])
+        }
         if self.sensorDriver !== sensorDriver {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
@@ -283,6 +304,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         sensorDriver = nil
         renderLock.lock()
         latestImage = nil
+        preparedCubeData = nil
+        displayRequestPending = false
+        redrawAfterFlight = false
         renderLock.unlock()
     }
 
@@ -300,9 +324,23 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         renderLock.lock()
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
+        if renderInFlight {
+            redrawAfterFlight = true
+            renderLock.unlock()
+            return
+        }
+        guard !displayRequestPending else {
+            renderLock.unlock()
+            return
+        }
+        displayRequestPending = true
         renderLock.unlock()
         DispatchQueue.main.async { [weak self] in
-            self?.metalView.setNeedsDisplay()
+            guard let self else { return }
+            self.renderLock.lock()
+            self.displayRequestPending = false
+            self.renderLock.unlock()
+            self.metalView.setNeedsDisplay()
         }
     }
 
@@ -312,8 +350,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         renderLock.lock()
+        guard !renderInFlight else {
+            redrawAfterFlight = true
+            renderLock.unlock()
+            return
+        }
+        renderInFlight = true
         let source = latestImage
         let item = item
+        let preparedCubeData = preparedCubeData
         let intensity = intensity
         renderLock.unlock()
         guard let source,
@@ -323,12 +368,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let drawable = view.currentDrawable,
               view.drawableSize.width > 0,
-              view.drawableSize.height > 0 else { return }
+              view.drawableSize.height > 0 else {
+            finishRender()
+            return
+        }
         let filtered = CameraLUTRenderer.filteredImage(
             source,
             item: item,
             intensity: intensity,
-            colorSpace: colorSpace
+            colorSpace: colorSpace,
+            preparedCubeData: preparedCubeData
         ) ?? source
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let scale = min(
@@ -351,6 +400,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             colorSpace: colorSpace
         )
         commandBuffer.present(drawable)
+        commandBuffer.addCompletedHandler { [weak self] _ in
+            self?.finishRender()
+        }
         commandBuffer.commit()
         guard !reportedFirstFrame else { return }
         reportedFirstFrame = true
@@ -360,6 +412,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "width": String(Int(view.drawableSize.width)),
             "height": String(Int(view.drawableSize.height))
         ])
+    }
+
+    private func finishRender() {
+        renderLock.lock()
+        renderInFlight = false
+        let shouldRedraw = redrawAfterFlight && latestImage != nil && item != nil
+        redrawAfterFlight = false
+        renderLock.unlock()
+        guard shouldRedraw else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.metalView.setNeedsDisplay()
+        }
     }
 }
 

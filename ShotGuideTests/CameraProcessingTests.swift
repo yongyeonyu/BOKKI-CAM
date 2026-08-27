@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import CoreImage
 import CoreVideo
 import ImageIO
@@ -177,6 +178,36 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(result.image.extent.height, 6)
     }
 
+    func testDualAspectProcessorExportsRealRasterOrientations() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDualAspectTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeVideo(
+            at: sourceURL,
+            width: 320,
+            height: 180,
+            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 180, ty: 0)
+        )
+        let result = try await DualAspectVideoProcessor().process(sourceURL: sourceURL)
+        defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
+
+        XCTAssertLessThan(result.vertical.outputWidth, result.vertical.outputHeight)
+        XCTAssertGreaterThan(result.horizontal.outputWidth, result.horizontal.outputHeight)
+        try await assertIdentityVideo(
+            at: result.vertical.fileURL,
+            expectedWidth: result.vertical.outputWidth,
+            expectedHeight: result.vertical.outputHeight
+        )
+        try await assertIdentityVideo(
+            at: result.horizontal.fileURL,
+            expectedWidth: result.horizontal.outputWidth,
+            expectedHeight: result.horizontal.outputHeight
+        )
+    }
+
     func testQualityLabRequiresExplicitOptInAndDeletesEverything() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideTests-\(UUID().uuidString)", isDirectory: true)
@@ -248,6 +279,100 @@ final class CameraProcessingTests: XCTestCase {
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         return buffer
+    }
+
+    private func makeVideo(
+        at url: URL,
+        width: Int,
+        height: Int,
+        transform: CGAffineTransform
+    ) throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: 500_000,
+                    AVVideoExpectedSourceFrameRateKey: 30
+                ]
+            ]
+        )
+        input.transform = transform
+        input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else { throw CaptureError.captureFailed("fixture video input을 추가할 수 없습니다.") }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? CaptureError.captureFailed("fixture video writer를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        let frame = try makePixelBuffer(width: width, height: height)
+        guard let formatDescription = makeFormatDescription(for: frame) else {
+            throw CaptureError.captureFailed("fixture video format을 만들 수 없습니다.")
+        }
+        for index in 0..<3 {
+            while !input.isReadyForMoreMediaData {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: CMTimeValue(index), timescale: 30),
+                decodeTimeStamp: .invalid
+            )
+            var sampleBuffer: CMSampleBuffer?
+            let status = CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: frame,
+                formatDescription: formatDescription,
+                sampleTiming: &timing,
+                sampleBufferOut: &sampleBuffer
+            )
+            guard status == noErr, let sampleBuffer else {
+                throw CaptureError.captureFailed("fixture video sample을 만들 수 없습니다.")
+            }
+            guard input.append(sampleBuffer) else {
+                throw writer.error ?? CaptureError.captureFailed("fixture video sample을 기록할 수 없습니다.")
+            }
+        }
+        input.markAsFinished()
+        let semaphore = DispatchSemaphore(value: 0)
+        writer.finishWriting { semaphore.signal() }
+        guard semaphore.wait(timeout: .now() + 10) == .success,
+              writer.status == .completed else {
+            throw writer.error ?? CaptureError.captureFailed("fixture video를 종료할 수 없습니다.")
+        }
+    }
+
+    private func makeFormatDescription(for pixelBuffer: CVPixelBuffer) -> CMFormatDescription? {
+        var formatDescription: CMFormatDescription?
+        let status = CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &formatDescription
+        )
+        return status == noErr ? formatDescription : nil
+    }
+
+    private func assertIdentityVideo(
+        at url: URL,
+        expectedWidth: Int,
+        expectedHeight: Int
+    ) async throws {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        XCTAssertEqual(Int(size.width.rounded()), expectedWidth)
+        XCTAssertEqual(Int(size.height.rounded()), expectedHeight)
+        XCTAssertEqual(transform.a, 1, accuracy: 0.001)
+        XCTAssertEqual(transform.b, 0, accuracy: 0.001)
+        XCTAssertEqual(transform.c, 0, accuracy: 0.001)
+        XCTAssertEqual(transform.d, 1, accuracy: 0.001)
+        XCTAssertEqual(transform.tx, 0, accuracy: 0.001)
+        XCTAssertEqual(transform.ty, 0, accuracy: 0.001)
     }
 
     private func makePatternedPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {

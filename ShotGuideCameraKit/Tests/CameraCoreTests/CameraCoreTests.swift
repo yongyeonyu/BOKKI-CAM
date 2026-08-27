@@ -232,6 +232,44 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(plan.reason, "twoPlusOnePlusOne")
     }
 
+    func testAdaptivePlannerKeepsRolesAndOpaqueDeviceIDsPaired() {
+        let devices = [
+            MultiCameraDevice(id: "z-ultra", role: .backUltraWide),
+            MultiCameraDevice(id: "a-wide", role: .backWide),
+            MultiCameraDevice(id: "m-tele", role: .backTelephoto),
+            MultiCameraDevice(id: "b-front", role: .front)
+        ]
+        let plan = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["m-tele", "z-ultra", "a-wide"])
+            ]
+        )).plan(for: MultiCameraRole.allCases)
+
+        XCTAssertEqual(plan.strategy, .threePlusOne)
+        XCTAssertEqual(plan.phases[0].roles, [.backUltraWide, .backWide, .backTelephoto])
+        XCTAssertEqual(plan.phases[0].deviceIDs, ["z-ultra", "a-wide", "m-tele"])
+        XCTAssertEqual(plan.phases[1].roles, [.front])
+        XCTAssertEqual(plan.phases[1].deviceIDs, ["b-front"])
+    }
+
+    func testAdaptivePlannerPrefersRearSensorsTogetherBeforeFrontCapture() {
+        let devices = MultiCameraRole.allCases.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let plan = AdaptiveMultiPhotoCapturePlanner(capability: MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "backTelephoto"]),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "front"])
+            ]
+        )).plan(for: MultiCameraRole.allCases)
+
+        XCTAssertEqual(plan.strategy, .threePlusOne)
+        XCTAssertEqual(plan.phases.map(\.roles), [
+            [.backUltraWide, .backWide, .backTelephoto],
+            [.front]
+        ])
+    }
+
     func testMultiPhotoManifestPreservesTakeIDPTSAndRoleLUTs() throws {
         let commonStart = CaptureClock(nanoseconds: 1_000_000_000)
         let plan = MultiPhotoCapturePlan(

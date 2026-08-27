@@ -190,6 +190,9 @@
     ,"camera.multiPhoto.role.wide" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Rear Wide" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 광각" } } } }
     ,"camera.multiPhoto.role.telephoto" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Rear Telephoto" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "후면 망원" } } } }
     ,"camera.multiPhoto.role.front" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Front" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "전면" } } } }
+    ,"camera.multiPhoto.progress.capturing" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Capturing cameras" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "카메라 촬영 중" } } } }
+    ,"camera.multiPhoto.progress.processing" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Processing photos" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "사진 처리 중" } } } }
+    ,"camera.multiPhoto.progress.saving" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Saving to Photos" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "앨범 저장 중" } } } }
   },
   "version" : "1.0"
 }

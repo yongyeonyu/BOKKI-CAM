@@ -94,6 +94,7 @@ extension CaptureSettings {
 struct CameraControlsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var quickTakeGestureStarted = false
+    @GestureState private var modePickerDragInProgress = false
     @Binding var mode: CameraMode
     @Binding var settings: CaptureSettings
     @Binding var isRecording: Bool
@@ -1017,7 +1018,8 @@ struct CameraControlsView: View {
         HStack(spacing: 2) {
             ForEach(displayedModes) { candidate in
                 Button {
-                    mode = candidate
+                    guard !modePickerDragInProgress else { return }
+                    commitMode(candidate)
                 } label: {
                     Text(modeDisplayTitle(candidate))
                         .font(.system(size: 13, weight: mode == candidate ? .semibold : .medium))
@@ -1048,6 +1050,9 @@ struct CameraControlsView: View {
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
+                .updating($modePickerDragInProgress) { _, state, _ in
+                    state = true
+                }
                 .onEnded { value in
                     guard abs(value.translation.width) > abs(value.translation.height),
                           let currentIndex = visibleModes.firstIndex(of: mode)
@@ -1055,10 +1060,14 @@ struct CameraControlsView: View {
                     let nextIndex = value.translation.width < 0
                         ? min(currentIndex + 1, visibleModes.count - 1)
                         : max(currentIndex - 1, 0)
-                    guard nextIndex != currentIndex else { return }
-                    mode = visibleModes[nextIndex]
+                    commitMode(visibleModes[nextIndex])
                 }
         )
+    }
+
+    private func commitMode(_ candidate: CameraMode) {
+        guard candidate != mode else { return }
+        mode = candidate
     }
 
     private var shutterBar: some View {

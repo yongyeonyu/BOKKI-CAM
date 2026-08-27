@@ -439,6 +439,21 @@ struct GuideEditorView: View {
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 8)
                 .accessibilityLabel("\(countdown) \(cameraUIString("camera.value.seconds"))")
+        } else if let progress = camera.multiPhotoProgress {
+            VStack(spacing: 8) {
+                Text(multiPhotoProgressTitle(progress.stage))
+                    .font(.footnote.weight(.semibold))
+                ProgressView(value: progress.fraction)
+                    .tint(.yellow)
+                    .frame(width: 180)
+                Text("\(progress.completed) / \(progress.total)")
+                    .font(.caption.monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityElement(children: .combine)
         } else if camera.isRecording {
             Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
                 .font(.headline.monospacedDigit())
@@ -448,6 +463,14 @@ struct GuideEditorView: View {
                 .background(.red.opacity(0.86), in: Capsule())
                 .padding(.top, 70)
                 .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private func multiPhotoProgressTitle(_ stage: MultiPhotoWorkStage) -> String {
+        switch stage {
+        case .capturing: cameraUIString("camera.multiPhoto.progress.capturing")
+        case .processing: cameraUIString("camera.multiPhoto.progress.processing")
+        case .saving: cameraUIString("camera.multiPhoto.progress.saving")
         }
     }
 

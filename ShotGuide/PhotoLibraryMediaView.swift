@@ -69,6 +69,7 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     }
 
     func refresh() {
+        accessState = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
         guard accessState == .authorized || accessState == .limited else {
             assets = []
             return
@@ -156,6 +157,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     private var assetID: String?
     private var targetSize: CGSize = .zero
     private var timeoutTask: Task<Void, Never>?
+    private var generation = 0
 
     static func updatePrefetch(
         assets: [PhotoLibraryAsset],
@@ -185,7 +187,10 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         guard assetID != asset.localIdentifier || self.targetSize != targetSize || state != .loaded else { return }
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
+            self.requestID = nil
         }
+        generation &+= 1
+        let requestGeneration = generation
         assetID = asset.localIdentifier
         self.targetSize = targetSize
         image = nil
@@ -194,24 +199,28 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard !Task.isCancelled, let self,
+                  self.generation == requestGeneration,
                   self.assetID == asset.localIdentifier,
                   self.state != .loaded else { return }
             if let requestID = self.requestID {
                 photoLibraryImageManager.cancelImageRequest(requestID)
                 self.requestID = nil
             }
+            self.generation &+= 1
             self.state = .failed("사진을 불러오는 시간이 초과되었습니다.")
             CameraDiagnostics.shared.record("photo_library_image_timeout")
         }
 
         let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
+        options.deliveryMode = .opportunistic
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = true
         options.isSynchronous = false
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.assetID == asset.localIdentifier else { return }
+                guard let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier else { return }
                 self.state = .loading(progress: max(0, min(1, progress)))
             }
         }
@@ -225,11 +234,14 @@ private final class PhotoLibraryImageLoader: ObservableObject {
             let error = info?[PHImageErrorKey] as? Error
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
             Task { @MainActor [weak self] in
-                guard let self, self.assetID == asset.localIdentifier else { return }
+                guard let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier else { return }
                 let isTerminal = cancelled || error != nil || !degraded
                 if isTerminal {
                     self.timeoutTask?.cancel()
                     self.requestID = nil
+                    self.timeoutTask = nil
                 }
                 if cancelled {
                     self.state = .cancelled
@@ -255,6 +267,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     func cancel() {
         timeoutTask?.cancel()
         timeoutTask = nil
+        generation &+= 1
         let hadRequest = requestID != nil
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
@@ -284,6 +297,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     private var requestID: PHImageRequestID?
     private var assetID: String?
     private var timeoutTask: Task<Void, Never>?
+    private var generation = 0
 
     init(playbackCoordinator: PhotoLibraryPlaybackCoordinator) {
         self.playbackCoordinator = playbackCoordinator
@@ -292,18 +306,22 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     func load(_ asset: PHAsset) {
         guard assetID != asset.localIdentifier || state != .loaded else { return }
         stop()
+        generation &+= 1
+        let requestGeneration = generation
         assetID = asset.localIdentifier
         state = .loading(progress: nil)
         timeoutTask?.cancel()
         timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled, let self,
+                  self.generation == requestGeneration,
                   self.assetID == asset.localIdentifier,
                   self.state != .loaded else { return }
             if let requestID = self.requestID {
                 self.imageManager.cancelImageRequest(requestID)
                 self.requestID = nil
             }
+            self.generation &+= 1
             self.state = .failed("비디오를 불러오는 시간이 초과되었습니다.")
             CameraDiagnostics.shared.record("photo_library_video_timeout")
         }
@@ -313,7 +331,9 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         options.isNetworkAccessAllowed = true
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.assetID == asset.localIdentifier else { return }
+                guard let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier else { return }
                 self.state = .loading(progress: max(0, min(1, progress)))
             }
         }
@@ -321,8 +341,11 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
             let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
             let error = info?[PHImageErrorKey] as? Error
             Task { @MainActor [weak self] in
-                guard let self, self.assetID == asset.localIdentifier else { return }
+                guard let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier else { return }
                 self.timeoutTask?.cancel()
+                self.timeoutTask = nil
                 self.requestID = nil
                 if cancelled {
                     self.state = .cancelled
@@ -355,6 +378,9 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
     func stop() {
         timeoutTask?.cancel()
         timeoutTask = nil
+        generation &+= 1
+        let hadRequest = requestID != nil
+        let hadPlayer = player != nil
         if let requestID {
             imageManager.cancelImageRequest(requestID)
             self.requestID = nil
@@ -365,7 +391,11 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         }
         player = nil
         assetID = nil
-        state = .cancelled
+        if hadRequest || hadPlayer {
+            state = .cancelled
+        } else if case .loading = state {
+            state = .cancelled
+        }
     }
 
     deinit {
@@ -396,6 +426,7 @@ private final class PhotoLibraryPlaybackCoordinator: ObservableObject {
 struct PhotoLibraryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = PhotoLibraryMediaStore()
     @StateObject private var playbackCoordinator = PhotoLibraryPlaybackCoordinator()
     @State private var selection = 0
@@ -427,6 +458,11 @@ struct PhotoLibraryView: View {
         }
         .onChange(of: systemPickerItem) { _, item in
             loadSystemPickerItem(item)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                store.refresh()
+            }
         }
         .onDisappear {
             clearSystemPickedMedia()
@@ -779,21 +815,37 @@ private struct PhotoLibraryImagePage: View {
     @StateObject private var loader = PhotoLibraryImageLoader()
 
     var body: some View {
-        Group {
+        ZStack {
             if let image = loader.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-            } else if case .failed(let message) = loader.state {
+            } else {
+                switch loader.state {
+                case .failed(let message):
+                    PhotoLibraryRetryView(message: message) {
+                        loader.load(asset, targetSize: targetSize)
+                    }
+                case .loading, .idle:
+                    PhotoLibraryLoadProgressView(progress: nil)
+                case .cancelled:
+                    if shouldLoad {
+                        PhotoLibraryLoadProgressView(progress: nil)
+                    } else {
+                        Color.clear
+                    }
+                case .loaded:
+                    Color.clear
+                }
+            }
+
+            if case .loading(let progress) = loader.state, loader.image != nil {
+                PhotoLibraryLoadProgressView(progress: progress)
+            }
+            if case .failed(let message) = loader.state, loader.image != nil {
                 PhotoLibraryRetryView(message: message) {
                     loader.load(asset, targetSize: targetSize)
                 }
-            } else if case .cancelled = loader.state, shouldLoad {
-                ProgressView().tint(.white)
-            } else if case .loading(let progress) = loader.state {
-                PhotoLibraryLoadProgressView(progress: progress)
-            } else {
-                ProgressView().tint(.white)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

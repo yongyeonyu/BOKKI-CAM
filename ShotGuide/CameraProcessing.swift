@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CameraCore
 import CameraOverlayKit
 import CoreImage
 import CoreVideo
@@ -38,62 +39,18 @@ actor DualAspectVideoProcessor {
         let masterURL = directory.appendingPathComponent("master.mov")
         try FileManager.default.copyItem(at: sourceURL, to: masterURL)
 
-        let asset = AVURLAsset(url: masterURL)
-        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("동시비율 원본 영상 트랙을 찾을 수 없습니다.")
-        }
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let preferredTransform = try await videoTrack.load(.preferredTransform)
-        let duration = try await asset.load(.duration)
-        let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
-        let displayRect = CGRect(origin: .zero, size: naturalSize)
-            .applying(preferredTransform)
-            .standardized
-        guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
-            throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
-        }
-
-        let calculator = AspectCropCalculator()
-        let verticalCrop = calculator.crop(
-            sourceWidth: displayRect.width,
-            sourceHeight: displayRect.height,
-            target: .nineBySixteen,
-            centerX: verticalCenter.x,
-            centerY: verticalCenter.y
-        )
-        let horizontalCrop = calculator.crop(
-            sourceWidth: displayRect.width,
-            sourceHeight: displayRect.height,
-            target: .sixteenByNine,
-            centerX: horizontalCenter.x,
-            centerY: horizontalCenter.y
-        )
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
-
-        let maximumOutput = displayRect.size
         async let vertical = export(
-            asset: asset,
-            videoTrack: videoTrack,
-            duration: duration,
-            nominalFrameRate: nominalFrameRate,
-            displayRect: displayRect,
-            preferredTransform: preferredTransform,
-            crop: verticalCrop,
-            maximumOutput: maximumOutput,
-            aspectRatio: "9:16",
+            sourceURL: masterURL,
+            target: .nineBySixteen,
+            center: verticalCenter,
             outputURL: verticalURL
         )
         async let horizontal = export(
-            asset: asset,
-            videoTrack: videoTrack,
-            duration: duration,
-            nominalFrameRate: nominalFrameRate,
-            displayRect: displayRect,
-            preferredTransform: preferredTransform,
-            crop: horizontalCrop,
-            maximumOutput: maximumOutput,
-            aspectRatio: "16:9",
+            sourceURL: masterURL,
+            target: .sixteenByNine,
+            center: horizontalCenter,
             outputURL: horizontalURL
         )
         let derivatives = try await (vertical, horizontal)
@@ -112,18 +69,63 @@ actor DualAspectVideoProcessor {
         return set
     }
 
+    func process(
+        verticalSourceURL: URL,
+        horizontalSourceURL: URL,
+        verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    ) async throws -> (vertical: DualAspectDerivative, horizontal: DualAspectDerivative) {
+        let captureID = UUID().uuidString
+        let directory = try makeDirectory(captureID: captureID)
+        let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
+        let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+        let vertical = try await export(
+            sourceURL: verticalSourceURL,
+            target: .nineBySixteen,
+            center: verticalCenter,
+            outputURL: verticalURL
+        )
+        let horizontal = try await export(
+            sourceURL: horizontalSourceURL,
+            target: .sixteenByNine,
+            center: horizontalCenter,
+            outputURL: horizontalURL
+        )
+        try? FileManager.default.removeItem(at: verticalSourceURL)
+        if horizontalSourceURL != verticalSourceURL {
+            try? FileManager.default.removeItem(at: horizontalSourceURL)
+        }
+        return (vertical, horizontal)
+    }
+
     private func export(
-        asset: AVAsset,
-        videoTrack: AVAssetTrack,
-        duration: CMTime,
-        nominalFrameRate: Float,
-        displayRect: CGRect,
-        preferredTransform: CGAffineTransform,
-        crop: CameraOverlayKit.CropRect,
-        maximumOutput: CGSize,
-        aspectRatio: String,
+        sourceURL: URL,
+        target: AspectRatio,
+        center: CGPoint,
         outputURL: URL
     ) async throws -> DualAspectDerivative {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("동시비율 원본 영상 트랙을 찾을 수 없습니다.")
+        }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let duration = try await asset.load(.duration)
+        let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
+        let displayRect = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+            .standardized
+        guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
+            throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
+        }
+        let crop = AspectCropCalculator().crop(
+            sourceWidth: displayRect.width,
+            sourceHeight: displayRect.height,
+            target: target,
+            centerX: center.x,
+            centerY: center.y
+        )
+        let maximumOutput = displayRect.size
         let composition = AVMutableComposition()
         guard let compositionVideo = composition.addMutableTrack(
             withMediaType: .video,
@@ -175,6 +177,17 @@ actor DualAspectVideoProcessor {
         ) else { throw CaptureError.captureFailed("동시비율 영상 인코더를 만들 수 없습니다.") }
         exporter.videoComposition = videoComposition
         try await exporter.export(to: outputURL, as: .mov)
+        try await Self.validateOutput(
+            at: outputURL,
+            target: target,
+            expectedSize: outputSize
+        )
+        let aspectRatio: String
+        switch target {
+        case .nineBySixteen: aspectRatio = "9:16"
+        case .sixteenByNine: aspectRatio = "16:9"
+        default: aspectRatio = target.rawValue
+        }
         return DualAspectDerivative(
             aspectRatio: aspectRatio,
             fileURL: outputURL,
@@ -185,6 +198,40 @@ actor DualAspectVideoProcessor {
             outputWidth: Int(outputSize.width),
             outputHeight: Int(outputSize.height)
         )
+    }
+
+    private static func validateOutput(
+        at url: URL,
+        target: AspectRatio,
+        expectedSize: CGSize
+    ) async throws {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("동시비율 결과 영상 트랙을 확인할 수 없습니다.")
+        }
+        let naturalSize = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let isIdentity = abs(transform.a - 1) < 0.001
+            && abs(transform.b) < 0.001
+            && abs(transform.c) < 0.001
+            && abs(transform.d - 1) < 0.001
+            && abs(transform.tx) < 0.001
+            && abs(transform.ty) < 0.001
+        let hasExpectedRaster: Bool
+        switch target {
+        case .sixteenByNine:
+            hasExpectedRaster = naturalSize.width > naturalSize.height
+        case .nineBySixteen:
+            hasExpectedRaster = naturalSize.height > naturalSize.width
+        default:
+            hasExpectedRaster = true
+        }
+        guard isIdentity,
+              hasExpectedRaster,
+              abs(naturalSize.width - expectedSize.width) < 1,
+              abs(naturalSize.height - expectedSize.height) < 1 else {
+            throw CaptureError.captureFailed("동시비율 결과 영상이 실제 방향 또는 identity transform 조건을 만족하지 않습니다.")
+        }
     }
 
     private static func outputSize(
@@ -413,10 +460,11 @@ enum CameraLUTRenderer {
         _ source: CIImage,
         item: CameraLUTItem,
         intensity: Double,
-        colorSpace: CGColorSpace? = nil
+        colorSpace: CGColorSpace? = nil,
+        preparedCubeData: Data? = nil
     ) -> CIImage? {
         guard item.cube.descriptor.dimension == .threeD else { return nil }
-        let cubeData = rgbaData(for: item.cube)
+        let cubeData = preparedCubeData ?? rgbaData(for: item.cube)
         guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
             return nil
         }
@@ -439,6 +487,11 @@ enum CameraLUTRenderer {
             output = blend.outputImage ?? output
         }
         return output.cropped(to: source.extent)
+    }
+
+    static func prepareCubeData(for item: CameraLUTItem) -> Data? {
+        guard item.cube.descriptor.dimension == .threeD else { return nil }
+        return rgbaData(for: item.cube)
     }
 
     private static func rgbaData(for cube: CubeLUT) -> Data {

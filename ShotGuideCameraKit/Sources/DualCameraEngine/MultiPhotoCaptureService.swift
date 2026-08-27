@@ -16,6 +16,8 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case memoryLimitExceeded
     case operationInProgress
     case captureTimedOut
+    case captureOutputNotReady(String)
+    case roleDeviceMismatch(role: String, deviceID: String)
     case noSupportedFormat(String)
     case captureFailed(String)
 
@@ -30,6 +32,8 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
         case .memoryLimitExceeded: return "촬영 결과가 메모리 한도를 초과했습니다."
         case .operationInProgress: return "다른 멀티 카메라 작업이 진행 중입니다."
         case .captureTimedOut: return "멀티 사진 촬영 응답 시간이 초과되었습니다."
+        case .captureOutputNotReady(let id): return "사진 출력이 촬영 준비 상태가 아닙니다: \(id)"
+        case .roleDeviceMismatch(let role, let id): return "카메라 역할과 센서가 일치하지 않습니다: \(role), \(id)"
         case .noSupportedFormat(let id): return "MultiCam 지원 포맷이 없습니다: \(id)"
         case .captureFailed(let message): return message
         }
@@ -58,6 +62,36 @@ public struct MultiPhotoMemoryResult: Sendable {
     }
 }
 
+/// All native photo bytes captured into the bounded memory budget before any
+/// derivative rendering or Photos persistence begins.
+public struct MultiPhotoStagedResult: Sendable {
+    public let take: MultiPhotoTake
+    public let phaseTimings: [MultiPhotoPhaseTiming]
+    public let dataByAssetID: [String: Data]
+
+    public init(
+        take: MultiPhotoTake,
+        phaseTimings: [MultiPhotoPhaseTiming],
+        dataByAssetID: [String: Data]
+    ) {
+        self.take = take
+        self.phaseTimings = phaseTimings
+        self.dataByAssetID = dataByAssetID
+    }
+}
+
+public struct MultiPhotoProcessingProgress: Equatable, Sendable {
+    public let completed: Int
+    public let total: Int
+    public let role: MultiCameraRole?
+
+    public init(completed: Int, total: Int, role: MultiCameraRole?) {
+        self.completed = max(0, completed)
+        self.total = max(0, total)
+        self.role = role
+    }
+}
+
 /// Public-API AVFoundation service for the multi-photo capability and capture
 /// contract. UI, Photos persistence, and controller state remain outside this
 /// service. Each plan phase is configured independently, so a sequential plan
@@ -76,6 +110,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let output: AVCapturePhotoOutput
     }
 
+    private enum CaptureReadinessCheck: Sendable {
+        case ready
+        case waiting(String)
+        case failed(MultiPhotoCaptureError)
+    }
+
     public let session: AVCaptureMultiCamSession
 
     private let queue = DispatchQueue(label: "com.taption.shotguide.multi-photo", qos: .userInitiated)
@@ -84,9 +124,20 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var configuredOutputs: [ConfiguredPhotoOutput] = []
     private var previewConnections: [AVCaptureConnection] = []
     private let operationLock = NSLock()
+    private let eventLock = NSLock()
     private var activeOperationID: UUID?
     private var operationGeneration: UInt64 = 0
     private var activePhaseCoordinator: CapturePhaseCoordinator?
+    private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
+
+    public var eventHandler: (@Sendable (String, [String: String]) -> Void)? {
+        get {
+            eventLock.withLock { storedEventHandler }
+        }
+        set {
+            eventLock.withLock { storedEventHandler = newValue }
+        }
+    }
 
     public init(maxInMemoryBytes: Int = 128 * 1024 * 1024) {
         session = AVCaptureMultiCamSession()
@@ -156,6 +207,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     public func stop() async throws {
         invalidateActiveOperation()
+        try await waitForDelegatesToDrain(timeout: .seconds(4))
         try await stopSession()
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -213,12 +265,59 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Removes explicit preview connections before UIKit releases their
+    /// layers. Keeping this operation on the session queue prevents preview
+    /// layer deallocation from synchronously rebuilding the MultiCam graph on
+    /// the main thread.
+    public func detachPreviewLayers(
+        _ layers: [AVCaptureVideoPreviewLayer]
+    ) async {
+        guard !layers.isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let layerIDs = Set(layers.map(ObjectIdentifier.init))
+                let connections = self.previewConnections.filter { connection in
+                    guard let layer = connection.videoPreviewLayer else { return false }
+                    return layerIDs.contains(ObjectIdentifier(layer))
+                }
+                guard !connections.isEmpty else {
+                    continuation.resume()
+                    return
+                }
+                self.session.beginConfiguration()
+                for connection in connections where self.session.connections.contains(connection) {
+                    self.session.removeConnection(connection)
+                }
+                self.previewConnections.removeAll { candidate in
+                    connections.contains { $0 === candidate }
+                }
+                self.session.commitConfiguration()
+                continuation.resume()
+            }
+        }
+    }
+
     public func capture(
         roles: [MultiCameraRole],
         lutConfiguration: MultiPhotoLUTConfiguration = .init(),
         lutLibrary: LUTLibrary = .init(),
         outputFormat: MultiPhotoOutputFormat = .heif
     ) async throws -> MultiPhotoMemoryResult {
+        let staged = try await captureOriginals(roles: roles)
+        return await processStagedOriginals(
+            staged,
+            lutConfiguration: lutConfiguration,
+            lutLibrary: lutLibrary,
+            outputFormat: outputFormat
+        )
+    }
+
+    /// Captures every requested sensor into memory first. This method returns
+    /// before any LUT derivative or Photos write is started, allowing callers
+    /// to restore the live preview immediately after the final photo delegate.
+    public func captureOriginals(
+        roles: [MultiCameraRole]
+    ) async throws -> MultiPhotoStagedResult {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
@@ -227,6 +326,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
         var plan = self.plan(for: roles)
         guard plan.kind != .unavailable else { throw MultiPhotoCaptureError.noSupportedPlan }
+        emit("capture_originals_begin", [
+            "operation_id": operation.id.uuidString,
+            "roles": roles.map(\.rawValue).joined(separator: ","),
+            "strategy": plan.strategy?.rawValue ?? "unknown",
+            "phase_count": String(plan.phases.count)
+        ])
 
         let takeID = UUID().uuidString
         let commonStart = hostClock()
@@ -243,12 +348,28 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 try validate(operation)
                 try await stopSession()
                 for (phaseIndex, phase) in plan.phases.enumerated() {
+                    emit("phase_prepare_begin", [
+                        "operation_id": operation.id.uuidString,
+                        "phase": String(phaseIndex),
+                        "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                        "devices": phase.deviceIDs.joined(separator: ",")
+                    ])
                     try validate(operation)
                     try await configure(phase: phase)
                     try validate(operation)
                     try await startSession()
+                    try await waitUntilCaptureReady(phase: phase, operation: operation)
+                    emit("phase_prepare_ready", [
+                        "operation_id": operation.id.uuidString,
+                        "phase": String(phaseIndex),
+                        "output_count": String(phase.roles.count)
+                    ])
                     let phaseStart = hostClock()
-                    let captured = try await capturePhase(phase: phase, fallbackTimestamp: phaseStart)
+                    let captured = try await capturePhase(
+                        phase: phase,
+                        fallbackTimestamp: phaseStart,
+                        operation: operation
+                    )
                     try validate(operation)
                     try await stopSession()
 
@@ -278,9 +399,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 guard !didUseSequentialFallback,
                       shouldFallBackToSequential(error),
                       let fallback = sequentialPlan(for: roles) else {
+                    emit("capture_originals_failed", [
+                        "operation_id": operation.id.uuidString,
+                        "error": error.localizedDescription
+                    ])
                     throw error
                 }
                 didUseSequentialFallback = true
+                emit("capture_sequential_fallback", [
+                    "operation_id": operation.id.uuidString,
+                    "error": error.localizedDescription
+                ])
                 plan = fallback
             }
         }
@@ -312,31 +441,59 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             commonStart: commonStart,
             assets: assets
         )
-        let derivativeResult = processDerivatives(
-            assets: assets,
-            dataByAssetID: dataByAssetID,
-            lutConfiguration: lutConfiguration,
-            lutLibrary: lutLibrary,
-            outputFormat: outputFormat,
-            takeID: takeID,
-            retainedBytes: retainedBytes
-        )
-        let manifest = MultiPhotoCaptureManifest(
-            takeID: takeID,
-            plan: measuredPlan,
-            commonStart: commonStart,
-            phaseTimings: phaseTimings,
-            assets: assets,
-            lutConfiguration: lutConfiguration,
-            derivedAssets: derivativeResult.derivedAssets,
-            errors: derivativeResult.errors
-        )
-        return MultiPhotoMemoryResult(
+        let staged = MultiPhotoStagedResult(
             take: take,
-            manifest: manifest,
-            dataByAssetID: dataByAssetID,
-            dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+            phaseTimings: phaseTimings,
+            dataByAssetID: dataByAssetID
         )
+        emit("capture_originals_complete", [
+            "operation_id": operation.id.uuidString,
+            "take_id": takeID,
+            "asset_count": String(assets.count),
+            "bytes": String(dataByAssetID.values.reduce(0) { $0 + $1.count })
+        ])
+        return staged
+    }
+
+    /// Runs bounded, sequential derivative processing away from the caller's
+    /// executor. Originals are always retained even when one derivative fails.
+    public func processStagedOriginals(
+        _ staged: MultiPhotoStagedResult,
+        lutConfiguration: MultiPhotoLUTConfiguration = .init(),
+        lutLibrary: LUTLibrary = .init(),
+        outputFormat: MultiPhotoOutputFormat = .heif,
+        progress: (@Sendable (MultiPhotoProcessingProgress) -> Void)? = nil
+    ) async -> MultiPhotoMemoryResult {
+        let maximumBytes = maxInMemoryBytes
+        return await Task.detached(priority: .userInitiated) {
+            let derivativeResult = Self.processDerivatives(
+                assets: staged.take.assets,
+                dataByAssetID: staged.dataByAssetID,
+                lutConfiguration: lutConfiguration,
+                lutLibrary: lutLibrary,
+                outputFormat: outputFormat,
+                takeID: staged.take.takeID,
+                retainedBytes: staged.dataByAssetID.values.reduce(0) { $0 + $1.count },
+                maximumBytes: maximumBytes,
+                progress: progress
+            )
+            let manifest = MultiPhotoCaptureManifest(
+                takeID: staged.take.takeID,
+                plan: staged.take.plan,
+                commonStart: staged.take.commonStart,
+                phaseTimings: staged.phaseTimings,
+                assets: staged.take.assets,
+                lutConfiguration: lutConfiguration,
+                derivedAssets: derivativeResult.derivedAssets,
+                errors: derivativeResult.errors
+            )
+            return MultiPhotoMemoryResult(
+                take: staged.take,
+                manifest: manifest,
+                dataByAssetID: staged.dataByAssetID,
+                dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+            )
+        }.value
     }
 
     private struct DerivativeResult {
@@ -348,21 +505,31 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     /// Processes one original at a time. Originals remain in
     /// `dataByAssetID`, while derivative bytes are admitted only if the same
     /// bounded in-memory budget still has room.
-    private func processDerivatives(
+    private static func processDerivatives(
         assets: [MultiPhotoAsset],
         dataByAssetID: [String: Data],
         lutConfiguration: MultiPhotoLUTConfiguration,
         lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
         takeID: String,
-        retainedBytes: Int
+        retainedBytes: Int,
+        maximumBytes: Int,
+        progress: (@Sendable (MultiPhotoProcessingProgress) -> Void)?
     ) -> DerivativeResult {
         let processor = MultiPhotoImageProcessor()
         var derivedAssets: [MultiPhotoDerivedAsset] = []
         var errors: [MultiPhotoManifestError] = []
         var dataByDerivedAssetID: [String: Data] = [:]
         var totalBytes = retainedBytes
-        for asset in assets {
+        progress?(MultiPhotoProcessingProgress(completed: 0, total: assets.count, role: nil))
+        for (index, asset) in assets.enumerated() {
+            defer {
+                progress?(MultiPhotoProcessingProgress(
+                    completed: index + 1,
+                    total: assets.count,
+                    role: asset.role
+                ))
+            }
             guard let selection = lutConfiguration.selection(for: asset.role) else { continue }
             guard let identifier = selection.identifier, !identifier.isEmpty else {
                 errors.append(MultiPhotoManifestError(
@@ -389,7 +556,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     library: lutLibrary,
                     outputFormat: outputFormat
                 )
-                guard totalBytes <= maxInMemoryBytes - result.data.count else {
+                guard totalBytes <= maximumBytes - result.data.count else {
                     throw MultiPhotoCaptureError.memoryLimitExceeded
                 }
                 let derivativeID = takeID + "-" + asset.role.rawValue + "-lut"
@@ -442,7 +609,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func shouldFallBackToSequential(_ error: Error) -> Bool {
         guard let captureError = error as? MultiPhotoCaptureError else { return false }
         switch captureError {
-        case .hardwareBudgetExceeded, .cannotAddInput, .cannotAddOutput:
+        case .hardwareBudgetExceeded, .cannotAddInput, .cannotAddOutput,
+             .captureOutputNotReady:
             return true
         default:
             return false
@@ -502,6 +670,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         guard let device = self.device(withID: deviceID) else {
                             throw MultiPhotoCaptureError.deviceNotFound(deviceID)
                         }
+                        guard self.role(for: device) == role else {
+                            throw MultiPhotoCaptureError.roleDeviceMismatch(
+                                role: role.rawValue,
+                                deviceID: deviceID
+                            )
+                        }
                         try self.setSustainableFormat(on: device, preferLowestCost: false)
                         let input = try AVCaptureDeviceInput(device: device)
                         guard self.session.canAddInput(input) else {
@@ -522,6 +696,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
                         }
                         self.session.addConnection(connection)
+                        output.maxPhotoQualityPrioritization = .quality
                         if let dimensions = self.preferredPhotoDimensions(
                             for: device,
                             preferLowestCost: false
@@ -572,17 +747,102 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func capturePhase(phase: MultiPhotoCapturePhase, fallbackTimestamp: CaptureClock) async throws -> [CapturedPhoto] {
+    private func waitUntilCaptureReady(
+        phase: MultiPhotoCapturePhase,
+        operation: OperationToken
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        var lastReason = "session_not_ready"
+        while clock.now < deadline {
+            try validate(operation)
+            let check = await withCheckedContinuation { continuation in
+                queue.async {
+                    continuation.resume(returning: self.captureReadinessCheck(for: phase))
+                }
+            }
+            switch check {
+            case .ready:
+                return
+            case .waiting(let reason):
+                lastReason = reason
+                try await Task.sleep(for: .milliseconds(40))
+            case .failed(let error):
+                throw error
+            }
+        }
+        throw MultiPhotoCaptureError.captureOutputNotReady(lastReason)
+    }
+
+    private func captureReadinessCheck(for phase: MultiPhotoCapturePhase) -> CaptureReadinessCheck {
+        guard session.isRunning else { return .waiting("session_not_running") }
+        guard phase.roles.count == phase.deviceIDs.count,
+              configuredOutputs.count == phase.roles.count else {
+            return .failed(.captureFailed("사진 역할과 출력 구성이 일치하지 않습니다."))
+        }
+        guard activeDelegates.isEmpty else { return .waiting("previous_delegate_active") }
+        for (index, configured) in configuredOutputs.enumerated() {
+            let expectedRole = phase.roles[index]
+            let expectedDeviceID = phase.deviceIDs[index]
+            guard configured.role == expectedRole,
+                  configured.deviceID == expectedDeviceID,
+                  role(for: configured.device) == expectedRole else {
+                return .failed(.roleDeviceMismatch(
+                    role: expectedRole.rawValue,
+                    deviceID: expectedDeviceID
+                ))
+            }
+            guard session.inputs.contains(where: { $0 === configured.input }),
+                  session.outputs.contains(where: { $0 === configured.output }),
+                  let connection = configured.output.connection(with: .video),
+                  connection.isEnabled,
+                  connection.isActive else {
+                return .waiting(configured.deviceID + ":connection_not_active")
+            }
+            let dimensions = configured.output.maxPhotoDimensions
+            guard dimensions.width > 0, dimensions.height > 0 else {
+                return .failed(.captureOutputNotReady(configured.deviceID + ":invalid_dimensions"))
+            }
+            guard configured.output.captureReadiness == .ready else {
+                return .waiting(
+                    configured.deviceID + ":readiness_" + String(configured.output.captureReadiness.rawValue)
+                )
+            }
+        }
+        return .ready
+    }
+
+    private func capturePhase(
+        phase: MultiPhotoCapturePhase,
+        fallbackTimestamp: CaptureClock,
+        operation: OperationToken
+    ) async throws -> [CapturedPhoto] {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
+                    guard self.isOperationValid(operation) else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     guard phase.roles.count == phase.deviceIDs.count else {
                         continuation.resume(throwing: MultiPhotoCaptureError.captureFailed("사진 역할과 장치 구성이 일치하지 않습니다."))
                         return
                     }
                     let outputs = self.configuredOutputs
                     guard outputs.count == phase.roles.count else {
-                        continuation.resume(throwing: MultiPhotoCaptureError.captureFailed("사진 출력 구성이 일치하지 않습니다."))
+                        continuation.resume(throwing: MultiPhotoCaptureError.captureFailed(
+                            "사진 출력 구성이 일치하지 않습니다."
+                        ))
+                        return
+                    }
+                    switch self.captureReadinessCheck(for: phase) {
+                    case .ready:
+                        break
+                    case .waiting(let reason):
+                        continuation.resume(throwing: MultiPhotoCaptureError.captureOutputNotReady(reason))
+                        return
+                    case .failed(let error):
+                        continuation.resume(throwing: error)
                         return
                     }
                     var coordinator: CapturePhaseCoordinator!
@@ -606,13 +866,38 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         ) { result in
                             self.queue.async {
                                 self.activeDelegates.removeValue(forKey: delegateID)
+                                switch result {
+                                case .success(let photo):
+                                    self.emit("photo_delegate_complete", [
+                                        "operation_id": operation.id.uuidString,
+                                        "role": photo.role.rawValue,
+                                        "device": photo.deviceID,
+                                        "bytes": String(photo.data.count)
+                                    ])
+                                case .failure(let error):
+                                    self.emit("photo_delegate_failed", [
+                                        "operation_id": operation.id.uuidString,
+                                        "role": configured.role.rawValue,
+                                        "device": configured.deviceID,
+                                        "error": error.localizedDescription
+                                    ])
+                                }
+                                coordinator.receive(result)
                             }
-                            coordinator.receive(result)
                         }
                         self.activeDelegates[delegateID] = delegate
                         let settings = AVCapturePhotoSettings()
                         settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
-                        settings.photoQualityPrioritization = .quality
+                        settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
+                        self.emit("photo_request_begin", [
+                            "operation_id": operation.id.uuidString,
+                            "role": configured.role.rawValue,
+                            "device": configured.deviceID,
+                            "width": String(settings.maxPhotoDimensions.width),
+                            "height": String(settings.maxPhotoDimensions.height),
+                            "quality": String(settings.photoQualityPrioritization.rawValue),
+                            "readiness": String(configured.output.captureReadiness.rawValue)
+                        ])
                         configured.output.capturePhoto(with: settings, delegate: delegate)
                     }
                 }
@@ -640,12 +925,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         operationLock.unlock()
     }
 
+    private func emit(_ event: String, _ fields: [String: String] = [:]) {
+        let handler = eventLock.withLock { storedEventHandler }
+        handler?(event, fields)
+    }
+
     private func validate(_ token: OperationToken) throws {
         try Task.checkCancellation()
+        if !isOperationValid(token) { throw CancellationError() }
+    }
+
+    private func isOperationValid(_ token: OperationToken) -> Bool {
         operationLock.lock()
         let valid = activeOperationID == token.id && operationGeneration == token.generation
         operationLock.unlock()
-        if !valid { throw CancellationError() }
+        return valid
     }
 
     private func ensureCaptureIsIdle() throws {
@@ -682,6 +976,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         coordinator?.cancel(with: error)
     }
 
+    private func waitForDelegatesToDrain(timeout: Duration) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            let isEmpty = await withCheckedContinuation { continuation in
+                queue.async {
+                    continuation.resume(returning: self.activeDelegates.isEmpty)
+                }
+            }
+            if isEmpty { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw MultiPhotoCaptureError.captureTimedOut
+    }
+
     private func measuredPlan(
         _ plan: MultiPhotoCapturePlan,
         assets: [MultiPhotoAsset]
@@ -710,7 +1019,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         URL(string: "memory://\(takeID)/\(role.rawValue)")!
     }
 
-    private func memoryDerivativeURL(takeID: String, role: MultiCameraRole) -> URL {
+    private static func memoryDerivativeURL(takeID: String, role: MultiCameraRole) -> URL {
         URL(string: "memory://\(takeID)/derived/\(role.rawValue)")!
     }
 

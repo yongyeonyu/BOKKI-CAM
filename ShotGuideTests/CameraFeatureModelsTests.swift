@@ -1,4 +1,10 @@
 import AVFoundation
+import struct CameraCore.CaptureClock
+import struct CameraCore.MultiPhotoCapturePhase
+import struct CameraCore.MultiPhotoCapturePlan
+import struct CameraCore.MultiPhotoLUTConfiguration
+import struct CameraCore.MultiPhotoTake
+import enum ImagePipeline.MultiPhotoOutputFormat
 import XCTest
 @testable import ShotGuide
 
@@ -145,6 +151,50 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(cleared.settings, .default)
     }
 
+    func testMultiPhotoStagingJournalRoundTripsResumeAndSaveCheckpoint() throws {
+        let take = MultiPhotoTake(
+            takeID: "resume-take",
+            plan: MultiPhotoCapturePlan(
+                kind: .sequential,
+                phases: [MultiPhotoCapturePhase(
+                    roles: [.backWide],
+                    deviceIDs: ["opaque-wide-id"]
+                )],
+                isExactSimultaneous: false,
+                reason: "test",
+                strategy: .sequential
+            ),
+            commonStart: CaptureClock(nanoseconds: 1)
+        )
+        let journal = StoredMultiPhotoStagingManifest(
+            take: take,
+            phaseTimings: [],
+            assetFiles: ["asset": "backWide.photo"],
+            lutConfiguration: MultiPhotoLUTConfiguration(),
+            outputFormat: .heif,
+            saveToPhotos: true,
+            photoLibraryIdentifiers: [:],
+            photoLibraryFailures: [:],
+            capturedAt: Date(timeIntervalSince1970: 100)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(journal)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(StoredMultiPhotoStagingManifest.self, from: data)
+        let checkpointed = decoded.updatingPhotoLibraryState(
+            identifiers: ["asset": "local-id"],
+            failures: [:]
+        )
+
+        XCTAssertEqual(decoded.schemaVersion, 2)
+        XCTAssertEqual(decoded.take.takeID, "resume-take")
+        XCTAssertEqual(decoded.outputFormat, .heif)
+        XCTAssertTrue(decoded.saveToPhotos)
+        XCTAssertEqual(checkpointed.photoLibraryIdentifiers["asset"], "local-id")
+    }
+
     func testCinematicCapabilityAndSubjectStateRemainDataDriven() {
         var capability = CaptureCapability.unavailable
         capability.supportsCinematic = true
@@ -197,6 +247,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: -1, count: 3), [0, 1])
         XCTAssertEqual(PhotoLibraryPaging.pageIndices(selection: 0, count: 0), [])
         XCTAssertEqual(PhotoLibraryPaging.prefetchIndices(selection: 50, count: 100), Set([49, 50, 51]))
+    }
+
+    func testPhotoLibraryPagingNeverCreatesMoreThanCurrentAndAdjacentPages() {
+        for count in [1, 2, 3, 686, 5_000] {
+            for selection in [-1, 0, count / 2, count - 1, count + 1] {
+                let pages = PhotoLibraryPaging.pageIndices(selection: selection, count: count)
+                XCTAssertLessThanOrEqual(pages.count, 3)
+                XCTAssertEqual(pages, pages.sorted())
+            }
+        }
     }
 
     func testResultContainsMediaButNoGuidePayload() {

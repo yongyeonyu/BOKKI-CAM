@@ -228,7 +228,7 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertEqual(format.nearestSupportedFrameRate(to: 50), 60)
     }
 
-    func testDualSensorNegotiatorUsesCommonRateAndReportsFallback() {
+    func testDualSensorNegotiatorNegotiatesEachStreamRateAndReportsFallback() {
         let front = SensorVideoCapability(
             deviceID: "front",
             position: .front,
@@ -265,8 +265,55 @@ final class DualCameraEngineTests: XCTestCase {
         )
 
         XCTAssertEqual(result?.front.frameRate, 30)
-        XCTAssertEqual(result?.back.frameRate, 30)
-        XCTAssertEqual(result?.fallbackReasons, ["frame_rate_fallback"])
+        XCTAssertEqual(result?.back.frameRate, 60)
+        XCTAssertEqual(result?.requestedBackFrameRate, 60)
+        XCTAssertEqual(result?.fallbackReasons, ["front_frame_rate_fallback"])
+    }
+
+    func testDualSensorNegotiatorAllowsIndependentRequestedFormats() {
+        let front = SensorVideoCapability(
+            deviceID: "front",
+            position: .front,
+            lensKind: .trueDepth,
+            formats: [
+                SensorVideoFormat(
+                    id: "front-4k30",
+                    width: 3_840,
+                    height: 2_160,
+                    minimumFrameRate: 24,
+                    maximumFrameRate: 30,
+                    supportsMultiCam: true
+                )
+            ]
+        )
+        let back = SensorVideoCapability(
+            deviceID: "back",
+            position: .back,
+            lensKind: .wide,
+            formats: [
+                SensorVideoFormat(
+                    id: "back-1080p60",
+                    width: 1_920,
+                    height: 1_080,
+                    minimumFrameRate: 30,
+                    maximumFrameRate: 60,
+                    supportsMultiCam: true
+                )
+            ]
+        )
+
+        let result = DualSensorVideoNegotiator().negotiate(
+            front: front,
+            back: back,
+            frontRequest: SensorVideoRequest(width: 3_840, height: 2_160, frameRate: 60),
+            backRequest: SensorVideoRequest(width: 1_920, height: 1_080, frameRate: 60)
+        )
+
+        XCTAssertEqual(result?.front.formatID, "front-4k30")
+        XCTAssertEqual(result?.front.frameRate, 30)
+        XCTAssertEqual(result?.back.formatID, "back-1080p60")
+        XCTAssertEqual(result?.back.frameRate, 60)
+        XCTAssertEqual(result?.fallbackReasons, ["front_frame_rate_fallback"])
     }
 
     func testResolutionPriorityReducesBitrateBeforeFormat() {

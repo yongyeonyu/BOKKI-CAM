@@ -278,6 +278,27 @@ actor CameraCaptureService {
         return discoverCapabilities()
     }
 
+    /// Rebuilds the active single-camera graph in place. Authorization and
+    /// physical-device discovery were already completed by `start`, so normal
+    /// mode and lens transitions keep the same session and frame sink alive.
+    func reconfigure(settings: CaptureSettings) throws -> CaptureCapability {
+        guard authorizationState() == .authorized else {
+            throw error(for: authorizationState())
+        }
+        guard isConfigured, session.isRunning else {
+            throw CaptureError.notConfigured
+        }
+        currentSettings = settings
+        try configureSession(for: settings)
+        if !session.isRunning { session.startRunning() }
+        guard session.isRunning else {
+            lifecycle = .failed
+            throw CaptureError.cameraUnavailable
+        }
+        lifecycle = .ready
+        return discoverCapabilities()
+    }
+
     func stop() {
         if session.isRunning { session.stopRunning() }
     }

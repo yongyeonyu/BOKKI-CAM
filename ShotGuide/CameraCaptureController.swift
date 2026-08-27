@@ -6,10 +6,13 @@ import struct CameraCore.MultiPhotoLUTSelection
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
+import struct CameraCore.MultiPhotoPhaseTiming
 import Combine
 import CoreMotion
 import class DualCameraEngine.MultiPhotoCaptureService
 import struct DualCameraEngine.MultiPhotoMemoryResult
+import struct DualCameraEngine.MultiPhotoProcessingProgress
+import struct DualCameraEngine.MultiPhotoStagedResult
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -34,6 +37,23 @@ enum ActiveCaptureGraph: String, Equatable, Sendable {
     case multiCam
     case dualAspect
     case multiPhoto
+}
+
+enum MultiPhotoWorkStage: Equatable, Sendable {
+    case capturing
+    case processing
+    case saving
+}
+
+struct MultiPhotoWorkProgress: Equatable, Sendable {
+    let stage: MultiPhotoWorkStage
+    let completed: Int
+    let total: Int
+
+    var fraction: Double {
+        guard total > 0 else { return 0 }
+        return min(max(Double(completed) / Double(total), 0), 1)
+    }
 }
 
 struct CameraLaunchRecoveryState: Equatable {
@@ -123,7 +143,7 @@ struct CameraLaunchJournal {
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
 final class CameraCaptureController: ObservableObject {
-    let sensorDriver = CameraSensorDriver()
+    let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
 
@@ -203,6 +223,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoLUTIdentifiers: [MultiCameraRole: String] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
+    @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
@@ -222,6 +243,7 @@ final class CameraCaptureController: ObservableObject {
     private var startupTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var multiPhotoProcessingTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
     private var dualResourceMonitorTask: Task<Void, Never>?
@@ -283,6 +305,9 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoLUTIdentifiers = Self.loadMultiPhotoLUTIdentifiers()
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
+        multiPhotoCaptureService.eventHandler = { event, fields in
+            CameraDiagnostics.shared.record("multi_photo_service_" + event, fields: fields)
+        }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         observeSessionNotifications()
         remoteCoordinator = CameraRemoteCoordinator(camera: self)
@@ -306,6 +331,7 @@ final class CameraCaptureController: ObservableObject {
                     self.selectedLUTIdentifier = "identity"
                 }
                 self.reconcileMultiPhotoLUTIdentifiers()
+                await self.resumePendingMultiPhotoProcessingIfNeeded()
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "lut_library_load_failed")
             }
@@ -328,6 +354,7 @@ final class CameraCaptureController: ObservableObject {
         startupTask?.cancel()
         shutdownTask?.cancel()
         captureTask?.cancel()
+        multiPhotoProcessingTask?.cancel()
         exposureTask?.cancel()
         cinematicSubjectTask?.cancel()
         dualResourceMonitorTask?.cancel()
@@ -457,7 +484,21 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
-        guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else { return }
+        guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else {
+            CameraDiagnostics.shared.record("camera_mode_change_rejected", fields: [
+                "requested": mode.rawValue,
+                "current": settings.mode.rawValue,
+                "busy": String(isBusy),
+                "recording": String(isRecording),
+                "panorama": String(isPanoramaCapturing),
+                "available": String(availableModes.contains(mode))
+            ])
+            return
+        }
+        CameraDiagnostics.shared.record("camera_mode_change_requested", fields: [
+            "from": settings.mode.rawValue,
+            "to": mode.rawValue
+        ])
         clearPendingLaunchRecovery()
         var updated = settings
         updated.mode = mode
@@ -639,6 +680,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
+        guard !isBusy else { return }
         multiPhotoPreviewLayout = layout
     }
 
@@ -879,11 +921,11 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             isBusy = true
             countdown = nil
-            defer {
-                countdown = nil
-                isBusy = false
-                captureTask = nil
-            }
+            multiPhotoProgress = MultiPhotoWorkProgress(
+                stage: .capturing,
+                completed: 0,
+                total: multiPhotoRoles.count
+            )
             do {
                 if settings.timerDuration > 0 {
                     for remaining in stride(from: Int(settings.timerDuration), through: 1, by: -1) {
@@ -905,102 +947,420 @@ final class CameraCaptureController: ObservableObject {
                         )
                     }
                 )
-                let memoryResult = try await multiPhotoCaptureService.capture(
-                    roles: multiPhotoRoles,
-                    lutConfiguration: lutConfiguration,
-                    lutLibrary: LUTLibrary(availableLUTs.map(\.cube)),
-                    outputFormat: settings.photoCodec == .jpeg ? .jpeg : .heif
-                )
-                try validateMultiPhotoCapture(generation: generation)
-                let saveSummary = settings.saveToPhotos
-                    ? await saveMultiPhotoToPhotoLibrary(memoryResult)
-                    : .empty
-                let manifestURL = try persistMultiPhotoManifest(
-                    memoryResult,
-                    photoLibraryIdentifiers: saveSummary.identifiers,
-                    photoLibraryFailures: saveSummary.failures
-                )
-                let thumbnails = makeMultiPhotoThumbnails(memoryResult)
-                multiPhotoThumbnails = thumbnails
-                multiPhotoPlan = memoryResult.take.plan
-
-                let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
-                    ?? memoryResult.take.assets.first
-                let heroDerivative = heroAsset.flatMap { asset in
-                    memoryResult.manifest.derivedAssets.first { $0.originalAssetID == asset.id }
-                }
-                let heroData = heroDerivative.flatMap {
-                    memoryResult.dataByDerivedAssetID[$0.id]
-                } ?? heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
-                let maximumHostDelta = memoryResult.take.assets
-                    .map { abs($0.hostTimestampDeltaNanoseconds) }
-                    .max() ?? 0
-                let maximumPresentationDelta = memoryResult.take.assets
-                    .map { abs($0.presentationTimestampDeltaNanoseconds) }
-                    .max() ?? 0
-                recentResult = CaptureResult(
-                    kind: .photo,
-                    data: heroData,
-                    fileURL: manifestURL,
-                    mode: .multiPhoto,
-                    metadata: [
-                        "takeID": memoryResult.take.takeID,
-                        "capturePlan": memoryResult.take.plan.kind.rawValue,
-                        "captureStrategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
-                        "capturePhaseCount": String(memoryResult.manifest.phaseTimings.count),
-                        "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
-                        "assetCount": String(memoryResult.take.assets.count),
-                        "derivedAssetCount": String(memoryResult.manifest.derivedAssets.count),
-                        "derivativeErrorCount": String(memoryResult.manifest.errors.count),
-                        "maximumHostDeltaNanoseconds": String(maximumHostDelta),
-                        "maximumPresentationDeltaNanoseconds": String(maximumPresentationDelta),
-                        "photoLibraryFailureCount": String(saveSummary.failures.count),
-                        "manifestURL": manifestURL.path,
-                        "guideComposited": "false"
-                    ],
-                    savedToPhotos: saveSummary.identifiers.count
-                        == memoryResult.take.assets.count + memoryResult.manifest.derivedAssets.count
-                )
-                recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
-                photoLibrarySync.refresh()
-                CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
-                    "take_id": memoryResult.take.takeID,
-                    "plan": memoryResult.take.plan.kind.rawValue,
-                    "strategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
-                    "phase_count": String(memoryResult.manifest.phaseTimings.count),
-                    "exact_simultaneous": String(memoryResult.take.plan.isExactSimultaneous),
-                    "asset_count": String(memoryResult.take.assets.count),
-                    "derived_asset_count": String(memoryResult.manifest.derivedAssets.count),
-                    "derivative_error_count": String(memoryResult.manifest.errors.count),
-                    "maximum_host_delta_nanoseconds": String(maximumHostDelta),
-                    "maximum_presentation_delta_nanoseconds": String(maximumPresentationDelta),
-                    "photo_library_failure_count": String(saveSummary.failures.count),
-                    "manifest": manifestURL.path
+                let lutLibrary = LUTLibrary(availableLUTs.map(\.cube))
+                let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
+                CameraDiagnostics.shared.record("multi_photo_capture_started", fields: [
+                    "requested_roles": multiPhotoRoles.map(\.rawValue).joined(separator: ","),
+                    "planned_strategy": multiPhotoPlan?.strategy?.rawValue ?? "unknown"
                 ])
-            } catch is CancellationError {
-                CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
-            } catch {
-                CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
-                publishError(error)
-            }
-
-            guard isLifecycleActive,
-                  lifecycleGeneration == generation,
-                  settings.mode == .multiPhoto,
-                  !Task.isCancelled else { return }
-            do {
-                multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
+                let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: multiPhotoRoles
                 )
                 try validateMultiPhotoCapture(generation: generation)
-                multiPhotoPreviewGeneration &+= 1
-                hasActiveCaptureSession = true
+                multiPhotoProgress = MultiPhotoWorkProgress(
+                    stage: .capturing,
+                    completed: staged.take.assets.count,
+                    total: multiPhotoRoles.count
+                )
+                CameraDiagnostics.shared.record("multi_photo_originals_staged", fields: [
+                    "take_id": staged.take.takeID,
+                    "asset_count": String(staged.take.assets.count),
+                    "phase_count": String(staged.phaseTimings.count),
+                    "bytes": String(staged.dataByAssetID.values.reduce(0) { $0 + $1.count })
+                ])
+
+                captureTask = nil
+                let shouldSaveToPhotos = settings.saveToPhotos
+                multiPhotoProcessingTask = Task { [weak self] in
+                    await self?.finishMultiPhotoProcessing(
+                        staged,
+                        lutConfiguration: lutConfiguration,
+                        lutLibrary: lutLibrary,
+                        outputFormat: outputFormat,
+                        saveToPhotos: shouldSaveToPhotos
+                    )
+                }
+                Task { [weak self] in
+                    await self?.restoreMultiPhotoPreviewIfNeeded(generation: generation)
+                }
+            } catch is CancellationError {
+                CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
+                countdown = nil
+                multiPhotoProgress = nil
+                isBusy = false
+                captureTask = nil
             } catch {
-                hasActiveCaptureSession = false
-                CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_restore_failed")
+                CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
                 publishError(error)
+                countdown = nil
+                multiPhotoProgress = nil
+                isBusy = false
+                captureTask = nil
+                await restoreMultiPhotoPreviewIfNeeded(generation: generation)
             }
         }
+    }
+
+    private func restoreMultiPhotoPreviewIfNeeded(generation: Int) async {
+        guard isLifecycleActive,
+              lifecycleGeneration == generation,
+              settings.mode == .multiPhoto,
+              !Task.isCancelled else { return }
+        do {
+            multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
+                roles: multiPhotoRoles
+            )
+            try validateMultiPhotoCapture(generation: generation)
+            multiPhotoPreviewGeneration &+= 1
+            hasActiveCaptureSession = true
+            CameraDiagnostics.shared.record("multi_photo_preview_restored")
+        } catch is CancellationError {
+            return
+        } catch {
+            hasActiveCaptureSession = false
+            CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_restore_failed")
+            publishError(error)
+        }
+    }
+
+    private func finishMultiPhotoProcessing(
+        _ staged: MultiPhotoStagedResult,
+        lutConfiguration: MultiPhotoLUTConfiguration,
+        lutLibrary: LUTLibrary,
+        outputFormat: MultiPhotoOutputFormat,
+        saveToPhotos: Bool,
+        existingStagingDirectory: URL? = nil,
+        existingPhotoLibraryIdentifiers: [String: String] = [:],
+        existingPhotoLibraryFailures: [String: String] = [:]
+    ) async {
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "ShotGuide Multi Photo"
+        ) {
+            CameraDiagnostics.shared.record("multi_photo_background_time_expired", fields: [
+                "take_id": staged.take.takeID
+            ])
+        }
+        var stagingDirectory = existingStagingDirectory
+        defer {
+            countdown = nil
+            multiPhotoProgress = nil
+            isBusy = false
+            multiPhotoProcessingTask = nil
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+
+        do {
+            if stagingDirectory == nil {
+                stagingDirectory = try await persistMultiPhotoStaging(
+                    staged,
+                    lutConfiguration: lutConfiguration,
+                    outputFormat: outputFormat,
+                    saveToPhotos: saveToPhotos
+                )
+            }
+            multiPhotoProgress = MultiPhotoWorkProgress(
+                stage: .processing,
+                completed: 0,
+                total: staged.take.assets.count
+            )
+            let memoryResult = await multiPhotoCaptureService.processStagedOriginals(
+                staged,
+                lutConfiguration: lutConfiguration,
+                lutLibrary: lutLibrary,
+                outputFormat: outputFormat
+            ) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.multiPhotoProgress = MultiPhotoWorkProgress(
+                        stage: .processing,
+                        completed: progress.completed,
+                        total: progress.total
+                    )
+                }
+            }
+            let assetCount = memoryResult.take.assets.count
+                + memoryResult.manifest.derivedAssets.count
+            multiPhotoProgress = MultiPhotoWorkProgress(
+                stage: .saving,
+                completed: 0,
+                total: assetCount
+            )
+            let saveSummary = saveToPhotos
+                ? await saveMultiPhotoToPhotoLibrary(
+                    memoryResult,
+                    existingIdentifiers: existingPhotoLibraryIdentifiers,
+                    existingFailures: existingPhotoLibraryFailures,
+                    checkpointDirectory: stagingDirectory
+                ) { [weak self] completed, total in
+                    self?.multiPhotoProgress = MultiPhotoWorkProgress(
+                        stage: .saving,
+                        completed: completed,
+                        total: total
+                    )
+                }
+                : .empty
+            let manifestURL = try persistMultiPhotoManifest(
+                memoryResult,
+                photoLibraryIdentifiers: saveSummary.identifiers,
+                photoLibraryFailures: saveSummary.failures
+            )
+            let thumbnails = makeMultiPhotoThumbnails(memoryResult)
+            multiPhotoThumbnails = thumbnails
+            multiPhotoPlan = memoryResult.take.plan
+
+            let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
+                ?? memoryResult.take.assets.first
+            let heroDerivative = heroAsset.flatMap { asset in
+                memoryResult.manifest.derivedAssets.first { $0.originalAssetID == asset.id }
+            }
+            let heroData = heroDerivative.flatMap {
+                memoryResult.dataByDerivedAssetID[$0.id]
+            } ?? heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
+            let maximumHostDelta = memoryResult.take.assets
+                .map { abs($0.hostTimestampDeltaNanoseconds) }
+                .max() ?? 0
+            let maximumPresentationDelta = memoryResult.take.assets
+                .map { abs($0.presentationTimestampDeltaNanoseconds) }
+                .max() ?? 0
+            recentResult = CaptureResult(
+                kind: .photo,
+                data: heroData,
+                fileURL: manifestURL,
+                mode: .multiPhoto,
+                metadata: [
+                    "takeID": memoryResult.take.takeID,
+                    "capturePlan": memoryResult.take.plan.kind.rawValue,
+                    "captureStrategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
+                    "capturePhaseCount": String(memoryResult.manifest.phaseTimings.count),
+                    "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
+                    "assetCount": String(memoryResult.take.assets.count),
+                    "derivedAssetCount": String(memoryResult.manifest.derivedAssets.count),
+                    "derivativeErrorCount": String(memoryResult.manifest.errors.count),
+                    "maximumHostDeltaNanoseconds": String(maximumHostDelta),
+                    "maximumPresentationDeltaNanoseconds": String(maximumPresentationDelta),
+                    "photoLibraryFailureCount": String(saveSummary.failures.count),
+                    "manifestURL": manifestURL.path,
+                    "guideComposited": "false"
+                ],
+                savedToPhotos: saveSummary.identifiers.count == assetCount
+            )
+            recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
+            photoLibrarySync.refresh()
+            if let stagingDirectory {
+                try? FileManager.default.removeItem(at: stagingDirectory)
+            }
+            CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
+                "take_id": memoryResult.take.takeID,
+                "plan": memoryResult.take.plan.kind.rawValue,
+                "strategy": memoryResult.take.plan.strategy?.rawValue ?? "unspecified",
+                "phase_count": String(memoryResult.manifest.phaseTimings.count),
+                "exact_simultaneous": String(memoryResult.take.plan.isExactSimultaneous),
+                "asset_count": String(memoryResult.take.assets.count),
+                "derived_asset_count": String(memoryResult.manifest.derivedAssets.count),
+                "derivative_error_count": String(memoryResult.manifest.errors.count),
+                "maximum_host_delta_nanoseconds": String(maximumHostDelta),
+                "maximum_presentation_delta_nanoseconds": String(maximumPresentationDelta),
+                "photo_library_failure_count": String(saveSummary.failures.count),
+                "manifest": manifestURL.path
+            ])
+        } catch is CancellationError {
+            CameraDiagnostics.shared.record("multi_photo_processing_cancelled", fields: [
+                "take_id": staged.take.takeID
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "multi_photo_processing_failed")
+            publishError(error)
+        }
+    }
+
+    private func persistMultiPhotoStaging(
+        _ staged: MultiPhotoStagedResult,
+        lutConfiguration: MultiPhotoLUTConfiguration,
+        outputFormat: MultiPhotoOutputFormat,
+        saveToPhotos: Bool
+    ) async throws -> URL {
+        try await Task.detached(priority: .utility) {
+            let root = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            let directory = root
+                .appendingPathComponent("ShotGuide", isDirectory: true)
+                .appendingPathComponent("MultiPhoto", isDirectory: true)
+                .appendingPathComponent("Pending", isDirectory: true)
+                .appendingPathComponent(staged.take.takeID, isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            var assetFiles: [String: String] = [:]
+            for asset in staged.take.assets {
+                guard let data = staged.dataByAssetID[asset.id] else {
+                    throw CaptureError.saveFailed("멀티 사진 원본 데이터가 없습니다.")
+                }
+                let filename = asset.role.rawValue + ".photo"
+                try data.write(
+                    to: directory.appendingPathComponent(filename),
+                    options: .atomic
+                )
+                assetFiles[asset.id] = filename
+            }
+            let journal = StoredMultiPhotoStagingManifest(
+                take: staged.take,
+                phaseTimings: staged.phaseTimings,
+                assetFiles: assetFiles,
+                lutConfiguration: lutConfiguration,
+                outputFormat: outputFormat,
+                saveToPhotos: saveToPhotos,
+                photoLibraryIdentifiers: [:],
+                photoLibraryFailures: [:],
+                capturedAt: Date()
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(journal).write(
+                to: directory.appendingPathComponent("staging.json"),
+                options: .atomic
+            )
+            return directory
+        }.value
+    }
+
+    private func checkpointMultiPhotoStaging(
+        at directory: URL,
+        photoLibraryIdentifiers: [String: String],
+        photoLibraryFailures: [String: String]
+    ) async throws {
+        try await Task.detached(priority: .utility) {
+            let journalURL = directory.appendingPathComponent("staging.json")
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let current = try decoder.decode(
+                StoredMultiPhotoStagingManifest.self,
+                from: Data(contentsOf: journalURL)
+            )
+            let updated = current.updatingPhotoLibraryState(
+                identifiers: photoLibraryIdentifiers,
+                failures: photoLibraryFailures
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(updated).write(to: journalURL, options: .atomic)
+        }.value
+    }
+
+    private func resumePendingMultiPhotoProcessingIfNeeded() async {
+        guard multiPhotoProcessingTask == nil else { return }
+        do {
+            guard let job = try await loadPendingMultiPhotoJob() else { return }
+            isBusy = true
+            multiPhotoProgress = MultiPhotoWorkProgress(
+                stage: .processing,
+                completed: 0,
+                total: job.staged.take.assets.count
+            )
+            CameraDiagnostics.shared.record("multi_photo_processing_resumed", fields: [
+                "take_id": job.staged.take.takeID,
+                "asset_count": String(job.staged.take.assets.count),
+                "saved_count": String(job.photoLibraryIdentifiers.count)
+            ])
+            let loadedLibrary = LUTLibrary(availableLUTs.map(\.cube))
+            multiPhotoProcessingTask = Task { [weak self] in
+                await self?.finishMultiPhotoProcessing(
+                    job.staged,
+                    lutConfiguration: job.lutConfiguration,
+                    lutLibrary: loadedLibrary,
+                    outputFormat: job.outputFormat,
+                    saveToPhotos: job.saveToPhotos,
+                    existingStagingDirectory: job.directory,
+                    existingPhotoLibraryIdentifiers: job.photoLibraryIdentifiers,
+                    existingPhotoLibraryFailures: job.photoLibraryFailures
+                )
+            }
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "multi_photo_resume_failed"
+            )
+        }
+    }
+
+    private func loadPendingMultiPhotoJob() async throws -> RecoveredMultiPhotoJob? {
+        try await Task.detached(priority: .utility) {
+            let root = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            let pendingRoot = root
+                .appendingPathComponent("ShotGuide", isDirectory: true)
+                .appendingPathComponent("MultiPhoto", isDirectory: true)
+                .appendingPathComponent("Pending", isDirectory: true)
+            guard FileManager.default.fileExists(atPath: pendingRoot.path) else { return nil }
+            let directories = try FileManager.default.contentsOfDirectory(
+                at: pendingRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            var candidates: [(StoredMultiPhotoStagingManifest, URL)] = []
+            for directory in directories {
+                guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+                    continue
+                }
+                let journalURL = directory.appendingPathComponent("staging.json")
+                guard let data = try? Data(contentsOf: journalURL),
+                      let journal = try? decoder.decode(
+                        StoredMultiPhotoStagingManifest.self,
+                        from: data
+                      ) else { continue }
+                candidates.append((journal, directory))
+            }
+            for (journal, directory) in candidates.sorted(by: { $0.0.capturedAt < $1.0.capturedAt }) {
+                var dataByAssetID: [String: Data] = [:]
+                var byteCount = 0
+                var isValid = true
+                for asset in journal.take.assets {
+                    guard let filename = journal.assetFiles[asset.id],
+                          filename == URL(fileURLWithPath: filename).lastPathComponent,
+                          let data = try? Data(
+                            contentsOf: directory.appendingPathComponent(filename),
+                            options: .mappedIfSafe
+                          ) else {
+                        isValid = false
+                        break
+                    }
+                    byteCount += data.count
+                    guard byteCount <= 128 * 1024 * 1024 else {
+                        isValid = false
+                        break
+                    }
+                    dataByAssetID[asset.id] = data
+                }
+                guard isValid, dataByAssetID.count == journal.take.assets.count else { continue }
+                return RecoveredMultiPhotoJob(
+                    staged: MultiPhotoStagedResult(
+                        take: journal.take,
+                        phaseTimings: journal.phaseTimings,
+                        dataByAssetID: dataByAssetID
+                    ),
+                    lutConfiguration: journal.lutConfiguration,
+                    outputFormat: journal.outputFormat,
+                    saveToPhotos: journal.saveToPhotos,
+                    photoLibraryIdentifiers: journal.photoLibraryIdentifiers,
+                    photoLibraryFailures: journal.photoLibraryFailures,
+                    directory: directory
+                )
+            }
+            return nil
+        }.value
     }
 
     private func validateMultiPhotoCapture(generation: Int) throws {
@@ -1120,7 +1480,13 @@ final class CameraCaptureController: ObservableObject {
 
     func selectLUT(_ identifier: String) {
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        let previous = selectedLUTIdentifier
         selectedLUTIdentifier = identifier
+        CameraDiagnostics.shared.record("lut_selection_changed", fields: [
+            "from": previous,
+            "to": identifier,
+            "mode": settings.mode.rawValue
+        ])
     }
 
     func multiPhotoLUTIdentifier(for role: MultiCameraRole) -> String {
@@ -1129,8 +1495,14 @@ final class CameraCaptureController: ObservableObject {
 
     func selectMultiPhotoLUT(_ identifier: String, for role: MultiCameraRole) {
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        let previous = multiPhotoLUTIdentifiers[role] ?? "identity"
         multiPhotoLUTIdentifiers[role] = identifier
         UserDefaults.standard.set(identifier, forKey: Self.multiPhotoLUTDefaultsKey(role))
+        CameraDiagnostics.shared.record("multi_photo_lut_selection_changed", fields: [
+            "role": role.rawValue,
+            "from": previous,
+            "to": identifier
+        ])
     }
 
     func importLUT(from url: URL) {
@@ -1502,6 +1874,11 @@ final class CameraCaptureController: ObservableObject {
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
 
+        if canWarmReconfigureSingleCapture(updated) {
+            warmReconfigureSingleCapture(updated)
+            return
+        }
+
         accessState = .checking
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
@@ -1517,6 +1894,85 @@ final class CameraCaptureController: ObservableObject {
             await resetAllCaptureResources(reason: "settings_reconfiguration")
         }
         startCapture()
+    }
+
+    private func canWarmReconfigureSingleCapture(_ updated: CaptureSettings) -> Bool {
+        guard isLifecycleActive,
+              hasActiveCaptureSession,
+              activeCaptureGraph == .single,
+              startupTask == nil,
+              !updated.mode.usesMultiCamSession,
+              updated.mode != .multiPhoto else { return false }
+        if updated.mode == .dualAspect {
+            return !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+        }
+        return true
+    }
+
+    private func warmReconfigureSingleCapture(_ updated: CaptureSettings) {
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
+        isBusy = true
+        CameraDiagnostics.shared.record("camera_warm_reconfiguration_started", fields: [
+            "mode": updated.mode.rawValue,
+            "lens": updated.lensID ?? "automatic",
+            "generation": String(generation)
+        ])
+        startupTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if lifecycleGeneration == generation { startupTask = nil }
+                isBusy = false
+            }
+            do {
+                var discovered = try await captureService.reconfigure(settings: updated)
+                try Task.checkCancellation()
+                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                discovered.supportsDualCapture = capability.supportsDualCapture
+                discovered.supportsCreator = capability.supportsCreator
+                discovered.supportsMultiPhoto = capability.supportsMultiPhoto
+                capability = discovered
+                await reconcileSingleCaptureSettings()
+                activeCaptureGraph = .single
+                hasActiveCaptureSession = true
+                accessState = .ready
+                updateVideoRotation()
+                CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
+                    "mode": updated.mode.rawValue,
+                    "generation": String(generation)
+                ])
+            } catch is CancellationError {
+                return
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "camera_warm_reconfiguration_failed"
+                )
+                await captureService.reset()
+                await captureService.setVideoFrameSink(sensorDriver)
+                do {
+                    var discovered = try await captureService.start(settings: updated)
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    discovered.supportsDualCapture = capability.supportsDualCapture
+                    discovered.supportsCreator = capability.supportsCreator
+                    discovered.supportsMultiPhoto = capability.supportsMultiPhoto
+                    capability = discovered
+                    await reconcileSingleCaptureSettings()
+                    activeCaptureGraph = .single
+                    hasActiveCaptureSession = true
+                    accessState = .ready
+                    updateVideoRotation()
+                    CameraDiagnostics.shared.record("camera_warm_reconfiguration_cold_fallback_ready", fields: [
+                        "mode": updated.mode.rawValue,
+                        "generation": String(generation)
+                    ])
+                } catch {
+                    hasActiveCaptureSession = false
+                    activeCaptureGraph = .none
+                    await recoverFromStartFailure(error, generation: generation)
+                }
+            }
+        }
     }
 
     private func dualVideoConfiguration(
@@ -1930,7 +2386,11 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func saveMultiPhotoToPhotoLibrary(
-        _ result: MultiPhotoMemoryResult
+        _ result: MultiPhotoMemoryResult,
+        existingIdentifiers: [String: String] = [:],
+        existingFailures: [String: String] = [:],
+        checkpointDirectory: URL? = nil,
+        progress: ((Int, Int) -> Void)? = nil
     ) async -> MultiPhotoLibrarySaveSummary {
         let originals = result.take.assets.compactMap { asset -> (String, Data)? in
             result.dataByAssetID[asset.id].map { (asset.id, $0) }
@@ -1973,37 +2433,106 @@ final class CameraCaptureController: ObservableObject {
                 })
             )
         }
-        var identifiers: [String: String] = [:]
-        var failures: [String: String] = [:]
-        for (assetID, data) in originals + derivatives {
-            var placeholderIdentifier: String?
-            var mutationError: Error?
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    guard let albumChange = PHAssetCollectionChangeRequest(for: album) else {
-                        mutationError = CaptureError.saveFailed("멀티 사진 앨범을 변경할 수 없습니다.")
-                        return
+        let items = originals + derivatives
+        var identifiers = existingMultiPhotoIdentifiers(
+            in: album,
+            expectedIDs: Set(expectedIDs),
+            journalIdentifiers: existingIdentifiers
+        )
+        var failures = existingFailures.filter { expectedIDs.contains($0.key) }
+        progress?(0, items.count)
+        for (index, item) in items.enumerated() {
+            let (assetID, data) = item
+            if identifiers[assetID] == nil {
+                var placeholderIdentifier: String?
+                var mutationError: Error?
+                do {
+                    let resourceOptions = PHAssetResourceCreationOptions()
+                    resourceOptions.originalFilename = multiPhotoResourceFilename(
+                        assetID: assetID,
+                        data: data
+                    )
+                    try await PHPhotoLibrary.shared().performChanges {
+                        guard let albumChange = PHAssetCollectionChangeRequest(for: album) else {
+                            mutationError = CaptureError.saveFailed("멀티 사진 앨범을 변경할 수 없습니다.")
+                            return
+                        }
+                        let request = PHAssetCreationRequest.forAsset()
+                        request.creationDate = Date()
+                        request.addResource(
+                            with: .photo,
+                            data: data,
+                            options: resourceOptions
+                        )
+                        guard let placeholder = request.placeholderForCreatedAsset else {
+                            mutationError = CaptureError.saveFailed("사진 자산을 만들 수 없습니다.")
+                            return
+                        }
+                        placeholderIdentifier = placeholder.localIdentifier
+                        albumChange.addAssets([placeholder] as NSArray)
                     }
-                    let request = PHAssetCreationRequest.forAsset()
-                    request.creationDate = Date()
-                    request.addResource(with: .photo, data: data, options: nil)
-                    guard let placeholder = request.placeholderForCreatedAsset else {
-                        mutationError = CaptureError.saveFailed("사진 자산을 만들 수 없습니다.")
-                        return
+                    if let mutationError { throw mutationError }
+                    guard let placeholderIdentifier else {
+                        throw CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
                     }
-                    placeholderIdentifier = placeholder.localIdentifier
-                    albumChange.addAssets([placeholder] as NSArray)
+                    identifiers[assetID] = placeholderIdentifier
+                    failures.removeValue(forKey: assetID)
+                } catch {
+                    failures[assetID] = error.localizedDescription
                 }
-                if let mutationError { throw mutationError }
-                guard let placeholderIdentifier else {
-                    throw CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
+            }
+            progress?(index + 1, items.count)
+            if let checkpointDirectory {
+                do {
+                    try await checkpointMultiPhotoStaging(
+                        at: checkpointDirectory,
+                        photoLibraryIdentifiers: identifiers,
+                        photoLibraryFailures: failures
+                    )
+                } catch {
+                    CameraDiagnostics.shared.record(
+                        error: error,
+                        event: "multi_photo_checkpoint_failed"
+                    )
                 }
-                identifiers[assetID] = placeholderIdentifier
-            } catch {
-                failures[assetID] = error.localizedDescription
             }
         }
         return MultiPhotoLibrarySaveSummary(identifiers: identifiers, failures: failures)
+    }
+
+    private func existingMultiPhotoIdentifiers(
+        in album: PHAssetCollection,
+        expectedIDs: Set<String>,
+        journalIdentifiers: [String: String]
+    ) -> [String: String] {
+        var identifiers: [String: String] = [:]
+        for (assetID, localIdentifier) in journalIdentifiers where expectedIDs.contains(assetID) {
+            let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+            if result.firstObject != nil {
+                identifiers[assetID] = localIdentifier
+            }
+        }
+        guard identifiers.count < expectedIDs.count else { return identifiers }
+        let assets = PHAsset.fetchAssets(in: album, options: nil)
+        assets.enumerateObjects { asset, _, _ in
+            for resource in PHAssetResource.assetResources(for: asset) {
+                guard resource.originalFilename.hasPrefix("ShotGuide-") else { continue }
+                let stem = URL(fileURLWithPath: resource.originalFilename)
+                    .deletingPathExtension()
+                    .lastPathComponent
+                    .replacingOccurrences(of: "ShotGuide-", with: "")
+                if expectedIDs.contains(stem) {
+                    identifiers[stem] = asset.localIdentifier
+                }
+            }
+        }
+        return identifiers
+    }
+
+    private func multiPhotoResourceFilename(assetID: String, data: Data) -> String {
+        let isJPEG = data.count >= 2 && data[data.startIndex] == 0xFF
+            && data[data.index(after: data.startIndex)] == 0xD8
+        return "ShotGuide-\(assetID).\(isJPEG ? "jpg" : "heic")"
     }
 
     private func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {
@@ -2346,6 +2875,13 @@ final class CameraCaptureController: ObservableObject {
                           self.isLifecycleActive,
                           !self.isRecording,
                           isCurrent else { return }
+                    if self.activeCaptureGraph == .multiPhoto,
+                       self.multiPhotoProgress?.stage == .capturing {
+                        CameraDiagnostics.shared.record(
+                            "multi_photo_runtime_recovery_deferred_during_capture"
+                        )
+                        return
+                    }
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
                         self.publishError(error)
                     }
@@ -2784,6 +3320,104 @@ private struct StoredMultiPhotoManifest: Encodable {
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let savedAt: Date
+}
+
+struct StoredMultiPhotoStagingManifest: Codable, Sendable {
+    let schemaVersion: Int
+    let take: MultiPhotoTake
+    let phaseTimings: [MultiPhotoPhaseTiming]
+    let assetFiles: [String: String]
+    let lutConfiguration: MultiPhotoLUTConfiguration
+    let outputFormat: MultiPhotoOutputFormat
+    let saveToPhotos: Bool
+    let photoLibraryIdentifiers: [String: String]
+    let photoLibraryFailures: [String: String]
+    let capturedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, take, phaseTimings, assetFiles, lutConfiguration
+        case outputFormat, saveToPhotos, photoLibraryIdentifiers
+        case photoLibraryFailures, capturedAt
+    }
+
+    init(
+        take: MultiPhotoTake,
+        phaseTimings: [MultiPhotoPhaseTiming],
+        assetFiles: [String: String],
+        lutConfiguration: MultiPhotoLUTConfiguration,
+        outputFormat: MultiPhotoOutputFormat,
+        saveToPhotos: Bool,
+        photoLibraryIdentifiers: [String: String],
+        photoLibraryFailures: [String: String],
+        capturedAt: Date
+    ) {
+        schemaVersion = 2
+        self.take = take
+        self.phaseTimings = phaseTimings
+        self.assetFiles = assetFiles
+        self.lutConfiguration = lutConfiguration
+        self.outputFormat = outputFormat
+        self.saveToPhotos = saveToPhotos
+        self.photoLibraryIdentifiers = photoLibraryIdentifiers
+        self.photoLibraryFailures = photoLibraryFailures
+        self.capturedAt = capturedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        take = try values.decode(MultiPhotoTake.self, forKey: .take)
+        phaseTimings = try values.decodeIfPresent(
+            [MultiPhotoPhaseTiming].self,
+            forKey: .phaseTimings
+        ) ?? []
+        assetFiles = try values.decode([String: String].self, forKey: .assetFiles)
+        lutConfiguration = try values.decodeIfPresent(
+            MultiPhotoLUTConfiguration.self,
+            forKey: .lutConfiguration
+        ) ?? .init()
+        outputFormat = try values.decodeIfPresent(
+            MultiPhotoOutputFormat.self,
+            forKey: .outputFormat
+        ) ?? .heif
+        saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
+        photoLibraryIdentifiers = try values.decodeIfPresent(
+            [String: String].self,
+            forKey: .photoLibraryIdentifiers
+        ) ?? [:]
+        photoLibraryFailures = try values.decodeIfPresent(
+            [String: String].self,
+            forKey: .photoLibraryFailures
+        ) ?? [:]
+        capturedAt = try values.decodeIfPresent(Date.self, forKey: .capturedAt) ?? .distantPast
+    }
+
+    func updatingPhotoLibraryState(
+        identifiers: [String: String],
+        failures: [String: String]
+    ) -> StoredMultiPhotoStagingManifest {
+        StoredMultiPhotoStagingManifest(
+            take: take,
+            phaseTimings: phaseTimings,
+            assetFiles: assetFiles,
+            lutConfiguration: lutConfiguration,
+            outputFormat: outputFormat,
+            saveToPhotos: saveToPhotos,
+            photoLibraryIdentifiers: identifiers,
+            photoLibraryFailures: failures,
+            capturedAt: capturedAt
+        )
+    }
+}
+
+private struct RecoveredMultiPhotoJob: Sendable {
+    let staged: MultiPhotoStagedResult
+    let lutConfiguration: MultiPhotoLUTConfiguration
+    let outputFormat: MultiPhotoOutputFormat
+    let saveToPhotos: Bool
+    let photoLibraryIdentifiers: [String: String]
+    let photoLibraryFailures: [String: String]
+    let directory: URL
 }
 
 private struct MultiPhotoLibrarySaveSummary {

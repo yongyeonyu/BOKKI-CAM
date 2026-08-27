@@ -975,8 +975,8 @@ private struct ConfiguredDualCaptureAudioRoute {
 /// lifecycle. The UI can opt into this service only after checking the report.
 actor MultiCamCaptureService {
     nonisolated let session: AVCaptureMultiCamSession
-    nonisolated let frontSensorDriver = CameraSensorDriver()
-    nonisolated let backSensorDriver = CameraSensorDriver()
+    nonisolated let frontSensorDriver = CameraSensorDriver(bufferLimit: 4)
+    nonisolated let backSensorDriver = CameraSensorDriver(bufferLimit: 4)
 
     private let frontOutput = AVCaptureVideoDataOutput()
     private let backOutput = AVCaptureVideoDataOutput()
@@ -2014,9 +2014,11 @@ actor MultiCamCaptureService {
             throw CaptureError.notConfigured
         }
         let candidates = Self.commonVideoOptions(front: front, back: back)
-        guard !candidates.isEmpty else {
-            throw CaptureError.unsupported("전·후면 카메라가 함께 지원하는 MultiCam 해상도와 FPS가 없습니다.")
-        }
+        // A common preset is optional now that each stream negotiates its own
+        // format. Keep the shared-options cache empty when the sensors expose
+        // disjoint dimensions; applyVideoConfiguration still validates both
+        // requested streams independently.
+        guard !candidates.isEmpty else { return [] }
         let frontFormat = front.activeFormat
         let backFormat = back.activeFormat
         let frontMinDuration = front.activeVideoMinFrameDuration
@@ -2071,9 +2073,6 @@ actor MultiCamCaptureService {
                 "system_pressure_cost": String(pressureCost),
                 "accepted": String(accepted)
             ])
-        }
-        guard !validated.isEmpty else {
-            throw CaptureError.unsupported("MultiCam 하드웨어 비용 한도 안에서 사용할 수 있는 영상 조합이 없습니다.")
         }
         return validated
     }
@@ -2541,6 +2540,7 @@ actor DualAspectLensCaptureService {
     private var horizontalConnection: AVCaptureConnection?
     private var delegates: [DualAspectSampleBufferDelegate] = []
     private var recorder: DualCaptureRecordingCoordinator?
+    private let videoProcessor = DualAspectVideoProcessor()
     private var configured = false
     private var isRecording = false
     private var frameRate = 30.0
@@ -2548,8 +2548,8 @@ actor DualAspectLensCaptureService {
 
     init() {
         session = AVCaptureMultiCamSession()
-        verticalSensorDriver = CameraSensorDriver()
-        horizontalSensorDriver = CameraSensorDriver()
+        verticalSensorDriver = CameraSensorDriver(bufferLimit: 4)
+        horizontalSensorDriver = CameraSensorDriver(bufferLimit: 4)
     }
 
     func setRotationAngle(_ angle: CGFloat) {
@@ -2714,19 +2714,36 @@ actor DualAspectLensCaptureService {
     func stopRecording() async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
+        self.recorder = nil
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
-        let manifest = try await recorder.finish()
-        let manifestURL = manifest.frontVideoURL.deletingLastPathComponent().appendingPathComponent("sync.json")
-        try JSONEncoder().encode(manifest).write(to: manifestURL, options: .atomic)
-        self.recorder = nil
         delegates.removeAll()
+        let manifest = try await recorder.finish()
+        let derivatives = try await videoProcessor.process(
+            verticalSourceURL: manifest.frontVideoURL,
+            horizontalSourceURL: manifest.backVideoURL
+        )
+        let processedManifest = DualCaptureSyncManifest(
+            commonStartSeconds: manifest.commonStartSeconds,
+            frontFirstSampleSeconds: manifest.frontFirstSampleSeconds,
+            backFirstSampleSeconds: manifest.backFirstSampleSeconds,
+            audioFirstSampleSeconds: manifest.audioFirstSampleSeconds,
+            frontFrameCount: manifest.frontFrameCount,
+            backFrameCount: manifest.backFrameCount,
+            audioSampleCount: manifest.audioSampleCount,
+            frontVideoURL: derivatives.vertical.fileURL,
+            backVideoURL: derivatives.horizontal.fileURL,
+            audioURL: manifest.audioURL,
+            audioStems: manifest.audioStems
+        )
+        let manifestURL = derivatives.vertical.fileURL.deletingLastPathComponent().appendingPathComponent("sync.json")
+        try JSONEncoder().encode(processedManifest).write(to: manifestURL, options: .atomic)
         return DualCaptureTake(
-            frontVideoURL: manifest.frontVideoURL,
-            backVideoURL: manifest.backVideoURL,
+            frontVideoURL: derivatives.vertical.fileURL,
+            backVideoURL: derivatives.horizontal.fileURL,
             audioURL: nil,
             audioStemURLs: [],
-            manifest: manifest
+            manifest: processedManifest
         )
     }
 

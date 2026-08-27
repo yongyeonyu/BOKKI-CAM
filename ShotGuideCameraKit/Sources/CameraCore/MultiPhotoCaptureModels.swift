@@ -391,9 +391,13 @@ public struct AdaptiveMultiPhotoCapturePlanner: Sendable {
                   !setRoles.isEmpty,
                   Set(setRoles).count == setRoles.count,
                   Set(setRoles).isSubset(of: Set(roles)) else { continue }
+            let deviceIDByRole = Dictionary(uniqueKeysWithValues: resolved.map { ($0.role, $0.id) })
+            let orderedRoles = MultiCameraRole.allCases.filter { setRoles.contains($0) }
+            let orderedDeviceIDs = orderedRoles.compactMap { deviceIDByRole[$0] }
+            guard orderedDeviceIDs.count == orderedRoles.count else { continue }
             phases.append(CandidatePhase(
-                roles: MultiCameraRole.allCases.filter { setRoles.contains($0) },
-                deviceIDs: set.deviceIDs,
+                roles: orderedRoles,
+                deviceIDs: orderedDeviceIDs,
                 hardwareCost: set.hardwareCost,
                 systemPressureCost: set.systemPressureCost
             ))
@@ -437,10 +441,17 @@ public struct AdaptiveMultiPhotoCapturePlanner: Sendable {
         let left = strategy(for: lhs)
         let right = strategy(for: rhs)
         if left.priority != right.priority { return left.priority < right.priority }
+        let leftMixed = lhs.filter(Self.isMixedFrontAndBack).count
+        let rightMixed = rhs.filter(Self.isMixedFrontAndBack).count
+        if leftMixed != rightMixed { return leftMixed < rightMixed }
         let leftCost = lhs.reduce(0) { $0 + $1.hardwareCost + $1.systemPressureCost }
         let rightCost = rhs.reduce(0) { $0 + $1.hardwareCost + $1.systemPressureCost }
         if leftCost != rightCost { return leftCost < rightCost }
         return lhs.flatMap(\.deviceIDs).joined(separator: ",")
             < rhs.flatMap(\.deviceIDs).joined(separator: ",")
+    }
+
+    private static func isMixedFrontAndBack(_ phase: CandidatePhase) -> Bool {
+        phase.roles.contains(.front) && phase.roles.contains { $0 != .front }
     }
 }

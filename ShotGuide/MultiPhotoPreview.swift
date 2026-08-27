@@ -165,7 +165,12 @@ struct MultiPhotoPreview: View {
 
         ZStack(alignment: .topLeading) {
             if availability == .live {
-                MultiPhotoPreviewLayerView(session: service.session, role: role, registry: registry)
+                MultiPhotoPreviewLayerView(
+                    session: service.session,
+                    service: service,
+                    role: role,
+                    registry: registry
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 fallbackContent(for: role, availability: availability)
@@ -293,6 +298,7 @@ private final class MultiPhotoPreviewLayerRegistry: ObservableObject {
 
 private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
     let session: AVCaptureSession
+    let service: MultiPhotoCaptureService
     let role: MultiCameraRole
     let registry: MultiPhotoPreviewLayerRegistry
 
@@ -306,6 +312,7 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
         view.videoLayer = layer
         view.role = role
         view.registry = registry
+        view.service = service
         registry.register(layer, for: role)
         return view
     }
@@ -319,6 +326,13 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
     static func dismantleUIView(_ view: MultiPhotoPreviewContainer, coordinator: ()) {
         if let layer = view.videoLayer, let role = view.role {
             view.registry?.unregister(layer, for: role)
+            Task {
+                await view.service?.detachPreviewLayers([layer])
+                await MainActor.run {
+                    view.releaseVideoLayer(layer)
+                }
+            }
+            return
         }
         view.videoLayer = nil
     }
@@ -326,6 +340,7 @@ private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
 
 private final class MultiPhotoPreviewContainer: UIView {
     weak var registry: MultiPhotoPreviewLayerRegistry?
+    weak var service: MultiPhotoCaptureService?
     var role: MultiCameraRole?
     var videoLayer: AVCaptureVideoPreviewLayer? {
         didSet {
@@ -340,6 +355,12 @@ private final class MultiPhotoPreviewContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         videoLayer?.frame = bounds
+    }
+
+    func releaseVideoLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        guard videoLayer === layer else { return }
+        layer.session = nil
+        videoLayer = nil
     }
 }
 
