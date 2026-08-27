@@ -533,7 +533,11 @@ final class CameraCaptureController: ObservableObject {
         case .cinematic:
             updated.frameRate = 30
             updated.stabilization = .cinematic
-        case .timeLapse, .video, .dualCapture, .dualAspect, .creator:
+        case .timeLapse:
+            updated.videoCodec = .hevc
+            updated.includeAudio = false
+            updated.frameRate = 30
+        case .video, .dualCapture, .dualAspect, .creator:
             if updated.frameRate > 60 { updated.frameRate = 30 }
         case .portrait:
             updated.aspectRatio = .fourByThree
@@ -1403,7 +1407,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func toggleRecordingPause() {
-        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession else { return }
+        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession, settings.mode != .timeLapse else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1423,7 +1427,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capturePhotoDuringRecording() {
-        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession else { return }
+        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession, settings.mode != .timeLapse else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -2368,6 +2372,7 @@ final class CameraCaptureController: ObservableObject {
             isBusy = false
             recordingDuration = 0
             recordingFinalizeTask = nil
+            if settings.mode == .timeLapse { updateVideoRotation() }
         }
         recordingFinalizeTask = task
         return task
@@ -3087,6 +3092,13 @@ final class CameraCaptureController: ObservableObject {
         case .portraitUpsideDown: angle = 270
         default: angle = 90
         }
+        guard settings.mode != .timeLapse || (!isRecording && recordingStartTask == nil) else {
+            CameraDiagnostics.shared.record("camera_orientation_deferred_during_timelapse", fields: [
+                "orientation": String(orientation.rawValue),
+                "rotation_angle": String(describing: angle)
+            ])
+            return
+        }
         videoRotationAngle = angle
         CameraDiagnostics.shared.record("camera_orientation_applied", fields: [
             "orientation": String(orientation.rawValue),
@@ -3101,7 +3113,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setOrientationLock(_ lock: CameraOrientationLock) {
-        guard orientationLock != lock else { return }
+        guard !isRecording, recordingStartTask == nil, orientationLock != lock else { return }
         orientationLock = lock
     }
 

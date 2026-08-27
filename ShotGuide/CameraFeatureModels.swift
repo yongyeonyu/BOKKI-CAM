@@ -68,13 +68,16 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
 
     static func forSettings(_ settings: CaptureSettings) -> CaptureGraphDescriptor {
         let recordsVideo = settings.mode.requiresVideoRecording
+        let usesDirectTimeLapseWriter = settings.mode == .timeLapse
         return CaptureGraphDescriptor(
             mode: settings.mode,
             photoOutput: true,
-            movieOutput: recordsVideo,
+            movieOutput: recordsVideo && !usesDirectTimeLapseWriter,
             videoDataOutput: true,
             metadataOutput: settings.mode == .cinematic,
-            audioInput: recordsVideo ? settings.includeAudio : settings.livePhotoEnabled
+            audioInput: recordsVideo && !usesDirectTimeLapseWriter
+                ? settings.includeAudio
+                : settings.mode.isPhotoMode && settings.livePhotoEnabled
         )
     }
 }

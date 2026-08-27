@@ -60,6 +60,13 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(videoGraph.photoOutput)
         XCTAssertTrue(videoGraph.movieOutput)
         XCTAssertTrue(videoGraph.audioInput)
+
+        var timeLapseSettings = photoSettings
+        timeLapseSettings.mode = .timeLapse
+        let timeLapseGraph = CaptureGraphDescriptor.forSettings(timeLapseSettings)
+        XCTAssertTrue(timeLapseGraph.videoDataOutput)
+        XCTAssertFalse(timeLapseGraph.movieOutput)
+        XCTAssertFalse(timeLapseGraph.audioInput)
     }
 
     func testNativeCameraPolicyHidesShotGuideSurfaces() {

@@ -4,7 +4,9 @@ import CoreMedia
 import Foundation
 import ImageIO
 import Photos
+import TimeLapseCameraModeBridge
 import UniformTypeIdentifiers
+import VideoToolbox
 
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
@@ -20,6 +22,7 @@ actor CameraCaptureService {
     private let cinematicMetadataMonitor: CinematicMetadataMonitor
     private let focusStackMerger = FocusStackMerger()
     private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
+    private let videoDataMultiplexer = CameraVideoDataMultiplexer()
 
     private var currentVideoInput: AVCaptureDeviceInput?
     private var currentAudioInput: AVCaptureDeviceInput?
@@ -34,6 +37,7 @@ actor CameraCaptureService {
     private var photoDelegate: PhotoCaptureDelegate?
     private var movieDelegate: MovieRecordingDelegate?
     private var movieContinuation: CheckedContinuation<CaptureResult, Error>?
+    private var timeLapseRecorder: TimeLapseRecordingCoordinator?
     private var recordingSettings: CaptureSettings?
     private var recordingURL: URL?
     private var captureControls: [AVCaptureControl] = []
@@ -51,6 +55,7 @@ actor CameraCaptureService {
     }
 
     deinit {
+        timeLapseRecorder?.cancel()
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         metadataOutput.setMetadataObjectsDelegate(nil, queue: nil)
     }
@@ -308,6 +313,9 @@ actor CameraCaptureService {
     /// serialized executor, so an old renderer cannot keep receiving frames.
     func reset() {
         if session.isRunning { session.stopRunning() }
+        timeLapseRecorder?.cancel()
+        timeLapseRecorder = nil
+        videoDataMultiplexer.detachAll()
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         session.beginConfiguration()
         for control in captureControls where session.controls.contains(control) {
@@ -341,8 +349,9 @@ actor CameraCaptureService {
     ) {
         videoFrameSink = sink
         videoFrameQueue = queue
+        videoDataMultiplexer.setSink(sink)
         guard isConfigured else { return }
-        videoDataOutput.setSampleBufferDelegate(sink, queue: queue ?? frameQueue)
+        videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: queue ?? frameQueue)
     }
 
     func currentCapability() -> CaptureCapability {
@@ -454,6 +463,9 @@ actor CameraCaptureService {
     }
 
     func capturePhotoWhileRecording() async throws -> CaptureResult {
+        guard recordingSettings?.mode != .timeLapse else {
+            throw CaptureError.unsupported("타임랩스 촬영 중 사진")
+        }
         guard movieOutput.isRecording, let recordingSettings else {
             throw CaptureError.notRecording
         }
@@ -896,12 +908,18 @@ actor CameraCaptureService {
     }
 
     func startRecording(settings: CaptureSettings? = nil) async throws {
-        let requested = settings ?? currentSettings
+        var requested = settings ?? currentSettings
+        if requested.mode == .timeLapse {
+            requested.includeAudio = false
+            requested.videoCodec = .hevc
+        }
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
         }
-        guard !movieOutput.isRecording else { throw CaptureError.alreadyRecording }
-        if requested.includeAudio {
+        guard !movieOutput.isRecording, timeLapseRecorder == nil else {
+            throw CaptureError.alreadyRecording
+        }
+        if requested.includeAudio && requested.mode != .timeLapse {
             guard await requestMicrophoneAuthorization() else {
                 throw CaptureError.microphoneDenied
             }
@@ -909,11 +927,28 @@ actor CameraCaptureService {
 
         currentSettings = requested
         try configureSession(for: requested)
-        if requested.includeAudio { try addAudioInputIfNeeded() }
+        if requested.includeAudio && requested.mode != .timeLapse {
+            try addAudioInputIfNeeded()
+        }
         guard session.isRunning else { throw CaptureError.notConfigured }
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+        if requested.mode == .timeLapse {
+            let recorder = TimeLapseRecordingCoordinator(
+                outputURL: url,
+                playbackFrameRate: 30,
+                videoCodec: requested.videoCodec.avCodec,
+                hdrEnabled: requested.hdrEnabled,
+                rotationAngle: videoRotationAngle
+            )
+            timeLapseRecorder = recorder
+            videoDataMultiplexer.attach(recorder)
+            recordingSettings = requested
+            recordingURL = url
+            lifecycle = .recording
+            return
+        }
         let delegate = MovieRecordingDelegate { [weak self] url, error in
             Task { [weak self] in
                 await self?.finishRecording(url: url, error: error)
@@ -928,6 +963,38 @@ actor CameraCaptureService {
     }
 
     func stopRecording() async throws -> CaptureResult {
+        if let recorder = timeLapseRecorder,
+           let settings = recordingSettings,
+           settings.mode == .timeLapse {
+            let shouldSave = settings.saveToPhotos
+            lifecycle = .processing
+            videoDataMultiplexer.detach(recorder)
+            timeLapseRecorder = nil
+            recordingSettings = nil
+            recordingURL = nil
+            do {
+                let summary = try await recorder.finish()
+                var metadata = summary.metadata
+                metadata["hdrEnabled"] = String(settings.hdrEnabled)
+                metadata["stabilization"] = settings.stabilization.rawValue
+                metadata["writerStatus"] = "completed"
+                CameraDiagnostics.shared.record("timelapse_recording_finished", fields: metadata)
+                var result = CaptureResult(
+                    kind: .video,
+                    fileURL: summary.outputURL,
+                    mode: .timeLapse,
+                    metadata: metadata
+                )
+                if shouldSave {
+                    result.savedToPhotos = try await saveVideoToLibrary(summary.outputURL)
+                }
+                lifecycle = .ready
+                return result
+            } catch {
+                lifecycle = .failed
+                throw error
+            }
+        }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         let shouldSave = recordingSettings?.saveToPhotos == true
         lifecycle = .processing
@@ -935,7 +1002,7 @@ actor CameraCaptureService {
             movieContinuation = continuation
             movieOutput.stopRecording()
         }
-        if result.mode == .slowMotion || result.mode == .timeLapse {
+        if result.mode == .slowMotion {
             result = try await retimedVideoResult(result)
         }
         if result.mode == .cinematic {
@@ -1047,6 +1114,9 @@ actor CameraCaptureService {
     }
 
     func pauseRecording() throws {
+        guard recordingSettings?.mode != .timeLapse else {
+            throw CaptureError.unsupported("타임랩스 일시정지")
+        }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard !movieOutput.isRecordingPaused else { return }
         movieOutput.pauseRecording()
@@ -1054,6 +1124,9 @@ actor CameraCaptureService {
     }
 
     func resumeRecording() throws {
+        guard recordingSettings?.mode != .timeLapse else {
+            throw CaptureError.unsupported("타임랩스 일시정지")
+        }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard movieOutput.isRecordingPaused else { return }
         movieOutput.resumeRecording()
@@ -1310,7 +1383,7 @@ actor CameraCaptureService {
     }
 
     func setVideoRotationAngle(_ angle: CGFloat) {
-        guard angle.isFinite else { return }
+        guard angle.isFinite, timeLapseRecorder == nil else { return }
         videoRotationAngle = angle
         for output in session.outputs {
             guard let connection = output.connection(with: .video),
@@ -1412,7 +1485,7 @@ actor CameraCaptureService {
         videoDataOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
-        videoDataOutput.setSampleBufferDelegate(videoFrameSink, queue: videoFrameQueue ?? frameQueue)
+        videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: videoFrameQueue ?? frameQueue)
         try configureModeSpecificCapture(for: settings, device: device)
         try configureDevice(device, for: settings)
         photoOutput.maxPhotoDimensions = selectedPhotoDimensions(for: settings, device: device)
@@ -1427,7 +1500,10 @@ actor CameraCaptureService {
         photoOutput.isPortraitEffectsMatteDeliveryEnabled = settings.mode == .portrait
             && photoOutput.isPortraitEffectsMatteDeliverySupported
         configurePhotoQualityPipeline(for: settings)
-        configureVideoConnections(mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front)
+        configureVideoConnections(
+            mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front,
+            stabilization: settings.mode == .timeLapse ? settings.stabilization : nil
+        )
         configureCaptureControls(for: device)
         activeGraph = graph
         isConfigured = true
@@ -2066,13 +2142,25 @@ actor CameraCaptureService {
             && movieOutput.isSpatialVideoCaptureSupported
     }
 
-    private func configureVideoConnections(mirrorFrontCamera: Bool) {
+    private func configureVideoConnections(
+        mirrorFrontCamera: Bool,
+        stabilization: CaptureStabilization?
+    ) {
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
             if connection.isVideoRotationAngleSupported(videoRotationAngle) {
                 connection.videoRotationAngle = videoRotationAngle
             }
             if connection.isVideoMirroringSupported { connection.isVideoMirrored = mirrorFrontCamera }
+            guard output === videoDataOutput,
+                  let stabilization,
+                  connection.isVideoStabilizationSupported else { continue }
+            switch stabilization {
+            case .off: connection.preferredVideoStabilizationMode = .off
+            case .standard: connection.preferredVideoStabilizationMode = .standard
+            case .cinematic: connection.preferredVideoStabilizationMode = .cinematic
+            case .auto: connection.preferredVideoStabilizationMode = .auto
+            }
         }
     }
 
@@ -2534,6 +2622,538 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
         ) else { return nil }
         CGImageDestinationAddImage(destination, cgImage, nil)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+}
+
+private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sink: AVCaptureVideoDataOutputSampleBufferDelegate?
+    private var recorder: TimeLapseRecordingCoordinator?
+
+    func setSink(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?) {
+        lock.lock()
+        self.sink = sink
+        lock.unlock()
+    }
+
+    func attach(_ recorder: TimeLapseRecordingCoordinator) {
+        lock.lock()
+        self.recorder = recorder
+        lock.unlock()
+    }
+
+    func detach(_ recorder: TimeLapseRecordingCoordinator) {
+        lock.lock()
+        if self.recorder === recorder { self.recorder = nil }
+        lock.unlock()
+    }
+
+    func detachAll() {
+        lock.lock()
+        recorder = nil
+        lock.unlock()
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        lock.lock()
+        let sink = self.sink
+        let recorder = self.recorder
+        lock.unlock()
+        sink?.captureOutput?(output, didOutput: sampleBuffer, from: connection)
+        recorder?.append(sampleBuffer)
+    }
+}
+
+private struct TimeLapseRecordingSummary: Sendable {
+    let outputURL: URL
+    let metadata: [String: String]
+}
+
+private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
+    private struct Candidate {
+        let sampleBuffer: CMSampleBuffer
+        let sourceSeconds: Double
+    }
+
+    private enum AppendResult {
+        case written
+        case unavailable
+        case discarded
+        case failed
+    }
+
+    private struct FinishState {
+        let failure: CaptureError?
+        let writer: AVAssetWriter?
+        let input: AVAssetWriterInput?
+        let writtenFrameCount: Int
+        let receivedFrameCount: Int
+        let cadenceDropCount: Int
+        let invalidFrameCount: Int
+        let formatDropCount: Int
+        let retimedDropCount: Int
+        let backPressureDropCount: Int
+        let firstSourceSeconds: Double?
+        let lastSourceSeconds: Double?
+        let selectedIntervalSeconds: Double
+    }
+
+    private let lock = NSLock()
+    private let outputURL: URL
+    private let playbackFrameRate: Double
+    private let videoCodec: AVVideoCodecType
+    private let hdrEnabled: Bool
+    private let rotationAngle: CGFloat
+    private var writer: AVAssetWriter?
+    private var writerInput: AVAssetWriterInput?
+    private var sourceFormatDescription: CMFormatDescription?
+    private var pixelBufferPool: CVPixelBufferPool?
+    private var pendingCandidate: Candidate?
+    private var firstSourceSeconds: Double?
+    private var lastSourceSeconds: Double?
+    private var lastSelectedElapsedSeconds: Double?
+    private var selectedIntervalSeconds = 0.5
+    private var receivedFrameCount = 0
+    private var cadenceDropCount = 0
+    private var invalidFrameCount = 0
+    private var formatDropCount = 0
+    private var retimedDropCount = 0
+    private var backPressureDropCount = 0
+    private var writtenFrameCount = 0
+    private var writerFailure: CaptureError?
+    private var didFinish = false
+
+    init(
+        outputURL: URL,
+        playbackFrameRate: Double,
+        videoCodec: AVVideoCodecType,
+        hdrEnabled: Bool,
+        rotationAngle: CGFloat
+    ) {
+        self.outputURL = outputURL
+        self.playbackFrameRate = max(1, playbackFrameRate)
+        self.videoCodec = videoCodec
+        self.hdrEnabled = hdrEnabled
+        self.rotationAngle = rotationAngle
+    }
+
+    func append(_ sampleBuffer: CMSampleBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !didFinish, writerFailure == nil else { return }
+
+        receivedFrameCount += 1
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            invalidFrameCount += 1
+            return
+        }
+        guard formatMatchesSource(format),
+              let timestamp = timestampSeconds(from: sampleBuffer) else {
+            formatDropCount += 1
+            return
+        }
+        if firstSourceSeconds == nil {
+            firstSourceSeconds = timestamp
+            sourceFormatDescription = format
+            createPixelBufferPool(for: sampleBuffer)
+        }
+        lastSourceSeconds = timestamp
+        let elapsed = max(0, timestamp - (firstSourceSeconds ?? timestamp))
+        let cadence = TimeLapseCadence(
+            elapsedSeconds: elapsed,
+            playbackFrameRate: playbackFrameRate
+        )
+        selectedIntervalSeconds = cadence.captureInterval
+        let policy = TimeLapseFrameAcceptancePolicy(cadence: cadence)
+        let decision = policy.evaluate(
+            frame: TimeLapseFrameTimestamp(seconds: elapsed),
+            lastAcceptedFrame: lastSelectedElapsedSeconds.map {
+                TimeLapseFrameTimestamp(seconds: $0)
+            }
+        )
+        guard decision == .accepted else {
+            cadenceDropCount += 1
+            return
+        }
+        lastSelectedElapsedSeconds = elapsed
+
+        let selectedSample = pooledSampleBuffer(from: sampleBuffer, format: format) ?? sampleBuffer
+        let candidate = Candidate(sampleBuffer: selectedSample, sourceSeconds: timestamp)
+        if writer == nil {
+            do {
+                try startWriter(format: format)
+            } catch {
+                writerFailure = captureError(for: error)
+                return
+            }
+        }
+        flushPendingCandidate()
+        guard writerFailure == nil else { return }
+        switch appendCandidate(candidate) {
+        case .written, .discarded:
+            break
+        case .unavailable:
+            pendingCandidate = candidate
+            backPressureDropCount += 1
+        case .failed:
+            pendingCandidate = nil
+        }
+    }
+
+    func finish() async throws -> TimeLapseRecordingSummary {
+        let finishStartedAt = ProcessInfo.processInfo.systemUptime
+        let state = try beginFinish()
+
+        if let failure = state.failure {
+            state.writer?.cancelWriting()
+            removeOutputFile()
+            throw failure
+        }
+        guard let writer = state.writer,
+              let input = state.input,
+              state.writtenFrameCount > 0 else {
+            state.writer?.cancelWriting()
+            removeOutputFile()
+            throw CaptureError.captureFailed("타임랩스에 기록할 유효한 프레임이 없습니다.")
+        }
+
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting { continuation.resume() }
+        }
+        guard writer.status == .completed else {
+            let error = CaptureError.captureFailed(
+                writer.error?.localizedDescription ?? "타임랩스 writer가 완료되지 않았습니다."
+            )
+            removeOutputFile()
+            throw error
+        }
+
+        let sourceDuration = max(0, (state.lastSourceSeconds ?? 0) - (state.firstSourceSeconds ?? 0))
+        let outputDuration = Double(state.writtenFrameCount) / playbackFrameRate
+        let metadata: [String: String] = [
+            "capture_duration_seconds": String(sourceDuration),
+            "selected_interval_seconds": String(state.selectedIntervalSeconds),
+            "playback_frame_rate": String(playbackFrameRate),
+            "received_frames": String(state.receivedFrameCount),
+            "accepted_frames": String(state.writtenFrameCount),
+            "cadence_dropped_frames": String(state.cadenceDropCount),
+            "invalid_frames": String(state.invalidFrameCount),
+            "format_dropped_frames": String(state.formatDropCount),
+            "retimed_dropped_frames": String(state.retimedDropCount),
+            "back_pressure_drops": String(state.backPressureDropCount),
+            "output_duration_seconds": String(outputDuration),
+            "writer_finish_milliseconds": String(
+                (ProcessInfo.processInfo.systemUptime - finishStartedAt) * 1_000
+            )
+        ]
+        return TimeLapseRecordingSummary(outputURL: outputURL, metadata: metadata)
+    }
+
+    private func beginFinish() throws -> FinishState {
+        lock.lock()
+        guard !didFinish else {
+            lock.unlock()
+            throw CaptureError.notRecording
+        }
+        didFinish = true
+        flushPendingCandidate()
+        let failure = writerFailure
+        let writer = self.writer
+        let input = writerInput
+        let writtenFrameCount = self.writtenFrameCount
+        let receivedFrameCount = self.receivedFrameCount
+        let cadenceDropCount = self.cadenceDropCount
+        let invalidFrameCount = self.invalidFrameCount
+        let formatDropCount = self.formatDropCount
+        let retimedDropCount = self.retimedDropCount
+        let backPressureDropCount = self.backPressureDropCount
+        let firstSourceSeconds = self.firstSourceSeconds
+        let lastSourceSeconds = self.lastSourceSeconds
+        let selectedIntervalSeconds = self.selectedIntervalSeconds
+        lock.unlock()
+        return FinishState(
+            failure: failure,
+            writer: writer,
+            input: input,
+            writtenFrameCount: writtenFrameCount,
+            receivedFrameCount: receivedFrameCount,
+            cadenceDropCount: cadenceDropCount,
+            invalidFrameCount: invalidFrameCount,
+            formatDropCount: formatDropCount,
+            retimedDropCount: retimedDropCount,
+            backPressureDropCount: backPressureDropCount,
+            firstSourceSeconds: firstSourceSeconds,
+            lastSourceSeconds: lastSourceSeconds,
+            selectedIntervalSeconds: selectedIntervalSeconds
+        )
+    }
+
+    func cancel() {
+        lock.lock()
+        didFinish = true
+        let writer = self.writer
+        self.writer = nil
+        writerInput = nil
+        pendingCandidate = nil
+        lock.unlock()
+        writer?.cancelWriting()
+        removeOutputFile()
+    }
+
+    private func startWriter(format: CMFormatDescription) throws {
+        try? FileManager.default.removeItem(at: outputURL)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: videoSettings(for: format),
+            sourceFormatHint: format
+        )
+        input.expectsMediaDataInRealTime = true
+        input.transform = videoTransform(angle: rotationAngle, format: format)
+        guard writer.canAdd(input) else {
+            throw CaptureError.captureFailed("타임랩스 writer 입력을 추가할 수 없습니다.")
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? CaptureError.captureFailed("타임랩스 writer를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        self.writer = writer
+        writerInput = input
+    }
+
+    private func appendCandidate(_ candidate: Candidate) -> AppendResult {
+        guard let input = writerInput else { return .failed }
+        guard input.isReadyForMoreMediaData else { return .unavailable }
+        guard let sampleBuffer = retimedSampleBuffer(candidate.sampleBuffer) else {
+            retimedDropCount += 1
+            return .discarded
+        }
+        guard input.append(sampleBuffer) else {
+            if let error = writer?.error {
+                writerFailure = CaptureError.captureFailed(error.localizedDescription)
+                return .failed
+            }
+            return .unavailable
+        }
+        writtenFrameCount += 1
+        return .written
+    }
+
+    private func flushPendingCandidate() {
+        guard let pendingCandidate else { return }
+        switch appendCandidate(pendingCandidate) {
+        case .written, .discarded, .failed:
+            self.pendingCandidate = nil
+        case .unavailable:
+            break
+        }
+    }
+
+    private func retimedSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        let timescale = Int32(max(1, min(Double(Int32.max), playbackFrameRate).rounded()))
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: timescale),
+            presentationTimeStamp: CMTime(value: CMTimeValue(writtenFrameCount), timescale: timescale),
+            decodeTimeStamp: .invalid
+        )
+        var retimed: CMSampleBuffer?
+        let status = CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleBufferOut: &retimed
+        )
+        return status == noErr ? retimed : nil
+    }
+
+    private func formatMatchesSource(_ format: CMFormatDescription) -> Bool {
+        guard let sourceFormatDescription else { return true }
+        let sourceDimensions = CMVideoFormatDescriptionGetDimensions(sourceFormatDescription)
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        return sourceDimensions.width == dimensions.width
+            && sourceDimensions.height == dimensions.height
+            && CMFormatDescriptionGetMediaSubType(sourceFormatDescription)
+                == CMFormatDescriptionGetMediaSubType(format)
+    }
+
+    private func timestampSeconds(from sampleBuffer: CMSampleBuffer) -> Double? {
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let seconds = CMTimeGetSeconds(timestamp)
+        guard timestamp.isNumeric, seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
+
+    private func createPixelBufferPool(for sampleBuffer: CMSampleBuffer) {
+        guard pixelBufferPool == nil,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: CVPixelBufferGetPixelFormatType(pixelBuffer),
+            kCVPixelBufferWidthKey as String: CVPixelBufferGetWidth(pixelBuffer),
+            kCVPixelBufferHeightKey as String: CVPixelBufferGetHeight(pixelBuffer),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        var pool: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 2
+            ] as CFDictionary,
+            attributes as CFDictionary,
+            &pool
+        )
+        if status == kCVReturnSuccess { pixelBufferPool = pool }
+    }
+
+    private func pooledSampleBuffer(
+        from sampleBuffer: CMSampleBuffer,
+        format: CMFormatDescription
+    ) -> CMSampleBuffer? {
+        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let pool = pixelBufferPool else { return nil }
+        var destination: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault,
+            pool,
+            [
+                kCVPixelBufferPoolAllocationThresholdKey as String: 2
+            ] as CFDictionary,
+            &destination
+        )
+        guard status == kCVReturnSuccess, let destination,
+              copyPixelBuffer(source, to: destination) else {
+            return nil
+        }
+        var timing = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(sampleBuffer),
+            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(sampleBuffer)
+        )
+        var pooledSample: CMSampleBuffer?
+        let sampleStatus = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: destination,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &pooledSample
+        )
+        guard sampleStatus == noErr else {
+            return nil
+        }
+        return pooledSample
+    }
+
+    private func copyPixelBuffer(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetWidth(source) == CVPixelBufferGetWidth(destination),
+              CVPixelBufferGetHeight(source) == CVPixelBufferGetHeight(destination),
+              CVPixelBufferGetPixelFormatType(source) == CVPixelBufferGetPixelFormatType(destination),
+              CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else {
+            return false
+        }
+        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
+
+        let planeCount = CVPixelBufferGetPlaneCount(source)
+        if planeCount > 0 {
+            for plane in 0..<planeCount {
+                guard let sourceBase = CVPixelBufferGetBaseAddressOfPlane(source, plane),
+                      let destinationBase = CVPixelBufferGetBaseAddressOfPlane(destination, plane) else {
+                    return false
+                }
+                let sourceBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+                let destinationBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(destination, plane)
+                let rowBytes = min(sourceBytesPerRow, destinationBytesPerRow)
+                let height = min(
+                    CVPixelBufferGetHeightOfPlane(source, plane),
+                    CVPixelBufferGetHeightOfPlane(destination, plane)
+                )
+                for row in 0..<height {
+                    memcpy(
+                        destinationBase.advanced(by: row * destinationBytesPerRow),
+                        sourceBase.advanced(by: row * sourceBytesPerRow),
+                        rowBytes
+                    )
+                }
+            }
+        } else {
+            guard let sourceBase = CVPixelBufferGetBaseAddress(source),
+                  let destinationBase = CVPixelBufferGetBaseAddress(destination) else {
+                return false
+            }
+            let sourceBytesPerRow = CVPixelBufferGetBytesPerRow(source)
+            let destinationBytesPerRow = CVPixelBufferGetBytesPerRow(destination)
+            let rowBytes = min(sourceBytesPerRow, destinationBytesPerRow)
+            let height = min(CVPixelBufferGetHeight(source), CVPixelBufferGetHeight(destination))
+            for row in 0..<height {
+                memcpy(
+                    destinationBase.advanced(by: row * destinationBytesPerRow),
+                    sourceBase.advanced(by: row * sourceBytesPerRow),
+                    rowBytes
+                )
+            }
+        }
+        return true
+    }
+
+    private func videoSettings(for format: CMFormatDescription) -> [String: Any] {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let pixelsPerSecond = Double(dimensions.width) * Double(dimensions.height) * playbackFrameRate
+        let bitsPerPixel = videoCodec == .hevc ? 0.11 : 0.18
+        let bitRate = Int(min(max(5_000_000, pixelsPerSecond * bitsPerPixel), 140_000_000))
+        var compressionProperties: [String: Any] = [
+            AVVideoAverageBitRateKey: bitRate,
+            AVVideoExpectedSourceFrameRateKey: Int(playbackFrameRate.rounded()),
+            AVVideoAllowFrameReorderingKey: false
+        ]
+        if hdrEnabled, videoCodec == .hevc {
+            compressionProperties[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
+        }
+        var settings: [String: Any] = [
+            AVVideoCodecKey: videoCodec,
+            AVVideoWidthKey: Int(dimensions.width),
+            AVVideoHeightKey: Int(dimensions.height),
+            AVVideoCompressionPropertiesKey: compressionProperties
+        ]
+        if hdrEnabled {
+            settings[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
+            ]
+        }
+        return settings
+    }
+
+    private func videoTransform(angle: CGFloat, format: CMFormatDescription) -> CGAffineTransform {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let width = CGFloat(dimensions.width)
+        let height = CGFloat(dimensions.height)
+        switch Int(angle.rounded()).quotientAndRemainder(dividingBy: 360).remainder {
+        case 90, -270:
+            return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0)
+        case 180, -180:
+            return CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: width, ty: height)
+        case 270, -90:
+            return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: width)
+        default:
+            return .identity
+        }
+    }
+
+    private func captureError(for error: Error) -> CaptureError {
+        if let error = error as? CaptureError { return error }
+        return .captureFailed(error.localizedDescription)
+    }
+
+    private func removeOutputFile() {
+        try? FileManager.default.removeItem(at: outputURL)
     }
 }
 

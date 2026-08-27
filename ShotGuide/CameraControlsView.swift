@@ -94,6 +94,7 @@ extension CaptureSettings {
 struct CameraControlsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var quickTakeGestureStarted = false
+    @State private var recordingIndicatorPulse = false
     @GestureState private var modePickerDragInProgress = false
     @Binding var mode: CameraMode
     @Binding var settings: CaptureSettings
@@ -370,7 +371,7 @@ struct CameraControlsView: View {
             .frame(minHeight: 38)
             .background(.white.opacity(0.22), in: Capsule())
         }
-        .disabled(availableVideoResolutions.isEmpty && availableFrameRates.isEmpty)
+        .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(Int(settings.frameRate)) FPS")
     }
 
@@ -403,6 +404,10 @@ struct CameraControlsView: View {
 
     private var videoResolutionChoices: [CaptureVideoResolution] {
         mode.usesMultiCamSession ? CaptureVideoResolution.allCases : availableVideoResolutions
+    }
+
+    private var videoCodecChoices: [CaptureVideoCodec] {
+        mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
     }
 
     private func supportsVideoResolution(_ resolution: CaptureVideoResolution) -> Bool {
@@ -538,6 +543,14 @@ struct CameraControlsView: View {
                 Circle()
                     .fill(.red)
                     .frame(width: 7, height: 7)
+                    .opacity(recordingIndicatorPulse ? 0.25 : 1)
+                    .animation(
+                        .easeInOut(duration: 0.65).repeatForever(autoreverses: true),
+                        value: recordingIndicatorPulse
+                    )
+                    .onAppear { recordingIndicatorPulse = true }
+                    .onDisappear { recordingIndicatorPulse = false }
+                    .accessibilityHidden(true)
             }
             if dynamicTypeSize.isAccessibilitySize {
                 Image(systemName: mode.symbolName)
@@ -573,6 +586,7 @@ struct CameraControlsView: View {
                         }
                     }
                 }
+                .disabled(isRecording)
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
@@ -598,6 +612,7 @@ struct CameraControlsView: View {
                                 .tint(.white)
                                 .accessibilityLabel(cameraUIString("camera.control.zoom"))
                         }
+                        .disabled(isRecording && mode == .timeLapse)
                     }
                     videoFormatControls
                     if mode == .cinematic {
@@ -694,6 +709,7 @@ struct CameraControlsView: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
+        .disabled(isRecording)
     }
 
     private var videoFormatControls: some View {
@@ -751,7 +767,7 @@ struct CameraControlsView: View {
             }
             HStack(spacing: 10) {
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
-                    ForEach(capability.supportedVideoCodecs, id: \.self) { codec in
+                    ForEach(videoCodecChoices, id: \.self) { codec in
                         Button(videoCodecLabel(codec)) {
                             settings.videoCodec = codec
                             notifySettingsChanged()
@@ -759,8 +775,10 @@ struct CameraControlsView: View {
                         .disabled(mode.usesMultiCamSession && codec == .proRes422)
                     }
                 }
-                compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
-                    .disabled(!capability.supportsAudio)
+                if mode != .timeLapse {
+                    compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
+                        .disabled(!capability.supportsAudio)
+                }
             }
             if mode.usesMultiCamSession {
                 HStack(spacing: 10) {
@@ -814,6 +832,7 @@ struct CameraControlsView: View {
                 }
             }
         }
+        .disabled(isRecording)
     }
 
     private var cinematicControls: some View {
@@ -1048,6 +1067,7 @@ struct CameraControlsView: View {
         .background(.white.opacity(0.12), in: Capsule())
         .accessibilityIdentifier("shotguide.camera.modePicker")
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
+        .disabled(isRecording)
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .updating($modePickerDragInProgress) { _, state, _ in
@@ -1072,7 +1092,7 @@ struct CameraControlsView: View {
 
     private var shutterBar: some View {
         ZStack {
-            if isRecording {
+            if isRecording && mode != .timeLapse {
                 HStack {
                     Button(action: onPauseRecording) {
                         Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
@@ -1144,6 +1164,7 @@ struct CameraControlsView: View {
                     .background(.black.opacity(0.42), in: Circle())
             }
             .accessibilityLabel(cameraUIString("camera.capture.flip"))
+            .disabled(isRecording)
         }
         .padding(.horizontal, 22)
         .padding(.top, 8)
