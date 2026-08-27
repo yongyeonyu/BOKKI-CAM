@@ -80,6 +80,60 @@ public protocol CameraModeDriver: Sendable {
     func stop() async
 }
 
+public enum CinematicFocusStrength: String, Codable, Sendable {
+    case weak
+    case strong
+    case fixed
+}
+
+public struct CinematicFocusCommand: Codable, Equatable, Sendable {
+    public let subjectID: Int?
+    public let normalizedX: Double
+    public let normalizedY: Double
+    public let strength: CinematicFocusStrength
+
+    public init(subjectID: Int?, normalizedX: Double, normalizedY: Double, strength: CinematicFocusStrength) {
+        self.subjectID = subjectID
+        self.normalizedX = min(max(normalizedX, 0), 1)
+        self.normalizedY = min(max(normalizedY, 0), 1)
+        self.strength = strength
+    }
+}
+
+public enum PanoramaDirection: String, Codable, Sendable {
+    case left
+    case right
+    case up
+    case down
+}
+
+public enum PanoramaCompletion: String, Codable, Sendable {
+    case capturing
+    case completed
+    case cancelledNoMovement
+    case failed
+}
+
+public struct PanoramaCaptureState: Codable, Equatable, Sendable {
+    public let direction: PanoramaDirection
+    public let accumulatedTranslation: Double
+    public let alignmentConfidence: Double
+    public let progress: Double
+    public let speed: Double
+    public let levelError: Double
+    public let completion: PanoramaCompletion
+
+    public init(direction: PanoramaDirection, accumulatedTranslation: Double, alignmentConfidence: Double, progress: Double, speed: Double, levelError: Double, completion: PanoramaCompletion) {
+        self.direction = direction
+        self.accumulatedTranslation = max(0, accumulatedTranslation)
+        self.alignmentConfidence = min(max(alignmentConfidence, 0), 1)
+        self.progress = min(max(progress, 0), 1)
+        self.speed = max(0, speed)
+        self.levelError = levelError
+        self.completion = completion
+    }
+}
+
 public enum CameraPosition: String, CaseIterable, Codable, Sendable {
     case front
     case back
