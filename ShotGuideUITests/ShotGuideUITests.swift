@@ -79,6 +79,41 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 5))
     }
 
+    func testMultiPhotoCaptureReturnsToReadyOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 멀티센서 촬영은 실기기에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles"
+        ]
+        launchAndAssertSurface()
+
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        let ready = NSPredicate(format: "enabled == true")
+        XCTAssertEqual(
+            XCTWaiter.wait(
+                for: [XCTNSPredicateExpectation(predicate: ready, object: capture)],
+                timeout: 15
+            ),
+            .completed
+        )
+
+        capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("busy", capture: capture, timeout: 5),
+            "멀티사진 셔터가 중복 입력을 차단하지 않았습니다."
+        )
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 45),
+            "멀티사진 원본 촬영과 저장 뒤 셔터가 복구되지 않았습니다."
+        )
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    }
+
     func testDualRecordingSoakWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak"),

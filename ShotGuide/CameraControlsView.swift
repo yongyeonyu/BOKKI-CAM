@@ -1184,7 +1184,7 @@ struct CameraControlsView: View {
             .opacity(isCaptureDisabled ? 0.5 : 1)
             .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start")) : cameraUIString("camera.capture.photo"))
             .accessibilityHint((mode.usesVideoShutter || isRecording) ? cameraUIString("camera.capture.videoHint") : cameraUIString("camera.capture.photoHint"))
-            .accessibilityValue(isRecording ? "recording" : "idle")
+            .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
             .accessibilityIdentifier("shotguide.capture")
 
         }

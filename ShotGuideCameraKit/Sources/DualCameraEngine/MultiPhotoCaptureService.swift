@@ -161,6 +161,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewBasePhase: MultiPhotoCapturePhase?
     private var frontRefreshPhase: MultiPhotoCapturePhase?
     private var previewPolicy: MultiPhotoPreviewPolicy = .balanced
+    private var previewMaximumPhotoPixelCount: Int?
     private var videoRotationAngle: CGFloat = 90
     private let operationLock = NSLock()
     private let eventLock = NSLock()
@@ -224,7 +225,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     @discardableResult
     public func preparePreview(
         roles: [MultiCameraRole],
-        previewCyclingEnabled: Bool = true
+        previewCyclingEnabled: Bool = true,
+        maximumPhotoPixelCount: Int? = nil
     ) async throws -> MultiPhotoPreviewPreparation {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
@@ -236,9 +238,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         var previewPlan = self.previewPlan(for: roles)
         var phases = previewPhases(from: previewPlan)
         guard let phase = phases.first else { throw MultiPhotoCaptureError.noSupportedPlan }
+        previewMaximumPhotoPixelCount = maximumPhotoPixelCount
         try validate(operation)
         do {
-            try await configurePreview(phase: phase)
+            try await configurePreview(
+                phase: phase,
+                maximumPhotoPixelCount: maximumPhotoPixelCount
+            )
         } catch {
             guard shouldFallBackToSequential(error),
                   capturePlan.strategy != .sequential,
@@ -249,7 +255,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             capturePlan = fallback
             previewPlan = sequentialPreviewPlan(for: roles)
             phases = previewPhases(from: previewPlan)
-            try await configurePreview(phase: fallbackPhase)
+            try await configurePreview(
+                phase: fallbackPhase,
+                maximumPhotoPixelCount: maximumPhotoPixelCount
+            )
         }
         try validate(operation)
         try await startSession()
@@ -440,6 +449,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     ) async throws -> MultiPhotoStagedResult {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
+        let operationStartedAt = hostClock()
         await pausePreviewCycling(clearPhases: false)
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw MultiPhotoCaptureError.multiCamUnavailable
@@ -467,7 +477,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 phaseTimings.removeAll(keepingCapacity: true)
                 retainedBytes = 0
                 try validate(operation)
-                try await stopSession()
+                var canReusePreparedFirstPhase = false
+                if let firstPhase = plan.phases.first {
+                    canReusePreparedFirstPhase = await preparedCaptureGraphMatches(
+                        phase: firstPhase,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    )
+                }
+                if canReusePreparedFirstPhase {
+                    emit("warm_capture_graph_reused", [
+                        "operation_id": operation.id.uuidString,
+                        "roles": plan.phases[0].roles.map(\.rawValue).joined(separator: ",")
+                    ])
+                } else {
+                    try await stopSession()
+                }
                 for (phaseIndex, phase) in plan.phases.enumerated() {
                     emit("phase_prepare_begin", [
                         "operation_id": operation.id.uuidString,
@@ -476,17 +500,23 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "devices": phase.deviceIDs.joined(separator: ",")
                     ])
                     try validate(operation)
-                    try await configure(
-                        phase: phase,
-                        maximumPhotoPixelCount: maximumPhotoPixelCount
-                    )
-                    try validate(operation)
-                    try await startSession()
+                    if phaseIndex != 0 || !canReusePreparedFirstPhase {
+                        try await configure(
+                            phase: phase,
+                            maximumPhotoPixelCount: maximumPhotoPixelCount
+                        )
+                        try validate(operation)
+                        try await startSession()
+                    }
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
                     emit("phase_prepare_ready", [
                         "operation_id": operation.id.uuidString,
                         "phase": String(phaseIndex),
-                        "output_count": String(phase.roles.count)
+                        "output_count": String(phase.roles.count),
+                        "warm_graph": String(phaseIndex == 0 && canReusePreparedFirstPhase),
+                        "elapsed_ms": String(
+                            Double(operationStartedAt.offset(to: hostClock())) / 1_000_000
+                        )
                     ])
                     let phaseStart = hostClock()
                     let captured = try await capturePhase(
@@ -496,6 +526,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     )
                     try validate(operation)
                     try await stopSession()
+                    canReusePreparedFirstPhase = false
 
                     for item in captured {
                         retainedBytes += item.data.count
@@ -530,6 +561,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     throw error
                 }
                 didUseSequentialFallback = true
+                previewMaximumPhotoPixelCount = maximumPhotoPixelCount
                 emit("capture_sequential_fallback", [
                     "operation_id": operation.id.uuidString,
                     "error": error.localizedDescription
@@ -816,11 +848,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         makeDiscoverySession().devices.first(where: { $0.uniqueID == id })
     }
 
-    private func configurePreview(phase: MultiPhotoCapturePhase) async throws {
+    private func configurePreview(
+        phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int? = nil
+    ) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
-                    try self.configurePreviewOnQueue(phase: phase)
+                    try self.configurePreviewOnQueue(
+                        phase: phase,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    )
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -829,7 +867,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func configurePreviewOnQueue(phase: MultiPhotoCapturePhase) throws {
+    private func configurePreviewOnQueue(
+        phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int? = nil
+    ) throws {
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw MultiPhotoCaptureError.multiCamUnavailable
         }
@@ -868,6 +909,38 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     device: device,
                     input: input
                 ))
+
+                let output = AVCapturePhotoOutput()
+                guard session.canAddOutput(output) else {
+                    throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+                }
+                session.addOutputWithNoConnections(output)
+                guard let port = input.ports.first(where: { $0.mediaType == .video }) else {
+                    throw MultiPhotoCaptureError.videoPortUnavailable(deviceID)
+                }
+                let photoConnection = AVCaptureConnection(inputPorts: [port], output: output)
+                applyVideoRotation(to: photoConnection)
+                guard session.canAddConnection(photoConnection) else {
+                    throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+                }
+                session.addConnection(photoConnection)
+                configureFastPhotoCapture(on: output)
+                if let dimensions = preferredPhotoDimensions(
+                    for: device,
+                    preferLowestCost: false,
+                    maximumPixelCount: maximumPhotoPixelCount
+                ) {
+                    output.maxPhotoDimensions = dimensions
+                }
+                let configuredOutput = ConfiguredPhotoOutput(
+                    role: role,
+                    deviceID: deviceID,
+                    device: device,
+                    input: input,
+                    output: output
+                )
+                configuredOutputs.append(configuredOutput)
+                preparePhotoSettings(for: configuredOutput)
             }
             try connectRegisteredPreviewLayers(
                 requireAllConfiguredRoles: !previewLayers.isEmpty
@@ -883,7 +956,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             emit("preview_phase_configured", [
                 "roles": phase.roles.map(\.rawValue).joined(separator: ","),
                 "hardware_cost": String(session.hardwareCost),
-                "system_pressure_cost": String(session.systemPressureCost)
+                "system_pressure_cost": String(session.systemPressureCost),
+                "photo_outputs_prepared": String(configuredOutputs.count)
             ])
         } catch {
             if configurationOpen { session.commitConfiguration() }
@@ -990,7 +1064,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
               let basePhase = previewBasePhase,
               let frontPhase = frontRefreshPhase else { return }
         do {
-            try configurePreviewOnQueue(phase: frontPhase)
+            try configurePreviewOnQueue(
+                phase: frontPhase,
+                maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+            )
             if !session.isRunning { session.startRunning() }
             emit("preview_front_refresh_started", ["refresh_roles": "front"])
             queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
@@ -998,7 +1075,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                       self.previewCycleGeneration == generation,
                       !self.captureOperationIsActive else { return }
                 do {
-                    try self.configurePreviewOnQueue(phase: basePhase)
+                    try self.configurePreviewOnQueue(
+                        phase: basePhase,
+                        maximumPhotoPixelCount: self.previewMaximumPhotoPixelCount
+                    )
                     if !self.session.isRunning { self.session.startRunning() }
                     self.emit("preview_front_refresh_restored", ["refresh_duration_ms": "250"])
                 } catch {
@@ -1031,13 +1111,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             "refresh_roles": refreshPhase.roles.map(\.rawValue).joined(separator: ",")
         ])
         do {
-            try await configurePreview(phase: refreshPhase)
+            try await configurePreview(
+                phase: refreshPhase,
+                maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+            )
             try validate(operation)
             try await startSession()
             try validate(operation)
             try await Task.sleep(for: .milliseconds(500))
             try validate(operation)
-            try await configurePreview(phase: basePhase)
+            try await configurePreview(
+                phase: basePhase,
+                maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+            )
             try validate(operation)
             try await startSession()
             emit("preview_front_refresh_restored", [
@@ -1046,7 +1132,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             ])
         } catch {
             if isOperationValid(operation) {
-                try? await configurePreview(phase: basePhase)
+                try? await configurePreview(
+                    phase: basePhase,
+                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+                )
                 try? await startSession()
             }
             emit("preview_front_refresh_failed", [
@@ -1080,7 +1169,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let nextIndex = (previewCycleIndex + 1) % previewCyclePhases.count
         let phase = previewCyclePhases[nextIndex]
         do {
-            try configurePreviewOnQueue(phase: phase)
+            try configurePreviewOnQueue(
+                phase: phase,
+                maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+            )
             if !session.isRunning { session.startRunning() }
             previewCycleIndex = nextIndex
             emit("preview_phase_advanced", [
@@ -1091,7 +1183,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             let previousPhase = previewCyclePhases[previewCycleIndex]
             var rollback = "not_attempted"
             do {
-                try configurePreviewOnQueue(phase: previousPhase)
+                try configurePreviewOnQueue(
+                    phase: previousPhase,
+                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount
+                )
                 if !session.isRunning { session.startRunning() }
                 rollback = "restored"
             } catch {
@@ -1164,7 +1259,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
                         }
                         self.session.addConnection(connection)
-                        output.maxPhotoQualityPrioritization = .quality
+                        self.configureFastPhotoCapture(on: output)
                         if let dimensions = self.preferredPhotoDimensions(
                             for: device,
                             preferLowestCost: false,
@@ -1172,13 +1267,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         ) {
                             output.maxPhotoDimensions = dimensions
                         }
-                        self.configuredOutputs.append(ConfiguredPhotoOutput(
+                        let configuredOutput = ConfiguredPhotoOutput(
                             role: role,
                             deviceID: deviceID,
                             device: device,
                             input: input,
                             output: output
-                        ))
+                        )
+                        self.configuredOutputs.append(configuredOutput)
+                        self.preparePhotoSettings(for: configuredOutput)
                     }
                     self.session.commitConfiguration()
                     configurationOpen = false
@@ -1204,6 +1301,71 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 if !self.session.isRunning { self.session.startRunning() }
                 continuation.resume()
             }
+        }
+    }
+
+    private func preparedCaptureGraphMatches(
+        phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int?
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.session.isRunning,
+                      self.activeDelegates.isEmpty,
+                      phase.roles.count == phase.deviceIDs.count,
+                      self.configuredOutputs.count == phase.roles.count else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let matches = zip(self.configuredOutputs.indices, self.configuredOutputs).allSatisfy {
+                    index, configured in
+                    guard configured.role == phase.roles[index],
+                          configured.deviceID == phase.deviceIDs[index],
+                          self.session.inputs.contains(where: { $0 === configured.input }),
+                          self.session.outputs.contains(where: { $0 === configured.output }),
+                          let connection = configured.output.connection(with: .video),
+                          connection.isEnabled,
+                          connection.isActive,
+                          let expected = self.preferredPhotoDimensions(
+                              for: configured.device,
+                              preferLowestCost: false,
+                              maximumPixelCount: maximumPhotoPixelCount
+                          ) else { return false }
+                    let applied = configured.output.maxPhotoDimensions
+                    return applied.width == expected.width && applied.height == expected.height
+                }
+                continuation.resume(returning: matches)
+            }
+        }
+    }
+
+    private func configureFastPhotoCapture(on output: AVCapturePhotoOutput) {
+        output.maxPhotoQualityPrioritization = .balanced
+        if output.isZeroShutterLagSupported {
+            output.isZeroShutterLagEnabled = true
+        }
+        if output.isResponsiveCaptureSupported {
+            output.isResponsiveCaptureEnabled = true
+        }
+        if output.isFastCapturePrioritizationSupported {
+            output.isFastCapturePrioritizationEnabled = true
+        }
+    }
+
+    private func preparePhotoSettings(for configured: ConfiguredPhotoOutput) {
+        let settings = AVCapturePhotoSettings()
+        settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
+        settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
+        let role = configured.role.rawValue
+        let dimensions = configured.output.maxPhotoDimensions
+        configured.output.setPreparedPhotoSettingsArray([settings]) { [weak self] prepared, error in
+            self?.emit("photo_settings_prepared", [
+                "role": role,
+                "width": String(dimensions.width),
+                "height": String(dimensions.height),
+                "prepared": String(prepared),
+                "error": error?.localizedDescription ?? ""
+            ])
         }
     }
 
@@ -1365,7 +1527,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "width": String(settings.maxPhotoDimensions.width),
                             "height": String(settings.maxPhotoDimensions.height),
                             "quality": String(settings.photoQualityPrioritization.rawValue),
-                            "readiness": String(configured.output.captureReadiness.rawValue)
+                            "readiness": String(configured.output.captureReadiness.rawValue),
+                            "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
+                            "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
+                            "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled)
                         ])
                         configured.output.capturePhoto(with: settings, delegate: delegate)
                     }
@@ -1538,6 +1703,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             for configured in configuredPreviewInputs {
                 try setPreviewFormat(on: configured.device, preferLowestCost: true)
             }
+            for configured in configuredOutputs {
+                if let dimensions = preferredPhotoDimensions(
+                    for: configured.device,
+                    preferLowestCost: false,
+                    maximumPixelCount: previewMaximumPhotoPixelCount
+                ) {
+                    configured.output.maxPhotoDimensions = dimensions
+                }
+                preparePhotoSettings(for: configured)
+            }
             session.commitConfiguration()
         } catch {
             session.commitConfiguration()
@@ -1606,6 +1781,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 ) {
                     configured.output.maxPhotoDimensions = dimensions
                 }
+                preparePhotoSettings(for: configured)
             }
             session.commitConfiguration()
         } catch {

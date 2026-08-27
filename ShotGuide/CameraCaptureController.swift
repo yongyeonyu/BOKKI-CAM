@@ -323,6 +323,15 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
     }
 
+    private var multiPhotoMaximumPhotoPixelCount: Int? {
+        switch settings.photoResolution {
+        case .automatic: nil
+        case .megapixels12: 12_000_000
+        case .megapixels24: 24_000_000
+        case .megapixels48: 48_000_000
+        }
+    }
+
     var multiPhotoCaptureEnabled: Bool {
         settings.mode != .multiPhoto
             || (multiPhotoPlan?.kind != .unavailable && hasActiveCaptureSession)
@@ -330,10 +339,21 @@ final class CameraCaptureController: ObservableObject {
 
     init() {
         let loadedSettings = Self.loadSettings()
+        let launchArguments = ProcessInfo.processInfo.arguments
+        let testInitialMode = launchArguments.firstIndex(of: "-ShotGuideInitialMode").flatMap {
+            launchArguments.indices.contains($0 + 1)
+                ? CameraMode(rawValue: launchArguments[$0 + 1])
+                : nil
+        }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
+        if let testInitialMode {
+            settings.mode = testInitialMode
+            pendingRecoverySettings = nil
+            recoveryModeAvailable = nil
+        }
         if launchRecovery.pendingSettings != nil {
             Self.saveSettings(launchRecovery.settings)
         }
@@ -347,6 +367,9 @@ final class CameraCaptureController: ObservableObject {
             .compactMap(MultiCameraRole.init(rawValue:)) ?? []
         if !storedRoles.isEmpty {
             selectedMultiPhotoRoles = Set(storedRoles)
+        }
+        if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
+            selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
         }
         multiPhotoSensorCyclingEnabled = UserDefaults.standard.object(
             forKey: "camera.multiPhoto.sensorCycling"
@@ -843,7 +866,8 @@ final class CameraCaptureController: ObservableObject {
             do {
                 let preparation = try await multiPhotoCaptureService.preparePreview(
                     roles: multiPhotoRoles,
-                    previewCyclingEnabled: enabled
+                    previewCyclingEnabled: enabled,
+                    maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
                 )
                 multiPhotoPlan = preparation.capturePlan
                 multiPhotoPreviewPlan = preparation.previewPlan
@@ -1258,12 +1282,7 @@ final class CameraCaptureController: ObservableObject {
         guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
         let captureRoles = multiPhotoCaptureRoles
         let selectedPlan = multiPhotoCaptureService.plan(for: captureRoles)
-        let maximumPhotoPixelCount: Int? = switch settings.photoResolution {
-        case .automatic: nil
-        case .megapixels12: 12_000_000
-        case .megapixels24: 24_000_000
-        case .megapixels48: 48_000_000
-        }
+        let maximumPhotoPixelCount = multiPhotoMaximumPhotoPixelCount
         guard !captureRoles.isEmpty,
               selectedPlan.kind != .unavailable,
               hasActiveCaptureSession else {
@@ -1386,7 +1405,8 @@ final class CameraCaptureController: ObservableObject {
         do {
             let preparation = try await multiPhotoCaptureService.preparePreview(
                 roles: multiPhotoRoles,
-                previewCyclingEnabled: multiPhotoSensorCyclingEnabled
+                previewCyclingEnabled: multiPhotoSensorCyclingEnabled,
+                maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
             )
             multiPhotoPlan = preparation.capturePlan
             multiPhotoPreviewPlan = preparation.previewPlan
@@ -2011,7 +2031,8 @@ final class CameraCaptureController: ObservableObject {
                     }
                     let preparation = try await multiPhotoCaptureService.preparePreview(
                         roles: multiPhotoRoles,
-                        previewCyclingEnabled: multiPhotoSensorCyclingEnabled
+                        previewCyclingEnabled: multiPhotoSensorCyclingEnabled,
+                        maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
                     )
                     multiPhotoPlan = preparation.capturePlan
                     multiPhotoPreviewPlan = preparation.previewPlan

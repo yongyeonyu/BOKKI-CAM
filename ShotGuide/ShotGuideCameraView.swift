@@ -285,7 +285,9 @@ struct GuideEditorView: View {
                     outputIsPortrait: !camera.cameraOrientationState.interfaceOrientation.isLandscape,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
-                    isCaptureDisabled: (camera.settings.mode == .dualAspect
+                    isCaptureDisabled: camera.isBusy
+                        || camera.isModeTransitioning
+                        || (camera.settings.mode == .dualAspect
                         && !camera.dualAspectLensCaptureEnabled)
                         || (camera.settings.mode == .multiPhoto
                             && !camera.multiPhotoCaptureEnabled),
