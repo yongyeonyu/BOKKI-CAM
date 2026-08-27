@@ -13,6 +13,11 @@ let package = Package(
         .library(name: "CameraPreviewKit", targets: ["CameraPreviewKit"]),
         .library(name: "CameraQualityKit", targets: ["CameraQualityKit"]),
         .library(name: "CameraLUTKit", targets: ["CameraLUTKit"]),
+        .library(name: "PhotoCameraModeBridge", targets: ["PhotoCameraModeBridge"]),
+        .library(name: "VideoCameraModeBridge", targets: ["VideoCameraModeBridge"]),
+        .library(name: "PortraitCameraModeBridge", targets: ["PortraitCameraModeBridge"]),
+        .library(name: "SpatialPhotoCameraModeBridge", targets: ["SpatialPhotoCameraModeBridge"]),
+        .library(name: "SpatialVideoCameraModeBridge", targets: ["SpatialVideoCameraModeBridge"]),
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
@@ -25,7 +30,12 @@ let package = Package(
         .package(path: "../Packages/CameraLUTKit"),
         .package(path: "../Packages/CameraQualityKit"),
         .package(path: "../Packages/CameraOverlayKit"),
-        .package(path: "../Packages/CameraPreviewKit")
+        .package(path: "../Packages/CameraPreviewKit"),
+        .package(path: "../Packages/PhotoCameraMode"),
+        .package(path: "../Packages/VideoCameraMode"),
+        .package(path: "../Packages/PortraitCameraMode"),
+        .package(path: "../Packages/SpatialPhotoCameraMode"),
+        .package(path: "../Packages/SpatialVideoCameraMode")
     ],
     targets: [
         .target(
@@ -47,6 +57,31 @@ let package = Package(
         .target(
             name: "CameraLUTKit",
             dependencies: [.product(name: "CameraLUTCore", package: "CameraLUTKit")]
+        ),
+        .target(
+            name: "PhotoCameraModeBridge",
+            dependencies: [.product(name: "PhotoCameraMode", package: "PhotoCameraMode")],
+            path: "Sources/PhotoCameraMode"
+        ),
+        .target(
+            name: "VideoCameraModeBridge",
+            dependencies: [.product(name: "VideoCameraMode", package: "VideoCameraMode")],
+            path: "Sources/VideoCameraMode"
+        ),
+        .target(
+            name: "PortraitCameraModeBridge",
+            dependencies: [.product(name: "PortraitCameraMode", package: "PortraitCameraMode")],
+            path: "Sources/PortraitCameraMode"
+        ),
+        .target(
+            name: "SpatialPhotoCameraModeBridge",
+            dependencies: [.product(name: "SpatialPhotoCameraMode", package: "SpatialPhotoCameraMode")],
+            path: "Sources/SpatialPhotoCameraMode"
+        ),
+        .target(
+            name: "SpatialVideoCameraModeBridge",
+            dependencies: [.product(name: "SpatialVideoCameraMode", package: "SpatialVideoCameraMode")],
+            path: "Sources/SpatialVideoCameraMode"
         ),
         .target(
             name: "SensorEngine",
