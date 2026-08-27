@@ -13,8 +13,9 @@ struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
 }
 
 /// Privacy-safe, persistent camera diagnostics. It records device and capture
-/// graph metadata only; photo, video, audio, filenames, and user content are
-/// never written to the log.
+/// graph metadata only. Captured media paths, user-selected filenames, photo,
+/// video, audio, and user content are never written to the log. App-generated
+/// diagnostic export names may be recorded.
 final class CameraDiagnostics: @unchecked Sendable {
     static let shared = CameraDiagnostics()
 

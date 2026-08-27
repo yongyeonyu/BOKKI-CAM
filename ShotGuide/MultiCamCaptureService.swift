@@ -1608,7 +1608,7 @@ actor MultiCamCaptureService {
                 .standardized
             CameraDiagnostics.shared.record("multicam_recording_track_readback", fields: [
                 "side": side,
-                "file": url.lastPathComponent,
+                "file_extension": url.pathExtension.lowercased(),
                 "encoded_width": String(Int(values.0.width.rounded())),
                 "encoded_height": String(Int(values.0.height.rounded())),
                 "presentation_width": String(Int(presentationBounds.width.rounded())),
@@ -1623,7 +1623,7 @@ actor MultiCamCaptureService {
             CameraDiagnostics.shared.record(
                 error: error,
                 event: "multicam_recording_track_readback_failed",
-                fields: ["side": side, "file": url.lastPathComponent]
+                fields: ["side": side, "file_extension": url.pathExtension.lowercased()]
             )
             throw error
         }

@@ -17,6 +17,8 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case operationInProgress
     case captureTimedOut
     case captureOutputNotReady(String)
+    case previewLayerUnavailable(String)
+    case videoPortUnavailable(String)
     case roleDeviceMismatch(role: String, deviceID: String)
     case noSupportedFormat(String)
     case captureFailed(String)
@@ -33,6 +35,8 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
         case .operationInProgress: return "다른 멀티 카메라 작업이 진행 중입니다."
         case .captureTimedOut: return "멀티 사진 촬영 응답 시간이 초과되었습니다."
         case .captureOutputNotReady(let id): return "사진 출력이 촬영 준비 상태가 아닙니다: \(id)"
+        case .previewLayerUnavailable(let role): return "미리보기 레이어가 없습니다: \(role)"
+        case .videoPortUnavailable(let id): return "카메라 비디오 포트가 없습니다: \(id)"
         case .roleDeviceMismatch(let role, let id): return "카메라 역할과 센서가 일치하지 않습니다: \(role), \(id)"
         case .noSupportedFormat(let id): return "MultiCam 지원 포맷이 없습니다: \(id)"
         case .captureFailed(let message): return message
@@ -153,6 +157,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCyclePhases: [MultiPhotoCapturePhase] = []
     private var previewCycleIndex = 0
     private var previewCycleTimer: DispatchSourceTimer?
+    private var videoRotationAngle: CGFloat = 90
     private let operationLock = NSLock()
     private let eventLock = NSLock()
     private var activeOperationID: UUID?
@@ -298,7 +303,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         continuation.resume()
                         return
                     }
-                    try self.connectRegisteredPreviewLayers()
+                    try self.connectRegisteredPreviewLayers(requireAllConfiguredRoles: true)
                     self.session.commitConfiguration()
                     configurationOpen = false
                     if self.session.hardwareCost > 1 {
@@ -312,6 +317,23 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     if configurationOpen { self.session.commitConfiguration() }
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+    }
+
+    public func setVideoRotationAngle(_ angle: CGFloat) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.videoRotationAngle = angle
+                for connection in self.previewConnections {
+                    self.applyVideoRotation(to: connection)
+                }
+                for configured in self.configuredOutputs {
+                    if let connection = configured.output.connection(with: .video) {
+                        self.applyVideoRotation(to: connection)
+                    }
+                }
+                continuation.resume()
             }
         }
     }
@@ -793,7 +815,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     input: input
                 ))
             }
-            try connectRegisteredPreviewLayers()
+            try connectRegisteredPreviewLayers(
+                requireAllConfiguredRoles: !previewLayers.isEmpty
+            )
             session.commitConfiguration()
             configurationOpen = false
             if session.hardwareCost > 1 {
@@ -814,19 +838,37 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func connectRegisteredPreviewLayers() throws {
+    private func connectRegisteredPreviewLayers(requireAllConfiguredRoles: Bool = false) throws {
         previewLayers = previewLayers.filter { $0.value.layer != nil }
         for configured in configuredPreviewInputs {
-            guard let layer = previewLayers[configured.role]?.layer,
-                  let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
+            guard let layer = previewLayers[configured.role]?.layer else {
+                if requireAllConfiguredRoles {
+                    throw MultiPhotoCaptureError.previewLayerUnavailable(configured.role.rawValue)
+                }
                 continue
             }
+            guard let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
+                throw MultiPhotoCaptureError.videoPortUnavailable(configured.deviceID)
+            }
             let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
+            applyVideoRotation(to: connection)
             guard session.canAddConnection(connection) else {
                 throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
             }
             session.addConnection(connection)
             previewConnections.append(connection)
+        }
+        if requireAllConfiguredRoles,
+           previewConnections.count != configuredPreviewInputs.count {
+            throw MultiPhotoCaptureError.captureFailed(
+                "미리보기 연결 수가 카메라 입력 수와 일치하지 않습니다."
+            )
+        }
+    }
+
+    private func applyVideoRotation(to connection: AVCaptureConnection) {
+        if connection.isVideoRotationAngleSupported(videoRotationAngle) {
+            connection.videoRotationAngle = videoRotationAngle
         }
     }
 
@@ -952,6 +994,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
                         }
                         let connection = AVCaptureConnection(inputPorts: [port], output: output)
+                        self.applyVideoRotation(to: connection)
                         guard self.session.canAddConnection(connection) else {
                             throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
                         }

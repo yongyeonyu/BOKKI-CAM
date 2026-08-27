@@ -107,6 +107,10 @@ final class ShotGuideUITests: XCTestCase {
 
         let startedAt = Date()
         capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("recording", capture: capture, timeout: 15),
+            "듀얼 녹화가 실제 recording 상태에 진입하지 않았습니다."
+        )
         let deadline = startedAt.addingTimeInterval(20 * 60)
         var nextAttachmentAt = startedAt.addingTimeInterval(30)
         while Date() < deadline {
@@ -121,20 +125,31 @@ final class ShotGuideUITests: XCTestCase {
                 XCTFail("20분 듀얼 녹화 중 앱이 foreground 상태를 잃었습니다.")
                 return
             }
+            guard capture.exists, capture.value as? String == "recording" else {
+                addSoakResultAttachment(
+                    startedAt: startedAt,
+                    result: "fail",
+                    reason: "recording_stopped_before_deadline"
+                )
+                XCTFail("20분 완료 전에 듀얼 녹화 상태가 종료되었습니다.")
+                return
+            }
             if Date() >= nextAttachmentAt {
                 addSoakHeartbeatAttachment(startedAt: startedAt)
                 nextAttachmentAt = nextAttachmentAt.addingTimeInterval(30)
             }
         }
-        if capture.exists {
-            capture.tap()
-        }
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertTrue(capture.exists, "20분 완료 후 촬영 버튼이 사라졌습니다.")
+        capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 30),
+            "듀얼 writer 종료 후 idle 상태로 복귀하지 않았습니다."
+        )
 
         addSoakResultAttachment(
             startedAt: startedAt,
             result: "pass",
-            reason: "explicit_20_minute_window_completed"
+            reason: "recording_state_held_for_20_minutes_and_stopped"
         )
 
         let diagnostics = app.buttons["button.camera.export_diagnostics"]
@@ -152,6 +167,16 @@ final class ShotGuideUITests: XCTestCase {
         return environment["SIMULATOR_DEVICE_NAME"] != nil
             || environment["SIMULATOR_UDID"] != nil
             || environment["SIMULATOR_ROOT"] != nil
+    }
+
+    private func waitForCaptureState(
+        _ expectedValue: String,
+        capture: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let predicate = NSPredicate(format: "value == %@", expectedValue)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: capture)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
     private func addSoakHeartbeatAttachment(startedAt: Date) {

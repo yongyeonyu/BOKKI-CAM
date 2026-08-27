@@ -249,6 +249,7 @@ final class CameraCaptureController: ObservableObject {
     private var exposureTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
     private var dualResourceMonitorTask: Task<Void, Never>?
+    private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
@@ -361,6 +362,7 @@ final class CameraCaptureController: ObservableObject {
         exposureTask?.cancel()
         cinematicSubjectTask?.cancel()
         dualResourceMonitorTask?.cancel()
+        recordingStartTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -405,6 +407,9 @@ final class CameraCaptureController: ObservableObject {
         if isRecording, recordingFinalizeTask == nil {
             stopRecording()
         }
+        let pendingRecordingStart = recordingStartTask
+        recordingStartTask?.cancel()
+        recordingStartTask = nil
         let pendingRecordingFinalization = recordingFinalizeTask
         isLifecycleActive = false
         hasActiveCaptureSession = false
@@ -426,6 +431,7 @@ final class CameraCaptureController: ObservableObject {
         let stopGeneration = lifecycleGeneration
         shutdownTask = Task { [weak self] in
             await previousShutdown?.value
+            await pendingRecordingStart?.value
             await pendingRecordingFinalization?.value
             guard let self else { return }
             await resetAllCaptureResources(reason: "lifecycle_stop")
@@ -2068,43 +2074,89 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func startRecording(settings requestedSettings: CaptureSettings? = nil) {
+        guard recordingStartTask == nil else { return }
         isBusy = true
         var captureSettings = requestedSettings ?? settings
         if captureSettings.mode == .timeLapse { captureSettings.includeAudio = false }
         if captureSettings.mode == .slowMotion || captureSettings.mode == .timeLapse {
             captureSettings.videoCodec = .hevc
         }
-        Task { [weak self] in
+        let generation = lifecycleGeneration
+        let usesIndependentDualAspect = captureSettings.mode == .dualAspect
+            && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+        let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
+        let task = Task { [weak self] in
             guard let self else { return }
+            var backendStarted = false
             do {
-                if captureSettings.mode == .dualAspect,
-                   dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
+                if usesIndependentDualAspect {
                     guard dualAspectLensCaptureEnabled else {
                         throw CaptureError.unsupported(
                             dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
                         )
                     }
                     try await dualAspectLensService.startRecording()
-                } else if captureSettings.mode.usesMultiCamSession {
+                } else if usesMultiCam {
                     _ = try await multiCamService.startRecording()
                 } else {
                     try await captureService.startRecording(settings: captureSettings)
+                }
+                backendStarted = true
+                try Task.checkCancellation()
+                guard isLifecycleActive, lifecycleGeneration == generation else {
+                    throw CancellationError()
                 }
                 isRecording = true
                 isRecordingPaused = false
                 isBusy = false
                 recordingDuration = 0
                 startRecordingTimer()
-                if captureSettings.mode.usesMultiCamSession,
-                   !(captureSettings.mode == .dualAspect
-                        && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses) {
+                if usesMultiCam {
                     startDualResourceMonitor()
                 }
+                recordingStartTask = nil
+                CameraDiagnostics.shared.record("recording_start_committed", fields: [
+                    "mode": captureSettings.mode.rawValue,
+                    "generation": String(generation)
+                ])
+            } catch is CancellationError {
+                if backendStarted {
+                    await discardStartedRecording(
+                        usesIndependentDualAspect: usesIndependentDualAspect,
+                        usesMultiCam: usesMultiCam
+                    )
+                }
+                if lifecycleGeneration == generation {
+                    isBusy = false
+                    if requestedSettings != nil { isQuickTake = false }
+                    recordingStartTask = nil
+                }
+                CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
+                    "mode": captureSettings.mode.rawValue,
+                    "generation": String(generation)
+                ])
             } catch {
-                isBusy = false
-                if requestedSettings != nil { isQuickTake = false }
-                publishError(error)
+                if lifecycleGeneration == generation, isLifecycleActive {
+                    isBusy = false
+                    if requestedSettings != nil { isQuickTake = false }
+                    recordingStartTask = nil
+                    publishError(error)
+                }
             }
+        }
+        recordingStartTask = task
+    }
+
+    private func discardStartedRecording(
+        usesIndependentDualAspect: Bool,
+        usesMultiCam: Bool
+    ) async {
+        if usesIndependentDualAspect {
+            _ = try? await dualAspectLensService.stopRecording()
+        } else if usesMultiCam {
+            _ = try? await multiCamService.stopRecording()
+        } else {
+            _ = try? await captureService.stopRecording()
         }
     }
 
@@ -2249,7 +2301,7 @@ final class CameraCaptureController: ObservableObject {
                             CameraDiagnostics.shared.record(
                                 error: error,
                                 event: "dual_aspect_derivative_failed",
-                                fields: ["master_url": sourceURL.path]
+                                fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
                             publishError(error)
                         }
@@ -2283,7 +2335,7 @@ final class CameraCaptureController: ObservableObject {
                             CameraDiagnostics.shared.record(
                                 error: error,
                                 event: "video_lut_derivative_failed",
-                                fields: ["source_url": sourceURL.path]
+                                fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
                         }
                     }
@@ -3044,6 +3096,7 @@ final class CameraCaptureController: ObservableObject {
             await captureService.setVideoRotationAngle(angle)
             await multiCamService.setRecordingRotationAngle(angle)
             await dualAspectLensService.setRotationAngle(angle)
+            await multiPhotoCaptureService.setVideoRotationAngle(angle)
         }
     }
 
