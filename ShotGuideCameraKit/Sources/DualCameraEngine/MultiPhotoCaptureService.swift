@@ -92,6 +92,16 @@ public struct MultiPhotoProcessingProgress: Equatable, Sendable {
     }
 }
 
+public struct MultiPhotoPreviewPreparation: Equatable, Sendable {
+    public let capturePlan: MultiPhotoCapturePlan
+    public let previewPlan: MultiPhotoPreviewPlan
+
+    public init(capturePlan: MultiPhotoCapturePlan, previewPlan: MultiPhotoPreviewPlan) {
+        self.capturePlan = capturePlan
+        self.previewPlan = previewPlan
+    }
+}
+
 /// Public-API AVFoundation service for the multi-photo capability and capture
 /// contract. UI, Photos persistence, and controller state remain outside this
 /// service. Each plan phase is configured independently, so a sequential plan
@@ -110,6 +120,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let output: AVCapturePhotoOutput
     }
 
+    private struct ConfiguredPreviewInput {
+        let role: MultiCameraRole
+        let deviceID: String
+        let device: AVCaptureDevice
+        let input: AVCaptureDeviceInput
+    }
+
+    private final class PreviewLayerReference {
+        weak var layer: AVCaptureVideoPreviewLayer?
+
+        init(_ layer: AVCaptureVideoPreviewLayer) {
+            self.layer = layer
+        }
+    }
+
     private enum CaptureReadinessCheck: Sendable {
         case ready
         case waiting(String)
@@ -122,7 +147,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private let maxInMemoryBytes: Int
     private var activeDelegates: [String: MultiPhotoDelegate] = [:]
     private var configuredOutputs: [ConfiguredPhotoOutput] = []
+    private var configuredPreviewInputs: [ConfiguredPreviewInput] = []
     private var previewConnections: [AVCaptureConnection] = []
+    private var previewLayers: [MultiCameraRole: PreviewLayerReference] = [:]
+    private var previewCyclePhases: [MultiPhotoCapturePhase] = []
+    private var previewCycleIndex = 0
+    private var previewCycleTimer: DispatchSourceTimer?
     private let operationLock = NSLock()
     private let eventLock = NSLock()
     private var activeOperationID: UUID?
@@ -167,6 +197,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         AdaptiveMultiPhotoCapturePlanner(capability: discoverAdaptiveCapability()).plan(for: roles)
     }
 
+    public func previewPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
+        MultiPhotoPreviewPlanner(capability: discoverAdaptiveCapability()).plan(for: roles)
+    }
+
     private func discoverAdaptiveCapability() -> MultiPhotoCaptureCapability {
         let legacy = discoverCapability()
         return MultiPhotoCaptureCapability(
@@ -178,35 +212,48 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     @discardableResult
-    public func preparePreview(roles: [MultiCameraRole]) async throws -> MultiPhotoCapturePlan {
+    public func preparePreview(roles: [MultiCameraRole]) async throws -> MultiPhotoPreviewPreparation {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
+        await pausePreviewCycling(clearPhases: false)
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw MultiPhotoCaptureError.multiCamUnavailable
         }
-        var plan = self.plan(for: roles)
-        guard let phase = plan.phases.first else { throw MultiPhotoCaptureError.noSupportedPlan }
+        var capturePlan = self.plan(for: roles)
+        var previewPlan = self.previewPlan(for: roles)
+        var phases = previewPhases(from: previewPlan)
+        guard let phase = phases.first else { throw MultiPhotoCaptureError.noSupportedPlan }
         try validate(operation)
         do {
-            try await configure(phase: phase)
+            try await configurePreview(phase: phase)
         } catch {
             guard shouldFallBackToSequential(error),
-                  plan.strategy != .sequential,
+                  capturePlan.strategy != .sequential,
                   let fallback = sequentialPlan(for: roles),
                   let fallbackPhase = fallback.phases.first else {
                 throw error
             }
-            plan = fallback
-            try await configure(phase: fallbackPhase)
+            capturePlan = fallback
+            previewPlan = sequentialPreviewPlan(for: roles)
+            phases = previewPhases(from: previewPlan)
+            try await configurePreview(phase: fallbackPhase)
         }
         try validate(operation)
         try await startSession()
         try validate(operation)
-        return plan
+        await startPreviewCycling(phases: phases)
+        emit("preview_started", [
+            "exact_all_live": String(previewPlan.isExactAllLive),
+            "live_roles": previewPlan.liveRoles.map(\.rawValue).joined(separator: ","),
+            "rotating_roles": previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ","),
+            "phase_count": String(phases.count)
+        ])
+        return MultiPhotoPreviewPreparation(capturePlan: capturePlan, previewPlan: previewPlan)
     }
 
     public func stop() async throws {
         invalidateActiveOperation()
+        await pausePreviewCycling(clearPhases: true)
         try await waitForDelegatesToDrain(timeout: .seconds(4))
         try await stopSession()
         try await withCheckedThrowingContinuation { continuation in
@@ -219,7 +266,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.session.inputs.forEach(self.session.removeInput)
                 self.session.commitConfiguration()
                 self.configuredOutputs.removeAll(keepingCapacity: false)
+                self.configuredPreviewInputs.removeAll(keepingCapacity: false)
                 self.previewConnections.removeAll(keepingCapacity: false)
+                self.previewLayers.removeAll(keepingCapacity: false)
                 self.activeDelegates.removeAll(keepingCapacity: false)
                 continuation.resume()
             }
@@ -233,32 +282,31 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 self.session.beginConfiguration()
+                var configurationOpen = true
                 for connection in self.previewConnections where self.session.connections.contains(connection) {
                     self.session.removeConnection(connection)
                 }
                 self.previewConnections.removeAll(keepingCapacity: true)
                 do {
-                    guard self.session.isRunning, !self.configuredOutputs.isEmpty else {
+                    self.previewLayers = layers.mapValues(PreviewLayerReference.init)
+                    guard !self.configuredPreviewInputs.isEmpty else {
                         self.session.commitConfiguration()
+                        configurationOpen = false
                         continuation.resume()
                         return
                     }
-                    for configured in self.configuredOutputs {
-                        guard let layer = layers[configured.role],
-                              let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
-                            continue
-                        }
-                        let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
-                        guard self.session.canAddConnection(connection) else {
-                            throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
-                        }
-                        self.session.addConnection(connection)
-                        self.previewConnections.append(connection)
-                    }
+                    try self.connectRegisteredPreviewLayers()
                     self.session.commitConfiguration()
+                    configurationOpen = false
+                    if self.session.hardwareCost > 1 {
+                        try self.reducePreviewHardwareCost()
+                    }
+                    guard self.session.hardwareCost <= 1 else {
+                        throw MultiPhotoCaptureError.hardwareBudgetExceeded(self.session.hardwareCost)
+                    }
                     continuation.resume()
                 } catch {
-                    self.session.commitConfiguration()
+                    if configurationOpen { self.session.commitConfiguration() }
                     continuation.resume(throwing: error)
                 }
             }
@@ -291,6 +339,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewConnections.removeAll { candidate in
                     connections.contains { $0 === candidate }
                 }
+                self.previewLayers = self.previewLayers.filter { _, reference in
+                    guard let registered = reference.layer else { return false }
+                    return !layerIDs.contains(ObjectIdentifier(registered))
+                }
                 self.session.commitConfiguration()
                 continuation.resume()
             }
@@ -320,6 +372,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     ) async throws -> MultiPhotoStagedResult {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
+        await pausePreviewCycling(clearPhases: false)
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw MultiPhotoCaptureError.multiCamUnavailable
         }
@@ -606,11 +659,47 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         )
     }
 
+    private func previewPhases(from plan: MultiPhotoPreviewPlan) -> [MultiPhotoCapturePhase] {
+        let deviceIDByRole = Dictionary(uniqueKeysWithValues: plan.feeds.map { ($0.role, $0.deviceID) })
+        var phaseRoles: [[MultiCameraRole]] = []
+        if !plan.liveRoles.isEmpty { phaseRoles.append(plan.liveRoles) }
+        phaseRoles.append(contentsOf: plan.rotationPhases)
+        return phaseRoles.compactMap { roles in
+            let deviceIDs = roles.compactMap { deviceIDByRole[$0] }
+            guard !roles.isEmpty, roles.count == deviceIDs.count else { return nil }
+            return MultiPhotoCapturePhase(roles: roles, deviceIDs: deviceIDs)
+        }
+    }
+
+    private func sequentialPreviewPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
+        let capability = discoverAdaptiveCapability()
+        let available = roles.compactMap { role -> (MultiCameraRole, String)? in
+            guard let deviceID = capability.deviceID(for: role) else { return nil }
+            return (role, deviceID)
+        }
+        let feeds = available.enumerated().map { index, item in
+            MultiPhotoPreviewFeed(
+                role: item.0,
+                deviceID: item.1,
+                mode: index == 0 ? .live : .rotating,
+                rotationPhaseIndex: index == 0 ? nil : index - 1
+            )
+        }
+        return MultiPhotoPreviewPlan(
+            requestedRoles: roles,
+            feeds: feeds,
+            rotationPhases: available.dropFirst().map { [$0.0] },
+            unavailableRoles: roles.filter { role in !available.contains(where: { $0.0 == role }) },
+            isExactAllLive: false,
+            reason: "resource_budget_sequential_preview_fallback"
+        )
+    }
+
     private func shouldFallBackToSequential(_ error: Error) -> Bool {
         guard let captureError = error as? MultiPhotoCaptureError else { return false }
         switch captureError {
         case .hardwareBudgetExceeded, .cannotAddInput, .cannotAddOutput,
-             .captureOutputNotReady:
+             .captureOutputNotReady, .noSupportedFormat:
             return true
         default:
             return false
@@ -648,6 +737,160 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         makeDiscoverySession().devices.first(where: { $0.uniqueID == id })
     }
 
+    private func configurePreview(phase: MultiPhotoCapturePhase) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    try self.configurePreviewOnQueue(phase: phase)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func configurePreviewOnQueue(phase: MultiPhotoCapturePhase) throws {
+        guard AVCaptureMultiCamSession.isMultiCamSupported else {
+            throw MultiPhotoCaptureError.multiCamUnavailable
+        }
+        if session.isRunning { session.stopRunning() }
+        session.beginConfiguration()
+        var configurationOpen = true
+        do {
+            for connection in session.connections {
+                session.removeConnection(connection)
+            }
+            previewConnections.removeAll(keepingCapacity: false)
+            session.outputs.forEach(session.removeOutput)
+            session.inputs.forEach(session.removeInput)
+            configuredOutputs.removeAll(keepingCapacity: false)
+            configuredPreviewInputs.removeAll(keepingCapacity: true)
+
+            for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
+                guard let device = device(withID: deviceID) else {
+                    throw MultiPhotoCaptureError.deviceNotFound(deviceID)
+                }
+                guard self.role(for: device) == role else {
+                    throw MultiPhotoCaptureError.roleDeviceMismatch(
+                        role: role.rawValue,
+                        deviceID: deviceID
+                    )
+                }
+                try setPreviewFormat(on: device, preferLowestCost: false)
+                let input = try AVCaptureDeviceInput(device: device)
+                guard session.canAddInput(input) else {
+                    throw MultiPhotoCaptureError.cannotAddInput(deviceID)
+                }
+                session.addInputWithNoConnections(input)
+                configuredPreviewInputs.append(ConfiguredPreviewInput(
+                    role: role,
+                    deviceID: deviceID,
+                    device: device,
+                    input: input
+                ))
+            }
+            try connectRegisteredPreviewLayers()
+            session.commitConfiguration()
+            configurationOpen = false
+            if session.hardwareCost > 1 {
+                try reducePreviewHardwareCost()
+            }
+            guard session.hardwareCost <= 1 else {
+                throw MultiPhotoCaptureError.hardwareBudgetExceeded(session.hardwareCost)
+            }
+            emit("preview_phase_configured", [
+                "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                "hardware_cost": String(session.hardwareCost),
+                "system_pressure_cost": String(session.systemPressureCost)
+            ])
+        } catch {
+            if configurationOpen { session.commitConfiguration() }
+            configuredPreviewInputs.removeAll(keepingCapacity: false)
+            throw error
+        }
+    }
+
+    private func connectRegisteredPreviewLayers() throws {
+        previewLayers = previewLayers.filter { $0.value.layer != nil }
+        for configured in configuredPreviewInputs {
+            guard let layer = previewLayers[configured.role]?.layer,
+                  let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
+                continue
+            }
+            let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
+            guard session.canAddConnection(connection) else {
+                throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
+            }
+            session.addConnection(connection)
+            previewConnections.append(connection)
+        }
+    }
+
+    private func pausePreviewCycling(clearPhases: Bool) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.previewCycleTimer?.setEventHandler {}
+                self.previewCycleTimer?.cancel()
+                self.previewCycleTimer = nil
+                if clearPhases {
+                    self.previewCyclePhases.removeAll(keepingCapacity: false)
+                    self.previewCycleIndex = 0
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    private func startPreviewCycling(phases: [MultiPhotoCapturePhase]) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.previewCycleTimer?.setEventHandler {}
+                self.previewCycleTimer?.cancel()
+                self.previewCycleTimer = nil
+                self.previewCyclePhases = phases
+                self.previewCycleIndex = 0
+                guard phases.count > 1 else {
+                    continuation.resume()
+                    return
+                }
+                let timer = DispatchSource.makeTimerSource(queue: self.queue)
+                timer.schedule(deadline: .now() + 1.5, repeating: 1.5, leeway: .milliseconds(120))
+                timer.setEventHandler { [weak self] in
+                    self?.advancePreviewCycleOnQueue()
+                }
+                self.previewCycleTimer = timer
+                timer.resume()
+                continuation.resume()
+            }
+        }
+    }
+
+    private func advancePreviewCycleOnQueue() {
+        guard previewCyclePhases.count > 1, !captureOperationIsActive else { return }
+        let nextIndex = (previewCycleIndex + 1) % previewCyclePhases.count
+        let phase = previewCyclePhases[nextIndex]
+        do {
+            try configurePreviewOnQueue(phase: phase)
+            if !session.isRunning { session.startRunning() }
+            previewCycleIndex = nextIndex
+            emit("preview_phase_advanced", [
+                "phase": String(nextIndex),
+                "roles": phase.roles.map(\.rawValue).joined(separator: ",")
+            ])
+        } catch {
+            emit("preview_phase_failed", [
+                "phase": String(nextIndex),
+                "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                "error": error.localizedDescription
+            ])
+        }
+    }
+
+    private var captureOperationIsActive: Bool {
+        operationLock.withLock { activeOperationID != nil }
+    }
+
     private func configure(phase: MultiPhotoCapturePhase) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -665,6 +908,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     self.session.outputs.forEach(self.session.removeOutput)
                     self.session.inputs.forEach(self.session.removeInput)
                     self.configuredOutputs.removeAll(keepingCapacity: true)
+                    self.configuredPreviewInputs.removeAll(keepingCapacity: false)
 
                     for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
                         guard let device = self.device(withID: deviceID) else {
@@ -1021,6 +1265,59 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private static func memoryDerivativeURL(takeID: String, role: MultiCameraRole) -> URL {
         URL(string: "memory://\(takeID)/derived/\(role.rawValue)")!
+    }
+
+    private func setPreviewFormat(
+        on device: AVCaptureDevice,
+        preferLowestCost: Bool
+    ) throws {
+        let candidates = device.formats.filter { format in
+            format.isMultiCamSupported
+                && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 15 }
+        }.sorted { lhs, rhs in
+            let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+            let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+            return Int64(left.width) * Int64(left.height) < Int64(right.width) * Int64(right.height)
+        }
+        guard !candidates.isEmpty else {
+            throw MultiPhotoCaptureError.noSupportedFormat(device.uniqueID)
+        }
+        let target: AVCaptureDevice.Format
+        if preferLowestCost {
+            target = candidates[0]
+        } else {
+            target = candidates.last(where: {
+                let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                return Int64(dimensions.width) * Int64(dimensions.height) <= 1_280 * 720
+            }) ?? candidates[0]
+        }
+        guard let range = target.videoSupportedFrameRateRanges
+            .filter({ $0.maxFrameRate >= 15 })
+            .max(by: { $0.maxFrameRate < $1.maxFrameRate }) else {
+            throw MultiPhotoCaptureError.noSupportedFormat(device.uniqueID)
+        }
+        let requestedRate = preferLowestCost ? 15.0 : 24.0
+        let frameRate = min(max(requestedRate, range.minFrameRate), range.maxFrameRate)
+        let timescale = CMTimeScale(max(1, Int32(frameRate.rounded(.down))))
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = target
+        let duration = CMTime(value: 1, timescale: timescale)
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+    }
+
+    private func reducePreviewHardwareCost() throws {
+        session.beginConfiguration()
+        do {
+            for configured in configuredPreviewInputs {
+                try setPreviewFormat(on: configured.device, preferLowestCost: true)
+            }
+            session.commitConfiguration()
+        } catch {
+            session.commitConfiguration()
+            throw error
+        }
     }
 
     private func setSustainableFormat(

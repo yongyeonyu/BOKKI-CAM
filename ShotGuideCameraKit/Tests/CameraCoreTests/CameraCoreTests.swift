@@ -384,4 +384,96 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(clamped.x + clamped.width, 1)
         XCTAssertEqual(clamped.y + clamped.height, 1)
     }
+
+    func testPreviewPlannerUsesExactFourWayLiveFeedsInRequestedOrder() {
+        let roles: [MultiCameraRole] = [.front, .backTelephoto, .backWide, .backUltraWide]
+        let devices = roles.map { MultiCameraDevice(id: "device-\($0.rawValue)", role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [MultiPhotoSupportedDeviceSet(deviceIDs: devices.map(\.id))]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability).plan(for: roles)
+
+        XCTAssertTrue(plan.isExactAllLive)
+        XCTAssertTrue(plan.isExactFourWayLive)
+        XCTAssertEqual(plan.maximumConcurrentLiveRoles, 4)
+        XCTAssertEqual(plan.liveRoles, roles)
+        XCTAssertTrue(plan.rotatingRoles.isEmpty)
+        XCTAssertEqual(plan.feeds.map(\.deviceID), roles.map { "device-\($0.rawValue)" })
+    }
+
+    func testPreviewPlannerKeepsBestPhaseLiveAndMarksRemainingRolesRotating() {
+        let roles: [MultiCameraRole] = [.front, .backWide, .backUltraWide, .backTelephoto]
+        let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "backTelephoto"])]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability).plan(for: roles)
+
+        XCTAssertFalse(plan.isExactAllLive)
+        XCTAssertEqual(plan.maximumConcurrentLiveRoles, 3)
+        XCTAssertEqual(plan.liveRoles, [.backWide, .backUltraWide, .backTelephoto])
+        XCTAssertEqual(plan.rotatingRoles, [.front])
+        XCTAssertEqual(plan.rotationPhases, [[.front]])
+        XCTAssertEqual(plan.rotatingFeeds.first?.rotationPhaseIndex, 0)
+    }
+
+    func testPreviewPlannerDeterministicallyUsesFirstBestPhaseForTwoByTwo() {
+        let roles: [MultiCameraRole] = [.backTelephoto, .front, .backUltraWide, .backWide]
+        let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide"]),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backTelephoto", "front"])
+            ]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability).plan(for: roles)
+
+        XCTAssertEqual(plan.liveRoles, [.backTelephoto, .front])
+        XCTAssertEqual(plan.rotatingRoles, [.backUltraWide, .backWide])
+        XCTAssertEqual(plan.rotationPhases, [[.backUltraWide, .backWide]])
+        XCTAssertEqual(plan.feeds.map(\.role), roles)
+    }
+
+    func testPreviewPlannerUsesOverlappingSetsToKeepSharedFeedsMoving() {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto, .front]
+        let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "backTelephoto"]),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide", "front"])
+            ]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability).plan(for: roles)
+
+        XCTAssertEqual(plan.liveRoles, [.backUltraWide, .backWide, .backTelephoto])
+        XCTAssertEqual(plan.rotatingRoles, [.front])
+        XCTAssertEqual(plan.rotationPhases, [[.backUltraWide, .backWide, .front]])
+    }
+
+    func testPreviewPlannerRejectsDuplicatesAndUnboundRolesSafely() {
+        let capability = MultiPhotoCaptureCapability(
+            devices: [MultiCameraDevice(id: "front", role: .front)],
+            supportedSets: []
+        )
+        let planner = MultiPhotoPreviewPlanner(capability: capability)
+
+        let duplicate = planner.plan(for: [.front, .front])
+        XCTAssertFalse(duplicate.isAvailable)
+        XCTAssertEqual(duplicate.reason, "duplicate_requested_roles")
+        XCTAssertTrue(duplicate.feeds.isEmpty)
+
+        let unavailable = planner.plan(for: [.front, .backWide])
+        XCTAssertFalse(unavailable.isAvailable)
+        XCTAssertEqual(unavailable.unavailableRoles, [.backWide])
+        XCTAssertEqual(unavailable.reason, "requested_role_device_unavailable")
+        XCTAssertTrue(unavailable.feeds.isEmpty)
+    }
 }

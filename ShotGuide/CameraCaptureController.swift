@@ -4,6 +4,7 @@ import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoLUTSelection
 import struct CameraCore.MultiPhotoCapturePlan
+import struct CameraCore.MultiPhotoPreviewPlan
 import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.MultiPhotoPhaseTiming
@@ -220,6 +221,7 @@ final class CameraCaptureController: ObservableObject {
         }
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
+    @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoLUTIdentifiers: [MultiCameraRole: String] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
@@ -1007,9 +1009,11 @@ final class CameraCaptureController: ObservableObject {
               settings.mode == .multiPhoto,
               !Task.isCancelled else { return }
         do {
-            multiPhotoPlan = try await multiPhotoCaptureService.preparePreview(
+            let preparation = try await multiPhotoCaptureService.preparePreview(
                 roles: multiPhotoRoles
             )
+            multiPhotoPlan = preparation.capturePlan
+            multiPhotoPreviewPlan = preparation.previewPlan
             try validateMultiPhotoCapture(generation: generation)
             multiPhotoPreviewGeneration &+= 1
             hasActiveCaptureSession = true
@@ -1602,6 +1606,7 @@ final class CameraCaptureController: ObservableObject {
                 let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
                 discovered.supportsMultiPhoto = availableMultiPhotoPlan.kind != .unavailable
                 multiPhotoPlan = availableMultiPhotoPlan
+                multiPhotoPreviewPlan = multiPhotoCaptureService.previewPlan(for: multiPhotoRoles)
                 capability = discovered
                 ensureDualAspectLensSelection(from: discovered)
                 if requestedMultiPhoto {
@@ -1614,15 +1619,19 @@ final class CameraCaptureController: ObservableObject {
                         ))
                         return
                     }
-                    let prepared = try await multiPhotoCaptureService.preparePreview(
+                    let preparation = try await multiPhotoCaptureService.preparePreview(
                         roles: multiPhotoRoles
                     )
-                    multiPhotoPlan = prepared
+                    multiPhotoPlan = preparation.capturePlan
+                    multiPhotoPreviewPlan = preparation.previewPlan
                     multiPhotoPreviewGeneration &+= 1
                     try await finishStartup(graph: .multiPhoto, generation: generation)
                     CameraDiagnostics.shared.record("multi_photo_preview_started", fields: [
-                        "plan": prepared.kind.rawValue,
-                        "exact_simultaneous": String(prepared.isExactSimultaneous)
+                        "plan": preparation.capturePlan.kind.rawValue,
+                        "exact_simultaneous": String(preparation.capturePlan.isExactSimultaneous),
+                        "exact_all_live": String(preparation.previewPlan.isExactAllLive),
+                        "live_roles": preparation.previewPlan.liveRoles.map(\.rawValue).joined(separator: ","),
+                        "rotating_roles": preparation.previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ",")
                     ])
                     return
                 }
@@ -1777,6 +1786,7 @@ final class CameraCaptureController: ObservableObject {
         dualFrontSensorDriver.discardBufferedFrames()
         dualBackSensorDriver.discardBufferedFrames()
         multiPhotoThumbnails.removeAll(keepingCapacity: false)
+        multiPhotoPreviewPlan = nil
         cinematicSubjects = []
         CameraDiagnostics.shared.record("camera_all_capture_resources_reset", fields: [
             "reason": reason,

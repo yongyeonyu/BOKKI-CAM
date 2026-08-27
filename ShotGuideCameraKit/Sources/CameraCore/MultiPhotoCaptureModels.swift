@@ -69,6 +69,265 @@ public enum MultiPhotoCaptureStrategy: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Describes how a role is represented by the multi-camera preview.
+public enum MultiPhotoPreviewFeedMode: String, Codable, CaseIterable, Sendable {
+    case live
+    case rotating
+}
+
+/// A capability-qualified preview feed.  The device ID is kept alongside the
+/// role so a UI or capture layer cannot silently bind a role to another lens.
+public struct MultiPhotoPreviewFeed: Codable, Equatable, Sendable {
+    public let role: MultiCameraRole
+    public let deviceID: String
+    public let mode: MultiPhotoPreviewFeedMode
+    public let rotationPhaseIndex: Int?
+
+    public init(
+        role: MultiCameraRole,
+        deviceID: String,
+        mode: MultiPhotoPreviewFeedMode,
+        rotationPhaseIndex: Int? = nil
+    ) {
+        self.role = role
+        self.deviceID = deviceID
+        self.mode = mode
+        self.rotationPhaseIndex = rotationPhaseIndex
+    }
+}
+
+/// The honest preview contract for a requested set of physical cameras.
+/// `liveFeeds` are shown concurrently; `rotationPhases` are the remaining
+/// capability-qualified groups that may be cycled into those preview panes.
+public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
+    public let requestedRoles: [MultiCameraRole]
+    public let feeds: [MultiPhotoPreviewFeed]
+    public let liveFeeds: [MultiPhotoPreviewFeed]
+    public let rotatingFeeds: [MultiPhotoPreviewFeed]
+    public let rotationPhases: [[MultiCameraRole]]
+    public let unavailableRoles: [MultiCameraRole]
+    public let isExactAllLive: Bool
+    public let reason: String?
+
+    public init(
+        requestedRoles: [MultiCameraRole],
+        feeds: [MultiPhotoPreviewFeed] = [],
+        rotationPhases: [[MultiCameraRole]] = [],
+        unavailableRoles: [MultiCameraRole] = [],
+        isExactAllLive: Bool,
+        reason: String? = nil
+    ) {
+        self.requestedRoles = requestedRoles
+        self.feeds = feeds
+        self.liveFeeds = feeds.filter { $0.mode == .live }
+        self.rotatingFeeds = feeds.filter { $0.mode == .rotating }
+        self.rotationPhases = rotationPhases
+        self.unavailableRoles = unavailableRoles
+        self.isExactAllLive = isExactAllLive
+        self.reason = reason
+    }
+
+    public var liveRoles: [MultiCameraRole] { liveFeeds.map(\.role) }
+    public var rotatingRoles: [MultiCameraRole] { rotatingFeeds.map(\.role) }
+    public var maximumConcurrentLiveRoles: Int { liveFeeds.count }
+    public var isAvailable: Bool {
+        !requestedRoles.isEmpty && unavailableRoles.isEmpty && !feeds.isEmpty
+    }
+    public var isExactFourWayLive: Bool {
+        requestedRoles.count == 4 && isExactAllLive && liveFeeds.count == 4
+    }
+}
+
+/// Produces a deterministic preview plan from the same MultiCam capability
+/// snapshot used by photo capture.  Exact all-live support wins; otherwise
+/// the largest supported capture phase stays live and the remaining phases
+/// are explicitly marked rotating.
+public struct MultiPhotoPreviewPlanner: Sendable {
+    private let capability: MultiPhotoCaptureCapability
+
+    public init(capability: MultiPhotoCaptureCapability) {
+        self.capability = capability
+    }
+
+    public func plan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
+        guard !roles.isEmpty else {
+            return MultiPhotoPreviewPlan(
+                requestedRoles: roles,
+                isExactAllLive: false,
+                reason: "empty_requested_roles"
+            )
+        }
+
+        guard Set(roles).count == roles.count else {
+            return MultiPhotoPreviewPlan(
+                requestedRoles: roles,
+                isExactAllLive: false,
+                reason: "duplicate_requested_roles"
+            )
+        }
+
+        let unavailable = roles.filter { capability.deviceID(for: $0) == nil }
+        guard unavailable.isEmpty else {
+            return MultiPhotoPreviewPlan(
+                requestedRoles: roles,
+                unavailableRoles: unavailable,
+                isExactAllLive: false,
+                reason: "requested_role_device_unavailable"
+            )
+        }
+
+        if let supportedSet = capability.supportedSet(for: roles) {
+            let devicesByID = Dictionary(uniqueKeysWithValues: capability.physicalDevices.map { ($0.id, $0) })
+            let roleDeviceIDs = roles.compactMap { role in
+                supportedSet.deviceIDs.first { devicesByID[$0]?.role == role }
+            }
+            let feeds = roles.enumerated().compactMap { index, role -> MultiPhotoPreviewFeed? in
+                guard index < roleDeviceIDs.count else { return nil }
+                return MultiPhotoPreviewFeed(role: role, deviceID: roleDeviceIDs[index], mode: .live)
+            }
+            return MultiPhotoPreviewPlan(
+                requestedRoles: roles,
+                feeds: feeds,
+                isExactAllLive: feeds.count == roles.count,
+                reason: feeds.count == roles.count ? nil : "role_device_binding_incomplete"
+            )
+        }
+
+        let phases = previewPhases(for: roles)
+        guard !phases.isEmpty else {
+            return MultiPhotoPreviewPlan(
+                requestedRoles: roles,
+                isExactAllLive: false,
+                reason: "no_supported_preview_phase"
+            )
+        }
+
+        let livePhaseIndex = phases.indices.max { lhs, rhs in
+            if phases[lhs].roles.count != phases[rhs].roles.count {
+                return phases[lhs].roles.count < phases[rhs].roles.count
+            }
+            return firstRoleIndex(in: phases[lhs].roles, roles: roles) > firstRoleIndex(in: phases[rhs].roles, roles: roles)
+        } ?? 0
+        let liveRoles = phases[livePhaseIndex].roles
+        var rotatingPhases = phases.enumerated().compactMap { index, phase in
+            index == livePhaseIndex ? nil : phase
+        }
+        var coveredRoles = Set(liveRoles)
+        coveredRoles.formUnion(rotatingPhases.flatMap(\.roles))
+        for role in roles where !coveredRoles.contains(role) {
+            guard let deviceID = capability.deviceID(for: role) else { continue }
+            rotatingPhases.append(PreviewPhase(roles: [role], deviceIDs: [deviceID]))
+            coveredRoles.insert(role)
+        }
+        let feeds = roles.compactMap { role -> MultiPhotoPreviewFeed? in
+            guard let deviceID = capability.deviceID(for: role) else { return nil }
+            if liveRoles.contains(role) {
+                return MultiPhotoPreviewFeed(role: role, deviceID: deviceID, mode: .live)
+            }
+            let phaseIndex = rotatingPhases.firstIndex(where: { $0.roles.contains(role) })
+            return MultiPhotoPreviewFeed(
+                role: role,
+                deviceID: deviceID,
+                mode: .rotating,
+                rotationPhaseIndex: phaseIndex
+            )
+        }
+
+        return MultiPhotoPreviewPlan(
+            requestedRoles: roles,
+            feeds: feeds,
+            rotationPhases: rotatingPhases.map(\.roles),
+            isExactAllLive: false,
+            reason: "exact_all_live_unavailable"
+        )
+    }
+
+    private struct PreviewPhase: Sendable {
+        let roles: [MultiCameraRole]
+        let deviceIDs: [String]
+    }
+
+    /// Builds a preview cover rather than reusing the still-capture partition.
+    /// Overlapping supported sets keep as many panes moving as possible while
+    /// the unsupported sensor is rotated into the graph.
+    private func previewPhases(for roles: [MultiCameraRole]) -> [PreviewPhase] {
+        let requested = Set(roles)
+        let candidates = capability.supportedSets.compactMap { supported -> PreviewPhase? in
+            guard supported.isSustainable else { return nil }
+            let candidateRoles = supported.deviceIDs.compactMap { deviceID in
+                capability.physicalDevices.first(where: { $0.id == deviceID })?.role
+            }
+            guard candidateRoles.count == supported.deviceIDs.count,
+                  !candidateRoles.isEmpty,
+                  Set(candidateRoles).isSubset(of: requested) else { return nil }
+            let orderedRoles = roles.filter { candidateRoles.contains($0) }
+            return PreviewPhase(
+                roles: orderedRoles,
+                deviceIDs: orderedRoles.compactMap { capability.deviceID(for: $0) }
+            )
+        }
+        let orderedCandidates = orderedPhases(candidates, relativeTo: roles)
+        guard let primary = orderedCandidates.max(by: { lhs, rhs in
+            if lhs.roles.count != rhs.roles.count { return lhs.roles.count < rhs.roles.count }
+            return firstRoleIndex(in: lhs.roles, roles: roles) > firstRoleIndex(in: rhs.roles, roles: roles)
+        }) else {
+            let capturePlan = AdaptiveMultiPhotoCapturePlanner(capability: capability).plan(for: roles)
+            return orderedPhases(capturePlan.phases.map {
+                PreviewPhase(roles: $0.roles, deviceIDs: $0.deviceIDs)
+            }, relativeTo: roles)
+        }
+
+        var phases = [primary]
+        var uncovered = requested.subtracting(primary.roles)
+        var remaining = orderedCandidates.filter { $0.roles != primary.roles }
+        while !uncovered.isEmpty {
+            guard let bestIndex = remaining.indices.max(by: { lhs, rhs in
+                previewCoverageScore(remaining[lhs], uncovered: uncovered, primary: primary)
+                    < previewCoverageScore(remaining[rhs], uncovered: uncovered, primary: primary)
+            }) else { break }
+            let best = remaining.remove(at: bestIndex)
+            let newlyCovered = uncovered.intersection(best.roles)
+            guard !newlyCovered.isEmpty else { break }
+            phases.append(best)
+            uncovered.subtract(best.roles)
+        }
+        return phases
+    }
+
+    private func previewCoverageScore(
+        _ phase: PreviewPhase,
+        uncovered: Set<MultiCameraRole>,
+        primary: PreviewPhase
+    ) -> Int {
+        let newlyCovered = uncovered.intersection(phase.roles).count
+        let retainedLive = Set(primary.roles).intersection(phase.roles).count
+        return newlyCovered * 10_000 + retainedLive * 100 + phase.roles.count
+    }
+
+    private func orderedPhases(
+        _ phases: [PreviewPhase],
+        relativeTo roles: [MultiCameraRole]
+    ) -> [PreviewPhase] {
+        phases
+            .map { phase in
+                let orderedRoles = roles.filter { phase.roles.contains($0) }
+                let deviceIDByRole = Dictionary(uniqueKeysWithValues: zip(phase.roles, phase.deviceIDs).map { ($0.0, $0.1) })
+                return PreviewPhase(
+                    roles: orderedRoles,
+                    deviceIDs: orderedRoles.compactMap { deviceIDByRole[$0] }
+                )
+            }
+            .filter { !$0.roles.isEmpty && $0.roles.count == $0.deviceIDs.count }
+            .sorted { lhs, rhs in
+                firstRoleIndex(in: lhs.roles, roles: roles) < firstRoleIndex(in: rhs.roles, roles: roles)
+            }
+    }
+
+    private func firstRoleIndex(in phase: [MultiCameraRole], roles: [MultiCameraRole]) -> Int {
+        roles.firstIndex(where: { phase.contains($0) }) ?? roles.count
+    }
+}
+
 public struct MultiPhotoPhaseTiming: Codable, Equatable, Sendable {
     public let phaseIndex: Int
     public let firstCaptureTimestamp: CaptureClock

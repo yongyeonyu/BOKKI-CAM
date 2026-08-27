@@ -51,7 +51,7 @@ struct GuideEditorView: View {
                             roles: camera.multiPhotoRoles,
                             layout: camera.multiPhotoPreviewLayout,
                             thumbnails: camera.multiPhotoThumbnails,
-                            capturePlan: camera.multiPhotoPlan,
+                            previewPlan: camera.multiPhotoPreviewPlan,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
                         .id(camera.multiPhotoPreviewGeneration)

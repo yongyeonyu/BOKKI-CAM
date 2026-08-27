@@ -21,7 +21,7 @@ struct MultiPhotoPreview: View {
     let roles: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
     let thumbnails: [MultiCameraRole: UIImage]
-    let capturePlan: MultiPhotoCapturePlan?
+    let previewPlan: MultiPhotoPreviewPlan?
     let onPreviewError: ((Error) -> Void)?
 
     @StateObject private var registry = MultiPhotoPreviewLayerRegistry()
@@ -31,14 +31,14 @@ struct MultiPhotoPreview: View {
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
         layout: MultiPhotoPreviewLayout = .grid2x2,
         thumbnails: [MultiCameraRole: UIImage] = [:],
-        capturePlan: MultiPhotoCapturePlan? = nil,
+        previewPlan: MultiPhotoPreviewPlan? = nil,
         onPreviewError: ((Error) -> Void)? = nil
     ) {
         self.service = service
         self.roles = Self.orderedUnique(roles)
         self.layout = layout
         self.thumbnails = thumbnails
-        self.capturePlan = capturePlan
+        self.previewPlan = previewPlan
         self.onPreviewError = onPreviewError
     }
 
@@ -164,7 +164,7 @@ struct MultiPhotoPreview: View {
         let availability = previewAvailability(for: role)
 
         ZStack(alignment: .topLeading) {
-            if availability == .live {
+            if availability != .unavailable {
                 MultiPhotoPreviewLayerView(
                     session: service.session,
                     service: service,
@@ -183,6 +183,17 @@ struct MultiPhotoPreview: View {
                 .padding(.vertical, 5)
                 .background(.black.opacity(0.62), in: Capsule())
                 .padding(8)
+
+            if availability == .rotating {
+                Text(availability.localizedValue)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(8)
+            }
         }
         .background(Color(white: 0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -209,7 +220,7 @@ struct MultiPhotoPreview: View {
         }
 
         VStack(spacing: 7) {
-            Image(systemName: availability == .sequential ? "camera.badge.clock" : "camera.slash")
+            Image(systemName: "camera.slash")
                 .font(.title2)
             Text(availability.localizedValue)
                 .font(.caption.weight(.medium))
@@ -222,10 +233,10 @@ struct MultiPhotoPreview: View {
     }
 
     private func previewAvailability(for role: MultiCameraRole) -> PreviewAvailability {
-        guard let capturePlan else { return .unavailable }
-        guard capturePlan.kind != .unavailable,
-              let firstPhase = capturePlan.phases.first else { return .unavailable }
-        return firstPhase.roles.contains(role) ? .live : .sequential
+        guard let feed = previewPlan?.feeds.first(where: { $0.role == role }) else {
+            return .unavailable
+        }
+        return feed.mode == .live ? .live : .rotating
     }
 
     private static func orderedUnique(_ roles: [MultiCameraRole]) -> [MultiCameraRole] {
@@ -236,13 +247,13 @@ struct MultiPhotoPreview: View {
 
 private enum PreviewAvailability: Equatable {
     case live
-    case sequential
+    case rotating
     case unavailable
 
     var localizedValue: String {
         switch self {
         case .live: cameraUIString("camera.multiPhoto.previewLive")
-        case .sequential: cameraUIString("camera.multiPhoto.previewSequential")
+        case .rotating: cameraUIString("camera.multiPhoto.previewRotating")
         case .unavailable: cameraUIString("camera.multiPhoto.previewUnavailable")
         }
     }
