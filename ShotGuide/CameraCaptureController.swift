@@ -201,6 +201,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
+    @Published private(set) var appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     @Published private(set) var videoRotationAngle: CGFloat = 90
     @Published var orientationLock: CameraOrientationLock =
         CameraOrientationLock(
@@ -1906,6 +1907,9 @@ final class CameraCaptureController: ObservableObject {
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
         guard !(isBusy && requiresReconfiguration) else { return }
+        if requiresReconfiguration {
+            appliedDualVideoConfiguration = nil
+        }
         settings = updated
         Self.saveSettings(updated)
         updateSystemCameraContext()
@@ -2047,32 +2051,29 @@ final class CameraCaptureController: ObservableObject {
         availableDualVideoOptions = await multiCamService.supportedVideoOptions()
         availableDualFrontVideoOptions = await multiCamService.supportedVideoOptions(for: .front)
         availableDualBackVideoOptions = await multiCamService.supportedVideoOptions(for: .back)
-        guard let applied = await multiCamService.currentVideoConfiguration() else { return }
-        var reconciled = settings
-        reconciled.videoResolution = applied.applied.resolution
-        reconciled.frameRate = applied.applied.frameRate
-        reconciled.dualFrontVideoResolution = applied.applied.resolution(for: .front)
-        reconciled.dualFrontFrameRate = applied.applied.frameRate(for: .front)
-        reconciled.dualBackVideoResolution = applied.applied.resolution(for: .back)
-        reconciled.dualBackFrameRate = applied.applied.frameRate(for: .back)
-        reconciled.videoCodec = applied.applied.codec
-        reconciled.videoPerformancePolicy = applied.applied.performancePolicy
-        reconciled.dualEncoderTopology = applied.applied.encoderTopology
-        guard reconciled != settings else { return }
-        settings = reconciled
-        Self.saveSettings(reconciled)
+        guard let applied = await multiCamService.currentVideoConfiguration() else {
+            appliedDualVideoConfiguration = nil
+            return
+        }
+        appliedDualVideoConfiguration = applied
         CameraDiagnostics.shared.record("multicam_controls_reconciled", fields: [
-            "resolution": reconciled.videoResolution.rawValue,
-            "frame_rate": String(reconciled.frameRate),
-            "front_resolution": reconciled.dualFrontVideoResolution.rawValue,
-            "front_frame_rate": String(reconciled.dualFrontFrameRate),
-            "back_resolution": reconciled.dualBackVideoResolution.rawValue,
-            "back_frame_rate": String(reconciled.dualBackFrameRate),
-            "codec": reconciled.videoCodec.rawValue,
-            "performance_policy": reconciled.videoPerformancePolicy.rawValue,
-            "encoding_quality_requested": settings.videoEncodingQuality.rawValue,
+            "requested_resolution": settings.videoResolution.rawValue,
+            "requested_frame_rate": String(settings.frameRate),
+            "front_requested_resolution": settings.dualFrontVideoResolution.rawValue,
+            "front_requested_frame_rate": String(settings.dualFrontFrameRate),
+            "back_requested_resolution": settings.dualBackVideoResolution.rawValue,
+            "back_requested_frame_rate": String(settings.dualBackFrameRate),
+            "applied_resolution": applied.applied.resolution.rawValue,
+            "applied_frame_rate": String(applied.applied.frameRate),
+            "front_applied_resolution": applied.applied.resolution(for: .front).rawValue,
+            "front_applied_frame_rate": String(applied.applied.frameRate(for: .front)),
+            "back_applied_resolution": applied.applied.resolution(for: .back).rawValue,
+            "back_applied_frame_rate": String(applied.applied.frameRate(for: .back)),
+            "codec": applied.applied.codec.rawValue,
+            "performance_policy": applied.applied.performancePolicy.rawValue,
+            "encoding_quality_requested": applied.requested.encodingQuality.rawValue,
             "encoding_quality_applied": applied.applied.encodingQuality.rawValue,
-            "encoder_topology": reconciled.dualEncoderTopology.rawValue,
+            "encoder_topology": applied.applied.encoderTopology.rawValue,
             "fallback": String(applied.didFallback)
         ])
     }

@@ -246,6 +246,7 @@ struct GuideEditorView: View {
                     dualVideoOptions: camera.availableDualVideoOptions,
                     dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
                     dualBackVideoOptions: camera.availableDualBackVideoOptions,
+                    appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
                     isCaptureDisabled: (camera.settings.mode == .dualAspect

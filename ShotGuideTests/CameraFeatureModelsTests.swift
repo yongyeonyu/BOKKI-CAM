@@ -565,6 +565,44 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(ranked.contains(options[2]))
     }
 
+    func testDualCaptureAppliedConfigurationPreservesRequestedAndAppliedFormats() {
+        let requested = DualCaptureVideoConfiguration(
+            resolution: .automatic,
+            frameRate: 60,
+            frontResolution: .uhd4K,
+            frontFrameRate: 60,
+            backResolution: .hd1080,
+            backFrameRate: 30,
+            codec: .hevc
+        )
+        let applied = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            frontResolution: .hd1080,
+            frontFrameRate: 30,
+            backResolution: .hd1080,
+            backFrameRate: 30,
+            codec: .hevc
+        )
+        let readback = DualCaptureAppliedVideoConfiguration(
+            requested: requested,
+            applied: applied,
+            frontWidth: 1_920,
+            frontHeight: 1_080,
+            backWidth: 1_920,
+            backHeight: 1_080,
+            didFallback: true,
+            fallbackReasons: ["front_resolution_fallback", "front_frame_rate_fallback"]
+        )
+
+        XCTAssertEqual(readback.requested, requested)
+        XCTAssertEqual(readback.applied, applied)
+        XCTAssertEqual(readback.requested.resolution(for: .front), .uhd4K)
+        XCTAssertEqual(readback.applied.resolution(for: .front), .hd1080)
+        XCTAssertEqual(readback.requested.frameRate(for: .front), 60)
+        XCTAssertEqual(readback.applied.frameRate(for: .front), 30)
+    }
+
     func testCaptureTakeStorageDefaultsToAppFolder() throws {
         let suite = "CaptureTakeStorageTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

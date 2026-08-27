@@ -108,6 +108,7 @@ struct CameraControlsView: View {
     let dualVideoOptions: [DualCaptureVideoOption]
     let dualFrontVideoOptions: [DualCaptureVideoOption]
     let dualBackVideoOptions: [DualCaptureVideoOption]
+    let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
@@ -154,6 +155,7 @@ struct CameraControlsView: View {
         dualVideoOptions: [DualCaptureVideoOption] = [],
         dualFrontVideoOptions: [DualCaptureVideoOption] = [],
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
+        appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
@@ -188,6 +190,7 @@ struct CameraControlsView: View {
         self.dualVideoOptions = dualVideoOptions
         self.dualFrontVideoOptions = dualFrontVideoOptions
         self.dualBackVideoOptions = dualBackVideoOptions
+        self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
@@ -453,6 +456,30 @@ struct CameraControlsView: View {
         side == .front ? settings.dualFrontFrameRate : settings.dualBackFrameRate
     }
 
+    private func appliedDualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution? {
+        appliedDualVideoConfiguration?.applied.resolution(for: side)
+    }
+
+    private func appliedDualFrameRate(for side: DualCaptureCameraSide) -> Double? {
+        appliedDualVideoConfiguration?.applied.frameRate(for: side)
+    }
+
+    private func dualResolutionTitle(for side: DualCaptureCameraSide) -> String {
+        let requested = videoResolutionLabel(dualResolution(for: side))
+        guard let applied = appliedDualResolution(for: side), applied != dualResolution(for: side) else {
+            return requested
+        }
+        return "\(requested) → \(videoResolutionLabel(applied))"
+    }
+
+    private func dualFrameRateTitle(for side: DualCaptureCameraSide) -> String {
+        let requested = Int(dualFrameRate(for: side))
+        guard let applied = appliedDualFrameRate(for: side), abs(applied - dualFrameRate(for: side)) > 0.1 else {
+            return "\(requested)"
+        }
+        return "\(requested) → \(Int(applied))"
+    }
+
     private func supportsDualResolution(
         _ resolution: CaptureVideoResolution,
         side: DualCaptureCameraSide
@@ -473,21 +500,24 @@ struct CameraControlsView: View {
         _ resolution: CaptureVideoResolution,
         side: DualCaptureCameraSide
     ) {
+        var updated = settings
         if side == .front {
-            settings.dualFrontVideoResolution = resolution
+            updated.dualFrontVideoResolution = resolution
         } else {
-            settings.dualBackVideoResolution = resolution
+            updated.dualBackVideoResolution = resolution
         }
         let rates = dualOptions(for: side).filter {
             resolution == .automatic || $0.resolution == resolution
         }.map(\.frameRate)
-        if !rates.contains(dualFrameRate(for: side)), let replacement = rates.max() {
+        let currentFrameRate = side == .front ? updated.dualFrontFrameRate : updated.dualBackFrameRate
+        if !rates.contains(currentFrameRate), let replacement = rates.max() {
             if side == .front {
-                settings.dualFrontFrameRate = replacement
+                updated.dualFrontFrameRate = replacement
             } else {
-                settings.dualBackFrameRate = replacement
+                updated.dualBackFrameRate = replacement
             }
         }
+        settings = updated
         notifySettingsChanged()
     }
 
@@ -721,7 +751,7 @@ struct CameraControlsView: View {
                             title: cameraUIString(
                                 side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
                             ),
-                            value: videoResolutionLabel(dualResolution(for: side))
+                            value: dualResolutionTitle(for: side)
                         ) {
                             ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
                                 Button(videoResolutionLabel(resolution)) {
@@ -734,7 +764,7 @@ struct CameraControlsView: View {
                             title: cameraUIString(
                                 side == .front ? "camera.menu.frontFPS" : "camera.menu.backFPS"
                             ),
-                            value: "\(Int(dualFrameRate(for: side)))"
+                            value: dualFrameRateTitle(for: side)
                         ) {
                             ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
                                 Button("\(Int(frameRate)) fps") {
