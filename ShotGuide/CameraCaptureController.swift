@@ -228,6 +228,7 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
+    @Published private(set) var isMultiPhotoFrontPreviewRefreshing = false
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoLUTIdentifiers: [MultiCameraRole: String] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
@@ -715,6 +716,26 @@ final class CameraCaptureController: ObservableObject {
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
         guard !isBusy else { return }
         multiPhotoPreviewLayout = layout
+    }
+
+    func refreshMultiPhotoFrontPreview() {
+        guard settings.mode == .multiPhoto,
+              !isBusy,
+              !isMultiPhotoFrontPreviewRefreshing,
+              multiPhotoPreviewPlan?.canRefreshFrontPreview == true else { return }
+        isMultiPhotoFrontPreviewRefreshing = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { isMultiPhotoFrontPreviewRefreshing = false }
+            do {
+                try await multiPhotoCaptureService.refreshFrontPreview()
+            } catch is CancellationError {
+                return
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "multi_photo_front_preview_refresh_failed")
+                publishError(error)
+            }
+        }
     }
 
     func reportMultiPhotoPreviewError(_ error: Error) {
@@ -1692,7 +1713,10 @@ final class CameraCaptureController: ObservableObject {
                         "exact_simultaneous": String(preparation.capturePlan.isExactSimultaneous),
                         "exact_all_live": String(preparation.previewPlan.isExactAllLive),
                         "live_roles": preparation.previewPlan.liveRoles.map(\.rawValue).joined(separator: ","),
-                        "rotating_roles": preparation.previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ",")
+                        "cached_roles": preparation.previewPlan.cachedRoles.map(\.rawValue).joined(separator: ","),
+                        "rotating_roles": preparation.previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ","),
+                        "pinned_roles": preparation.previewPlan.pinnedRoles.map(\.rawValue).joined(separator: ","),
+                        "preview_policy": preparation.previewPlan.policy.rawValue
                     ])
                     return
                 }
@@ -1853,6 +1877,7 @@ final class CameraCaptureController: ObservableObject {
         dualFrontSensorDriver.discardBufferedFrames()
         dualBackSensorDriver.discardBufferedFrames()
         multiPhotoThumbnails.removeAll(keepingCapacity: false)
+        isMultiPhotoFrontPreviewRefreshing = false
         multiPhotoPreviewPlan = nil
         cinematicSubjects = []
         CameraDiagnostics.shared.record("camera_all_capture_resources_reset", fields: [

@@ -69,9 +69,17 @@ public enum MultiPhotoCaptureStrategy: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Describes the policy used to keep a multi-camera preview truthful when the
+/// requested sensors cannot all be live at the same time.
+public enum MultiPhotoPreviewPolicy: String, Codable, CaseIterable, Sendable {
+    case balanced
+    case rearPinned
+}
+
 /// Describes how a role is represented by the multi-camera preview.
 public enum MultiPhotoPreviewFeedMode: String, Codable, CaseIterable, Sendable {
     case live
+    case cached
     case rotating
 }
 
@@ -97,17 +105,21 @@ public struct MultiPhotoPreviewFeed: Codable, Equatable, Sendable {
 }
 
 /// The honest preview contract for a requested set of physical cameras.
-/// `liveFeeds` are shown concurrently; `rotationPhases` are the remaining
-/// capability-qualified groups that may be cycled into those preview panes.
+/// `liveFeeds` are shown concurrently; `cachedFeeds` keep the last frame in a
+/// stable pane; `rotationPhases` are the remaining capability-qualified groups
+/// that may be refreshed into those preview panes.
 public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     public let requestedRoles: [MultiCameraRole]
     public let feeds: [MultiPhotoPreviewFeed]
     public let liveFeeds: [MultiPhotoPreviewFeed]
+    public let cachedFeeds: [MultiPhotoPreviewFeed]
     public let rotatingFeeds: [MultiPhotoPreviewFeed]
     public let rotationPhases: [[MultiCameraRole]]
     public let unavailableRoles: [MultiCameraRole]
     public let isExactAllLive: Bool
     public let reason: String?
+    public let policy: MultiPhotoPreviewPolicy
+    public let pinnedRoles: [MultiCameraRole]
 
     public init(
         requestedRoles: [MultiCameraRole],
@@ -115,20 +127,32 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
         rotationPhases: [[MultiCameraRole]] = [],
         unavailableRoles: [MultiCameraRole] = [],
         isExactAllLive: Bool,
-        reason: String? = nil
+        reason: String? = nil,
+        policy: MultiPhotoPreviewPolicy = .balanced,
+        pinnedRoles: [MultiCameraRole] = []
     ) {
         self.requestedRoles = requestedRoles
         self.feeds = feeds
         self.liveFeeds = feeds.filter { $0.mode == .live }
+        self.cachedFeeds = feeds.filter { $0.mode == .cached }
         self.rotatingFeeds = feeds.filter { $0.mode == .rotating }
         self.rotationPhases = rotationPhases
         self.unavailableRoles = unavailableRoles
         self.isExactAllLive = isExactAllLive
         self.reason = reason
+        self.policy = policy
+        self.pinnedRoles = pinnedRoles
     }
 
     public var liveRoles: [MultiCameraRole] { liveFeeds.map(\.role) }
+    public var cachedRoles: [MultiCameraRole] { cachedFeeds.map(\.role) }
     public var rotatingRoles: [MultiCameraRole] { rotatingFeeds.map(\.role) }
+    public var isRearPinned: Bool { policy == .rearPinned }
+    public var canRefreshFrontPreview: Bool {
+        isRearPinned
+            && rotatingRoles.contains(.front)
+            && rotationPhases.contains([.front])
+    }
     public var maximumConcurrentLiveRoles: Int { liveFeeds.count }
     public var isAvailable: Bool {
         guard !requestedRoles.isEmpty, unavailableRoles.isEmpty else { return false }
@@ -155,7 +179,10 @@ public struct MultiPhotoPreviewPlanner: Sendable {
         self.capability = capability
     }
 
-    public func plan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
+    public func plan(
+        for roles: [MultiCameraRole],
+        policy: MultiPhotoPreviewPolicy = .balanced
+    ) -> MultiPhotoPreviewPlan {
         guard !roles.isEmpty else {
             return MultiPhotoPreviewPlan(
                 requestedRoles: roles,
@@ -195,8 +222,14 @@ public struct MultiPhotoPreviewPlanner: Sendable {
                 requestedRoles: roles,
                 feeds: feeds,
                 isExactAllLive: feeds.count == roles.count,
-                reason: feeds.count == roles.count ? nil : "role_device_binding_incomplete"
+                reason: feeds.count == roles.count ? nil : "role_device_binding_incomplete",
+                policy: policy,
+                pinnedRoles: policy == .rearPinned ? rearRoles(in: roles) : []
             )
+        }
+
+        if policy == .rearPinned {
+            return rearPinnedPlan(for: roles)
         }
 
         let phases = previewPhases(for: roles)
@@ -252,6 +285,56 @@ public struct MultiPhotoPreviewPlanner: Sendable {
             isExactAllLive: false,
             reason: "exact_all_live_unavailable"
         )
+    }
+
+    private func rearPinnedPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
+        let rearRoles = rearRoles(in: roles)
+        guard !rearRoles.isEmpty else {
+            return plan(for: roles, policy: .balanced)
+        }
+
+        let rearPhases = previewPhases(for: rearRoles)
+        let base = rearPhases.max { lhs, rhs in
+            if lhs.roles.count != rhs.roles.count {
+                return lhs.roles.count < rhs.roles.count
+            }
+            return firstRoleIndex(in: lhs.roles, roles: rearRoles)
+                > firstRoleIndex(in: rhs.roles, roles: rearRoles)
+        } ?? PreviewPhase(
+            roles: [rearRoles[0]],
+            deviceIDs: [capability.deviceID(for: rearRoles[0])!]
+        )
+        let baseDeviceIDByRole = Dictionary(uniqueKeysWithValues: zip(base.roles, base.deviceIDs))
+        let hasFront = roles.contains(.front)
+        let feeds = roles.compactMap { role -> MultiPhotoPreviewFeed? in
+            guard let deviceID = capability.deviceID(for: role) else { return nil }
+            if let baseDeviceID = baseDeviceIDByRole[role] {
+                return MultiPhotoPreviewFeed(role: role, deviceID: baseDeviceID, mode: .live)
+            }
+            if role != .front {
+                return MultiPhotoPreviewFeed(role: role, deviceID: deviceID, mode: .cached)
+            }
+            return MultiPhotoPreviewFeed(
+                role: role,
+                deviceID: deviceID,
+                mode: .rotating,
+                rotationPhaseIndex: hasFront ? 0 : nil
+            )
+        }
+        let rotationPhases = hasFront ? [[MultiCameraRole.front]] : []
+        return MultiPhotoPreviewPlan(
+            requestedRoles: roles,
+            feeds: feeds,
+            rotationPhases: rotationPhases,
+            isExactAllLive: false,
+            reason: hasFront ? "rear_pinned_front_refresh" : "rear_pinned_cached_roles",
+            policy: .rearPinned,
+            pinnedRoles: rearRoles
+        )
+    }
+
+    private func rearRoles(in roles: [MultiCameraRole]) -> [MultiCameraRole] {
+        roles.filter { $0 != .front }
     }
 
     private struct PreviewPhase: Sendable {

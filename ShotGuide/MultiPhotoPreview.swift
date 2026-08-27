@@ -22,6 +22,7 @@ struct MultiPhotoPreview: View {
     let layout: MultiPhotoPreviewLayout
     let thumbnails: [MultiCameraRole: UIImage]
     let previewPlan: MultiPhotoPreviewPlan?
+    let isFrontPreviewRefreshing: Bool
     let onPreviewError: ((Error) -> Void)?
 
     @StateObject private var registry = MultiPhotoPreviewLayerRegistry()
@@ -32,6 +33,7 @@ struct MultiPhotoPreview: View {
         layout: MultiPhotoPreviewLayout = .grid2x2,
         thumbnails: [MultiCameraRole: UIImage] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
+        isFrontPreviewRefreshing: Bool = false,
         onPreviewError: ((Error) -> Void)? = nil
     ) {
         self.service = service
@@ -39,6 +41,7 @@ struct MultiPhotoPreview: View {
         self.layout = layout
         self.thumbnails = thumbnails
         self.previewPlan = previewPlan
+        self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
         self.onPreviewError = onPreviewError
     }
 
@@ -164,7 +167,7 @@ struct MultiPhotoPreview: View {
         let availability = previewAvailability(for: role)
 
         ZStack(alignment: .topLeading) {
-            if availability != .unavailable {
+            if availability.usesPreviewLayer {
                 MultiPhotoPreviewLayerView(
                     session: service.session,
                     service: service,
@@ -184,7 +187,7 @@ struct MultiPhotoPreview: View {
                 .background(.black.opacity(0.62), in: Capsule())
                 .padding(8)
 
-            if availability == .rotating {
+            if availability.showsStatus {
                 Text(availability.localizedValue)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
@@ -236,6 +239,19 @@ struct MultiPhotoPreview: View {
         guard let feed = previewPlan?.feeds.first(where: { $0.role == role }) else {
             return .unavailable
         }
+        if isFrontPreviewRefreshing,
+           previewPlan?.isRearPinned == true,
+           role == .front {
+            return .refreshing
+        }
+        if isFrontPreviewRefreshing,
+           previewPlan?.isRearPinned == true,
+           previewPlan?.pinnedRoles.contains(role) == true {
+            return .cached
+        }
+        if feed.mode == .cached {
+            return .cached
+        }
         return feed.mode == .live ? .live : .rotating
     }
 
@@ -247,13 +263,29 @@ struct MultiPhotoPreview: View {
 
 private enum PreviewAvailability: Equatable {
     case live
+    case cached
     case rotating
+    case refreshing
     case unavailable
+
+    var usesPreviewLayer: Bool {
+        switch self {
+        case .live, .rotating, .refreshing: true
+        case .cached: true
+        case .unavailable: false
+        }
+    }
+
+    var showsStatus: Bool {
+        self != .live && self != .unavailable
+    }
 
     var localizedValue: String {
         switch self {
         case .live: cameraUIString("camera.multiPhoto.previewLive")
+        case .cached: cameraUIString("camera.multiPhoto.previewCached")
         case .rotating: cameraUIString("camera.multiPhoto.previewRotating")
+        case .refreshing: cameraUIString("camera.multiPhoto.previewRefreshing")
         case .unavailable: cameraUIString("camera.multiPhoto.previewUnavailable")
         }
     }
@@ -262,6 +294,23 @@ private enum PreviewAvailability: Equatable {
 struct MultiPhotoPreviewLayoutBar: View {
     let selected: MultiPhotoPreviewLayout
     let onSelect: (MultiPhotoPreviewLayout) -> Void
+    let canRefreshFrontPreview: Bool
+    let isFrontPreviewRefreshing: Bool
+    let onRefreshFrontPreview: () -> Void
+
+    init(
+        selected: MultiPhotoPreviewLayout,
+        onSelect: @escaping (MultiPhotoPreviewLayout) -> Void,
+        canRefreshFrontPreview: Bool = false,
+        isFrontPreviewRefreshing: Bool = false,
+        onRefreshFrontPreview: @escaping () -> Void = {}
+    ) {
+        self.selected = selected
+        self.onSelect = onSelect
+        self.canRefreshFrontPreview = canRefreshFrontPreview
+        self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
+        self.onRefreshFrontPreview = onRefreshFrontPreview
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -281,6 +330,23 @@ struct MultiPhotoPreviewLayoutBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(layout.localizedTitle)
                 .accessibilityAddTraits(layout == selected ? .isSelected : [])
+            }
+            if canRefreshFrontPreview {
+                Button {
+                    onRefreshFrontPreview()
+                } label: {
+                    Image(systemName: isFrontPreviewRefreshing ? "arrow.trianglehead.2.clockwise.rotate.90" : "arrow.clockwise")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isFrontPreviewRefreshing ? Color.gray : Color.white)
+                        .frame(width: 42, height: 38)
+                }
+                .disabled(isFrontPreviewRefreshing)
+                .accessibilityLabel(cameraUIString("camera.multiPhoto.refreshFront"))
+                .accessibilityValue(
+                    isFrontPreviewRefreshing
+                        ? cameraUIString("camera.multiPhoto.previewRefreshing")
+                        : cameraUIString("camera.multiPhoto.previewCached")
+                )
             }
         }
         .padding(5)

@@ -458,6 +458,53 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(plan.rotationPhases, [[.backUltraWide, .backWide, .front]])
     }
 
+    func testRearPinnedPreviewKeepsRearThreeLiveAndFrontRefreshable() {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto, .front]
+        let rearRoles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(
+                    deviceIDs: rearRoles.map(\.rawValue)
+                ),
+                MultiPhotoSupportedDeviceSet(deviceIDs: [MultiCameraRole.front.rawValue])
+            ]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability)
+            .plan(for: roles, policy: .rearPinned)
+
+        XCTAssertTrue(plan.isRearPinned)
+        XCTAssertEqual(plan.pinnedRoles, rearRoles)
+        XCTAssertEqual(plan.liveRoles, rearRoles)
+        XCTAssertTrue(plan.cachedRoles.isEmpty)
+        XCTAssertEqual(plan.rotatingRoles, [MultiCameraRole.front])
+        XCTAssertEqual(plan.rotationPhases, [[MultiCameraRole.front]])
+        XCTAssertTrue(plan.canRefreshFrontPreview)
+    }
+
+    func testRearPinnedPreviewCachesUnsupportedRearRoleInsteadOfCyclingIt() {
+        let roles: [MultiCameraRole] = [.backTelephoto, .front, .backUltraWide, .backWide]
+        let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
+        let capability = MultiPhotoCaptureCapability(
+            devices: devices,
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backUltraWide", "backWide"]),
+                MultiPhotoSupportedDeviceSet(deviceIDs: ["backTelephoto", "front"])
+            ]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability)
+            .plan(for: roles, policy: .rearPinned)
+
+        XCTAssertEqual(plan.liveRoles, [.backUltraWide, .backWide])
+        XCTAssertEqual(plan.cachedRoles, [.backTelephoto])
+        XCTAssertEqual(plan.rotatingRoles, [.front])
+        XCTAssertEqual(plan.rotationPhases, [[.front]])
+        XCTAssertEqual(plan.pinnedRoles, [.backTelephoto, .backUltraWide, .backWide])
+    }
+
     func testPreviewPlannerRejectsDuplicatesAndUnboundRolesSafely() {
         let capability = MultiPhotoCaptureCapability(
             devices: [MultiCameraDevice(id: "front", role: .front)],

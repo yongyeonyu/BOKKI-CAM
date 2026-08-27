@@ -157,6 +157,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCyclePhases: [MultiPhotoCapturePhase] = []
     private var previewCycleIndex = 0
     private var previewCycleTimer: DispatchSourceTimer?
+    private var previewBasePhase: MultiPhotoCapturePhase?
+    private var frontRefreshPhase: MultiPhotoCapturePhase?
+    private var previewPolicy: MultiPhotoPreviewPolicy = .balanced
     private var videoRotationAngle: CGFloat = 90
     private let operationLock = NSLock()
     private let eventLock = NSLock()
@@ -203,7 +206,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     public func previewPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
-        MultiPhotoPreviewPlanner(capability: discoverAdaptiveCapability()).plan(for: roles)
+        MultiPhotoPreviewPlanner(capability: discoverAdaptiveCapability())
+            .plan(for: roles, policy: .rearPinned)
     }
 
     private func discoverAdaptiveCapability() -> MultiPhotoCaptureCapability {
@@ -246,11 +250,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try validate(operation)
         try await startSession()
         try validate(operation)
-        await startPreviewCycling(phases: phases)
+        await startPreviewCycling(phases: phases, policy: previewPlan.policy)
         emit("preview_started", [
             "exact_all_live": String(previewPlan.isExactAllLive),
             "live_roles": previewPlan.liveRoles.map(\.rawValue).joined(separator: ","),
+            "cached_roles": previewPlan.cachedRoles.map(\.rawValue).joined(separator: ","),
             "rotating_roles": previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ","),
+            "pinned_roles": previewPlan.pinnedRoles.map(\.rawValue).joined(separator: ","),
+            "preview_policy": previewPlan.policy.rawValue,
             "phase_count": String(phases.count)
         ])
         return MultiPhotoPreviewPreparation(capturePlan: capturePlan, previewPlan: previewPlan)
@@ -702,21 +709,29 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             guard let deviceID = capability.deviceID(for: role) else { return nil }
             return (role, deviceID)
         }
-        let feeds = available.enumerated().map { index, item in
+        let liveRole = available.first(where: { $0.0 != .front })?.0 ?? available.first?.0
+        let feeds = available.map { item in
             MultiPhotoPreviewFeed(
                 role: item.0,
                 deviceID: item.1,
-                mode: index == 0 ? .live : .rotating,
-                rotationPhaseIndex: index == 0 ? nil : index - 1
+                mode: item.0 == liveRole
+                    ? .live
+                    : (item.0 == .front ? .rotating : .cached),
+                rotationPhaseIndex: item.0 == .front && item.0 != liveRole ? 0 : nil
             )
         }
+        let rotationPhases = available.contains(where: { $0.0 == .front && $0.0 != liveRole })
+            ? [[MultiCameraRole.front]]
+            : []
         return MultiPhotoPreviewPlan(
             requestedRoles: roles,
             feeds: feeds,
-            rotationPhases: available.dropFirst().map { [$0.0] },
+            rotationPhases: rotationPhases,
             unavailableRoles: roles.filter { role in !available.contains(where: { $0.0 == role }) },
             isExactAllLive: false,
-            reason: "resource_budget_sequential_preview_fallback"
+            reason: "resource_budget_sequential_preview_fallback",
+            policy: .rearPinned,
+            pinnedRoles: available.filter { $0.0 != .front }.map(\.0)
         )
     }
 
@@ -881,13 +896,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 if clearPhases {
                     self.previewCyclePhases.removeAll(keepingCapacity: false)
                     self.previewCycleIndex = 0
+                    self.previewBasePhase = nil
+                    self.frontRefreshPhase = nil
+                    self.previewPolicy = .balanced
                 }
                 continuation.resume()
             }
         }
     }
 
-    private func startPreviewCycling(phases: [MultiPhotoCapturePhase]) async {
+    private func startPreviewCycling(
+        phases: [MultiPhotoCapturePhase],
+        policy: MultiPhotoPreviewPolicy
+    ) async {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.previewCycleTimer?.setEventHandler {}
@@ -895,7 +916,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewCycleTimer = nil
                 self.previewCyclePhases = phases
                 self.previewCycleIndex = 0
-                guard phases.count > 1 else {
+                self.previewBasePhase = phases.first
+                self.frontRefreshPhase = phases.dropFirst().first { $0.roles == [.front] }
+                self.previewPolicy = policy
+                guard policy != .rearPinned, phases.count > 1 else {
                     continuation.resume()
                     return
                 }
@@ -907,6 +931,67 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewCycleTimer = timer
                 timer.resume()
                 continuation.resume()
+            }
+        }
+    }
+
+    /// Refreshes the front preview briefly, then restores the pinned rear
+    /// graph.  The rear panes are intentionally cached during this interval;
+    /// they must not be described as live while their connections are absent.
+    public func refreshFrontPreview() async throws {
+        let operation = try beginOperation()
+        defer { finishOperation(operation) }
+        await pausePreviewCycling(clearPhases: false)
+        let phases = await previewRefreshPhases()
+        guard phases.policy == .rearPinned,
+              let basePhase = phases.base,
+              let refreshPhase = phases.front else {
+            throw MultiPhotoCaptureError.noSupportedPlan
+        }
+        try validate(operation)
+        emit("preview_front_refresh_started", [
+            "pinned_roles": basePhase.roles.map(\.rawValue).joined(separator: ","),
+            "refresh_roles": refreshPhase.roles.map(\.rawValue).joined(separator: ",")
+        ])
+        do {
+            try await configurePreview(phase: refreshPhase)
+            try validate(operation)
+            try await startSession()
+            try validate(operation)
+            try await Task.sleep(for: .milliseconds(500))
+            try validate(operation)
+            try await configurePreview(phase: basePhase)
+            try validate(operation)
+            try await startSession()
+            emit("preview_front_refresh_restored", [
+                "pinned_roles": basePhase.roles.map(\.rawValue).joined(separator: ","),
+                "refresh_duration_ms": "500"
+            ])
+        } catch {
+            if isOperationValid(operation) {
+                try? await configurePreview(phase: basePhase)
+                try? await startSession()
+            }
+            emit("preview_front_refresh_failed", [
+                "error": error.localizedDescription,
+                "rollback": isOperationValid(operation) ? "attempted" : "superseded"
+            ])
+            throw error
+        }
+    }
+
+    private func previewRefreshPhases() async -> (
+        policy: MultiPhotoPreviewPolicy,
+        base: MultiPhotoCapturePhase?,
+        front: MultiPhotoCapturePhase?
+    ) {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: (
+                    self.previewPolicy,
+                    self.previewBasePhase,
+                    self.frontRefreshPhase
+                ))
             }
         }
     }

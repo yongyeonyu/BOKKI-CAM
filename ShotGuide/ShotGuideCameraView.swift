@@ -60,6 +60,7 @@ struct GuideEditorView: View {
                             layout: camera.multiPhotoPreviewLayout,
                             thumbnails: camera.multiPhotoThumbnails,
                             previewPlan: camera.multiPhotoPreviewPlan,
+                            isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
                         .id(camera.multiPhotoPreviewGeneration)
@@ -216,7 +217,10 @@ struct GuideEditorView: View {
                 if camera.settings.mode == .multiPhoto {
                     MultiPhotoPreviewLayoutBar(
                         selected: camera.multiPhotoPreviewLayout,
-                        onSelect: camera.setMultiPhotoPreviewLayout
+                        onSelect: camera.setMultiPhotoPreviewLayout,
+                        canRefreshFrontPreview: camera.multiPhotoPreviewPlan?.canRefreshFrontPreview == true,
+                        isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
+                        onRefreshFrontPreview: camera.refreshMultiPhotoFrontPreview
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, multiPhotoLayoutBarTop)
