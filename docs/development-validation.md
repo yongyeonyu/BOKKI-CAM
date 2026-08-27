@@ -9,7 +9,8 @@ Review request: `REVIEW8271`
 - App version uploaded: `1.0.0 (27)`
 - App Store Connect processing: `VALID`, not expired
 - Internal beta group: build 27 is linked to and visible in `ShotGuide Internal`
-- Direct physical-device validation: pending because the registered iPhone and iPad were unavailable to CoreDevice during this review
+- iPhone direct install/readback: `1.0.0 (27)` installed successfully; launch was denied because the device was locked
+- Live sensor, microphone, rotation, long-recording, and touch validation: pending
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction are separate gates.
 
