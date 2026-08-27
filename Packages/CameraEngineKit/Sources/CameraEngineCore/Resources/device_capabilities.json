@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "profiles": [
+    {
+      "machineIdentifiers": ["iPhone15,2"],
+      "processor": "A16 Bionic",
+      "performanceCoreCount": 2,
+      "efficiencyCoreCount": 4,
+      "gpuCoreCount": 5,
+      "neuralEngineCoreCount": 16,
+      "storageClass": "NVMe",
+      "hardwareVideoCodecs": ["h264", "hevc", "prores"],
+      "cameraRoles": ["backUltraWide", "backWide", "backTelephoto", "front"],
+      "preferredBufferedFrames": 6,
+      "cacheMemoryFraction": 0.12,
+      "runtimeProbeRequired": true
+    },
+    {
+      "machineIdentifiers": ["iPad14,5", "iPad14,6"],
+      "processor": "M2",
+      "performanceCoreCount": 4,
+      "efficiencyCoreCount": 4,
+      "gpuCoreCount": 10,
+      "neuralEngineCoreCount": 16,
+      "storageClass": "NVMe",
+      "hardwareVideoCodecs": ["h264", "hevc", "prores"],
+      "cameraRoles": ["backUltraWide", "backWide", "front"],
+      "preferredBufferedFrames": 8,
+      "cacheMemoryFraction": 0.15,
+      "runtimeProbeRequired": true
+    }
+  ]
+}

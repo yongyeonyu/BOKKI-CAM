@@ -9,7 +9,8 @@ let package = Package(
     targets: [
         .target(
             name: "CameraEngineCore",
-            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "CameraEngineCoreTests",

@@ -2,6 +2,7 @@ import Foundation
 import OSLog
 import UIKit
 import Darwin
+import SensorEngine
 
 struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
     let timestamp: String
@@ -58,10 +59,14 @@ final class CameraDiagnostics: @unchecked Sendable {
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         logURL = directory.appendingPathComponent("camera-latest.jsonl", isDirectory: false)
 
+        let hardwareModel = Self.hardwareModel()
+        let resourceProfile = try? DeviceCapabilityCatalog.bundled().profile(machineIdentifier: hardwareModel)
         record("diagnostics_session_started", fields: [
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build_number": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-            "hardware_model": Self.hardwareModel(),
+            "hardware_model": hardwareModel,
+            "processor_profile": resourceProfile?.processor ?? "runtime_probe_only",
+            "preferred_buffered_frames": resourceProfile.map { String($0.preferredBufferedFrames) } ?? "runtime_probe_only",
             "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
             "physical_memory_bytes": String(ProcessInfo.processInfo.physicalMemory),
             "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),

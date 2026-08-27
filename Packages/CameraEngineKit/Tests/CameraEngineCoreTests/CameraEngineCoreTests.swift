@@ -26,3 +26,10 @@ import Testing
     try await machine.markReady(generation: second)
     #expect(await machine.snapshot().lifecycle == .ready)
 }
+
+@Test func bundledDeviceCatalogRequiresRuntimeCapabilityProbe() throws {
+    let catalog = try DeviceCapabilityCatalog.bundled()
+    let profile = try #require(catalog.profile(machineIdentifier: "iPhone15,2"))
+    #expect(profile.cameraRoles == [.backUltraWide, .backWide, .backTelephoto, .front])
+    #expect(profile.runtimeProbeRequired)
+}
