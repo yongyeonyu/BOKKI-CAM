@@ -403,6 +403,15 @@ private struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
     let sourcePosition: String
 }
 
+private func publicCameraMetadataFields(for device: AVCaptureDevice?) -> [String: String] {
+    guard let device else { return [:] }
+    return [
+        "cameraPosition": device.position == .front ? "front" : "back",
+        "cameraDeviceType": device.deviceType.rawValue,
+        "cameraModelID": device.modelID
+    ]
+}
+
 /// The recorder waits until each configured stream has produced a first sample
 /// and then trims every writer to the latest first PTS. That gives both movies
 /// and every unused-microphone WAV the same media epoch without manufacturing
@@ -423,6 +432,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let videoRotationAngle: CGFloat
     private let frontVideoRotationAngle: CGFloat
     private let backVideoRotationAngle: CGFloat
+    private let frontMetadataSnapshot: CaptureMetadataSnapshot?
+    private let backMetadataSnapshot: CaptureMetadataSnapshot?
     private var frontWriter: AVAssetWriter?
     private var backWriter: AVAssetWriter?
     private var stemWriters: [String: AVAssetWriter] = [:]
@@ -464,7 +475,10 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         bitrateMultiplier: Double = 1,
         videoRotationAngle: CGFloat,
         frontVideoRotationAngle: CGFloat? = nil,
-        backVideoRotationAngle: CGFloat? = nil
+        backVideoRotationAngle: CGFloat? = nil,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        frontMetadataFields: [String: String] = [:],
+        backMetadataFields: [String: String] = [:]
     ) {
         self.frontURL = frontURL
         self.backURL = backURL
@@ -480,6 +494,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         self.videoRotationAngle = videoRotationAngle
         self.frontVideoRotationAngle = frontVideoRotationAngle ?? videoRotationAngle
         self.backVideoRotationAngle = backVideoRotationAngle ?? videoRotationAngle
+        frontMetadataSnapshot = metadataSnapshot?.addingMediaFields(
+            frontMetadataFields.merging(["cameraRole": "front"]) { current, _ in current }
+        )
+        backMetadataSnapshot = metadataSnapshot?.addingMediaFields(
+            backMetadataFields.merging(["cameraRole": "back"]) { current, _ in current }
+        )
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
@@ -668,6 +688,18 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         do {
             let frontWriter = try AVAssetWriter(outputURL: frontURL, fileType: .mov)
             let backWriter = try AVAssetWriter(outputURL: backURL, fileType: .mov)
+            let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
+            let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
+            frontWriter.metadata = frontMetadataSnapshot?.addingMediaFields([
+                "width": String(frontDimensions.width),
+                "height": String(frontDimensions.height),
+                "frameRate": String(frontFrameRate)
+            ]).quickTimeMetadataItems ?? []
+            backWriter.metadata = backMetadataSnapshot?.addingMediaFields([
+                "width": String(backDimensions.width),
+                "height": String(backDimensions.height),
+                "frameRate": String(backFrameRate)
+            ]).quickTimeMetadataItems ?? []
             createdWriters.append(contentsOf: [frontWriter, backWriter])
             let frontInput = AVAssetWriterInput(
                 mediaType: .video,
@@ -1524,7 +1556,9 @@ actor MultiCamCaptureService {
         ])
     }
 
-    func startRecording() throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
+    func startRecording(
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording else { throw CaptureError.alreadyRecording }
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
@@ -1552,7 +1586,10 @@ actor MultiCamCaptureService {
             frontFrameRate: appliedVideoConfiguration.applied.frameRate(for: .front),
             backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
             bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier,
-            videoRotationAngle: recordingRotationAngle
+            videoRotationAngle: recordingRotationAngle,
+            metadataSnapshot: metadataSnapshot,
+            frontMetadataFields: publicCameraMetadataFields(for: frontInput?.device),
+            backMetadataFields: publicCameraMetadataFields(for: backInput?.device)
         )
         self.recorder = recorder
         frameTelemetry.reset()
@@ -1616,7 +1653,7 @@ actor MultiCamCaptureService {
         }
         let frameTotals = frameTelemetry.totals()
         let manifest = try await recorder.finish()
-        let manifestData = try JSONEncoder().encode(manifest)
+        let manifestData = try CameraPrivacySanitizer.sanitizedJSONData(manifest)
         try manifestData.write(
             to: manifest.frontVideoURL.deletingLastPathComponent().appendingPathComponent("sync.json"),
             options: .atomic
@@ -2739,6 +2776,7 @@ actor DualAspectLensCaptureService {
     private var audioConnection: AVCaptureConnection?
     private var delegates: [NSObject] = []
     private var recorder: DualCaptureRecordingCoordinator?
+    private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
     private var audioWaveformMeter: AudioWaveformMeter?
     private let videoProcessor = DualAspectVideoProcessor()
     private var configured = false
@@ -2891,7 +2929,7 @@ actor DualAspectLensCaptureService {
         return supportReport(verticalLensID: verticalLensID, horizontalLensID: horizontalLensID)
     }
 
-    func startRecording() throws {
+    func startRecording(metadataSnapshot: CaptureMetadataSnapshot? = nil) throws {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
         let directory = try makeTakeDirectory()
@@ -2918,9 +2956,13 @@ actor DualAspectLensCaptureService {
             backFrameRate: horizontalFrameRate,
             videoRotationAngle: rotationAngle,
             frontVideoRotationAngle: rotationAngle,
-            backVideoRotationAngle: rotationAngle
+            backVideoRotationAngle: rotationAngle,
+            metadataSnapshot: metadataSnapshot,
+            frontMetadataFields: publicCameraMetadataFields(for: verticalInput?.device),
+            backMetadataFields: publicCameraMetadataFields(for: horizontalInput?.device)
         )
         recorder = coordinator
+        recordingMetadataSnapshot = metadataSnapshot
         let verticalDelegate = DualAspectSampleBufferDelegate(
             driver: verticalSensorDriver,
             side: .front,
@@ -2965,6 +3007,8 @@ actor DualAspectLensCaptureService {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
         self.recorder = nil
+        let metadataSnapshot = recordingMetadataSnapshot
+        recordingMetadataSnapshot = nil
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
         audioOutput.setSampleBufferDelegate(nil, queue: nil)
@@ -2977,7 +3021,8 @@ actor DualAspectLensCaptureService {
             verticalResolution: verticalResolution,
             horizontalResolution: horizontalResolution,
             verticalCenter: verticalCropCenter,
-            horizontalCenter: horizontalCropCenter
+            horizontalCenter: horizontalCropCenter,
+            metadataSnapshot: metadataSnapshot
         )
         let processedManifest = DualCaptureSyncManifest(
             commonStartSeconds: manifest.commonStartSeconds,
@@ -2993,7 +3038,10 @@ actor DualAspectLensCaptureService {
             audioStems: manifest.audioStems
         )
         let manifestURL = derivatives.vertical.fileURL.deletingLastPathComponent().appendingPathComponent("sync.json")
-        try JSONEncoder().encode(processedManifest).write(to: manifestURL, options: .atomic)
+        try CameraPrivacySanitizer.sanitizedJSONData(processedManifest).write(
+            to: manifestURL,
+            options: .atomic
+        )
         return DualCaptureTake(
             frontVideoURL: derivatives.vertical.fileURL,
             backVideoURL: derivatives.horizontal.fileURL,
@@ -3026,6 +3074,7 @@ actor DualAspectLensCaptureService {
         verticalConnection = nil
         horizontalConnection = nil
         audioConnection = nil
+        recordingMetadataSnapshot = nil
         configured = false
         CameraDiagnostics.shared.record("dual_aspect_lens_graph_stopped")
     }

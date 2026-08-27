@@ -672,6 +672,7 @@ struct CaptureSettings: Equatable, Sendable {
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool
+    var locationTaggingEnabled: Bool
     var saveToPhotos: Bool
 
     static let `default` = CaptureSettings(
@@ -726,6 +727,7 @@ struct CaptureSettings: Equatable, Sendable {
         mirrorFrontCamera: true,
         focusExposureLocked: false,
         autoMacroEnabled: true,
+        locationTaggingEnabled: false,
         saveToPhotos: true
     )
 }

@@ -20,6 +20,8 @@
 	<string>ShotGuide uses the camera to capture photos and videos with framing guides.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ShotGuide uses the microphone when you record video.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>ShotGuide uses your location for the live camera HUD and can add it to new captures when Location Tagging is enabled.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>ShotGuide saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

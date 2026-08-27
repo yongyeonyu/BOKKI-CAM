@@ -2,6 +2,8 @@ import AVFoundation
 import AVKit
 import enum CameraCore.MultiCameraRole
 import CoreImage
+import CoreLocation
+import MapKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -225,6 +227,20 @@ struct GuideEditorView: View {
                     .padding(.horizontal, 18)
                 }
 
+                if camera.settings.mode == .dualCapture,
+                   camera.settings.locationTaggingEnabled {
+                    RideTelemetryHUD(
+                        location: camera.rideLocation,
+                        track: camera.rideTrack,
+                        authorization: camera.rideLocationAuthorization,
+                        motionMonitor: camera.levelMonitor
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, proxy.safeAreaInsets.top + 190)
+                    .padding(.trailing, 18)
+                    .allowsHitTesting(false)
+                }
+
                 if camera.settings.mode == .multiPhoto {
                     MultiPhotoPreviewLayoutBar(
                         selected: camera.multiPhotoPreviewLayout,
@@ -302,7 +318,7 @@ struct GuideEditorView: View {
                     onLUT: { showingLUTPicker = true },
                     // ShotGuide guides/editing/quality surfaces stay available in
                     // the data model, but are intentionally hidden in camera parity.
-                    onAdvancedSettings: {},
+                    onAdvancedSettings: { showingAdvancedSettings = true },
                     onGuides: {},
                     onEdit: {},
                     orientationLock: camera.orientationLock,
@@ -371,6 +387,9 @@ struct GuideEditorView: View {
                 intensity: $camera.lutIntensity,
                 onImport: camera.importLUT
             )
+        }
+        .sheet(isPresented: $showingAdvancedSettings) {
+            CameraAdvancedSettingsView(camera: camera)
         }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
@@ -1081,6 +1100,10 @@ private struct CameraAdvancedSettingsView: View {
                         .disabled(!camera.capability.supportsAutoMacro)
                     Toggle("Record Audio", isOn: settingBinding(\.includeAudio))
                         .disabled(!camera.capability.supportsAudio)
+                    Toggle("위치 태그", isOn: settingBinding(\.locationTaggingEnabled))
+                    Text(camera.locationTaggingStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -1309,6 +1332,150 @@ private struct DualAspectLensPickerBar: View {
     ) -> [Double] {
         let resolution = previewConfiguration.resolution(for: pane)
         return Array(Set(options.filter { $0.resolution == resolution }.map(\.frameRate))).sorted()
+    }
+}
+
+private struct RideTelemetryHUD: View {
+    let location: RideLocationSnapshot?
+    let track: [RideCoordinate]
+    let authorization: CLAuthorizationStatus
+    @ObservedObject var motionMonitor: CameraLevelMonitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RideMapCard(location: location, track: track)
+
+            HStack(spacing: 8) {
+                RideTelemetryMetric(title: "속도", value: speedValue, unit: "km/h")
+                RideTelemetryMetric(title: "고도", value: altitudeValue, unit: "m")
+                RideTelemetryMetric(title: "가속도", value: accelerationValue, unit: "G")
+            }
+
+            Text(locationStatus)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white.opacity(0.76))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(9)
+        .frame(width: 224)
+        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(.white.opacity(0.18), lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("shotguide.ride.hud")
+        .accessibilityLabel("자전거 GPS HUD, (locationStatus)")
+    }
+
+    private var speedValue: String {
+        guard let speed = location?.speedKilometersPerHour else { return "--" }
+        return String(format: "%.1f", speed)
+    }
+
+    private var altitudeValue: String {
+        guard let altitude = location?.altitude else { return "--" }
+        return String(format: "%.0f", altitude)
+    }
+
+    private var accelerationValue: String {
+        guard motionMonitor.isAvailable else { return "--" }
+        return String(format: "%.2f", motionMonitor.userAccelerationG)
+    }
+
+    private var locationStatus: String {
+        switch authorization {
+        case .notDetermined:
+            return "GPS 권한 요청 대기"
+        case .denied, .restricted:
+            return "GPS 권한 필요"
+        case .authorizedAlways, .authorizedWhenInUse:
+            guard let location else { return "GPS 대기" }
+            let accuracy = String(format: "%.0f", max(0, location.horizontalAccuracy))
+            return location.isFullAccuracy ? "GPS ±\(accuracy)m" : "근사 GPS ±\(accuracy)m"
+        @unknown default:
+            return "GPS 상태 확인 불가"
+        }
+    }
+}
+
+private struct RideTelemetryMetric: View {
+    let title: String
+    let value: String
+    let unit: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.68))
+            HStack(alignment: .lastTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(unit)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.68))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct RideMapCard: View {
+    let location: RideLocationSnapshot?
+    let track: [RideCoordinate]
+
+    @State private var position: MapCameraPosition = .automatic
+
+    var body: some View {
+        ZStack {
+            Map(position: $position, interactionModes: []) {
+                if track.count > 1 {
+                    MapPolyline(coordinates: track.map { $0.coordinate })
+                        .stroke(.yellow, lineWidth: 3)
+                }
+                if let location {
+                    Annotation("현재 위치", coordinate: location.coordinate) {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 13, height: 13)
+                            .overlay {
+                                Circle().stroke(.white, lineWidth: 2)
+                            }
+                    }
+                }
+            }
+            .mapStyle(.standard(elevation: .flat))
+
+            if location == nil {
+                Text("GPS 대기")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.62), in: Capsule())
+            }
+        }
+        .frame(height: 112)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onAppear { updateCamera(for: location) }
+        .onChange(of: location) { _, newLocation in
+            updateCamera(for: newLocation)
+        }
+    }
+
+    private func updateCamera(for location: RideLocationSnapshot?) {
+        guard let location else { return }
+        position = .region(
+            MKCoordinateRegion(
+                center: location.coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.004, longitudeDelta: 0.004)
+            )
+        )
     }
 }
 

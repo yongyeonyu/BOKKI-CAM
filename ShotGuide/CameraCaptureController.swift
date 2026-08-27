@@ -9,6 +9,7 @@ import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.MultiPhotoPhaseTiming
 import Combine
+@preconcurrency import CoreLocation
 import CoreMotion
 import class DualCameraEngine.MultiPhotoCaptureService
 import struct DualCameraEngine.MultiPhotoMemoryResult
@@ -178,6 +179,10 @@ final class CameraCaptureController: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var diagnosticsExportStatus: String?
     @Published private(set) var diagnosticsShareURL: URL?
+    @Published private(set) var locationTaggingStatus = "위치 태그 꺼짐"
+    @Published private(set) var rideLocation: RideLocationSnapshot?
+    @Published private(set) var rideTrack: [RideCoordinate] = []
+    @Published private(set) var rideLocationAuthorization: CLAuthorizationStatus = .notDetermined
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
@@ -254,6 +259,7 @@ final class CameraCaptureController: ObservableObject {
     private let unusedAudioCompanionMovieProcessor = UnusedAudioCompanionMovieProcessor()
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private let audioWaveformMeter = AudioWaveformMeter()
+    private let locationService = CameraLocationService()
     private var startupTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -267,6 +273,7 @@ final class CameraCaptureController: ObservableObject {
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var panoramaDirection = 1.0
+    private var panoramaMetadataSnapshot: CaptureMetadataSnapshot?
     private var sessionObservers: [NSObjectProtocol] = []
     private var remoteCoordinator: CameraRemoteCoordinator?
     private var isLifecycleActive = false
@@ -281,12 +288,14 @@ final class CameraCaptureController: ObservableObject {
     private var runtimeRecoveryAttempts = 0
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
+    private var lastRideTrackLocation: CLLocation?
     private enum DeferredCameraControl {
         case mode(CameraMode)
         case settings(CaptureSettings)
     }
     private var deferredCameraControl: DeferredCameraControl?
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
+    private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
 
     private struct CameraLUTSelectionSnapshot: Equatable, Sendable {
         let identifier: String
@@ -371,6 +380,16 @@ final class CameraCaptureController: ObservableObject {
         ) as? Bool ?? true
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
+        locationTaggingStatus = locationService.statusText
+        rideLocationAuthorization = locationService.authorizationStatus
+        locationService.statusDidChange = { [weak self] status in
+            guard let self else { return }
+            self.locationTaggingStatus = status
+            self.rideLocationAuthorization = self.locationService.authorizationStatus
+        }
+        locationService.locationDidChange = { [weak self] location in
+            self?.updateRideLocation(location)
+        }
         audioWaveformMeter.setObserver { [weak self] snapshots in
             Task { @MainActor [weak self] in
                 self?.audioWaveforms = snapshots
@@ -473,10 +492,66 @@ final class CameraCaptureController: ObservableObject {
         dualHighCostPreviewEnabled ? activePreviewLUT : nil
     }
 
+    private func updateLocationService(active: Bool) {
+        let rideHUD = active
+            && settings.mode == .dualCapture
+            && settings.locationTaggingEnabled
+        locationService.update(
+            enabled: settings.locationTaggingEnabled,
+            active: active,
+            rideHUD: rideHUD
+        )
+        if !rideHUD {
+            rideLocation = nil
+            rideTrack.removeAll(keepingCapacity: true)
+            lastRideTrackLocation = nil
+        }
+    }
+
+    private func updateRideLocation(_ location: CLLocation?) {
+        guard let location,
+              CLLocationCoordinate2DIsValid(location.coordinate),
+              location.horizontalAccuracy >= 0 else {
+            rideLocation = nil
+            return
+        }
+
+        rideLocation = RideLocationSnapshot(
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            speedMetersPerSecond: location.speed >= 0 ? location.speed : nil,
+            altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
+            horizontalAccuracy: location.horizontalAccuracy,
+            verticalAccuracy: location.verticalAccuracy >= 0 ? location.verticalAccuracy : nil,
+            isFullAccuracy: locationService.isFullAccuracy,
+            timestamp: location.timestamp
+        )
+
+        let shouldAppendTrackPoint: Bool
+        if let lastRideTrackLocation {
+            shouldAppendTrackPoint = location.distance(from: lastRideTrackLocation) >= 2
+        } else {
+            shouldAppendTrackPoint = true
+        }
+        if shouldAppendTrackPoint {
+            rideTrack.append(
+                RideCoordinate(
+                    latitude: location.coordinate.latitude,
+                    longitude: location.coordinate.longitude
+                )
+            )
+            if rideTrack.count > 300 {
+                rideTrack.removeFirst(rideTrack.count - 300)
+            }
+            lastRideTrackLocation = location
+        }
+    }
+
     func start() {
         CameraLaunchJournal.markActive()
         if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
         isLifecycleActive = true
+        updateLocationService(active: true)
         startCapture()
     }
 
@@ -484,6 +559,7 @@ final class CameraCaptureController: ObservableObject {
         CameraLaunchJournal.markActive()
         if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
         isLifecycleActive = true
+        updateLocationService(active: true)
         startCapture()
     }
 
@@ -496,6 +572,7 @@ final class CameraCaptureController: ObservableObject {
         recordingStartTask = nil
         let pendingRecordingFinalization = recordingFinalizeTask
         isLifecycleActive = false
+        updateLocationService(active: false)
         isGraphRecoveryInProgress = false
         isModeTransitioning = false
         hasActiveCaptureSession = false
@@ -1219,7 +1296,13 @@ final class CameraCaptureController: ObservableObject {
                     }
                     request.timerDuration = 0
                 }
-                let nativeResult = try await captureService.capturePhoto(settings: request)
+                let metadataSnapshot = captureMetadataSnapshot(
+                    mediaFields: ["captureType": "photo"]
+                )
+                let nativeResult = try await captureService.capturePhoto(
+                    settings: request,
+                    metadataSnapshot: metadataSnapshot
+                )
                 captureOrientationState = nil
                 updateVideoRotation()
                 var result = nativeResult
@@ -1245,7 +1328,8 @@ final class CameraCaptureController: ObservableObject {
                                 "nativeOriginalPreserved": "false",
                                 "pipeline": "shotguide_lut_final"
                             ]) { _, new in new },
-                            saveToPhotos: shouldSaveFinalPhoto
+                            saveToPhotos: shouldSaveFinalPhoto,
+                            metadataSnapshot: metadataSnapshot
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "lut_photo_derivative_failed")
@@ -1255,7 +1339,8 @@ final class CameraCaptureController: ObservableObject {
                             metadata: nativeResult.metadata.merging([
                                 "lutFallback": "apple_default_color"
                             ]) { _, new in new },
-                            saveToPhotos: shouldSaveFinalPhoto
+                            saveToPhotos: shouldSaveFinalPhoto,
+                            metadataSnapshot: metadataSnapshot
                         )
                     }
                 }
@@ -1322,6 +1407,9 @@ final class CameraCaptureController: ObservableObject {
                 }
 
                 try validateMultiPhotoCapture(generation: generation)
+                let metadataSnapshot = captureMetadataSnapshot(
+                    mediaFields: ["captureType": "multiPhoto"]
+                )
                 let lutConfiguration = MultiPhotoLUTConfiguration(
                     selections: captureRoles.compactMap { role in
                         guard colorEffectSnapshot.usesCreativeEffect else { return nil }
@@ -1364,7 +1452,8 @@ final class CameraCaptureController: ObservableObject {
                         lutConfiguration: lutConfiguration,
                         lutLibrary: colorEffectLibrary,
                         outputFormat: outputFormat,
-                        saveToPhotos: shouldSaveToPhotos
+                        saveToPhotos: shouldSaveToPhotos,
+                        metadataSnapshot: metadataSnapshot
                     )
                 }
                 Task { [weak self] in
@@ -1424,6 +1513,7 @@ final class CameraCaptureController: ObservableObject {
         lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
         existingStagingDirectory: URL? = nil,
         existingPhotoLibraryIdentifiers: [String: String] = [:],
         existingPhotoLibraryFailures: [String: String] = [:]
@@ -1452,7 +1542,8 @@ final class CameraCaptureController: ObservableObject {
                     staged,
                     lutConfiguration: lutConfiguration,
                     outputFormat: outputFormat,
-                    saveToPhotos: saveToPhotos
+                    saveToPhotos: saveToPhotos,
+                    metadataSnapshot: metadataSnapshot
                 )
             }
             multiPhotoProgress = MultiPhotoWorkProgress(
@@ -1485,7 +1576,8 @@ final class CameraCaptureController: ObservableObject {
                     memoryResult,
                     existingIdentifiers: existingPhotoLibraryIdentifiers,
                     existingFailures: existingPhotoLibraryFailures,
-                    checkpointDirectory: stagingDirectory
+                    checkpointDirectory: stagingDirectory,
+                    metadataSnapshot: metadataSnapshot
                 ) { [weak self] completed, total in
                     self?.multiPhotoProgress = MultiPhotoWorkProgress(
                         stage: .saving,
@@ -1497,7 +1589,8 @@ final class CameraCaptureController: ObservableObject {
             let manifestURL = try persistMultiPhotoManifest(
                 memoryResult,
                 photoLibraryIdentifiers: saveSummary.identifiers,
-                photoLibraryFailures: saveSummary.failures
+                photoLibraryFailures: saveSummary.failures,
+                metadataSnapshot: metadataSnapshot
             )
             let thumbnails = makeMultiPhotoThumbnails(memoryResult)
             multiPhotoThumbnails = thumbnails
@@ -1522,6 +1615,7 @@ final class CameraCaptureController: ObservableObject {
                 data: heroData,
                 fileURL: manifestURL,
                 mode: .multiPhoto,
+                capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                 metadata: [
                     "takeID": memoryResult.take.takeID,
                     "capturePlan": memoryResult.take.plan.kind.rawValue,
@@ -1572,7 +1666,8 @@ final class CameraCaptureController: ObservableObject {
         _ staged: MultiPhotoStagedResult,
         lutConfiguration: MultiPhotoLUTConfiguration,
         outputFormat: MultiPhotoOutputFormat,
-        saveToPhotos: Bool
+        saveToPhotos: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> URL {
         try await Task.detached(priority: .utility) {
             let root = try FileManager.default.url(
@@ -1611,7 +1706,8 @@ final class CameraCaptureController: ObservableObject {
                 saveToPhotos: saveToPhotos,
                 photoLibraryIdentifiers: [:],
                 photoLibraryFailures: [:],
-                capturedAt: Date()
+                capturedAt: metadataSnapshot?.capturedAt ?? Date(),
+                metadataSnapshot: metadataSnapshot
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1671,6 +1767,7 @@ final class CameraCaptureController: ObservableObject {
                     lutLibrary: loadedLibrary,
                     outputFormat: job.outputFormat,
                     saveToPhotos: job.saveToPhotos,
+                    metadataSnapshot: job.metadataSnapshot,
                     existingStagingDirectory: job.directory,
                     existingPhotoLibraryIdentifiers: job.photoLibraryIdentifiers,
                     existingPhotoLibraryFailures: job.photoLibraryFailures
@@ -1750,6 +1847,7 @@ final class CameraCaptureController: ObservableObject {
                     saveToPhotos: journal.saveToPhotos,
                     photoLibraryIdentifiers: journal.photoLibraryIdentifiers,
                     photoLibraryFailures: journal.photoLibraryFailures,
+                    metadataSnapshot: journal.metadataSnapshot,
                     directory: directory
                 )
             }
@@ -1800,7 +1898,11 @@ final class CameraCaptureController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await captureService.capturePhotoWhileRecording()
+                let result = try await captureService.capturePhotoWhileRecording(
+                    metadataSnapshot: captureMetadataSnapshot(
+                        mediaFields: ["captureType": "photoDuringRecording"]
+                    )
+                )
                 recentResult = result
                 if let data = result.data { recentThumbnail = UIImage(data: data) }
                 photoLibrarySync.refresh()
@@ -1821,7 +1923,13 @@ final class CameraCaptureController: ObservableObject {
             isBusy = true
             defer { isBusy = false }
             do {
-                let results = try await captureService.captureBurst(settings: settings, count: count)
+                let results = try await captureService.captureBurst(
+                    settings: settings,
+                    count: count,
+                    metadataSnapshot: captureMetadataSnapshot(
+                        mediaFields: ["captureType": "burst"]
+                    )
+                )
                 if let result = results.last {
                     recentResult = result
                     if let data = result.data { recentThumbnail = UIImage(data: data) }
@@ -2312,11 +2420,16 @@ final class CameraCaptureController: ObservableObject {
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
         guard !(isBusy && requiresReconfiguration) else { return }
+        let previousSettings = settings
         if requiresReconfiguration {
             appliedDualVideoConfiguration = nil
         }
         settings = updated
         Self.saveSettings(updated)
+        if previousSettings.mode != updated.mode
+            || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled {
+            updateLocationService(active: isLifecycleActive)
+        }
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
 
@@ -2540,6 +2653,14 @@ final class CameraCaptureController: ObservableObject {
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
         let orientationState = cameraOrientationState
         recordingOrientationState = orientationState
+        let metadataSnapshot = captureMetadataSnapshot(
+            mediaFields: [
+                "captureType": "video",
+                "mode": captureSettings.mode.rawValue,
+                "videoCodec": captureSettings.videoCodec.rawValue
+            ]
+        )
+        recordingMetadataSnapshot = metadataSnapshot
         CameraDiagnostics.shared.record("recording_orientation_snapshot", fields: [
             "interface_orientation": orientationState.interfaceOrientation.rawValue,
             "rotation_angle": String(orientationState.videoRotationAngle),
@@ -2558,11 +2679,18 @@ final class CameraCaptureController: ObservableObject {
                             dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
                         )
                     }
-                    try await dualAspectLensService.startRecording()
+                    try await dualAspectLensService.startRecording(
+                        metadataSnapshot: metadataSnapshot
+                    )
                 } else if usesMultiCam {
-                    _ = try await multiCamService.startRecording()
+                    _ = try await multiCamService.startRecording(
+                        metadataSnapshot: metadataSnapshot
+                    )
                 } else {
-                    try await captureService.startRecording(settings: captureSettings)
+                    try await captureService.startRecording(
+                        settings: captureSettings,
+                        metadataSnapshot: metadataSnapshot
+                    )
                 }
                 backendStarted = true
                 try Task.checkCancellation()
@@ -2596,6 +2724,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
+                recordingMetadataSnapshot = nil
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
@@ -2609,6 +2738,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
+                recordingMetadataSnapshot = nil
             }
         }
         recordingStartTask = task
@@ -2633,6 +2763,8 @@ final class CameraCaptureController: ObservableObject {
         isBusy = true
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
         recordingLUTSnapshot = nil
+        let metadataSnapshot = recordingMetadataSnapshot
+        recordingMetadataSnapshot = nil
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         stopRecordingTimer()
@@ -2669,12 +2801,18 @@ final class CameraCaptureController: ObservableObject {
                             async let vertical = lutVideoProcessor.process(
                                 sourceURL: take.frontVideoURL,
                                 item: item,
-                                intensity: colorEffectSnapshot.intensity
+                                intensity: colorEffectSnapshot.intensity,
+                                metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                    "cameraRole": "vertical"
+                                ])
                             )
                             async let horizontal = lutVideoProcessor.process(
                                 sourceURL: take.backVideoURL,
                                 item: item,
-                                intensity: colorEffectSnapshot.intensity
+                                intensity: colorEffectSnapshot.intensity,
+                                metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                    "cameraRole": "horizontal"
+                                ])
                             )
                             let derivatives = try await (vertical, horizontal)
                             stagingFiles.formUnion([
@@ -2697,13 +2835,17 @@ final class CameraCaptureController: ObservableObject {
                         }
                     }
                     if settings.saveToPhotos {
-                        try await saveVideosToPhotoLibrary([verticalURL, horizontalURL])
+                        try await saveVideosToPhotoLibrary(
+                            [verticalURL, horizontalURL],
+                            metadataSnapshot: metadataSnapshot
+                        )
                     }
                     result = CaptureResult(
                         kind: .video,
                         fileURL: verticalURL,
                         pairedVideoURL: horizontalURL,
                         mode: .dualAspect,
+                        capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
                         savedToPhotos: settings.saveToPhotos
                     )
@@ -2740,12 +2882,18 @@ final class CameraCaptureController: ObservableObject {
                             async let front = lutVideoProcessor.process(
                                 sourceURL: take.frontVideoURL,
                                 item: item,
-                                intensity: colorEffectSnapshot.intensity
+                                intensity: colorEffectSnapshot.intensity,
+                                metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                    "cameraRole": "front"
+                                ])
                             )
                             async let back = lutVideoProcessor.process(
                                 sourceURL: take.backVideoURL,
                                 item: item,
-                                intensity: colorEffectSnapshot.intensity
+                                intensity: colorEffectSnapshot.intensity,
+                                metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                    "cameraRole": "back"
+                                ])
                             )
                             let derivatives = try await (front, back)
                             stagingFiles.formUnion([
@@ -2767,13 +2915,17 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
-                    let unusedAudioCompanions = await makeUnusedAudioCompanionMovies(for: take)
+                    let unusedAudioCompanions = await makeUnusedAudioCompanionMovies(
+                        for: take,
+                        metadataSnapshot: metadataSnapshot
+                    )
                     metadata["unusedAudioCompanionURLs"] = unusedAudioCompanions
                         .map(\.movieURL.path)
                         .joined(separator: ";")
                     if settings.saveToPhotos {
                         let videoIdentifiers = try await saveVideosToPhotoLibrary(
-                            [preferredURL, pairedURL] + unusedAudioCompanions.map(\.movieURL)
+                            [preferredURL, pairedURL] + unusedAudioCompanions.map(\.movieURL),
+                            metadataSnapshot: metadataSnapshot
                         )
                         let audioIdentifiers = await saveAudioFilesToPhotoLibrary(
                             unusedAudioCompanions.map(\.wavURL)
@@ -2787,6 +2939,7 @@ final class CameraCaptureController: ObservableObject {
                         fileURL: preferredURL,
                         pairedVideoURL: pairedURL,
                         mode: settings.mode,
+                        capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
                         savedToPhotos: settings.saveToPhotos
                     )
@@ -2801,7 +2954,8 @@ final class CameraCaptureController: ObservableObject {
                                 verticalResolution: cropConfiguration.verticalResolution,
                                 horizontalResolution: cropConfiguration.horizontalResolution,
                                 verticalCenter: cropConfiguration.verticalCenter.point,
-                                horizontalCenter: cropConfiguration.horizontalCenter.point
+                                horizontalCenter: cropConfiguration.horizontalCenter.point,
+                                metadataSnapshot: metadataSnapshot
                             )
                             stagingDirectories.insert(set.masterURL.deletingLastPathComponent())
                             var verticalURL = set.vertical.fileURL
@@ -2815,12 +2969,18 @@ final class CameraCaptureController: ObservableObject {
                                     async let vertical = lutVideoProcessor.process(
                                         sourceURL: set.vertical.fileURL,
                                         item: item,
-                                        intensity: colorEffectSnapshot.intensity
+                                        intensity: colorEffectSnapshot.intensity,
+                                        metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                            "outputRole": "vertical"
+                                        ])
                                     )
                                     async let horizontal = lutVideoProcessor.process(
                                         sourceURL: set.horizontal.fileURL,
                                         item: item,
-                                        intensity: colorEffectSnapshot.intensity
+                                        intensity: colorEffectSnapshot.intensity,
+                                        metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                                            "outputRole": "horizontal"
+                                        ])
                                     )
                                     let derivatives = try await (vertical, horizontal)
                                     stagingFiles.formUnion([
@@ -2843,7 +3003,10 @@ final class CameraCaptureController: ObservableObject {
                             metadata["vertical9x16URL"] = verticalURL.path
                             metadata["horizontal16x9URL"] = horizontalURL.path
                             if settings.saveToPhotos {
-                                try await saveVideosToPhotoLibrary([verticalURL, horizontalURL])
+                                try await saveVideosToPhotoLibrary(
+                                    [verticalURL, horizontalURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
                             }
                             result = CaptureResult(
                                 kind: .video,
@@ -2862,7 +3025,10 @@ final class CameraCaptureController: ObservableObject {
                             )
                             publishError(error)
                             if settings.saveToPhotos {
-                                try await saveVideosToPhotoLibrary([sourceURL])
+                                try await saveVideosToPhotoLibrary(
+                                    [sourceURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
                                 result.savedToPhotos = true
                             }
                         }
@@ -2874,11 +3040,15 @@ final class CameraCaptureController: ObservableObject {
                             let derivative = try await lutVideoProcessor.process(
                                 sourceURL: sourceURL,
                                 item: item,
-                                intensity: colorEffectSnapshot.intensity
+                                intensity: colorEffectSnapshot.intensity,
+                                metadataSnapshot: metadataSnapshot
                             )
                             stagingFiles.insert(derivative.derivativeURL)
                             if settings.saveToPhotos {
-                                try await saveVideosToPhotoLibrary([derivative.derivativeURL])
+                                try await saveVideosToPhotoLibrary(
+                                    [derivative.derivativeURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
                             }
                             var metadata = result.metadata
                             metadata["nativeVideoURL"] = sourceURL.path
@@ -2901,7 +3071,10 @@ final class CameraCaptureController: ObservableObject {
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
                             if settings.saveToPhotos {
-                                try await saveVideosToPhotoLibrary([sourceURL])
+                                try await saveVideosToPhotoLibrary(
+                                    [sourceURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
                                 result.savedToPhotos = true
                             }
                         }
@@ -2982,7 +3155,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func makeUnusedAudioCompanionMovies(
-        for take: DualCaptureTake
+        for take: DualCaptureTake,
+        metadataSnapshot: CaptureMetadataSnapshot?
     ) async -> [UnusedAudioCompanionMovie] {
         var movies: [UnusedAudioCompanionMovie] = []
         for stem in take.manifest.audioStems where stem.role == .unused {
@@ -2991,7 +3165,10 @@ final class CameraCaptureController: ObservableObject {
                 movies.append(try await unusedAudioCompanionMovieProcessor.process(
                     wavURL: wavURL,
                     frontVideoURL: take.frontVideoURL,
-                    backVideoURL: take.backVideoURL
+                    backVideoURL: take.backVideoURL,
+                    metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                        "outputRole": "unusedAudioCompanion"
+                    ])
                 ))
             } catch {
                 CameraDiagnostics.shared.record(
@@ -3009,22 +3186,24 @@ final class CameraCaptureController: ObservableObject {
         existingIdentifiers: [String: String] = [:],
         existingFailures: [String: String] = [:],
         checkpointDirectory: URL? = nil,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
         progress: ((Int, Int) -> Void)? = nil
     ) async -> MultiPhotoLibrarySaveSummary {
         let derivativeByOriginalID = Dictionary(
             uniqueKeysWithValues: result.manifest.derivedAssets.map { ($0.originalAssetID, $0) }
         )
-        let items = result.take.assets.compactMap { asset -> (String, Data)? in
+        let items = result.take.assets.compactMap {
+            asset -> (assetID: String, data: Data, role: MultiCameraRole)? in
             if let derivative = derivativeByOriginalID[asset.id],
                let data = result.dataByDerivedAssetID[derivative.id] {
-                return (derivative.id, data)
+                return (derivative.id, data, asset.role)
             }
-            return result.dataByAssetID[asset.id].map { (asset.id, $0) }
+            return result.dataByAssetID[asset.id].map { (asset.id, $0, asset.role) }
         }
         let expectedIDs = result.take.assets.map { asset in
             derivativeByOriginalID[asset.id]?.id ?? asset.id
         }
-        let presentIDs = Set(items.map { $0.0 })
+        let presentIDs = Set(items.map(\.assetID))
         let missingAssetIDs = expectedIDs.filter { !presentIDs.contains($0) }
         guard missingAssetIDs.isEmpty else {
             return MultiPhotoLibrarySaveSummary(
@@ -3066,7 +3245,15 @@ final class CameraCaptureController: ObservableObject {
         var failures = existingFailures.filter { expectedIDs.contains($0.key) }
         progress?(0, items.count)
         for (index, item) in items.enumerated() {
-            let (assetID, data) = item
+            let assetID = item.assetID
+            let metadata = metadataSnapshot?.addingMediaFields([
+                "cameraRole": item.role.rawValue,
+                "captureType": "multiPhoto"
+            ])
+            let data = metadata?.embeddingImageMetadata(
+                in: item.data,
+                codec: .heif
+            ) ?? item.data
             if identifiers[assetID] == nil {
                 var placeholderIdentifier: String?
                 var mutationError: Error?
@@ -3082,7 +3269,8 @@ final class CameraCaptureController: ObservableObject {
                             return
                         }
                         let request = PHAssetCreationRequest.forAsset()
-                        request.creationDate = Date()
+                        request.creationDate = metadata?.capturedAt ?? Date()
+                        request.location = metadata?.photoLibraryLocation
                         request.addResource(
                             with: .photo,
                             data: data,
@@ -3194,7 +3382,8 @@ final class CameraCaptureController: ObservableObject {
     private func persistMultiPhotoManifest(
         _ result: MultiPhotoMemoryResult,
         photoLibraryIdentifiers: [String: String],
-        photoLibraryFailures: [String: String]
+        photoLibraryFailures: [String: String],
+        metadataSnapshot: CaptureMetadataSnapshot?
     ) throws -> URL {
         let root = try FileManager.default.url(
             for: .applicationSupportDirectory,
@@ -3215,6 +3404,7 @@ final class CameraCaptureController: ObservableObject {
             captureManifest: result.manifest,
             photoLibraryIdentifiers: photoLibraryIdentifiers,
             photoLibraryFailures: photoLibraryFailures,
+            captureMetadata: metadataSnapshot,
             savedAt: Date()
         )
         try CameraPrivacySanitizer.sanitizedJSONData(manifest).write(to: url, options: .atomic)
@@ -3269,8 +3459,29 @@ final class CameraCaptureController: ObservableObject {
         )
     }
 
+    private func captureMetadataSnapshot(
+        capturedAt: Date = Date(),
+        mediaFields: [String: String] = [:]
+    ) -> CaptureMetadataSnapshot {
+        let commonFields = [
+            "mode": settings.mode.rawValue,
+            "orientation": cameraOrientationState.interfaceOrientation.rawValue,
+            "rotationAngle": String(cameraOrientationState.videoRotationAngle)
+        ]
+        return CaptureMetadataSnapshot.current(
+            capturedAt: capturedAt,
+            location: settings.locationTaggingEnabled
+                ? locationService.snapshot(at: capturedAt)
+                : nil,
+            mediaFields: commonFields.merging(mediaFields) { _, new in new }
+        )
+    }
+
     @discardableResult
-    private func saveVideosToPhotoLibrary(_ urls: [URL]) async throws -> [String] {
+    private func saveVideosToPhotoLibrary(
+        _ urls: [URL],
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> [String] {
         guard !urls.isEmpty else { return [] }
         let status = await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
@@ -3285,6 +3496,8 @@ final class CameraCaptureController: ObservableObject {
         try await PHPhotoLibrary.shared().performChanges {
             for url in urls {
                 let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = metadataSnapshot?.capturedAt
+                request.location = metadataSnapshot?.photoLibraryLocation
                 let options = PHAssetResourceCreationOptions()
                 options.originalFilename = url.lastPathComponent
                 options.shouldMoveFile = false
@@ -3402,6 +3615,9 @@ final class CameraCaptureController: ObservableObject {
             direction: panoramaDirection
         )
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
+        panoramaMetadataSnapshot = captureMetadataSnapshot(
+            mediaFields: ["captureType": "panorama"]
+        )
         isPanoramaCapturing = true
         CameraDiagnostics.shared.record("panorama_started", fields: [
             "direction": panoramaDirection < 0 ? "left" : "right"
@@ -3439,6 +3655,8 @@ final class CameraCaptureController: ObservableObject {
         panoramaTimer?.invalidate()
         panoramaTimer = nil
         isPanoramaCapturing = false
+        let metadataSnapshot = panoramaMetadataSnapshot
+        panoramaMetadataSnapshot = nil
         guard panoramaEngine.canFinish else {
             panoramaEngine.cancel()
             panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
@@ -3457,7 +3675,9 @@ final class CameraCaptureController: ObservableObject {
                     metadata: [
                         "pipeline": "shotguide_panorama_v1",
                         "guideComposited": "false"
-                    ]
+                    ],
+                    codec: .jpeg,
+                    metadataSnapshot: metadataSnapshot
                 )
                 recentResult = result
                 recentThumbnail = UIImage(data: data)
@@ -3480,6 +3700,7 @@ final class CameraCaptureController: ObservableObject {
         panoramaTimer?.invalidate()
         panoramaTimer = nil
         panoramaEngine.cancel()
+        panoramaMetadataSnapshot = nil
         isPanoramaCapturing = false
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
     }
@@ -4053,6 +4274,9 @@ final class CameraCaptureController: ObservableObject {
            [0.5, 1, 2, 5, 10].contains(storedInterval) {
             settings.timeLapseIntervalSeconds = storedInterval
         }
+        settings.locationTaggingEnabled = defaults.object(
+            forKey: "camera.metadata.locationTagging"
+        ) as? Bool ?? false
         settings.aspectRatio = .fourByThree
         return settings
     }
@@ -4100,6 +4324,10 @@ final class CameraCaptureController: ObservableObject {
             defaults.removeObject(forKey: "camera.video.dual.back.lensID")
         }
         defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
+        defaults.set(
+            settings.locationTaggingEnabled,
+            forKey: "camera.metadata.locationTagging"
+        )
         defaults.removeObject(forKey: "camera.aspectRatio")
     }
 
@@ -4221,6 +4449,7 @@ private struct StoredMultiPhotoManifest: Encodable {
     let captureManifest: MultiPhotoCaptureManifest
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
+    let captureMetadata: CaptureMetadataSnapshot?
     let savedAt: Date
 }
 
@@ -4235,11 +4464,12 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let capturedAt: Date
+    let metadataSnapshot: CaptureMetadataSnapshot?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, take, phaseTimings, assetFiles, lutConfiguration
         case outputFormat, saveToPhotos, photoLibraryIdentifiers
-        case photoLibraryFailures, capturedAt
+        case photoLibraryFailures, capturedAt, metadataSnapshot
     }
 
     init(
@@ -4251,9 +4481,10 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         saveToPhotos: Bool,
         photoLibraryIdentifiers: [String: String],
         photoLibraryFailures: [String: String],
-        capturedAt: Date
+        capturedAt: Date,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) {
-        schemaVersion = 2
+        schemaVersion = 3
         self.take = take
         self.phaseTimings = phaseTimings
         self.assetFiles = assetFiles
@@ -4263,6 +4494,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         self.photoLibraryIdentifiers = photoLibraryIdentifiers
         self.photoLibraryFailures = photoLibraryFailures
         self.capturedAt = capturedAt
+        self.metadataSnapshot = metadataSnapshot
     }
 
     init(from decoder: Decoder) throws {
@@ -4292,6 +4524,10 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             forKey: .photoLibraryFailures
         ) ?? [:]
         capturedAt = try values.decodeIfPresent(Date.self, forKey: .capturedAt) ?? .distantPast
+        metadataSnapshot = try values.decodeIfPresent(
+            CaptureMetadataSnapshot.self,
+            forKey: .metadataSnapshot
+        )
     }
 
     func updatingPhotoLibraryState(
@@ -4307,7 +4543,8 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             saveToPhotos: saveToPhotos,
             photoLibraryIdentifiers: identifiers,
             photoLibraryFailures: failures,
-            capturedAt: capturedAt
+            capturedAt: capturedAt,
+            metadataSnapshot: metadataSnapshot
         )
     }
 }
@@ -4319,6 +4556,7 @@ private struct RecoveredMultiPhotoJob: Sendable {
     let saveToPhotos: Bool
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
+    let metadataSnapshot: CaptureMetadataSnapshot?
     let directory: URL
 }
 
@@ -4436,11 +4674,40 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
 
 }
 
+struct RideCoordinate: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+struct RideLocationSnapshot: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let speedMetersPerSecond: Double?
+    let altitude: Double?
+    let horizontalAccuracy: Double
+    let verticalAccuracy: Double?
+    let isFullAccuracy: Bool
+    let timestamp: Date
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    var speedKilometersPerHour: Double? {
+        speedMetersPerSecond.map { max(0, $0) * 3.6 }
+    }
+}
+
 @MainActor
 final class CameraLevelMonitor: ObservableObject {
     @Published private(set) var angle: Angle = .zero
     @Published private(set) var yaw: Double = 0
     @Published private(set) var isAvailable = false
+    @Published private(set) var userAccelerationG: Double = 0
 
     private let motionManager = CMMotionManager()
 
@@ -4449,14 +4716,22 @@ final class CameraLevelMonitor: ObservableObject {
         isAvailable = true
         motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let gravity = motion?.gravity else { return }
+            guard let motion else { return }
+            let gravity = motion.gravity
+            let acceleration = motion.userAcceleration
             self?.angle = .radians(atan2(gravity.x, -gravity.y))
-            self?.yaw = motion?.attitude.yaw ?? 0
+            self?.yaw = motion.attitude.yaw
+            self?.userAccelerationG = sqrt(
+                acceleration.x * acceleration.x
+                    + acceleration.y * acceleration.y
+                    + acceleration.z * acceleration.z
+            )
         }
     }
 
     func stop() {
         motionManager.stopDeviceMotionUpdates()
         isAvailable = false
+        userAccelerationG = 0
     }
 }

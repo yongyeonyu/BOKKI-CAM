@@ -631,6 +631,12 @@ struct CameraControlsView: View {
                 if showsProControls {
                     proControls
                 }
+                Button(action: onAdvancedSettings) {
+                    Label("고급 설정", systemImage: "gearshape")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.bordered)
                 Button(action: onDiagnostics) {
                     Label(cameraUIString("camera.diagnostics.save"), systemImage: "icloud.and.arrow.up")
                         .font(.subheadline.weight(.semibold))

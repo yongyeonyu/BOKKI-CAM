@@ -38,7 +38,8 @@ actor UnusedAudioCompanionMovieProcessor {
     func process(
         wavURL: URL,
         frontVideoURL: URL,
-        backVideoURL: URL
+        backVideoURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> UnusedAudioCompanionMovie {
         let asset = AVURLAsset(url: wavURL)
         guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
@@ -65,6 +66,7 @@ actor UnusedAudioCompanionMovieProcessor {
         reader.add(audioOutput)
 
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        writer.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: [
@@ -229,7 +231,8 @@ actor UnusedAudioCompanionMovieProcessor {
 actor DualAspectVideoProcessor {
     func process(
         sourceURL: URL,
-        aspectRatio: CameraAspectRatio
+        aspectRatio: CameraAspectRatio,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> DualAspectDerivative {
         let target: AspectRatio = switch aspectRatio {
         case .fourByThree: .fourByThree
@@ -246,7 +249,8 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: nil,
             expectsPortrait: target == .nineBySixteen,
             center: CGPoint(x: 0.5, y: 0.5),
-            outputURL: outputURL
+            outputURL: outputURL,
+            metadataSnapshot: metadataSnapshot
         )
         try? FileManager.default.removeItem(at: sourceURL)
         return derivative
@@ -257,7 +261,8 @@ actor DualAspectVideoProcessor {
         verticalResolution: CaptureVideoResolution = .hd1080,
         horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
-        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
+        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
@@ -281,7 +286,8 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: verticalOutput.size,
             expectsPortrait: true,
             center: verticalCenter,
-            outputURL: verticalURL
+            outputURL: verticalURL,
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
         )
         async let horizontal = export(
             sourceURL: masterURL,
@@ -290,7 +296,8 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: horizontalOutput.size,
             expectsPortrait: false,
             center: horizontalCenter,
-            outputURL: horizontalURL
+            outputURL: horizontalURL,
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
         )
         let derivatives = try await (vertical, horizontal)
         let manifestURL = directory.appendingPathComponent("dual-aspect.json")
@@ -314,7 +321,8 @@ actor DualAspectVideoProcessor {
         verticalResolution: CaptureVideoResolution = .hd1080,
         horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
-        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
+        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> (vertical: DualAspectDerivative, horizontal: DualAspectDerivative) {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
@@ -335,7 +343,8 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: verticalOutput.size,
             expectsPortrait: true,
             center: verticalCenter,
-            outputURL: verticalURL
+            outputURL: verticalURL,
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
         )
         let horizontal = try await export(
             sourceURL: horizontalSourceURL,
@@ -344,7 +353,8 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: horizontalOutput.size,
             expectsPortrait: false,
             center: horizontalCenter,
-            outputURL: horizontalURL
+            outputURL: horizontalURL,
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
         )
         try? FileManager.default.removeItem(at: verticalSourceURL)
         if horizontalSourceURL != verticalSourceURL {
@@ -360,7 +370,8 @@ actor DualAspectVideoProcessor {
         preferredOutputSize: CGSize?,
         expectsPortrait: Bool?,
         center: CGPoint,
-        outputURL: URL
+        outputURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> DualAspectDerivative {
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -436,6 +447,7 @@ actor DualAspectVideoProcessor {
             presetName: AVAssetExportPresetHEVCHighestQuality
         ) else { throw CaptureError.captureFailed("동시비율 영상 인코더를 만들 수 없습니다.") }
         exporter.videoComposition = videoComposition
+        exporter.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
         try await exporter.export(to: outputURL, as: .mov)
         try await Self.validateOutput(
             at: outputURL,
@@ -825,7 +837,8 @@ actor CameraLUTVideoProcessor {
     func process(
         sourceURL: URL,
         item: CameraLUTItem,
-        intensity: Double
+        intensity: Double,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> CameraLUTVideoResult {
         guard !item.isIdentity else {
             return CameraLUTVideoResult(
@@ -870,6 +883,10 @@ actor CameraLUTVideoProcessor {
             presetName: AVAssetExportPresetHEVCHighestQuality
         ) else { throw CaptureError.captureFailed("LUT 영상 인코더를 만들 수 없습니다.") }
         exporter.videoComposition = videoComposition
+        exporter.metadata = metadataSnapshot?.addingMediaFields([
+            "lutIdentifier": item.id,
+            "lutIntensity": String(amount)
+        ]).quickTimeMetadataItems ?? []
         try await exporter.export(to: outputURL, as: .mov)
         return CameraLUTVideoResult(
             sourceURL: sourceURL,

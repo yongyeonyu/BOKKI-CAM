@@ -44,6 +44,7 @@ actor CameraCaptureService {
     private var timeLapseRecorder: TimeLapseRecordingCoordinator?
     private var recordingSettings: CaptureSettings?
     private var recordingURL: URL?
+    private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
     private var videoRotationAngle: CGFloat = 90
@@ -354,6 +355,7 @@ actor CameraCaptureService {
         movieContinuation = nil
         recordingSettings = nil
         recordingURL = nil
+        recordingMetadataSnapshot = nil
         captureControls.removeAll(keepingCapacity: false)
         activeGraph = nil
         hardwareSupportsLivePhoto = false
@@ -400,7 +402,10 @@ actor CameraCaptureService {
 
     // MARK: Photo and video capture
 
-    func capturePhoto(settings: CaptureSettings? = nil) async throws -> CaptureResult {
+    func capturePhoto(
+        settings: CaptureSettings? = nil,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws -> CaptureResult {
         let previousSettings = currentSettings
         var requested = settings ?? currentSettings
         guard authorizationState() == .authorized else {
@@ -449,9 +454,17 @@ actor CameraCaptureService {
 
         lifecycle = .capturingPhoto
         try await settleFocusAndExposure(for: requested)
+        let metadataSnapshot = enrichedMetadataSnapshot(
+            metadataSnapshot,
+            settings: requested
+        )
         let result: CaptureResult
         do {
-            result = try await performPhotoCapture(requested)
+            result = embedPhotoMetadata(
+                in: try await performPhotoCapture(requested),
+                snapshot: metadataSnapshot,
+                codec: requested.photoCodec
+            )
         } catch {
             lifecycle = .failed
             throw error
@@ -464,9 +477,13 @@ actor CameraCaptureService {
            let nativeData = result.photoPayload?.imageData,
            nativeData != data {
             let nativeSaved = try await savePhotoToLibrary(
-                nativeData,
+                metadataSnapshot.embeddingImageMetadata(
+                    in: nativeData,
+                    codec: requested.photoCodec
+                ) ?? nativeData,
                 pairedVideoURL: nil,
-                isDeferredProxy: false
+                isDeferredProxy: false,
+                metadataSnapshot: metadataSnapshot
             )
             var metadata = result.metadata
             metadata["nativeOriginalSavedToPhotos"] = String(nativeSaved)
@@ -485,12 +502,15 @@ actor CameraCaptureService {
         savedResult.savedToPhotos = try await savePhotoToLibrary(
             data,
             pairedVideoURL: result.pairedVideoURL,
-            isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+            isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+            metadataSnapshot: metadataSnapshot
         )
         return savedResult
     }
 
-    func capturePhotoWhileRecording() async throws -> CaptureResult {
+    func capturePhotoWhileRecording(
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws -> CaptureResult {
         guard recordingSettings?.mode != .timeLapse else {
             throw CaptureError.unsupported("타임랩스 촬영 중 사진")
         }
@@ -502,18 +522,31 @@ actor CameraCaptureService {
         requested.timerDuration = 0
         requested.livePhotoEnabled = false
         requested.flashMode = .off
-        let result = try await performPhotoCapture(requested, allowsFocusStack: false)
+        let metadataSnapshot = enrichedMetadataSnapshot(
+            metadataSnapshot,
+            settings: requested
+        )
+        let result = embedPhotoMetadata(
+            in: try await performPhotoCapture(requested, allowsFocusStack: false),
+            snapshot: metadataSnapshot,
+            codec: requested.photoCodec
+        )
         guard requested.saveToPhotos, let data = result.data else { return result }
         var savedResult = result
         savedResult.savedToPhotos = try await savePhotoToLibrary(
             data,
             pairedVideoURL: nil,
-            isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+            isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+            metadataSnapshot: metadataSnapshot
         )
         return savedResult
     }
 
-    func captureBurst(settings: CaptureSettings? = nil, count: Int = 10) async throws -> [CaptureResult] {
+    func captureBurst(
+        settings: CaptureSettings? = nil,
+        count: Int = 10,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws -> [CaptureResult] {
         var requested = settings ?? currentSettings
         guard !requested.mode.requiresVideoRecording else {
             throw CaptureError.unsupported("사진 모드가 아님")
@@ -521,20 +554,29 @@ actor CameraCaptureService {
         requested.livePhotoEnabled = false
         requested.timerDuration = 0
         try configureSession(for: requested)
+        let metadataSnapshot = enrichedMetadataSnapshot(
+            metadataSnapshot,
+            settings: requested
+        )
         var results: [CaptureResult] = []
         lifecycle = .capturingPhoto
         for _ in 0..<min(max(count, 2), 20) {
             try Task.checkCancellation()
-            var result = try await performPhotoCapture(
-                requested,
-                prioritization: .speed,
-                allowsFocusStack: false
+            var result = embedPhotoMetadata(
+                in: try await performPhotoCapture(
+                    requested,
+                    prioritization: .speed,
+                    allowsFocusStack: false
+                ),
+                snapshot: metadataSnapshot,
+                codec: requested.photoCodec
             )
             if requested.saveToPhotos, let data = result.data {
                 result.savedToPhotos = try await savePhotoToLibrary(
                     data,
                     pairedVideoURL: nil,
-                    isDeferredProxy: result.metadata["resourceType"] == "photoProxy"
+                    isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+                    metadataSnapshot: metadataSnapshot
                 )
             }
             results.append(result)
@@ -547,19 +589,32 @@ actor CameraCaptureService {
         _ data: Data,
         mode: CameraMode,
         metadata: [String: String],
-        saveToPhotos: Bool? = nil
+        saveToPhotos: Bool? = nil,
+        codec: CapturePhotoCodec? = nil,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> CaptureResult {
+        let settings = currentSettings
+        let metadataSnapshot = enrichedMetadataSnapshot(
+            metadataSnapshot,
+            settings: settings
+        ).addingMediaFields(metadata)
+        let embeddedData = metadataSnapshot.embeddingImageMetadata(
+            in: data,
+            codec: codec ?? settings.photoCodec
+        ) ?? data
         var result = CaptureResult(
             kind: .photo,
-            data: data,
+            data: embeddedData,
             mode: mode,
-            metadata: metadata
+            capturedAt: metadataSnapshot.capturedAt,
+            metadata: metadata.merging(metadataSnapshot.mediaFields) { current, _ in current }
         )
         if saveToPhotos ?? currentSettings.saveToPhotos {
             result.savedToPhotos = try await savePhotoToLibrary(
-                data,
+                embeddedData,
                 pairedVideoURL: nil,
-                isDeferredProxy: false
+                isDeferredProxy: false,
+                metadataSnapshot: metadataSnapshot
             )
         }
         return result
@@ -937,7 +992,10 @@ actor CameraCaptureService {
         return output as Data
     }
 
-    func startRecording(settings: CaptureSettings? = nil) async throws {
+    func startRecording(
+        settings: CaptureSettings? = nil,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws {
         var requested = settings ?? currentSettings
         if requested.mode == .timeLapse {
             requested.includeAudio = false
@@ -961,6 +1019,11 @@ actor CameraCaptureService {
             try addAudioInputIfNeeded()
         }
         guard session.isRunning else { throw CaptureError.notConfigured }
+        let metadataSnapshot = enrichedMetadataSnapshot(
+            metadataSnapshot,
+            settings: requested
+        )
+        recordingMetadataSnapshot = metadataSnapshot
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
@@ -971,7 +1034,8 @@ actor CameraCaptureService {
                 captureIntervalSeconds: requested.timeLapseIntervalSeconds,
                 videoCodec: requested.videoCodec.avCodec,
                 hdrEnabled: requested.hdrEnabled,
-                rotationAngle: videoRotationAngle
+                rotationAngle: videoRotationAngle,
+                metadata: metadataSnapshot.quickTimeMetadataItems
             )
             timeLapseRecorder = recorder
             videoDataMultiplexer.attach(recorder)
@@ -989,6 +1053,7 @@ actor CameraCaptureService {
         recordingSettings = currentSettings
         recordingURL = url
         configureMovieOutput(for: requested)
+        movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
         movieOutput.startRecording(to: url, recordingDelegate: delegate)
         lifecycle = .recording
     }
@@ -997,12 +1062,14 @@ actor CameraCaptureService {
         if let recorder = timeLapseRecorder,
            let settings = recordingSettings,
            settings.mode == .timeLapse {
+            let metadataSnapshot = recordingMetadataSnapshot
             let shouldSave = settings.saveToPhotos
             lifecycle = .processing
             videoDataMultiplexer.detach(recorder)
             timeLapseRecorder = nil
             recordingSettings = nil
             recordingURL = nil
+            recordingMetadataSnapshot = nil
             do {
                 let summary = try await recorder.finish()
                 var metadata = summary.metadata
@@ -1014,10 +1081,14 @@ actor CameraCaptureService {
                     kind: .video,
                     fileURL: summary.outputURL,
                     mode: .timeLapse,
+                    capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                     metadata: metadata
                 )
                 if shouldSave {
-                    result.savedToPhotos = try await saveVideoToLibrary(summary.outputURL)
+                    result.savedToPhotos = try await saveVideoToLibrary(
+                        summary.outputURL,
+                        metadataSnapshot: metadataSnapshot
+                    )
                 }
                 lifecycle = .ready
                 return result
@@ -1028,6 +1099,8 @@ actor CameraCaptureService {
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         let shouldSave = recordingSettings?.saveToPhotos == true
+        let metadataSnapshot = recordingMetadataSnapshot
+        defer { recordingMetadataSnapshot = nil }
         lifecycle = .processing
         var result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
             movieContinuation = continuation
@@ -1040,7 +1113,10 @@ actor CameraCaptureService {
             result = await cinematicValidatedResult(result)
         }
         if shouldSave, let url = result.fileURL {
-            result.savedToPhotos = try await saveVideoToLibrary(url)
+            result.savedToPhotos = try await saveVideoToLibrary(
+                url,
+                metadataSnapshot: metadataSnapshot
+            )
         }
         lifecycle = .ready
         return result
@@ -1097,6 +1173,9 @@ actor CameraCaptureService {
             .appendingPathComponent("ShotGuide-\(result.mode.rawValue)-\(UUID().uuidString).mov")
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
             throw CaptureError.captureFailed("동영상 속도 변환을 시작할 수 없습니다.")
+        }
+        if let recordingMetadataSnapshot {
+            exporter.metadata = recordingMetadataSnapshot.quickTimeMetadataItems
         }
         try await exporter.export(to: outputURL, as: .mov)
         try? FileManager.default.removeItem(at: sourceURL)
@@ -2319,10 +2398,55 @@ actor CameraCaptureService {
         audioDataOutput.setSampleBufferDelegate(delegate, queue: audioWaveformQueue)
     }
 
+    private func enrichedMetadataSnapshot(
+        _ snapshot: CaptureMetadataSnapshot?,
+        settings: CaptureSettings
+    ) -> CaptureMetadataSnapshot {
+        let device = currentVideoInput?.device
+        let captureFields = [
+            "captureMode": settings.mode.rawValue,
+            "cameraPosition": device?.position == .front ? "front" : "back",
+            "cameraDeviceType": device?.deviceType.rawValue ?? "unknown",
+            "cameraModelID": device?.modelID ?? "unknown",
+            "photoResolution": settings.photoResolution.rawValue,
+            "videoResolution": settings.videoResolution.rawValue,
+            "frameRate": String(settings.frameRate),
+            "photoCodec": settings.photoCodec.rawValue,
+            "videoCodec": settings.videoCodec.rawValue
+        ]
+        return (snapshot ?? CaptureMetadataSnapshot.current(location: nil))
+            .addingMediaFields(captureFields)
+    }
+
+    private func embedPhotoMetadata(
+        in result: CaptureResult,
+        snapshot: CaptureMetadataSnapshot,
+        codec: CapturePhotoCodec
+    ) -> CaptureResult {
+        guard let data = result.data else { return result }
+        let embedded = snapshot.embeddingImageMetadata(in: data, codec: codec)
+        let embeddedData = embedded ?? data
+        var metadata = result.metadata.merging(snapshot.mediaFields) { current, _ in current }
+        metadata["metadataEmbedded"] = String(embedded != nil)
+        metadata["locationTagged"] = String(snapshot.location != nil)
+        return CaptureResult(
+            kind: result.kind,
+            data: embeddedData,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: snapshot.capturedAt,
+            metadata: metadata,
+            photoPayload: result.photoPayload,
+            savedToPhotos: result.savedToPhotos
+        )
+    }
+
     private func savePhotoToLibrary(
         _ data: Data,
         pairedVideoURL: URL?,
-        isDeferredProxy: Bool
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
         let status = await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
@@ -2334,6 +2458,8 @@ actor CameraCaptureService {
         var mutationError: Error?
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
+            request.creationDate = metadataSnapshot?.capturedAt
+            request.location = metadataSnapshot?.photoLibraryLocation
             request.addResource(with: isDeferredProxy ? .photoProxy : .photo, data: data, options: nil)
             if let pairedVideoURL {
                 let options = PHAssetResourceCreationOptions()
@@ -2357,7 +2483,10 @@ actor CameraCaptureService {
         return true
     }
 
-    private func saveVideoToLibrary(_ url: URL) async throws -> Bool {
+    private func saveVideoToLibrary(
+        _ url: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> Bool {
         let status = await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 continuation.resume(returning: status)
@@ -2368,6 +2497,8 @@ actor CameraCaptureService {
         var mutationError: Error?
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
+            request.creationDate = metadataSnapshot?.capturedAt
+            request.location = metadataSnapshot?.photoLibraryLocation
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = url.lastPathComponent
             options.shouldMoveFile = false
@@ -2413,18 +2544,21 @@ actor CameraCaptureService {
         if let error {
             continuation.resume(throwing: CaptureError.captureFailed(error.localizedDescription))
         } else if let url, let settings = recordingSettings {
-            var metadata: [String: String] = [:]
+            let metadataSnapshot = recordingMetadataSnapshot
+            var metadata = metadataSnapshot?.mediaFields ?? [:]
+            metadata["locationTagged"] = String(metadataSnapshot?.location != nil)
             if settings.mode == .cinematic {
-                metadata = [
+                metadata.merge([
                     "cinematicCaptureEnabled": "true",
                     "simulatedAperture": String(settings.simulatedAperture),
                     "cinematicFocusBehavior": settings.cinematicFocusBehavior.rawValue
-                ]
+                ]) { _, new in new }
             }
             continuation.resume(returning: CaptureResult(
                 kind: .video,
                 fileURL: url,
                 mode: settings.mode,
+                capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                 metadata: metadata
             ))
         } else {
@@ -2804,6 +2938,7 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private let videoCodec: AVVideoCodecType
     private let hdrEnabled: Bool
     private let rotationAngle: CGFloat
+    private let metadata: [AVMetadataItem]
     private var writer: AVAssetWriter?
     private var writerInput: AVAssetWriterInput?
     private var sourceFormatDescription: CMFormatDescription?
@@ -2829,7 +2964,8 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         captureIntervalSeconds: Double,
         videoCodec: AVVideoCodecType,
         hdrEnabled: Bool,
-        rotationAngle: CGFloat
+        rotationAngle: CGFloat,
+        metadata: [AVMetadataItem]
     ) {
         self.outputURL = outputURL
         self.playbackFrameRate = max(1, playbackFrameRate)
@@ -2840,6 +2976,7 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         self.videoCodec = videoCodec
         self.hdrEnabled = hdrEnabled
         self.rotationAngle = rotationAngle
+        self.metadata = metadata
     }
 
     func append(_ sampleBuffer: CMSampleBuffer) {
@@ -3008,6 +3145,7 @@ private final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private func startWriter(format: CMFormatDescription) throws {
         try? FileManager.default.removeItem(at: outputURL)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        writer.metadata = metadata
         let input = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: videoSettings(for: format),

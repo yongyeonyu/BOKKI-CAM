@@ -1,11 +1,15 @@
 import AVFoundation
 import AudioToolbox
+import CoreGraphics
+import CoreLocation
+import ImageIO
 import struct CameraCore.CaptureClock
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoTake
 import enum ImagePipeline.MultiPhotoOutputFormat
+import UniformTypeIdentifiers
 import XCTest
 @testable import ShotGuide
 
@@ -276,7 +280,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             failures: [:]
         )
 
-        XCTAssertEqual(decoded.schemaVersion, 2)
+        XCTAssertEqual(decoded.schemaVersion, 3)
         XCTAssertEqual(decoded.take.takeID, "resume-take")
         XCTAssertEqual(decoded.outputFormat, .heif)
         XCTAssertTrue(decoded.saveToPhotos)
@@ -738,6 +742,123 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(manifestText.contains("backWide"))
     }
 
+    func testCaptureLocationSnapshotAcceptsOnlyFreshAccurateFullAccuracyLocations() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 37.5665, longitude: 126.9780),
+            altitude: 35,
+            horizontalAccuracy: 5,
+            verticalAccuracy: 4,
+            timestamp: now.addingTimeInterval(-2)
+        )
+        let snapshot = try XCTUnwrap(CaptureLocationSnapshot.validated(
+            from: location,
+            now: now,
+            hasFullAccuracy: true
+        ))
+        XCTAssertEqual(snapshot.latitude, 37.5665, accuracy: 0.000_001)
+        XCTAssertEqual(snapshot.longitude, 126.9780, accuracy: 0.000_001)
+        XCTAssertEqual(snapshot.altitude, 35)
+        XCTAssertEqual(snapshot.iso6709, "+37.5665+126.9780+35.0/")
+        XCTAssertNil(CaptureLocationSnapshot.validated(
+            from: location,
+            now: now,
+            hasFullAccuracy: false
+        ))
+        XCTAssertNil(CaptureLocationSnapshot.validated(
+            from: CLLocation(
+                coordinate: location.coordinate,
+                altitude: 0,
+                horizontalAccuracy: 150,
+                verticalAccuracy: -1,
+                timestamp: now
+            ),
+            now: now,
+            hasFullAccuracy: true
+        ))
+        XCTAssertNil(CaptureLocationSnapshot.validated(
+            from: CLLocation(
+                coordinate: location.coordinate,
+                altitude: 0,
+                horizontalAccuracy: 5,
+                verticalAccuracy: -1,
+                timestamp: now.addingTimeInterval(-31)
+            ),
+            now: now,
+            hasFullAccuracy: true
+        ))
+    }
+
+    func testCaptureMetadataSnapshotBuildsPublicQuickTimeMetadataWithoutUniqueDeviceID() {
+        XCTAssertFalse(CaptureSettings.default.locationTaggingEnabled)
+        let snapshot = CaptureMetadataSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            location: nil,
+            manufacturer: "Apple",
+            hardwareModel: "iPhone17,1",
+            operatingSystem: "iOS 26.0",
+            appVersion: "1.0.0",
+            buildNumber: "28",
+            mediaFields: [
+                "cameraModelID": "iPhone Camera",
+                "mode": "video"
+            ]
+        )
+        let identifiers = Set(snapshot.quickTimeMetadataItems.compactMap(\.identifier))
+        XCTAssertTrue(identifiers.contains(.quickTimeMetadataCreationDate))
+        XCTAssertTrue(identifiers.contains(.commonIdentifierMake))
+        XCTAssertTrue(identifiers.contains(.commonIdentifierModel))
+        XCTAssertTrue(identifiers.contains(.commonIdentifierSoftware))
+        XCTAssertFalse(snapshot.hardwareModel.contains("avcapturedevice"))
+        XCTAssertFalse(snapshot.mediaFields.keys.contains("deviceID"))
+        XCTAssertFalse(snapshot.mediaFields.values.joined().contains("avcapturedevice"))
+    }
+
+    func testCaptureMetadataEmbedsExifTIFFAndGPSInJPEGButDoesNotRewriteRAW() throws {
+        let capturedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = CaptureLocationSnapshot(
+            latitude: 37.5665,
+            longitude: 126.9780,
+            altitude: 35,
+            horizontalAccuracy: 5,
+            verticalAccuracy: 4,
+            timestamp: capturedAt
+        )
+        let snapshot = CaptureMetadataSnapshot(
+            capturedAt: capturedAt,
+            location: location,
+            manufacturer: "Apple",
+            hardwareModel: "iPhone17,1",
+            operatingSystem: "iOS 26.0",
+            appVersion: "1.0.0",
+            buildNumber: "28",
+            mediaFields: ["mode": "photo"]
+        )
+        let jpeg = try makeJPEGFixture()
+        let embedded = try XCTUnwrap(snapshot.embeddingImageMetadata(in: jpeg, codec: .jpeg))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(embedded as CFData, nil))
+        let properties = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        )
+        let tiff = try XCTUnwrap(properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+        let exif = try XCTUnwrap(properties[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        let gps = try XCTUnwrap(properties[kCGImagePropertyGPSDictionary] as? [CFString: Any])
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFMake] as? String, "Apple")
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFModel] as? String, "iPhone17,1")
+        XCTAssertNotNil(exif[kCGImagePropertyExifDateTimeOriginal])
+        XCTAssertEqual(
+            try XCTUnwrap(gps[kCGImagePropertyGPSLatitude] as? Double),
+            37.5665,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(gps[kCGImagePropertyGPSLongitude] as? Double),
+            126.9780,
+            accuracy: 0.000_001
+        )
+        XCTAssertNil(snapshot.embeddingImageMetadata(in: jpeg, codec: .raw))
+    }
+
     func testDiagnosticsICloudExporterUsesPublicDocumentsFolderAndAvoidsCollisions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideICloudTests-\(UUID().uuidString)", isDirectory: true)
@@ -839,6 +960,32 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(readback.applied.resolution(for: .front), .hd1080)
         XCTAssertEqual(readback.requested.frameRate(for: .front), 60)
         XCTAssertEqual(readback.applied.frameRate(for: .front), 30)
+    }
+
+    private func makeJPEGFixture() throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
     }
 
     private func makePCM16SampleBuffer(_ samples: [Int16]) throws -> CMSampleBuffer {
