@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import enum CameraCore.MultiCameraRole
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// ShotGuide's camera surface. Framing guides and camera aids are preview-only;
@@ -43,6 +44,13 @@ struct GuideEditorView: View {
             let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
             ZStack {
                 Color.black.ignoresSafeArea()
+
+                SceneOrientationReader { orientation in
+                    camera.updateInterfaceOrientation(orientation)
+                }
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
                 Group {
                     if camera.activeCaptureGraph == .multiPhoto {
@@ -1197,6 +1205,44 @@ private struct DualAspectLensPickerBar: View {
             .background(.white.opacity(0.16), in: Capsule())
         }
         .accessibilityLabel("\(title) \(cameraUIString("camera.dualAspect.rearLens"))")
+    }
+}
+
+private struct SceneOrientationReader: UIViewRepresentable {
+    let onChange: (UIInterfaceOrientation) -> Void
+
+    func makeUIView(context: Context) -> SceneOrientationReaderView {
+        let view = SceneOrientationReaderView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ uiView: SceneOrientationReaderView, context: Context) {
+        uiView.onChange = onChange
+        uiView.reportOrientation()
+    }
+}
+
+private final class SceneOrientationReaderView: UIView {
+    var onChange: ((UIInterfaceOrientation) -> Void)?
+    private var lastOrientation: UIInterfaceOrientation?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        reportOrientation()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportOrientation()
+    }
+
+    func reportOrientation() {
+        guard let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation,
+              orientation != .unknown,
+              orientation != lastOrientation else { return }
+        lastOrientation = orientation
+        onChange?(orientation)
     }
 }
 

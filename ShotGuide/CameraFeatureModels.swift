@@ -124,6 +124,36 @@ enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum CameraInterfaceOrientation: String, CaseIterable, Sendable {
+    case portrait
+    case portraitUpsideDown
+    case landscapeLeft
+    case landscapeRight
+
+    var videoRotationAngle: Double {
+        switch self {
+        case .portrait: 90
+        case .portraitUpsideDown: 270
+        case .landscapeLeft: 180
+        case .landscapeRight: 0
+        }
+    }
+
+    var isLandscape: Bool {
+        self == .landscapeLeft || self == .landscapeRight
+    }
+}
+
+struct CameraOrientationState: Equatable, Sendable {
+    let interfaceOrientation: CameraInterfaceOrientation
+    let epoch: UInt64
+    let isLocked: Bool
+
+    var videoRotationAngle: Double {
+        interfaceOrientation.videoRotationAngle
+    }
+}
+
 enum CameraLensKind: String, Sendable {
     case wide
     case ultraWide

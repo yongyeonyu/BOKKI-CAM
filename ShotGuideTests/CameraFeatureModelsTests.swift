@@ -392,6 +392,24 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraOrientationLock.allCases.count, 3)
     }
 
+    func testCameraOrientationStateMapsInterfaceOrientationToVideoRotation() {
+        XCTAssertEqual(CameraInterfaceOrientation.portrait.videoRotationAngle, 90)
+        XCTAssertEqual(CameraInterfaceOrientation.portraitUpsideDown.videoRotationAngle, 270)
+        XCTAssertEqual(CameraInterfaceOrientation.landscapeLeft.videoRotationAngle, 180)
+        XCTAssertEqual(CameraInterfaceOrientation.landscapeRight.videoRotationAngle, 0)
+        XCTAssertTrue(CameraInterfaceOrientation.landscapeLeft.isLandscape)
+        XCTAssertFalse(CameraInterfaceOrientation.portrait.isLandscape)
+
+        let state = CameraOrientationState(
+            interfaceOrientation: .landscapeLeft,
+            epoch: 4,
+            isLocked: true
+        )
+        XCTAssertEqual(state.videoRotationAngle, 180)
+        XCTAssertEqual(state.epoch, 4)
+        XCTAssertTrue(state.isLocked)
+    }
+
     func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {
         let data = try JSONEncoder().encode(
             DualAspectPreviewConfiguration(

@@ -202,6 +202,11 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
+    @Published private(set) var cameraOrientationState = CameraOrientationState(
+        interfaceOrientation: .portrait,
+        epoch: 0,
+        isLocked: false
+    )
     @Published private(set) var videoRotationAngle: CGFloat = 90
     @Published var orientationLock: CameraOrientationLock =
         CameraOrientationLock(
@@ -260,7 +265,11 @@ final class CameraCaptureController: ObservableObject {
     private var isLifecycleActive = false
     private var hasActiveCaptureSession = false
     private var lifecycleGeneration = 0
-    private var lastValidDeviceOrientation: UIDeviceOrientation = .portrait
+    private var latestInterfaceOrientation: CameraInterfaceOrientation?
+    private var lastValidInterfaceOrientation: CameraInterfaceOrientation = .portrait
+    private var orientationEpoch: UInt64 = 0
+    private var recordingOrientationState: CameraOrientationState?
+    private var captureOrientationState: CameraOrientationState?
     private var pendingRecoverySettings: CaptureSettings?
     private var runtimeRecoveryAttempts = 0
 
@@ -867,14 +876,26 @@ final class CameraCaptureController: ObservableObject {
     func capturePhoto() {
         guard accessState == .ready, !isBusy else { return }
         captureTask?.cancel()
+        updateVideoRotation()
+        let orientationState = cameraOrientationState
+        captureOrientationState = orientationState
+        CameraDiagnostics.shared.record("photo_orientation_snapshot", fields: [
+            "interface_orientation": orientationState.interfaceOrientation.rawValue,
+            "rotation_angle": String(orientationState.videoRotationAngle),
+            "epoch": String(orientationState.epoch)
+        ])
         captureTask = Task { [weak self] in
             guard let self else { return }
             isBusy = true
             defer {
+                captureOrientationState = nil
                 isBusy = false
                 countdown = nil
+                updateVideoRotation()
             }
             do {
+                await applyVideoRotation(for: orientationState)
+                try Task.checkCancellation()
                 var request = settings
                 if request.timerDuration > 0 {
                     for remaining in stride(from: Int(request.timerDuration), through: 1, by: -1) {
@@ -885,6 +906,8 @@ final class CameraCaptureController: ObservableObject {
                     request.timerDuration = 0
                 }
                 let nativeResult = try await captureService.capturePhoto(settings: request)
+                captureOrientationState = nil
+                updateVideoRotation()
                 var result = nativeResult
                 if let data = nativeResult.data,
                    request.photoCodec != .raw,
@@ -941,6 +964,14 @@ final class CameraCaptureController: ObservableObject {
 
         captureTask?.cancel()
         let generation = lifecycleGeneration
+        updateVideoRotation()
+        let orientationState = cameraOrientationState
+        captureOrientationState = orientationState
+        CameraDiagnostics.shared.record("multi_photo_orientation_snapshot", fields: [
+            "interface_orientation": orientationState.interfaceOrientation.rawValue,
+            "rotation_angle": String(orientationState.videoRotationAngle),
+            "epoch": String(orientationState.epoch)
+        ])
         captureTask = Task { [weak self] in
             guard let self else { return }
             isBusy = true
@@ -951,6 +982,8 @@ final class CameraCaptureController: ObservableObject {
                 total: multiPhotoRoles.count
             )
             do {
+                await applyVideoRotation(for: orientationState)
+                try Task.checkCancellation()
                 if settings.timerDuration > 0 {
                     for remaining in stride(from: Int(settings.timerDuration), through: 1, by: -1) {
                         try Task.checkCancellation()
@@ -980,6 +1013,8 @@ final class CameraCaptureController: ObservableObject {
                 let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: multiPhotoRoles
                 )
+                captureOrientationState = nil
+                updateVideoRotation()
                 try validateMultiPhotoCapture(generation: generation)
                 multiPhotoProgress = MultiPhotoWorkProgress(
                     stage: .capturing,
@@ -1013,6 +1048,8 @@ final class CameraCaptureController: ObservableObject {
                 multiPhotoProgress = nil
                 isBusy = false
                 captureTask = nil
+                captureOrientationState = nil
+                updateVideoRotation()
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
                 publishError(error)
@@ -1020,6 +1057,8 @@ final class CameraCaptureController: ObservableObject {
                 multiPhotoProgress = nil
                 isBusy = false
                 captureTask = nil
+                captureOrientationState = nil
+                updateVideoRotation()
                 await restoreMultiPhotoPreviewIfNeeded(generation: generation)
             }
         }
@@ -2081,6 +2120,7 @@ final class CameraCaptureController: ObservableObject {
     private func startRecording(settings requestedSettings: CaptureSettings? = nil) {
         guard recordingStartTask == nil else { return }
         isBusy = true
+        updateVideoRotation()
         var captureSettings = requestedSettings ?? settings
         if captureSettings.mode == .timeLapse { captureSettings.includeAudio = false }
         if captureSettings.mode == .slowMotion || captureSettings.mode == .timeLapse {
@@ -2090,10 +2130,20 @@ final class CameraCaptureController: ObservableObject {
         let usesIndependentDualAspect = captureSettings.mode == .dualAspect
             && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
+        let orientationState = cameraOrientationState
+        recordingOrientationState = orientationState
+        CameraDiagnostics.shared.record("recording_orientation_snapshot", fields: [
+            "interface_orientation": orientationState.interfaceOrientation.rawValue,
+            "rotation_angle": String(orientationState.videoRotationAngle),
+            "epoch": String(orientationState.epoch),
+            "locked": String(orientationState.isLocked)
+        ])
         let task = Task { [weak self] in
             guard let self else { return }
             var backendStarted = false
             do {
+                await applyVideoRotation(for: orientationState)
+                try Task.checkCancellation()
                 if usesIndependentDualAspect {
                     guard dualAspectLensCaptureEnabled else {
                         throw CaptureError.unsupported(
@@ -2136,6 +2186,7 @@ final class CameraCaptureController: ObservableObject {
                     if requestedSettings != nil { isQuickTake = false }
                     recordingStartTask = nil
                 }
+                recordingOrientationState = nil
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
@@ -2147,6 +2198,7 @@ final class CameraCaptureController: ObservableObject {
                     recordingStartTask = nil
                     publishError(error)
                 }
+                recordingOrientationState = nil
             }
         }
         recordingStartTask = task
@@ -2373,7 +2425,8 @@ final class CameraCaptureController: ObservableObject {
             isBusy = false
             recordingDuration = 0
             recordingFinalizeTask = nil
-            if settings.mode == .timeLapse { updateVideoRotation() }
+            recordingOrientationState = nil
+            updateVideoRotation()
         }
         recordingFinalizeTask = task
         return task
@@ -2988,6 +3041,20 @@ final class CameraCaptureController: ObservableObject {
                 Task { @MainActor [weak self] in self?.updateVideoRotation() }
             },
             notifications.addObserver(
+                forName: UIScene.didActivateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateVideoRotation() }
+            },
+            notifications.addObserver(
+                forName: UIScene.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.updateVideoRotation() }
+            },
+            notifications.addObserver(
                 forName: UIApplication.didReceiveMemoryWarningNotification,
                 object: nil,
                 queue: .main
@@ -3084,57 +3151,137 @@ final class CameraCaptureController: ObservableObject {
         return session === previewSession
     }
 
-    private func updateVideoRotation() {
-        let orientation = effectiveDeviceOrientation()
-        let angle: CGFloat
-        switch orientation {
-        case .landscapeLeft: angle = 0
-        case .landscapeRight: angle = 180
-        case .portraitUpsideDown: angle = 270
-        default: angle = 90
-        }
-        guard settings.mode != .timeLapse || (!isRecording && recordingStartTask == nil) else {
-            CameraDiagnostics.shared.record("camera_orientation_deferred_during_timelapse", fields: [
-                "orientation": String(orientation.rawValue),
-                "rotation_angle": String(describing: angle)
+    func updateInterfaceOrientation(_ interfaceOrientation: UIInterfaceOrientation) {
+        guard let orientation = Self.cameraInterfaceOrientation(from: interfaceOrientation) else { return }
+        latestInterfaceOrientation = orientation
+        lastValidInterfaceOrientation = orientation
+        updateVideoRotation(preferredOrientation: orientation)
+    }
+
+    private func applyVideoRotation(for state: CameraOrientationState) async {
+        let angle = CGFloat(state.videoRotationAngle)
+        await captureService.setVideoRotationAngle(angle)
+        await multiCamService.setRecordingRotationAngle(angle)
+        await dualAspectLensService.setRotationAngle(angle)
+        await multiPhotoCaptureService.setVideoRotationAngle(angle)
+    }
+
+    private func updateVideoRotation(preferredOrientation: CameraInterfaceOrientation? = nil) {
+        let orientation = effectiveInterfaceOrientation(preferredOrientation: preferredOrientation)
+        let isLocked = orientationLock != .automatic
+        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, captureTask == nil else {
+            CameraDiagnostics.shared.record("camera_orientation_deferred_during_capture", fields: [
+                "interface_orientation": orientation.rawValue,
+                "rotation_angle": String(orientation.videoRotationAngle),
+                "epoch": String(cameraOrientationState.epoch)
             ])
             return
         }
-        videoRotationAngle = angle
+        guard orientation != cameraOrientationState.interfaceOrientation
+            || isLocked != cameraOrientationState.isLocked else { return }
+        orientationEpoch &+= 1
+        let state = CameraOrientationState(
+            interfaceOrientation: orientation,
+            epoch: orientationEpoch,
+            isLocked: isLocked
+        )
+        cameraOrientationState = state
+        videoRotationAngle = CGFloat(state.videoRotationAngle)
         CameraDiagnostics.shared.record("camera_orientation_applied", fields: [
-            "orientation": String(orientation.rawValue),
-            "rotation_angle": String(describing: angle)
+            "interface_orientation": orientation.rawValue,
+            "rotation_angle": String(state.videoRotationAngle),
+            "epoch": String(state.epoch),
+            "locked": String(state.isLocked)
         ])
-        Task {
-            await captureService.setVideoRotationAngle(angle)
-            await multiCamService.setRecordingRotationAngle(angle)
-            await dualAspectLensService.setRotationAngle(angle)
-            await multiPhotoCaptureService.setVideoRotationAngle(angle)
+        Task { [weak self] in
+            guard let self else { return }
+            await applyVideoRotation(for: state)
         }
     }
 
     func setOrientationLock(_ lock: CameraOrientationLock) {
-        guard !isRecording, recordingStartTask == nil, orientationLock != lock else { return }
+        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, orientationLock != lock else {
+            return
+        }
         orientationLock = lock
     }
 
     private func effectiveDeviceOrientation() -> UIDeviceOrientation {
+        let interfaceOrientation: CameraInterfaceOrientation
+        if isRecording || recordingStartTask != nil || recordingFinalizeTask != nil {
+            interfaceOrientation = recordingOrientationState?.interfaceOrientation
+                ?? cameraOrientationState.interfaceOrientation
+        } else if captureTask != nil {
+            interfaceOrientation = captureOrientationState?.interfaceOrientation
+                ?? cameraOrientationState.interfaceOrientation
+        } else {
+            interfaceOrientation = effectiveInterfaceOrientation()
+        }
+        switch interfaceOrientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        }
+    }
+
+    private func effectiveInterfaceOrientation(
+        preferredOrientation: CameraInterfaceOrientation? = nil
+    ) -> CameraInterfaceOrientation {
+        if let preferredOrientation {
+            latestInterfaceOrientation = preferredOrientation
+            lastValidInterfaceOrientation = preferredOrientation
+        } else if let sceneOrientation = sceneInterfaceOrientation() {
+            latestInterfaceOrientation = sceneOrientation
+            lastValidInterfaceOrientation = sceneOrientation
+        } else if let latestInterfaceOrientation {
+            lastValidInterfaceOrientation = latestInterfaceOrientation
+        } else if let deviceOrientation = deviceInterfaceOrientation() {
+            latestInterfaceOrientation = deviceOrientation
+            lastValidInterfaceOrientation = deviceOrientation
+        }
+
         switch orientationLock {
         case .portrait:
             return .portrait
         case .landscape:
-            return lastValidDeviceOrientation == .landscapeRight ? .landscapeRight : .landscapeLeft
+            return lastValidInterfaceOrientation.isLandscape
+                ? lastValidInterfaceOrientation
+                : .landscapeRight
         case .automatic:
-            break
+            return lastValidInterfaceOrientation
         }
-        let orientation = UIDevice.current.orientation
+    }
+
+    private func sceneInterfaceOrientation() -> CameraInterfaceOrientation? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+        guard let scene else { return nil }
+        return Self.cameraInterfaceOrientation(from: scene.effectiveGeometry.interfaceOrientation)
+    }
+
+    private func deviceInterfaceOrientation() -> CameraInterfaceOrientation? {
+        switch UIDevice.current.orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        default: return nil
+        }
+    }
+
+    private static func cameraInterfaceOrientation(
+        from orientation: UIInterfaceOrientation
+    ) -> CameraInterfaceOrientation? {
         switch orientation {
-        case .portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight:
-            lastValidDeviceOrientation = orientation
-        default:
-            break
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return nil
         }
-        return lastValidDeviceOrientation
     }
 
     private static func authorizationName(_ status: AVAuthorizationStatus) -> String {

@@ -1846,6 +1846,8 @@ final class MultiCamPreviewView: UIView {
             to: session,
             graphGeneration: graphGeneration
         )
+        updateConnection(frontLayer)
+        updateConnection(backLayer)
         if lastConfiguredConfiguration != configuration {
             self.configuration = configuration
             activePane = configuration.mainPane
