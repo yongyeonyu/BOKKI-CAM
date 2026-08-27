@@ -5,10 +5,10 @@ Review request: `REVIEW8271`
 
 ## Current release evidence
 
-- Source baseline before this review: `b5fcb3c`
-- App version uploaded: `1.0.0 (24)`
+- Current source: `7a61a37`
+- App version uploaded: `1.0.0 (27)`
 - App Store Connect processing: `VALID`, not expired
-- Internal beta group: build 24 is linked to `ShotGuide Internal`
+- Internal beta group: build 27 is linked to and visible in `ShotGuide Internal`
 - Direct physical-device validation: pending because the registered iPhone and iPad were unavailable to CoreDevice during this review
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction are separate gates.
