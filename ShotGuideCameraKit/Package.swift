@@ -22,6 +22,8 @@ let package = Package(
         .library(name: "PanoramaCameraModeBridge", targets: ["PanoramaCameraModeBridge"]),
         .library(name: "SlowMotionCameraModeBridge", targets: ["SlowMotionCameraModeBridge"]),
         .library(name: "TimeLapseCameraModeBridge", targets: ["TimeLapseCameraModeBridge"]),
+        .library(name: "DualVideoCameraModeBridge", targets: ["DualVideoCameraModeBridge"]),
+        .library(name: "CreatorCameraModeBridge", targets: ["CreatorCameraModeBridge"]),
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
@@ -43,7 +45,9 @@ let package = Package(
         .package(path: "../Packages/CinematicCameraMode"),
         .package(path: "../Packages/PanoramaCameraMode"),
         .package(path: "../Packages/SlowMotionCameraMode"),
-        .package(path: "../Packages/TimeLapseCameraMode")
+        .package(path: "../Packages/TimeLapseCameraMode"),
+        .package(path: "../Packages/DualVideoCameraMode"),
+        .package(path: "../Packages/CreatorCameraMode")
     ],
     targets: [
         .target(
@@ -95,6 +99,8 @@ let package = Package(
         .target(name: "PanoramaCameraModeBridge", dependencies: [.product(name: "PanoramaCameraMode", package: "PanoramaCameraMode")], path: "Sources/PanoramaCameraMode"),
         .target(name: "SlowMotionCameraModeBridge", dependencies: [.product(name: "SlowMotionCameraMode", package: "SlowMotionCameraMode")], path: "Sources/SlowMotionCameraMode"),
         .target(name: "TimeLapseCameraModeBridge", dependencies: [.product(name: "TimeLapseCameraMode", package: "TimeLapseCameraMode")], path: "Sources/TimeLapseCameraMode"),
+        .target(name: "DualVideoCameraModeBridge", dependencies: [.product(name: "DualVideoCameraMode", package: "DualVideoCameraMode")], path: "Sources/DualVideoCameraMode"),
+        .target(name: "CreatorCameraModeBridge", dependencies: [.product(name: "CreatorCameraMode", package: "CreatorCameraMode")], path: "Sources/CreatorCameraMode"),
         .target(
             name: "SensorEngine",
             dependencies: [.product(name: "CameraEngineCore", package: "CameraEngineKit")]
