@@ -12,6 +12,105 @@ struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
     let fields: [String: String]
 }
 
+enum CameraPrivacySanitizer {
+    static let redacted = "[redacted]"
+
+    private static let embeddedPathPattern = try! NSRegularExpression(
+        pattern: #"(?:file://)?/(?:Users|private|var|tmp|Library|Volumes)/[^\s,;\]\)\}\"']+"#
+    )
+    private static let captureDevicePattern = try! NSRegularExpression(
+        pattern: #"com\.apple\.avfoundation\.avcapturedevice[^\s,;\]\)\}\"']*"#,
+        options: [.caseInsensitive]
+    )
+
+    static func sanitizedFields(_ fields: [String: String]) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: fields.map { key, value in
+            (key, sanitizedString(value, key: key))
+        })
+    }
+
+    static func sanitizedJSONData<T: Encodable>(
+        _ value: T,
+        dateEncodingStrategy: JSONEncoder.DateEncodingStrategy = .iso8601
+    ) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = dateEncodingStrategy
+        let object = try JSONSerialization.jsonObject(with: encoder.encode(value))
+        let sanitized = sanitizedJSONObject(object)
+        return try JSONSerialization.data(
+            withJSONObject: sanitized,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+    }
+
+    static func sanitizedDiagnosticLogData(_ data: Data) -> Data {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var sanitized = Data()
+        for line in data.split(separator: 0x0A) {
+            guard let entry = try? decoder.decode(CameraDiagnosticEntry.self, from: Data(line)),
+                  var encoded = try? encoder.encode(CameraDiagnosticEntry(
+                    timestamp: entry.timestamp,
+                    sessionID: entry.sessionID,
+                    sequence: entry.sequence,
+                    event: entry.event,
+                    fields: sanitizedFields(entry.fields)
+                  )) else { continue }
+            encoded.append(0x0A)
+            sanitized.append(encoded)
+        }
+        return sanitized
+    }
+
+    private static func sanitizedJSONObject(_ value: Any, key: String? = nil) -> Any {
+        if let string = value as? String {
+            return sanitizedString(string, key: key)
+        }
+        if let values = value as? [Any] {
+            return values.map { sanitizedJSONObject($0, key: key) }
+        }
+        if let dictionary = value as? [String: Any] {
+            var result: [String: Any] = [:]
+            for (nestedKey, nestedValue) in dictionary {
+                result[nestedKey] = sanitizedJSONObject(nestedValue, key: nestedKey)
+            }
+            return result
+        }
+        return value
+    }
+
+    private static func sanitizedString(_ value: String, key: String?) -> String {
+        if let key, isSensitiveKey(key) { return redacted }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("/") || trimmed.lowercased().hasPrefix("file://") {
+            return redacted
+        }
+        return replacingMatches(
+            in: replacingMatches(in: value, regex: captureDevicePattern),
+            regex: embeddedPathPattern
+        )
+    }
+
+    private static func isSensitiveKey(_ key: String) -> Bool {
+        let normalized = key.lowercased().filter(\.isLetter)
+        return normalized.contains("path")
+            || normalized.contains("filename")
+            || normalized.contains("url")
+            || normalized.contains("manifest")
+            || normalized.contains("deviceid")
+            || normalized.contains("photolibraryidentifier")
+    }
+
+    private static func replacingMatches(in value: String, regex: NSRegularExpression) -> String {
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        return regex.stringByReplacingMatches(
+            in: value,
+            range: range,
+            withTemplate: redacted
+        )
+    }
+}
+
 /// Privacy-safe, persistent camera diagnostics. It records device and capture
 /// graph metadata only. Captured media paths, user-selected filenames, photo,
 /// video, audio, and user content are never written to the log. App-generated
@@ -82,7 +181,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     func beginCinematicFocusAttempt(fields: [String: String]) {
-        var breadcrumb = fields
+        var breadcrumb = CameraPrivacySanitizer.sanitizedFields(fields)
         breadcrumb["session_id"] = sessionIdentifier
         breadcrumb["began_at"] = ISO8601DateFormatter().string(from: Date())
         UserDefaults.standard.set(breadcrumb, forKey: Self.cinematicFocusBreadcrumbKey)
@@ -99,12 +198,13 @@ final class CameraDiagnostics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         sequence += 1
+        let sanitizedFields = CameraPrivacySanitizer.sanitizedFields(fields)
         let entry = CameraDiagnosticEntry(
             timestamp: Self.timestamp(Date()),
             sessionID: sessionIdentifier,
             sequence: sequence,
             event: event,
-            fields: fields
+            fields: sanitizedFields
         )
         do {
             try rotateIfNeededLocked()
@@ -219,7 +319,9 @@ final class CameraDiagnostics: @unchecked Sendable {
             isDirectory: false
         )
         if fileManager.fileExists(atPath: logURL.path) {
-            try fileManager.copyItem(at: logURL, to: packageURL)
+            let logData = try Data(contentsOf: logURL)
+            try CameraPrivacySanitizer.sanitizedDiagnosticLogData(logData)
+                .write(to: packageURL, options: .atomic)
         } else {
             try Data().write(to: packageURL, options: .atomic)
         }

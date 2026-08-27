@@ -669,6 +669,22 @@ final class CameraFeatureModelsTests: XCTestCase {
             sessionIdentifier: "TEST-SESSION"
         )
         diagnostics.record("multicam_test_event", fields: ["front_type": "ultra_wide"])
+        let legacyEntry = CameraDiagnosticEntry(
+            timestamp: "1970-01-01T00:00:00Z",
+            sessionID: "LEGACY",
+            sequence: 999,
+            event: "legacy_event",
+            fields: [
+                "manifest": "/private/var/mobile/legacy.json",
+                "device": "com.apple.avfoundation.avcapturedevice.built-in_video:7"
+            ]
+        )
+        var legacyLine = try JSONEncoder().encode(legacyEntry)
+        legacyLine.append(0x0A)
+        let legacyHandle = try FileHandle(forWritingTo: diagnostics.logURL)
+        try legacyHandle.seekToEnd()
+        try legacyHandle.write(contentsOf: legacyLine)
+        try legacyHandle.close()
         let packageURL = try diagnostics.makePackage(now: Date(timeIntervalSince1970: 0))
         let lines = try String(contentsOf: packageURL, encoding: .utf8)
             .split(separator: "\n")
@@ -680,6 +696,46 @@ final class CameraFeatureModelsTests: XCTestCase {
                 && entry.sessionID == "TEST-SESSION"
                 && entry.fields["front_type"] == "ultra_wide"
         })
+        let exportedLegacy = try XCTUnwrap(entries.first(where: { $0.event == "legacy_event" }))
+        XCTAssertEqual(exportedLegacy.fields["manifest"], CameraPrivacySanitizer.redacted)
+        XCTAssertFalse(exportedLegacy.fields["device", default: ""].contains("avcapturedevice"))
+    }
+
+    func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDiagnosticsPrivacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let diagnostics = CameraDiagnostics(
+            baseDirectoryURL: root,
+            sessionIdentifier: "PRIVACY-TEST"
+        )
+        diagnostics.record("privacy_test", fields: [
+            "manifest": "/private/var/mobile/Containers/Data/result.json",
+            "device_id": "com.apple.avfoundation.avcapturedevice.built-in_video:5",
+            "error": "failed at /Users/test/Capture.mov on com.apple.avfoundation.avcapturedevice.built-in_video:1",
+            "role": "backWide"
+        ])
+
+        let entries = try String(contentsOf: diagnostics.logURL, encoding: .utf8)
+            .split(separator: "\n")
+            .map { try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0.utf8)) }
+        let entry = try XCTUnwrap(entries.last(where: { $0.event == "privacy_test" }))
+        XCTAssertEqual(entry.fields["manifest"], CameraPrivacySanitizer.redacted)
+        XCTAssertEqual(entry.fields["device_id"], CameraPrivacySanitizer.redacted)
+        XCTAssertEqual(entry.fields["role"], "backWide")
+        XCTAssertFalse(entry.fields["error", default: ""].contains("/Users/"))
+        XCTAssertFalse(entry.fields["error", default: ""].contains("avcapturedevice"))
+
+        let sanitizedManifest = try CameraPrivacySanitizer.sanitizedJSONData([
+            "deviceIDs": ["opaque-wide-id", "opaque-front-id"],
+            "urls": ["memory://take/front", "/tmp/rear.heic"],
+            "roles": ["backWide", "front"]
+        ])
+        let manifestText = try XCTUnwrap(String(data: sanitizedManifest, encoding: .utf8))
+        XCTAssertFalse(manifestText.contains("opaque-wide-id"))
+        XCTAssertFalse(manifestText.contains("memory://"))
+        XCTAssertFalse(manifestText.contains("/tmp/"))
+        XCTAssertTrue(manifestText.contains("backWide"))
     }
 
     func testDiagnosticsICloudExporterUsesPublicDocumentsFolderAndAvoidsCollisions() throws {

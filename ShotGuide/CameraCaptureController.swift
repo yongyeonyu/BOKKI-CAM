@@ -1556,8 +1556,7 @@ final class CameraCaptureController: ObservableObject {
                 "derivative_error_count": String(memoryResult.manifest.errors.count),
                 "maximum_host_delta_nanoseconds": String(maximumHostDelta),
                 "maximum_presentation_delta_nanoseconds": String(maximumPresentationDelta),
-                "photo_library_failure_count": String(saveSummary.failures.count),
-                "manifest": manifestURL.path
+                "photo_library_failure_count": String(saveSummary.failures.count)
             ])
         } catch is CancellationError {
             CameraDiagnostics.shared.record("multi_photo_processing_cancelled", fields: [
@@ -3218,10 +3217,7 @@ final class CameraCaptureController: ObservableObject {
             photoLibraryFailures: photoLibraryFailures,
             savedAt: Date()
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(manifest).write(to: url, options: .atomic)
+        try CameraPrivacySanitizer.sanitizedJSONData(manifest).write(to: url, options: .atomic)
         return url
     }
 
