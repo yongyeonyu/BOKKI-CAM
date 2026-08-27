@@ -2,6 +2,7 @@
 import CameraCore
 import CameraOverlayKit
 import CoreImage
+import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
@@ -28,6 +29,203 @@ struct DualAspectCaptureSet: Codable, Equatable, Sendable {
     let manifestURL: URL
 }
 
+struct UnusedAudioCompanionMovie: Equatable, Sendable {
+    let wavURL: URL
+    let movieURL: URL
+}
+
+actor UnusedAudioCompanionMovieProcessor {
+    func process(
+        wavURL: URL,
+        frontVideoURL: URL,
+        backVideoURL: URL
+    ) async throws -> UnusedAudioCompanionMovie {
+        let asset = AVURLAsset(url: wavURL)
+        guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw CaptureError.captureFailed("미사용 마이크 WAV의 오디오 트랙을 찾을 수 없습니다.")
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds > 0 else {
+            throw CaptureError.captureFailed("미사용 마이크 WAV의 길이가 올바르지 않습니다.")
+        }
+        let formatDescriptions = try await audioTrack.load(.formatDescriptions)
+        guard let audioFormat = formatDescriptions.first else {
+            throw CaptureError.captureFailed("미사용 마이크 WAV 형식을 확인할 수 없습니다.")
+        }
+        let outputURL = wavURL.deletingPathExtension()
+            .appendingPathExtension("audio.mov")
+        try? FileManager.default.removeItem(at: outputURL)
+
+        let reader = try AVAssetReader(asset: asset)
+        let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+        audioOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(audioOutput) else {
+            throw CaptureError.captureFailed("미사용 마이크 WAV reader를 구성할 수 없습니다.")
+        }
+        reader.add(audioOutput)
+
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: 1_280,
+                AVVideoHeightKey: 720,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: 450_000,
+                    AVVideoExpectedSourceFrameRateKey: 1,
+                    AVVideoMaxKeyFrameIntervalKey: 1
+                ]
+            ]
+        )
+        videoInput.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 1_280,
+                kCVPixelBufferHeightKey as String: 720,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+        )
+        let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(audioFormat)?.pointee
+        let audioInput = AVAssetWriterInput(
+            mediaType: .audio,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
+                AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
+                AVLinearPCMBitDepthKey: 24,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ],
+            sourceFormatHint: audioFormat
+        )
+        audioInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
+            throw CaptureError.captureFailed("미사용 마이크 동반 MOV writer를 구성할 수 없습니다.")
+        }
+        writer.add(videoInput)
+        writer.add(audioInput)
+        guard writer.startWriting() else {
+            throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV writer를 시작할 수 없습니다.")
+        }
+        guard reader.startReading() else {
+            writer.cancelWriting()
+            throw reader.error ?? CaptureError.captureFailed("미사용 마이크 WAV reader를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let frame = try makeReferenceFrame(
+            frontFilename: frontVideoURL.lastPathComponent,
+            backFilename: backVideoURL.lastPathComponent,
+            audioFilename: wavURL.lastPathComponent
+        )
+        try await append(frame, to: adaptor, input: videoInput, at: .zero)
+        let lastFrameTime = CMTime(
+            seconds: max(duration.seconds - 1.0 / 30.0, 1.0 / 30.0),
+            preferredTimescale: 600
+        )
+        try await append(frame, to: adaptor, input: videoInput, at: lastFrameTime)
+        videoInput.markAsFinished()
+
+        while let sampleBuffer = audioOutput.copyNextSampleBuffer() {
+            while !audioInput.isReadyForMoreMediaData {
+                if writer.status == .failed || reader.status == .failed {
+                    throw writer.error ?? reader.error
+                        ?? CaptureError.captureFailed("미사용 마이크 동반 MOV 오디오 입력이 중단되었습니다.")
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard audioInput.append(sampleBuffer) else {
+                throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV에 오디오를 기록할 수 없습니다.")
+            }
+        }
+        guard reader.status == .completed else {
+            throw reader.error ?? CaptureError.captureFailed("미사용 마이크 WAV 읽기가 완료되지 않았습니다.")
+        }
+        audioInput.markAsFinished()
+        writer.endSession(atSourceTime: duration)
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV가 완료되지 않았습니다.")
+        }
+
+        return UnusedAudioCompanionMovie(wavURL: wavURL, movieURL: outputURL)
+    }
+
+    private func append(
+        _ buffer: CVPixelBuffer,
+        to adaptor: AVAssetWriterInputPixelBufferAdaptor,
+        input: AVAssetWriterInput,
+        at time: CMTime
+    ) async throws {
+        while !input.isReadyForMoreMediaData {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        guard adaptor.append(buffer, withPresentationTime: time) else {
+            throw CaptureError.captureFailed("미사용 마이크 동반 MOV의 검은 화면을 기록할 수 없습니다.")
+        }
+    }
+
+    private func makeReferenceFrame(
+        frontFilename: String,
+        backFilename: String,
+        audioFilename: String
+    ) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            1_280,
+            720,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        guard status == kCVReturnSuccess, let pixelBuffer else {
+            throw CaptureError.captureFailed("미사용 마이크 동반 MOV frame buffer를 만들 수 없습니다.")
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer),
+              let context = CGContext(
+                data: baseAddress,
+                width: 1_280,
+                height: 720,
+                bitsPerComponent: 8,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
+                    | CGImageAlphaInfo.premultipliedFirst.rawValue
+              ) else {
+            throw CaptureError.captureFailed("미사용 마이크 동반 MOV 화면을 만들 수 없습니다.")
+        }
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1_280, height: 720))
+        let font = CTFontCreateWithName("SFMono-Regular" as CFString, 30, nil)
+        let color = CGColor(gray: 0.92, alpha: 1)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+        ]
+        let lines = [
+            "ShotGuide Unused Microphone",
+            "Front video: \(frontFilename)",
+            "Back video: \(backFilename)",
+            "Lossless audio: \(audioFilename)"
+        ]
+        for (index, text) in lines.enumerated() {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: attributes)
+            )
+            context.textPosition = CGPoint(x: 80, y: 500 - CGFloat(index) * 62)
+            CTLineDraw(line, context)
+        }
+        return pixelBuffer
+    }
+}
+
 actor DualAspectVideoProcessor {
     func process(
         sourceURL: URL,
@@ -43,7 +241,10 @@ actor DualAspectVideoProcessor {
         let outputURL = directory.appendingPathComponent("video-\(aspectRatio.rawValue.replacingOccurrences(of: ":", with: "x")).mov")
         let derivative = try await export(
             sourceURL: sourceURL,
-            target: target,
+            targetRatio: Self.ratio(for: target),
+            aspectRatioLabel: target.rawValue,
+            preferredOutputSize: nil,
+            expectsPortrait: target == .nineBySixteen,
             center: CGPoint(x: 0.5, y: 0.5),
             outputURL: outputURL
         )
@@ -53,6 +254,8 @@ actor DualAspectVideoProcessor {
 
     func process(
         sourceURL: URL,
+        verticalResolution: CaptureVideoResolution = .hd1080,
+        horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
     ) async throws -> DualAspectCaptureSet {
@@ -63,15 +266,29 @@ actor DualAspectVideoProcessor {
 
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+        let verticalOutput = Self.outputDescriptor(
+            resolution: verticalResolution,
+            portrait: true
+        )
+        let horizontalOutput = Self.outputDescriptor(
+            resolution: horizontalResolution,
+            portrait: false
+        )
         async let vertical = export(
             sourceURL: masterURL,
-            target: .nineBySixteen,
+            targetRatio: verticalOutput.ratio,
+            aspectRatioLabel: verticalOutput.label,
+            preferredOutputSize: verticalOutput.size,
+            expectsPortrait: true,
             center: verticalCenter,
             outputURL: verticalURL
         )
         async let horizontal = export(
             sourceURL: masterURL,
-            target: .sixteenByNine,
+            targetRatio: horizontalOutput.ratio,
+            aspectRatioLabel: horizontalOutput.label,
+            preferredOutputSize: horizontalOutput.size,
+            expectsPortrait: false,
             center: horizontalCenter,
             outputURL: horizontalURL
         )
@@ -94,6 +311,8 @@ actor DualAspectVideoProcessor {
     func process(
         verticalSourceURL: URL,
         horizontalSourceURL: URL,
+        verticalResolution: CaptureVideoResolution = .hd1080,
+        horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
     ) async throws -> (vertical: DualAspectDerivative, horizontal: DualAspectDerivative) {
@@ -101,15 +320,29 @@ actor DualAspectVideoProcessor {
         let directory = try makeDirectory(captureID: captureID)
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+        let verticalOutput = Self.outputDescriptor(
+            resolution: verticalResolution,
+            portrait: true
+        )
+        let horizontalOutput = Self.outputDescriptor(
+            resolution: horizontalResolution,
+            portrait: false
+        )
         let vertical = try await export(
             sourceURL: verticalSourceURL,
-            target: .nineBySixteen,
+            targetRatio: verticalOutput.ratio,
+            aspectRatioLabel: verticalOutput.label,
+            preferredOutputSize: verticalOutput.size,
+            expectsPortrait: true,
             center: verticalCenter,
             outputURL: verticalURL
         )
         let horizontal = try await export(
             sourceURL: horizontalSourceURL,
-            target: .sixteenByNine,
+            targetRatio: horizontalOutput.ratio,
+            aspectRatioLabel: horizontalOutput.label,
+            preferredOutputSize: horizontalOutput.size,
+            expectsPortrait: false,
             center: horizontalCenter,
             outputURL: horizontalURL
         )
@@ -122,7 +355,10 @@ actor DualAspectVideoProcessor {
 
     private func export(
         sourceURL: URL,
-        target: AspectRatio,
+        targetRatio: CGFloat,
+        aspectRatioLabel: String,
+        preferredOutputSize: CGSize?,
+        expectsPortrait: Bool?,
         center: CGPoint,
         outputURL: URL
     ) async throws -> DualAspectDerivative {
@@ -140,12 +376,10 @@ actor DualAspectVideoProcessor {
         guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
             throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
         }
-        let crop = AspectCropCalculator().crop(
-            sourceWidth: displayRect.width,
-            sourceHeight: displayRect.height,
-            target: target,
-            centerX: center.x,
-            centerY: center.y
+        let crop = Self.cropRect(
+            source: displayRect,
+            targetRatio: targetRatio,
+            center: center
         )
         let maximumOutput = displayRect.size
         let composition = AVMutableComposition()
@@ -170,12 +404,16 @@ actor DualAspectVideoProcessor {
             )
         }
 
-        let outputSize = Self.outputSize(crop: crop, maximum: maximumOutput)
+        let outputSize = Self.outputSize(
+            crop: crop,
+            preferred: preferredOutputSize,
+            maximum: maximumOutput
+        )
         let normalizedOrientation = preferredTransform.concatenating(
             CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
         )
         let cropped = normalizedOrientation.concatenating(
-            CGAffineTransform(translationX: -crop.x, y: -crop.y)
+            CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
         )
         let scale = outputSize.width / crop.width
         let transform = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
@@ -201,20 +439,14 @@ actor DualAspectVideoProcessor {
         try await exporter.export(to: outputURL, as: .mov)
         try await Self.validateOutput(
             at: outputURL,
-            target: target,
+            expectsPortrait: expectsPortrait,
             expectedSize: outputSize
         )
-        let aspectRatio: String
-        switch target {
-        case .nineBySixteen: aspectRatio = "9:16"
-        case .sixteenByNine: aspectRatio = "16:9"
-        default: aspectRatio = target.rawValue
-        }
         return DualAspectDerivative(
-            aspectRatio: aspectRatio,
+            aspectRatio: aspectRatioLabel,
             fileURL: outputURL,
-            cropX: crop.x,
-            cropY: crop.y,
+            cropX: crop.minX,
+            cropY: crop.minY,
             cropWidth: crop.width,
             cropHeight: crop.height,
             outputWidth: Int(outputSize.width),
@@ -224,7 +456,7 @@ actor DualAspectVideoProcessor {
 
     private static func validateOutput(
         at url: URL,
-        target: AspectRatio,
+        expectsPortrait: Bool?,
         expectedSize: CGSize
     ) async throws {
         let asset = AVURLAsset(url: url)
@@ -239,15 +471,9 @@ actor DualAspectVideoProcessor {
             && abs(transform.d - 1) < 0.001
             && abs(transform.tx) < 0.001
             && abs(transform.ty) < 0.001
-        let hasExpectedRaster: Bool
-        switch target {
-        case .sixteenByNine:
-            hasExpectedRaster = naturalSize.width > naturalSize.height
-        case .nineBySixteen:
-            hasExpectedRaster = naturalSize.height > naturalSize.width
-        default:
-            hasExpectedRaster = true
-        }
+        let hasExpectedRaster = expectsPortrait.map {
+            $0 ? naturalSize.height > naturalSize.width : naturalSize.width > naturalSize.height
+        } ?? true
         guard isIdentity,
               hasExpectedRaster,
               abs(naturalSize.width - expectedSize.width) < 1,
@@ -257,13 +483,75 @@ actor DualAspectVideoProcessor {
     }
 
     private static func outputSize(
-        crop: CameraOverlayKit.CropRect,
+        crop: CGRect,
+        preferred: CGSize?,
         maximum: CGSize
     ) -> CGSize {
-        let scale = min(1, maximum.width / crop.width, maximum.height / crop.height)
-        let width = max(2, Int((crop.width * scale).rounded(.down)) & ~1)
-        let height = max(2, Int((crop.height * scale).rounded(.down)) & ~1)
+        let requested = preferred ?? crop.size
+        let scale = min(
+            1,
+            crop.width / max(requested.width, 1),
+            crop.height / max(requested.height, 1),
+            maximum.width / max(requested.width, 1),
+            maximum.height / max(requested.height, 1)
+        )
+        let width = max(2, Int((requested.width * scale).rounded(.down)) & ~1)
+        let height = max(2, Int((requested.height * scale).rounded(.down)) & ~1)
         return CGSize(width: width, height: height)
+    }
+
+    private static func cropRect(
+        source: CGRect,
+        targetRatio: CGFloat,
+        center: CGPoint
+    ) -> CGRect {
+        let ratio = max(targetRatio, 0.01)
+        let sourceRatio = source.width / max(source.height, 1)
+        let size: CGSize
+        if sourceRatio > ratio {
+            size = CGSize(width: source.height * ratio, height: source.height)
+        } else {
+            size = CGSize(width: source.width, height: source.width / ratio)
+        }
+        let overflowX = max(0, source.width - size.width)
+        let overflowY = max(0, source.height - size.height)
+        return CGRect(
+            x: source.minX + overflowX * min(max(center.x, 0), 1),
+            y: source.minY + overflowY * min(max(center.y, 0), 1),
+            width: size.width,
+            height: size.height
+        ).integral
+    }
+
+    private static func outputDescriptor(
+        resolution: CaptureVideoResolution,
+        portrait: Bool
+    ) -> (size: CGSize, ratio: CGFloat, label: String) {
+        let fallback = resolution.isAutomatic ? CaptureVideoResolution.hd1080 : resolution
+        let width = portrait ? min(fallback.width, fallback.height) : max(fallback.width, fallback.height)
+        let height = portrait ? max(fallback.width, fallback.height) : min(fallback.width, fallback.height)
+        let divisor = greatestCommonDivisor(width, height)
+        return (
+            CGSize(width: width, height: height),
+            CGFloat(width) / CGFloat(max(height, 1)),
+            "\(width / divisor):\(height / divisor)"
+        )
+    }
+
+    private static func ratio(for target: AspectRatio) -> CGFloat {
+        switch target {
+        case .fourByThree: 4.0 / 3.0
+        case .sixteenByNine: 16.0 / 9.0
+        case .oneByOne: 1
+        case .nineBySixteen: 9.0 / 16.0
+        }
+    }
+
+    private static func greatestCommonDivisor(_ lhs: Int, _ rhs: Int) -> Int {
+        var a = abs(lhs)
+        var b = abs(rhs)
+        while b != 0 { (a, b) = (b, a % b) }
+        return max(a, 1)
     }
 
     private func makeDirectory(captureID: String) throws -> URL {

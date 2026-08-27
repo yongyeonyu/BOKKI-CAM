@@ -912,22 +912,34 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     let side: DualCaptureCameraSide?
     let audioRouteID: String?
-    let recorder: DualCaptureRecordingCoordinator
+    let recorder: DualCaptureRecordingCoordinator?
     let frameTelemetry: DualCaptureFrameTelemetry?
     let previewDriver: CameraSensorDriver?
+    let audioWaveformMeter: AudioWaveformMeter?
+    let audioWaveformRouteID: String?
+    let audioWaveformLabel: String?
+    let audioWaveformIsShared: Bool
 
     init(
         side: DualCaptureCameraSide?,
         audioRouteID: String? = nil,
-        recorder: DualCaptureRecordingCoordinator,
+        recorder: DualCaptureRecordingCoordinator? = nil,
         frameTelemetry: DualCaptureFrameTelemetry? = nil,
-        previewDriver: CameraSensorDriver? = nil
+        previewDriver: CameraSensorDriver? = nil,
+        audioWaveformMeter: AudioWaveformMeter? = nil,
+        audioWaveformRouteID: String? = nil,
+        audioWaveformLabel: String? = nil,
+        audioWaveformIsShared: Bool = false
     ) {
         self.side = side
         self.audioRouteID = audioRouteID
         self.recorder = recorder
         self.frameTelemetry = frameTelemetry
         self.previewDriver = previewDriver
+        self.audioWaveformMeter = audioWaveformMeter
+        self.audioWaveformRouteID = audioWaveformRouteID
+        self.audioWaveformLabel = audioWaveformLabel
+        self.audioWaveformIsShared = audioWaveformIsShared
     }
 
     func captureOutput(
@@ -938,9 +950,19 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
         if let side {
             previewDriver?.captureOutput(output, didOutput: sampleBuffer, from: connection)
             frameTelemetry?.recordDelivered(side: side)
-            recorder.appendVideo(sampleBuffer, side: side)
+            recorder?.appendVideo(sampleBuffer, side: side)
         } else if let audioRouteID {
-            recorder.appendAudio(sampleBuffer, routeID: audioRouteID)
+            if let audioWaveformMeter,
+               let audioWaveformRouteID,
+               let audioWaveformLabel {
+                audioWaveformMeter.consume(
+                    sampleBuffer,
+                    routeID: audioWaveformRouteID,
+                    label: audioWaveformLabel,
+                    isShared: audioWaveformIsShared
+                )
+            }
+            recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
         }
     }
 
@@ -1036,6 +1058,7 @@ actor MultiCamCaptureService {
     private var audioRoutes: [ConfiguredDualCaptureAudioRoute] = []
     private var frontAudioRouteID: String?
     private var backAudioRouteID: String?
+    private var audioWaveformMeter: AudioWaveformMeter?
     private var delegates: [DualCaptureSampleBufferDelegate] = []
     private var recorder: DualCaptureRecordingCoordinator?
     private var configured = false
@@ -1051,6 +1074,13 @@ actor MultiCamCaptureService {
 
     init() {
         session = AVCaptureMultiCamSession()
+    }
+
+    func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
+        audioWaveformMeter = meter
+        if configured, !isRecording {
+            installAudioWaveformDelegates()
+        }
     }
 
     func capabilityReport() -> DualCaptureCapabilityReport {
@@ -1542,7 +1572,11 @@ actor MultiCamCaptureService {
             DualCaptureSampleBufferDelegate(
                 side: nil,
                 audioRouteID: route.descriptor.routeID,
-                recorder: recorder
+                recorder: recorder,
+                audioWaveformMeter: audioWaveformMeter,
+                audioWaveformRouteID: waveformRouteID(for: route.descriptor),
+                audioWaveformLabel: waveformLabel(for: route.descriptor),
+                audioWaveformIsShared: waveformIsShared(route.descriptor)
             )
         }
         delegates = [frontDelegate, backDelegate] + audioDelegates
@@ -1578,7 +1612,7 @@ actor MultiCamCaptureService {
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         defer {
             self.recorder = nil
-            delegates.removeAll()
+            installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
         let manifest = try await recorder.finish()
@@ -1785,6 +1819,7 @@ actor MultiCamCaptureService {
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
         configured = true
         succeeded = true
+        installAudioWaveformDelegates()
         CameraDiagnostics.shared.record("multicam_graph_configured", fields: [
             "front_device": Self.deviceSummary(front),
             "back_device": Self.deviceSummary(back),
@@ -1932,6 +1967,46 @@ actor MultiCamCaptureService {
             "planner_reason": planned.reason ?? "none"
         ])
         return routes
+    }
+
+    private func installAudioWaveformDelegates() {
+        guard let audioWaveformMeter, !audioRoutes.isEmpty else {
+            audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
+            delegates.removeAll()
+            return
+        }
+        let audioDelegates = audioRoutes.map { route in
+            DualCaptureSampleBufferDelegate(
+                side: nil,
+                audioRouteID: route.descriptor.routeID,
+                audioWaveformMeter: audioWaveformMeter,
+                audioWaveformRouteID: waveformRouteID(for: route.descriptor),
+                audioWaveformLabel: waveformLabel(for: route.descriptor),
+                audioWaveformIsShared: waveformIsShared(route.descriptor)
+            )
+        }
+        delegates = audioDelegates
+        for (route, delegate) in zip(audioRoutes, audioDelegates) {
+            route.output.setSampleBufferDelegate(delegate, queue: route.queue)
+        }
+    }
+
+    private func waveformRouteID(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
+        "multicam.\(descriptor.role.rawValue).\(descriptor.routeID)"
+    }
+
+    private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
+        switch descriptor.role {
+        case .frontCamera: "전면 마이크"
+        case .backCamera: "후면 마이크"
+        case .aggregate: "공유 마이크"
+        case .unused: "미사용 마이크"
+        }
+    }
+
+    private func waveformIsShared(_ descriptor: DualCaptureAudioRouteDescriptor) -> Bool {
+        descriptor.role == .aggregate
+            || (frontAudioRouteID == descriptor.routeID && backAudioRouteID == descriptor.routeID)
     }
 
     private func addVideoConnection(input: AVCaptureDeviceInput, output: AVCaptureVideoDataOutput) throws {
@@ -2652,18 +2727,28 @@ actor DualAspectLensCaptureService {
 
     private let verticalOutput = AVCaptureVideoDataOutput()
     private let horizontalOutput = AVCaptureVideoDataOutput()
+    private let audioOutput = AVCaptureAudioDataOutput()
     private let verticalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.vertical")
     private let horizontalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.horizontal")
+    private let audioQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.audio")
     private var verticalInput: AVCaptureDeviceInput?
     private var horizontalInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
     private var verticalConnection: AVCaptureConnection?
     private var horizontalConnection: AVCaptureConnection?
-    private var delegates: [DualAspectSampleBufferDelegate] = []
+    private var audioConnection: AVCaptureConnection?
+    private var delegates: [NSObject] = []
     private var recorder: DualCaptureRecordingCoordinator?
+    private var audioWaveformMeter: AudioWaveformMeter?
     private let videoProcessor = DualAspectVideoProcessor()
     private var configured = false
     private var isRecording = false
-    private var frameRate = 30.0
+    private var verticalResolution = CaptureVideoResolution.hd1080
+    private var horizontalResolution = CaptureVideoResolution.hd1080
+    private var verticalFrameRate = 30.0
+    private var horizontalFrameRate = 30.0
+    private var verticalCropCenter = CGPoint(x: 0.5, y: 0.5)
+    private var horizontalCropCenter = CGPoint(x: 0.5, y: 0.5)
     private var rotationAngle: CGFloat = 90
 
     init() {
@@ -2672,19 +2757,19 @@ actor DualAspectLensCaptureService {
         horizontalSensorDriver = CameraSensorDriver(bufferLimit: 4)
     }
 
+    func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
+        audioWaveformMeter = meter
+        if configured, !isRecording {
+            installAudioWaveformDelegate()
+        }
+    }
+
     func setRotationAngle(_ angle: CGFloat) {
         rotationAngle = angle
-        guard configured else { return }
-        session.beginConfiguration()
-        if let verticalConnection,
-           verticalConnection.isVideoRotationAngleSupported(paneRotationAngle(isVertical: true)) {
-            verticalConnection.videoRotationAngle = paneRotationAngle(isVertical: true)
-        }
-        if let horizontalConnection,
-           horizontalConnection.isVideoRotationAngleSupported(paneRotationAngle(isVertical: false)) {
-            horizontalConnection.videoRotationAngle = paneRotationAngle(isVertical: false)
-        }
-        session.commitConfiguration()
+        CameraDiagnostics.shared.record("dual_aspect_rotation_changed", fields: [
+            "angle": String(describing: angle),
+            "connections_remain_sensor_native": "true"
+        ])
     }
 
     func supportReport(
@@ -2740,7 +2825,12 @@ actor DualAspectLensCaptureService {
     func start(
         verticalLensID: String?,
         horizontalLensID: String?,
-        frameRate: Double,
+        verticalResolution: CaptureVideoResolution,
+        horizontalResolution: CaptureVideoResolution,
+        verticalFrameRate: Double,
+        horizontalFrameRate: Double,
+        verticalCropCenter: CGPoint,
+        horizontalCropCenter: CGPoint,
         rotationAngle: CGFloat
     ) throws -> DualAspectLensSupportReport {
         let report = supportReport(
@@ -2759,10 +2849,22 @@ actor DualAspectLensCaptureService {
         guard !configured, !isRecording else {
             throw CaptureError.configurationFailed("Dual Aspect 후면 렌즈 그래프가 이미 실행 중입니다.")
         }
-        self.frameRate = max(1, frameRate)
+        self.verticalResolution = verticalResolution
+        self.horizontalResolution = horizontalResolution
+        self.verticalFrameRate = max(1, verticalFrameRate)
+        self.horizontalFrameRate = max(1, horizontalFrameRate)
+        self.verticalCropCenter = verticalCropCenter
+        self.horizontalCropCenter = horizontalCropCenter
         self.rotationAngle = rotationAngle
         try configureGraph(vertical: vertical, horizontal: horizontal)
         configured = true
+        if (session.hardwareCost > 1 || session.systemPressureCost > 1), audioInput != nil {
+            removeAudioGraph()
+            CameraDiagnostics.shared.record("dual_aspect_audio_removed_for_cost", fields: [
+                "hardware_cost": String(session.hardwareCost),
+                "system_pressure_cost": String(session.systemPressureCost)
+            ])
+        }
         let configuredReport = supportReport(
             verticalLensID: verticalLensID,
             horizontalLensID: horizontalLensID
@@ -2774,6 +2876,7 @@ actor DualAspectLensCaptureService {
         }
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
+        installAudioWaveformDelegate()
         session.startRunning()
         guard session.isRunning else {
             try stop()
@@ -2794,20 +2897,28 @@ actor DualAspectLensCaptureService {
         let directory = try makeTakeDirectory()
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
+        let sharedAudioRouteID = audioInput == nil ? nil : "dualAspect.shared"
+        let audioRoutes = sharedAudioRouteID.map {
+            [DualCaptureAudioRouteDescriptor(
+                routeID: $0,
+                role: .aggregate,
+                sourcePosition: "shared"
+            )]
+        } ?? []
         let coordinator = DualCaptureRecordingCoordinator(
             frontURL: verticalURL,
             backURL: horizontalURL,
-            audioRoutes: [],
-            frontAudioRouteID: nil,
-            backAudioRouteID: nil,
+            audioRoutes: audioRoutes,
+            frontAudioRouteID: sharedAudioRouteID,
+            backAudioRouteID: sharedAudioRouteID,
             stemURLs: [:],
             videoCodec: .hevc,
             hdrEnabled: false,
-            frontFrameRate: frameRate,
-            backFrameRate: frameRate,
+            frontFrameRate: verticalFrameRate,
+            backFrameRate: horizontalFrameRate,
             videoRotationAngle: rotationAngle,
-            frontVideoRotationAngle: paneRotationAngle(isVertical: true),
-            backVideoRotationAngle: paneRotationAngle(isVertical: false)
+            frontVideoRotationAngle: rotationAngle,
+            backVideoRotationAngle: rotationAngle
         )
         recorder = coordinator
         let verticalDelegate = DualAspectSampleBufferDelegate(
@@ -2820,14 +2931,33 @@ actor DualAspectLensCaptureService {
             side: .back,
             recorder: coordinator
         )
-        delegates = [verticalDelegate, horizontalDelegate]
+        let audioDelegate = sharedAudioRouteID.map { routeID in
+            DualCaptureSampleBufferDelegate(
+                side: nil,
+                audioRouteID: routeID,
+                recorder: coordinator,
+                audioWaveformMeter: audioWaveformMeter,
+                audioWaveformRouteID: "dualAspect.shared",
+                audioWaveformLabel: "공유 마이크",
+                audioWaveformIsShared: true
+            )
+        }
+        var retainedDelegates: [NSObject] = [verticalDelegate, horizontalDelegate]
+        if let audioDelegate { retainedDelegates.append(audioDelegate) }
+        delegates = retainedDelegates
         verticalOutput.setSampleBufferDelegate(verticalDelegate, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalDelegate, queue: horizontalQueue)
+        if let audioDelegate {
+            audioOutput.setSampleBufferDelegate(audioDelegate, queue: audioQueue)
+        }
         isRecording = true
         CameraDiagnostics.shared.record("dual_aspect_lens_recording_started", fields: [
             "vertical_lens_id": verticalInput?.device.uniqueID ?? "none",
             "horizontal_lens_id": horizontalInput?.device.uniqueID ?? "none",
-            "frame_rate": String(frameRate)
+            "vertical_resolution": verticalResolution.rawValue,
+            "horizontal_resolution": horizontalResolution.rawValue,
+            "vertical_frame_rate": String(verticalFrameRate),
+            "horizontal_frame_rate": String(horizontalFrameRate)
         ])
     }
 
@@ -2837,11 +2967,17 @@ actor DualAspectLensCaptureService {
         self.recorder = nil
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
+        audioOutput.setSampleBufferDelegate(nil, queue: nil)
         delegates.removeAll()
+        defer { installAudioWaveformDelegate() }
         let manifest = try await recorder.finish()
         let derivatives = try await videoProcessor.process(
             verticalSourceURL: manifest.frontVideoURL,
-            horizontalSourceURL: manifest.backVideoURL
+            horizontalSourceURL: manifest.backVideoURL,
+            verticalResolution: verticalResolution,
+            horizontalResolution: horizontalResolution,
+            verticalCenter: verticalCropCenter,
+            horizontalCenter: horizontalCropCenter
         )
         let processedManifest = DualCaptureSyncManifest(
             commonStartSeconds: manifest.commonStartSeconds,
@@ -2861,8 +2997,8 @@ actor DualAspectLensCaptureService {
         return DualCaptureTake(
             frontVideoURL: derivatives.vertical.fileURL,
             backVideoURL: derivatives.horizontal.fileURL,
-            audioURL: nil,
-            audioStemURLs: [],
+            audioURL: manifest.audioURL,
+            audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
             manifest: processedManifest
         )
     }
@@ -2873,18 +3009,23 @@ actor DualAspectLensCaptureService {
         }
         verticalOutput.setSampleBufferDelegate(nil, queue: nil)
         horizontalOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioOutput.setSampleBufferDelegate(nil, queue: nil)
         delegates.removeAll()
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
         if let verticalInput, session.inputs.contains(where: { $0 === verticalInput }) { session.removeInput(verticalInput) }
         if let horizontalInput, session.inputs.contains(where: { $0 === horizontalInput }) { session.removeInput(horizontalInput) }
+        if let audioInput, session.inputs.contains(where: { $0 === audioInput }) { session.removeInput(audioInput) }
         if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
         if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
+        if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
         session.commitConfiguration()
         verticalInput = nil
         horizontalInput = nil
+        audioInput = nil
         verticalConnection = nil
         horizontalConnection = nil
+        audioConnection = nil
         configured = false
         CameraDiagnostics.shared.record("dual_aspect_lens_graph_stopped")
     }
@@ -2895,16 +3036,36 @@ actor DualAspectLensCaptureService {
     ) throws {
         let verticalInput = try AVCaptureDeviceInput(device: vertical)
         let horizontalInput = try AVCaptureDeviceInput(device: horizontal)
-        try configureFormat(vertical, frameRate: frameRate)
-        try configureFormat(horizontal, frameRate: frameRate)
+        let candidateAudioInput: AVCaptureDeviceInput?
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+           let audioDevice = AVCaptureDevice.default(for: .audio) {
+            candidateAudioInput = try? AVCaptureDeviceInput(device: audioDevice)
+        } else {
+            candidateAudioInput = nil
+        }
+        try configureFormat(
+            vertical,
+            resolution: verticalResolution,
+            frameRate: verticalFrameRate
+        )
+        try configureFormat(
+            horizontal,
+            resolution: horizontalResolution,
+            frameRate: horizontalFrameRate
+        )
         session.beginConfiguration()
         var succeeded = false
         defer {
             if !succeeded {
                 if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
                 if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
+                if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
                 if session.inputs.contains(where: { $0 === verticalInput }) { session.removeInput(verticalInput) }
                 if session.inputs.contains(where: { $0 === horizontalInput }) { session.removeInput(horizontalInput) }
+                if let candidateAudioInput,
+                   session.inputs.contains(where: { $0 === candidateAudioInput }) {
+                    session.removeInput(candidateAudioInput)
+                }
             }
             session.commitConfiguration()
         }
@@ -2919,18 +3080,72 @@ actor DualAspectLensCaptureService {
         let verticalConnection = try addConnection(
             input: verticalInput,
             output: verticalOutput,
-            rotationAngle: paneRotationAngle(isVertical: true)
+            rotationAngle: 0
         )
         let horizontalConnection = try addConnection(
             input: horizontalInput,
             output: horizontalOutput,
-            rotationAngle: paneRotationAngle(isVertical: false)
+            rotationAngle: 0
         )
+        if let candidateAudioInput,
+           session.canAddInput(candidateAudioInput),
+           session.canAddOutput(audioOutput),
+           let port = candidateAudioInput.ports.first(where: { $0.mediaType == .audio }) {
+            session.addInputWithNoConnections(candidateAudioInput)
+            session.addOutputWithNoConnections(audioOutput)
+            let connection = AVCaptureConnection(inputPorts: [port], output: audioOutput)
+            if session.canAddConnection(connection) {
+                session.addConnection(connection)
+                self.audioInput = candidateAudioInput
+                audioConnection = connection
+            } else {
+                session.removeOutput(audioOutput)
+                session.removeInput(candidateAudioInput)
+            }
+        }
         self.verticalInput = verticalInput
         self.horizontalInput = horizontalInput
         self.verticalConnection = verticalConnection
         self.horizontalConnection = horizontalConnection
         succeeded = true
+    }
+
+    private func installAudioWaveformDelegate() {
+        guard audioInput != nil, let audioWaveformMeter else {
+            audioOutput.setSampleBufferDelegate(nil, queue: nil)
+            delegates.removeAll()
+            return
+        }
+        let delegate = DualCaptureSampleBufferDelegate(
+            side: nil,
+            audioRouteID: "dualAspect.shared",
+            audioWaveformMeter: audioWaveformMeter,
+            audioWaveformRouteID: "dualAspect.shared",
+            audioWaveformLabel: "공유 마이크",
+            audioWaveformIsShared: true
+        )
+        delegates = [delegate]
+        audioOutput.setSampleBufferDelegate(delegate, queue: audioQueue)
+    }
+
+    private func removeAudioGraph() {
+        audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        session.beginConfiguration()
+        if let audioConnection,
+           session.connections.contains(where: { $0 === audioConnection }) {
+            session.removeConnection(audioConnection)
+        }
+        if session.outputs.contains(where: { $0 === audioOutput }) {
+            session.removeOutput(audioOutput)
+        }
+        if let audioInput,
+           session.inputs.contains(where: { $0 === audioInput }) {
+            session.removeInput(audioInput)
+        }
+        session.commitConfiguration()
+        audioConnection = nil
+        audioInput = nil
+        delegates.removeAll()
     }
 
     private func addConnection(
@@ -2952,21 +3167,21 @@ actor DualAspectLensCaptureService {
         return connection
     }
 
-    private func paneRotationAngle(isVertical: Bool) -> CGFloat {
-        let normalized = rotationAngle.truncatingRemainder(dividingBy: 360)
-        if isVertical {
-            return normalized == 270 ? 270 : 90
-        }
-        return normalized == 180 ? 180 : 0
-    }
-
-    private func configureFormat(_ device: AVCaptureDevice, frameRate: Double) throws {
+    private func configureFormat(
+        _ device: AVCaptureDevice,
+        resolution: CaptureVideoResolution,
+        frameRate: Double
+    ) throws {
         let candidate = device.formats
             .filter(\.isMultiCamSupported)
             .filter { format in
-                format.videoSupportedFrameRateRanges.contains {
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let matchesResolution = resolution.isAutomatic
+                    || (Int(dimensions.width) == resolution.width
+                        && Int(dimensions.height) == resolution.height)
+                return format.videoSupportedFrameRateRanges.contains {
                     $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
-                }
+                } && matchesResolution
             }
             .max { lhs, rhs in
                 let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)

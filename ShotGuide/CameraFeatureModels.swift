@@ -218,6 +218,7 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
     let maximumFrameRate: Double
     let pixelFormatType: UInt32
     let supportsHDR: Bool
+    let supportsMultiCam: Bool
     let supportsCinematicVideo: Bool
     let supportsSpatialVideo: Bool
 

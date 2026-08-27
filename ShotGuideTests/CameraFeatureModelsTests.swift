@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import struct CameraCore.CaptureClock
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
@@ -502,6 +503,54 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded, configuration)
     }
 
+    func testDualAspectConfigurationPersistsEachPaneFormatIndependently() throws {
+        let configuration = DualAspectPreviewConfiguration(
+            lensConfiguration: DualAspectLensConfiguration(
+                verticalLensID: "back-wide",
+                horizontalLensID: "back-telephoto"
+            ),
+            verticalResolution: CaptureVideoResolution(width: 1_920, height: 1_080),
+            horizontalResolution: CaptureVideoResolution(width: 3_840, height: 2_160),
+            verticalFrameRate: 60,
+            horizontalFrameRate: 30
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectPreviewConfiguration.self,
+            from: JSONEncoder().encode(configuration)
+        )
+
+        XCTAssertEqual(decoded, configuration)
+        XCTAssertEqual(decoded.resolution(for: .vertical), CaptureVideoResolution(width: 1_920, height: 1_080))
+        XCTAssertEqual(decoded.resolution(for: .horizontal), CaptureVideoResolution(width: 3_840, height: 2_160))
+        XCTAssertEqual(decoded.frameRate(for: .vertical), 60)
+        XCTAssertEqual(decoded.frameRate(for: .horizontal), 30)
+    }
+
+    func testAudioWaveformMeterMeasuresPCMAndClipping() throws {
+        let meter = AudioWaveformMeter()
+        let update = expectation(description: "waveform update")
+        var received: AudioWaveformSnapshot?
+        meter.setObserver { snapshots in
+            guard let snapshot = snapshots.first else { return }
+            received = snapshot
+            update.fulfill()
+        }
+        meter.consume(
+            try makePCM16SampleBuffer([0, 8_192, -16_384, 32_767]),
+            routeID: "front",
+            label: "전면 마이크"
+        )
+
+        wait(for: [update], timeout: 1)
+        let snapshot = try XCTUnwrap(received)
+        XCTAssertEqual(snapshot.routeID, "front")
+        XCTAssertEqual(snapshot.samples.count, 48)
+        XCTAssertGreaterThan(snapshot.rmsDecibels, -12)
+        XCTAssertGreaterThan(snapshot.peakDecibels, -0.1)
+        XCTAssertTrue(snapshot.isClipping)
+    }
+
     func testDualCapturePairSelectorAdmitsIPadCenterStageUltraWideCamera() {
         let frontUltraWide = DualCaptureDeviceDescriptor(
             id: "ipad-front-ultrawide",
@@ -700,31 +749,83 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(readback.applied.frameRate(for: .front), 30)
     }
 
-    func testCaptureTakeStorageDefaultsToAppFolder() throws {
-        let suite = "CaptureTakeStorageTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        XCTAssertEqual(
-            CaptureTakeStorage.selection(defaults: defaults),
-            CaptureTakeStorageSelection(isExternal: false, displayName: "App")
+    private func makePCM16SampleBuffer(_ samples: [Int16]) throws -> CMSampleBuffer {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
         )
-    }
-
-    func testCaptureTakeStorageLeavesCompletedTakeInPlaceWithoutExternalFolder() throws {
-        let suite = "CaptureTakeStorageTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Take-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let video = directory.appendingPathComponent("front.mov")
-        try Data([0, 1, 2]).write(to: video)
-
+        var formatDescription: CMAudioFormatDescription?
         XCTAssertEqual(
-            try CaptureTakeStorage.exportCompletedTake(containing: video, defaults: defaults),
-            directory
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &description,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            ),
+            noErr
         )
+
+        let data = samples.withUnsafeBytes { Data($0) }
+        var blockBuffer: CMBlockBuffer?
+        XCTAssertEqual(
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: data.count,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: data.count,
+                flags: 0,
+                blockBufferOut: &blockBuffer
+            ),
+            kCMBlockBufferNoErr
+        )
+        try data.withUnsafeBytes { bytes in
+            let source = try XCTUnwrap(bytes.baseAddress)
+            XCTAssertEqual(
+                CMBlockBufferReplaceDataBytes(
+                    with: source,
+                    blockBuffer: try XCTUnwrap(blockBuffer),
+                    offsetIntoDestination: 0,
+                    dataLength: data.count
+                ),
+                kCMBlockBufferNoErr
+            )
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48_000),
+            presentationTimeStamp: CMTime(value: 240, timescale: 48_000),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = 2
+        var sampleBuffer: CMSampleBuffer?
+        XCTAssertEqual(
+            CMSampleBufferCreateReady(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: try XCTUnwrap(blockBuffer),
+                formatDescription: try XCTUnwrap(formatDescription),
+                sampleCount: samples.count,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleSizeEntryCount: 1,
+                sampleSizeArray: &sampleSize,
+                sampleBufferOut: &sampleBuffer
+            ),
+            noErr
+        )
+        return try XCTUnwrap(sampleBuffer)
     }
 }

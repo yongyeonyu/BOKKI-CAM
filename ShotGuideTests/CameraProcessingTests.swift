@@ -208,6 +208,70 @@ final class CameraProcessingTests: XCTestCase {
         )
     }
 
+    func testDualAspectProcessorUsesEachSelectedResolutionAsOutputRaster() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDualAspectFormatTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeVideo(
+            at: sourceURL,
+            width: 640,
+            height: 480,
+            transform: .identity
+        )
+        let result = try await DualAspectVideoProcessor().process(
+            sourceURL: sourceURL,
+            verticalResolution: CaptureVideoResolution(width: 320, height: 240),
+            horizontalResolution: CaptureVideoResolution(width: 480, height: 270)
+        )
+        defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
+
+        XCTAssertEqual(result.vertical.outputWidth, 240)
+        XCTAssertEqual(result.vertical.outputHeight, 320)
+        XCTAssertEqual(result.horizontal.outputWidth, 480)
+        XCTAssertEqual(result.horizontal.outputHeight, 270)
+        try await assertIdentityVideo(
+            at: result.vertical.fileURL,
+            expectedWidth: 240,
+            expectedHeight: 320
+        )
+        try await assertIdentityVideo(
+            at: result.horizontal.fileURL,
+            expectedWidth: 480,
+            expectedHeight: 270
+        )
+    }
+
+    func testUnusedAudioCompanionMovieContainsBlackVideoAndLosslessPCM() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideUnusedAudioTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let wavURL = rootURL.appendingPathComponent("microphone-unused-01.wav")
+        try makeWAV(at: wavURL, duration: 0.2)
+
+        let result = try await UnusedAudioCompanionMovieProcessor().process(
+            wavURL: wavURL,
+            frontVideoURL: rootURL.appendingPathComponent("front-1920x1080.mov"),
+            backVideoURL: rootURL.appendingPathComponent("back-3840x2160.mov")
+        )
+        let asset = AVURLAsset(url: result.movieURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let loadedDuration = try await asset.load(.duration)
+        XCTAssertEqual(videoTracks.count, 1)
+        let audioTrack = try XCTUnwrap(audioTracks.first)
+        let descriptions = try await audioTrack.load(.formatDescriptions)
+        let description = try XCTUnwrap(descriptions.first)
+        XCTAssertEqual(
+            CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee.mFormatID,
+            kAudioFormatLinearPCM
+        )
+        XCTAssertGreaterThan(loadedDuration.seconds, 0.15)
+    }
+
     func testQualityLabRequiresExplicitOptInAndDeletesEverything() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideTests-\(UUID().uuidString)", isDirectory: true)
@@ -279,6 +343,31 @@ final class CameraProcessingTests: XCTestCase {
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         return buffer
+    }
+
+    private func makeWAV(at url: URL, duration: TimeInterval) throws {
+        let format = try XCTUnwrap(
+            AVAudioFormat(
+                commonFormat: .pcmFormatInt16,
+                sampleRate: 48_000,
+                channels: 1,
+                interleaved: true
+            )
+        )
+        let file = try AVAudioFile(
+            forWriting: url,
+            settings: format.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        )
+        let frameCount = AVAudioFrameCount(48_000 * duration)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        let channel = try XCTUnwrap(buffer.int16ChannelData?[0])
+        for frame in 0..<Int(frameCount) {
+            channel[frame] = Int16(sin(Double(frame) * 2 * .pi * 440 / 48_000) * 12_000)
+        }
+        try file.write(from: buffer)
     }
 
     private func makeVideo(

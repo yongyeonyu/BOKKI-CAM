@@ -18,11 +18,15 @@ actor CameraCaptureService {
     private let photoOutput = AVCapturePhotoOutput()
     private let movieOutput = AVCaptureMovieFileOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
+    private let audioDataOutput = AVCaptureAudioDataOutput()
     private let metadataOutput = AVCaptureMetadataOutput()
     private let cinematicMetadataMonitor: CinematicMetadataMonitor
     private let focusStackMerger = FocusStackMerger()
     private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
+    private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform")
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
+    private var audioWaveformMeter: AudioWaveformMeter?
+    private var audioWaveformDelegate: AudioWaveformSampleBufferDelegate?
 
     private var currentVideoInput: AVCaptureDeviceInput?
     private var currentAudioInput: AVCaptureDeviceInput?
@@ -187,6 +191,7 @@ actor CameraCaptureService {
                         maximumFrameRate: maximumFrameRate,
                         pixelFormatType: CMFormatDescriptionGetMediaSubType(format.formatDescription),
                         supportsHDR: format.isVideoHDRSupported,
+                        supportsMultiCam: format.isMultiCamSupported,
                         supportsCinematicVideo: format.isCinematicVideoCaptureSupported,
                         supportsSpatialVideo: format.isSpatialVideoCaptureSupported
                     )
@@ -327,6 +332,7 @@ actor CameraCaptureService {
         timeLapseRecorder = nil
         videoDataMultiplexer.detachAll()
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         session.beginConfiguration()
         for control in captureControls where session.controls.contains(control) {
             session.removeControl(control)
@@ -340,6 +346,7 @@ actor CameraCaptureService {
 
         currentVideoInput = nil
         currentAudioInput = nil
+        audioWaveformDelegate = nil
         photoDelegate = nil
         movieDelegate = nil
         movieContinuation = nil
@@ -362,6 +369,15 @@ actor CameraCaptureService {
         videoDataMultiplexer.setSink(sink)
         guard isConfigured else { return }
         videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: queue ?? frameQueue)
+    }
+
+    func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
+        audioWaveformMeter = meter
+        configureAudioWaveformDelegate()
+    }
+
+    func requestAudioAuthorization() async -> Bool {
+        await requestMicrophoneAuthorization()
     }
 
     func currentCapability() -> CaptureCapability {
@@ -1464,9 +1480,26 @@ actor CameraCaptureService {
         defer { session.commitConfiguration() }
 
         let needsAudio = graph.audioInput
-        if !needsAudio, let currentAudioInput {
-            session.removeInput(currentAudioInput)
-            self.currentAudioInput = nil
+        if !needsAudio {
+            audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
+            audioWaveformDelegate = nil
+            if session.outputs.contains(where: { $0 === audioDataOutput }) {
+                session.removeOutput(audioDataOutput)
+            }
+            if let currentAudioInput {
+                session.removeInput(currentAudioInput)
+                self.currentAudioInput = nil
+            }
+        } else if currentAudioInput == nil,
+                  AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                  let audioDevice = AVCaptureDevice.default(for: .audio),
+                  let input = try? AVCaptureDeviceInput(device: audioDevice),
+                  session.canAddInput(input) {
+            session.addInput(input)
+            currentAudioInput = input
+            if input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+                input.multichannelAudioMode = .firstOrderAmbisonics
+            }
         }
 
         if currentVideoInput?.device.uniqueID != device.uniqueID {
@@ -1481,6 +1514,11 @@ actor CameraCaptureService {
         try configureOutput(photoOutput, enabled: graph.photoOutput, name: "사진 출력")
         try configureOutput(videoDataOutput, enabled: graph.videoDataOutput, name: "센서 프레임 출력")
         try configureOutput(movieOutput, enabled: graph.movieOutput, name: "동영상 출력")
+        try configureOutput(
+            audioDataOutput,
+            enabled: needsAudio && currentAudioInput != nil,
+            name: "오디오 웨이브폼 출력"
+        )
 
         try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "시네마틱 메타데이터 출력")
 
@@ -1499,6 +1537,7 @@ actor CameraCaptureService {
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
         videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: videoFrameQueue ?? frameQueue)
+        configureAudioWaveformDelegate()
         try configureModeSpecificCapture(for: settings, device: device)
         try configureDevice(device, for: settings)
         photoOutput.maxPhotoDimensions = selectedPhotoDimensions(for: settings, device: device)
@@ -2245,7 +2284,10 @@ actor CameraCaptureService {
     }
 
     private func addAudioInputIfNeeded() throws {
-        guard currentAudioInput == nil else { return }
+        if currentAudioInput != nil {
+            configureAudioWaveformDelegate()
+            return
+        }
         guard let device = AVCaptureDevice.default(for: .audio),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
@@ -2257,8 +2299,30 @@ actor CameraCaptureService {
             input.multichannelAudioMode = .firstOrderAmbisonics
         }
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
+        if !session.outputs.contains(where: { $0 === audioDataOutput }),
+           session.canAddOutput(audioDataOutput) {
+            session.addOutput(audioDataOutput)
+        }
         session.commitConfiguration()
         currentAudioInput = input
+        configureAudioWaveformDelegate()
+    }
+
+    private func configureAudioWaveformDelegate() {
+        guard session.outputs.contains(where: { $0 === audioDataOutput }),
+              let audioWaveformMeter else {
+            audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
+            audioWaveformDelegate = nil
+            return
+        }
+        let delegate = AudioWaveformSampleBufferDelegate(
+            meter: audioWaveformMeter,
+            routeID: "single.shared",
+            label: "마이크 입력",
+            isShared: true
+        )
+        audioWaveformDelegate = delegate
+        audioDataOutput.setSampleBufferDelegate(delegate, queue: audioWaveformQueue)
     }
 
     private func savePhotoToLibrary(
@@ -2267,51 +2331,68 @@ actor CameraCaptureService {
         isDeferredProxy: Bool
     ) async throws -> Bool {
         let status = await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 continuation.resume(returning: status)
             }
         }
         guard status == .authorized || status == .limited else { return false }
-        return try await withCheckedThrowingContinuation { continuation in
-            PHPhotoLibrary.shared().performChanges({
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: isDeferredProxy ? .photoProxy : .photo, data: data, options: nil)
-                if let pairedVideoURL {
-                    let options = PHAssetResourceCreationOptions()
-                    options.shouldMoveFile = true
-                    request.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: options)
-                }
-            }) { success, error in
-                if success {
-                    continuation.resume(returning: true)
-                } else {
-                    continuation.resume(throwing: CaptureError.saveFailed(error?.localizedDescription ?? "사진 라이브러리 저장 실패"))
-                }
+        var identifier: String?
+        var mutationError: Error?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: isDeferredProxy ? .photoProxy : .photo, data: data, options: nil)
+            if let pairedVideoURL {
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                request.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: options)
             }
+            guard let placeholder = request.placeholderForCreatedAsset else {
+                mutationError = CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
+                return
+            }
+            identifier = placeholder.localIdentifier
         }
+        if let mutationError { throw mutationError }
+        guard let identifier,
+              PHAsset.fetchAssets(
+                withLocalIdentifiers: [identifier],
+                options: nil
+              ).firstObject != nil else {
+            throw CaptureError.saveFailed("사진의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+        }
+        return true
     }
 
     private func saveVideoToLibrary(_ url: URL) async throws -> Bool {
         let status = await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 continuation.resume(returning: status)
             }
         }
         guard status == .authorized || status == .limited else { return false }
-        return try await withCheckedThrowingContinuation { continuation in
-            PHPhotoLibrary.shared().performChanges({
-                let request = PHAssetCreationRequest.forAsset()
-                let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = false
-                request.addResource(with: .video, fileURL: url, options: options)
-            }) { success, error in
-                if success {
-                    continuation.resume(returning: true)
-                } else {
-                    continuation.resume(throwing: CaptureError.saveFailed(error?.localizedDescription ?? "동영상 라이브러리 저장 실패"))
-                }
+        var identifier: String?
+        var mutationError: Error?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = url.lastPathComponent
+            options.shouldMoveFile = false
+            request.addResource(with: .video, fileURL: url, options: options)
+            guard let placeholder = request.placeholderForCreatedAsset else {
+                mutationError = CaptureError.saveFailed("동영상 자산 식별자를 만들 수 없습니다.")
+                return
             }
+            identifier = placeholder.localIdentifier
         }
+        if let mutationError { throw mutationError }
+        guard let identifier,
+              PHAsset.fetchAssets(
+                withLocalIdentifiers: [identifier],
+                options: nil
+              ).firstObject != nil else {
+            throw CaptureError.saveFailed("동영상의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+        }
+        return true
     }
 
     private func requestMicrophoneAuthorization() async -> Bool {
@@ -3231,6 +3312,34 @@ private final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputO
         lastUpdateUptime = ProcessInfo.processInfo.systemUptime
         lock.unlock()
         continuation.yield(subjects)
+    }
+}
+
+private final class AudioWaveformSampleBufferDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    private let meter: AudioWaveformMeter
+    private let routeID: String
+    private let label: String
+    private let isShared: Bool
+
+    init(meter: AudioWaveformMeter, routeID: String, label: String, isShared: Bool) {
+        self.meter = meter
+        self.routeID = routeID
+        self.label = label
+        self.isShared = isShared
+        super.init()
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        meter.consume(
+            sampleBuffer,
+            routeID: routeID,
+            label: label,
+            isShared: isShared
+        )
     }
 }
 

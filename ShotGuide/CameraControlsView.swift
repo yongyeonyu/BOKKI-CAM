@@ -116,10 +116,6 @@ struct CameraControlsView: View {
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
     let onLUT: () -> Void
-    let captureStorageLabel: String
-    let captureStorageIsExternal: Bool
-    let onChooseCaptureStorage: () -> Void
-    let onResetCaptureStorage: () -> Void
     let onAdvancedSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
@@ -164,10 +160,6 @@ struct CameraControlsView: View {
         onQuickTake: @escaping () -> Void = {},
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
-        captureStorageLabel: String = "App",
-        captureStorageIsExternal: Bool = false,
-        onChooseCaptureStorage: @escaping () -> Void = {},
-        onResetCaptureStorage: @escaping () -> Void = {},
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
@@ -200,10 +192,6 @@ struct CameraControlsView: View {
         self.onQuickTake = onQuickTake
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
-        self.captureStorageLabel = captureStorageLabel
-        self.captureStorageIsExternal = captureStorageIsExternal
-        self.onChooseCaptureStorage = onChooseCaptureStorage
-        self.onResetCaptureStorage = onResetCaptureStorage
         self.onAdvancedSettings = onAdvancedSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
@@ -868,19 +856,6 @@ struct CameraControlsView: View {
                         }
                     }
                 }
-                settingMenu(
-                    title: cameraUIString("camera.menu.captureStorage"),
-                    value: captureStorageLabel
-                ) {
-                    Button(cameraUIString("camera.captureStorage.choose")) {
-                        onChooseCaptureStorage()
-                    }
-                    if captureStorageIsExternal {
-                        Button(cameraUIString("camera.captureStorage.useAppFolder")) {
-                            onResetCaptureStorage()
-                        }
-                    }
-                }
             }
         }
         .disabled(isRecording)
@@ -1139,9 +1114,13 @@ struct CameraControlsView: View {
                     guard abs(value.translation.width) > abs(value.translation.height),
                           let currentIndex = visibleModes.firstIndex(of: mode)
                     else { return }
-                    let nextIndex = value.translation.width < 0
-                        ? min(currentIndex + 1, visibleModes.count - 1)
-                        : max(currentIndex - 1, 0)
+                    let projected = abs(value.predictedEndTranslation.width) > abs(value.translation.width)
+                        ? value.predictedEndTranslation.width
+                        : value.translation.width
+                    let stepCount = max(1, Int((abs(projected) / 70).rounded()))
+                    let nextIndex = projected < 0
+                        ? min(currentIndex + stepCount, visibleModes.count - 1)
+                        : max(currentIndex - stepCount, 0)
                     commitMode(visibleModes[nextIndex])
                 }
         )

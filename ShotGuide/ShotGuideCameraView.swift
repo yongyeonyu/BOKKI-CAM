@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import enum CameraCore.MultiCameraRole
+import CoreImage
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -21,7 +22,6 @@ struct GuideEditorView: View {
     @State private var focusPoint: CGPoint?
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
-    @State private var showingCaptureFolderPicker = false
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -73,6 +73,7 @@ struct GuideEditorView: View {
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
                             gridEnabled: camera.settings.gridEnabled,
+                            rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
                         )
@@ -80,8 +81,13 @@ struct GuideEditorView: View {
                             if !camera.dualAspectLensOptions.isEmpty {
                                 DualAspectLensPickerBar(
                                     options: camera.dualAspectLensOptions,
+                                    verticalVideoOptions: camera.dualAspectVideoOptions(for: .vertical),
+                                    horizontalVideoOptions: camera.dualAspectVideoOptions(for: .horizontal),
                                     configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
-                                    onSelect: camera.setDualAspectLens
+                                    previewConfiguration: camera.dualAspectPreviewConfiguration,
+                                    onSelect: camera.setDualAspectLens,
+                                    onSelectResolution: camera.setDualAspectResolution,
+                                    onSelectFrameRate: camera.setDualAspectFrameRate
                                 )
                                 .padding(.top, 86)
                             }
@@ -247,6 +253,16 @@ struct GuideEditorView: View {
                     .padding(.vertical, 230)
                 }
 
+                if camera.settings.mode.requiresVideoRecording,
+                   camera.settings.mode != .timeLapse,
+                   camera.settings.includeAudio {
+                    CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 205)
+                        .allowsHitTesting(false)
+                }
+
                 if let focusPoint {
                     FocusReticle()
                         .position(focusPoint)
@@ -282,10 +298,6 @@ struct GuideEditorView: View {
                     onQuickTake: camera.startQuickTake,
                     onDiagnostics: camera.exportDiagnostics,
                     onLUT: { showingLUTPicker = true },
-                    captureStorageLabel: camera.captureTakeStorageSelection.displayName,
-                    captureStorageIsExternal: camera.captureTakeStorageSelection.isExternal,
-                    onChooseCaptureStorage: { showingCaptureFolderPicker = true },
-                    onResetCaptureStorage: camera.resetCaptureTakeFolder,
                     // ShotGuide guides/editing/quality surfaces stay available in
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: {},
@@ -363,14 +375,6 @@ struct GuideEditorView: View {
             Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
         } message: {
             Text(camera.lastError ?? "")
-        }
-        .fileImporter(
-            isPresented: $showingCaptureFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            guard case .success(let urls) = result, let url = urls.first else { return }
-            camera.selectCaptureTakeFolder(url)
         }
     }
 
@@ -637,16 +641,19 @@ private struct CameraLUTPickerView: View {
                                 selectedIdentifier = item.id
                             } label: {
                                 HStack(spacing: 14) {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(previewGradient(for: item))
+                                    CameraLUTReferenceThumbnailView(
+                                        item: item,
+                                        intensity: intensity
+                                    )
                                         .frame(width: 112, height: 72)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                         .overlay {
                                             if selectedIdentifier == item.id {
                                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                                     .stroke(.yellow, lineWidth: 3)
                                             }
                                         }
-                                    Text(item.name)
+                                    Text(displayName(for: item))
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -659,7 +666,7 @@ private struct CameraLUTPickerView: View {
                                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("\(item.name) \(cameraUIString("camera.lut.label"))")
+                            .accessibilityLabel("\(displayName(for: item)) \(cameraUIString("camera.lut.label"))")
                             .accessibilityValue(selectedIdentifier == item.id ? cameraUIString("camera.value.selected") : "")
                         }
                     }
@@ -706,17 +713,103 @@ private struct CameraLUTPickerView: View {
         }
     }
 
-    private func previewGradient(for item: CameraLUTItem) -> LinearGradient {
-        switch item.id {
-        case "shotguide-warm":
-            LinearGradient(colors: [.orange, .pink, .brown], startPoint: .topLeading, endPoint: .bottomTrailing)
-        case "shotguide-cool":
-            LinearGradient(colors: [.cyan, .blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
-        case "shotguide-contrast":
-            LinearGradient(colors: [.white, .gray, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
-        default:
-            LinearGradient(colors: [.red, .green, .blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+    private func displayName(for item: CameraLUTItem) -> String {
+        item.isIdentity ? cameraUIString("camera.lut.appleDefault") : item.name
+    }
+}
+
+private struct CameraLUTReferenceThumbnailView: View {
+    let item: CameraLUTItem
+    let intensity: Double
+    @State private var renderedImage: UIImage?
+
+    private var renderKey: String {
+        "\(item.id)-\(Int((intensity * 20).rounded()))"
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let renderedImage {
+                Image(uiImage: renderedImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image("LUTReference")
+                    .resizable()
+                    .scaledToFill()
+            }
         }
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: renderKey) {
+            guard let referenceData = UIImage(named: "LUTReference")?.pngData(),
+                  let renderedData = await CameraLUTReferenceThumbnailRenderer.shared.render(
+                    item: item,
+                    intensity: intensity,
+                    referenceData: referenceData
+                  ),
+                  !Task.isCancelled else { return }
+            renderedImage = UIImage(data: renderedData)
+        }
+    }
+}
+
+private actor CameraLUTReferenceThumbnailRenderer {
+    static let shared = CameraLUTReferenceThumbnailRenderer()
+
+    private struct CacheKey: Hashable {
+        let identifier: String
+        let intensityStep: Int
+    }
+
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+        ?? CGColorSpaceCreateDeviceRGB()
+    private var sourceImage: CIImage?
+    private var cache: [CacheKey: Data] = [:]
+
+    func render(
+        item: CameraLUTItem,
+        intensity: Double,
+        referenceData: Data
+    ) -> Data? {
+        let intensityStep = item.isIdentity ? 0 : Int((min(max(intensity, 0), 1) * 20).rounded())
+        let key = CacheKey(identifier: item.id, intensityStep: intensityStep)
+        if let cached = cache[key] { return cached }
+
+        let source: CIImage
+        if let sourceImage {
+            source = sourceImage
+        } else if let decoded = CIImage(
+            data: referenceData,
+            options: [.applyOrientationProperty: true]
+        ) {
+            sourceImage = decoded
+            source = decoded
+        } else {
+            return nil
+        }
+
+        let filtered = item.isIdentity ? source : CameraLUTRenderer.filteredImage(
+            source,
+            item: item,
+            intensity: Double(intensityStep) / 20,
+            colorSpace: colorSpace
+        ) ?? source
+        let scale = min(1, 336 / max(filtered.extent.width, 1))
+        let thumbnail = filtered.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let data = context.jpegRepresentation(
+            of: thumbnail,
+            colorSpace: colorSpace,
+            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.9]
+        ) else { return nil }
+
+        if cache.count >= 48, let oldest = cache.keys.first {
+            cache.removeValue(forKey: oldest)
+        }
+        cache[key] = data
+        return data
     }
 }
 
@@ -787,6 +880,7 @@ private struct CreatorTeleprompterOverlay: View {
     let opacity: Double
     let isRecording: Bool
     @State private var startedAt = Date()
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
         GeometryReader { proxy in
@@ -804,12 +898,25 @@ private struct CreatorTeleprompterOverlay: View {
                             .padding(24)
                             .offset(y: proxy.size.height - travel)
                     } else {
-                        TextEditor(text: $script)
-                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .scrollContentBackground(.hidden)
-                            .padding(16)
-                            .accessibilityLabel(cameraUIString("camera.creator.script"))
+                        ZStack(alignment: .topLeading) {
+                            if script.isEmpty {
+                                Text(cameraUIString("camera.creator.prompt"))
+                                    .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.68))
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 24)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $script)
+                                .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .scrollContentBackground(.hidden)
+                                .padding(16)
+                                .focused($editorFocused)
+                                .accessibilityLabel(cameraUIString("camera.creator.script"))
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { editorFocused = true }
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -817,7 +924,10 @@ private struct CreatorTeleprompterOverlay: View {
         }
         .allowsHitTesting(!isRecording)
         .onChange(of: isRecording) { _, recording in
-            if recording { startedAt = Date() }
+            if recording {
+                editorFocused = false
+                startedAt = Date()
+            }
         }
         .accessibilityElement(children: .contain)
     }
@@ -1093,53 +1203,110 @@ private extension CameraProcessingStyle {
 
 private struct DualAspectLensPickerBar: View {
     let options: [CameraLens]
+    let verticalVideoOptions: [DualCaptureVideoOption]
+    let horizontalVideoOptions: [DualCaptureVideoOption]
     let configuration: DualAspectLensConfiguration
+    let previewConfiguration: DualAspectPreviewConfiguration
     let onSelect: (String, DualAspectPreviewPane) -> Void
+    let onSelectResolution: (CaptureVideoResolution, DualAspectPreviewPane) -> Void
+    let onSelectFrameRate: (Double, DualAspectPreviewPane) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             picker(
                 title: cameraUIString("camera.dualAspect.vertical"),
                 selectedID: configuration.verticalLensID,
-                pane: .vertical
+                pane: .vertical,
+                videoOptions: verticalVideoOptions
             )
             picker(
                 title: cameraUIString("camera.dualAspect.horizontal"),
                 selectedID: configuration.horizontalLensID,
-                pane: .horizontal
+                pane: .horizontal,
+                videoOptions: horizontalVideoOptions
             )
         }
         .padding(8)
-        .background(.black.opacity(0.62), in: Capsule())
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func picker(
         title: String,
         selectedID: String?,
-        pane: DualAspectPreviewPane
+        pane: DualAspectPreviewPane,
+        videoOptions: [DualCaptureVideoOption]
     ) -> some View {
-        Menu {
-            ForEach(options) { lens in
-                Button {
-                    onSelect(lens.id, pane)
-                } label: {
-                    Label(lens.localizedName, systemImage: lens.id == selectedID ? "checkmark" : "camera")
+        VStack(spacing: 5) {
+            Menu {
+                ForEach(options) { lens in
+                    Button {
+                        onSelect(lens.id, pane)
+                    } label: {
+                        Label(lens.localizedName, systemImage: lens.id == selectedID ? "checkmark" : "camera")
+                    }
                 }
+            } label: {
+                menuLabel(
+                    title: title,
+                    value: options.first(where: { $0.id == selectedID })?.title
+                        ?? cameraUIString("camera.value.select")
+                )
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(title)
-                Text(options.first(where: { $0.id == selectedID })?.title
-                    ?? cameraUIString("camera.value.select"))
-                    .fontWeight(.semibold)
+
+            Menu {
+                ForEach(
+                    CaptureVideoResolution.sortedUnique(videoOptions.map(\.resolution)),
+                    id: \.self
+                ) { resolution in
+                    Button(resolution.displayLabel(portrait: pane == .vertical)) {
+                        onSelectResolution(resolution, pane)
+                    }
+                }
+            } label: {
+                menuLabel(
+                    title: "해상도",
+                    value: previewConfiguration.resolution(for: pane)
+                        .displayLabel(portrait: pane == .vertical)
+                )
             }
-            .font(.caption)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(.white.opacity(0.16), in: Capsule())
+
+            Menu {
+                ForEach(frameRates(for: pane, options: videoOptions), id: \.self) { frameRate in
+                    Button("\(Int(frameRate)) fps") {
+                        onSelectFrameRate(frameRate, pane)
+                    }
+                }
+            } label: {
+                menuLabel(
+                    title: "FPS",
+                    value: "\(Int(previewConfiguration.frameRate(for: pane)))"
+                )
+            }
         }
         .accessibilityLabel("\(title) \(cameraUIString("camera.dualAspect.rearLens"))")
+    }
+
+    private func menuLabel(title: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+            Text(value).fontWeight(.semibold)
+        }
+        .font(.caption2)
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(.white.opacity(0.16), in: Capsule())
+    }
+
+    private func frameRates(
+        for pane: DualAspectPreviewPane,
+        options: [DualCaptureVideoOption]
+    ) -> [Double] {
+        let resolution = previewConfiguration.resolution(for: pane)
+        return Array(Set(options.filter { $0.resolution == resolution }.map(\.frameRate))).sorted()
     }
 }
 

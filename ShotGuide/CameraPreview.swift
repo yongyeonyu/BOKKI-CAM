@@ -1,8 +1,265 @@
 import AVFoundation
+import AudioToolbox
 import CoreImage
 import MetalKit
 import SwiftUI
 import UIKit
+
+struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
+    let routeID: String
+    let label: String
+    let samples: [Float]
+    let rmsDecibels: Float
+    let peakDecibels: Float
+    let isClipping: Bool
+    let isShared: Bool
+    let presentationTime: Double
+
+    var id: String { routeID }
+}
+
+final class AudioWaveformMeter: @unchecked Sendable {
+    private struct RouteState {
+        var label: String
+        var points: [Float] = []
+        var nextPointIndex = 0
+        var rmsDecibels: Float = -80
+        var peakDecibels: Float = -80
+        var isClipping = false
+        var isShared = false
+        var presentationTime = 0.0
+        var lastPublishedUptime = 0.0
+    }
+
+    private let lock = NSLock()
+    private var routes: [String: RouteState] = [:]
+    private var observer: (([AudioWaveformSnapshot]) -> Void)?
+    private let pointLimit = 48
+    private let publishInterval = 1.0 / 20.0
+
+    func setObserver(_ observer: @escaping ([AudioWaveformSnapshot]) -> Void) {
+        lock.lock()
+        self.observer = observer
+        lock.unlock()
+    }
+
+    func consume(
+        _ sampleBuffer: CMSampleBuffer,
+        routeID: String,
+        label: String,
+        isShared: Bool = false
+    ) {
+        guard let measurement = Self.measure(sampleBuffer) else { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        var callback: (([AudioWaveformSnapshot]) -> Void)?
+        var snapshots: [AudioWaveformSnapshot] = []
+        lock.lock()
+        var state = routes[routeID] ?? RouteState(label: label)
+        state.label = label
+        state.rmsDecibels = Self.decibels(measurement.rms)
+        state.peakDecibels = Self.decibels(measurement.peak)
+        state.isClipping = measurement.peak >= 0.98
+        state.isShared = isShared
+        state.presentationTime = timestamp.isFinite ? timestamp : 0
+        if state.points.count < pointLimit {
+            state.points.append(measurement.rms)
+        } else {
+            state.points[state.nextPointIndex] = measurement.rms
+            state.nextPointIndex = (state.nextPointIndex + 1) % pointLimit
+        }
+        let shouldPublish = uptime - state.lastPublishedUptime >= publishInterval
+        if shouldPublish { state.lastPublishedUptime = uptime }
+        routes[routeID] = state
+        if shouldPublish {
+            callback = observer
+            snapshots = routes.map { Self.snapshot(routeID: $0.key, state: $0.value, limit: pointLimit) }
+                .sorted { $0.routeID < $1.routeID }
+        }
+        lock.unlock()
+        guard let callback else { return }
+        DispatchQueue.main.async { callback(snapshots) }
+    }
+
+    func reset() {
+        lock.lock()
+        routes.removeAll()
+        let callback = observer
+        lock.unlock()
+        DispatchQueue.main.async { callback?([]) }
+    }
+
+    private static func snapshot(
+        routeID: String,
+        state: RouteState,
+        limit: Int
+    ) -> AudioWaveformSnapshot {
+        let ordered: [Float]
+        if state.points.count < limit || state.nextPointIndex == 0 {
+            ordered = Array(repeating: 0, count: max(0, limit - state.points.count)) + state.points
+        } else {
+            ordered = Array(state.points[state.nextPointIndex...])
+                + Array(state.points[..<state.nextPointIndex])
+        }
+        return AudioWaveformSnapshot(
+            routeID: routeID,
+            label: state.label,
+            samples: ordered,
+            rmsDecibels: state.rmsDecibels,
+            peakDecibels: state.peakDecibels,
+            isClipping: state.isClipping,
+            isShared: state.isShared,
+            presentationTime: state.presentationTime
+        )
+    }
+
+    private static func measure(_ sampleBuffer: CMSampleBuffer) -> (rms: Float, peak: Float)? {
+        guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let description = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee,
+              description.mFormatID == kAudioFormatLinearPCM,
+              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        let length = CMBlockBufferGetDataLength(blockBuffer)
+        guard length > 0 else { return nil }
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var bytes: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &bytes
+        )
+        if status == kCMBlockBufferNoErr, let bytes, totalLength >= length {
+            return measureBytes(
+                UnsafeRawPointer(bytes),
+                byteCount: length,
+                description: description
+            )
+        }
+        var copied = Data(count: length)
+        let copyStatus = copied.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return OSStatus(-1) }
+            return CMBlockBufferCopyDataBytes(
+                blockBuffer,
+                atOffset: 0,
+                dataLength: length,
+                destination: baseAddress
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+        return copied.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return nil }
+            return measureBytes(baseAddress, byteCount: length, description: description)
+        }
+    }
+
+    private static func measureBytes(
+        _ bytes: UnsafeRawPointer,
+        byteCount: Int,
+        description: AudioStreamBasicDescription
+    ) -> (rms: Float, peak: Float)? {
+        let flags = description.mFormatFlags
+        let isFloat = flags & kAudioFormatFlagIsFloat != 0
+        let isSigned = flags & kAudioFormatFlagIsSignedInteger != 0
+        let bits = Int(description.mBitsPerChannel)
+        var sumSquares = 0.0
+        var peak = 0.0
+        var count = 0
+
+        func append(_ value: Double) {
+            let amplitude = min(max(abs(value), 0), 1)
+            sumSquares += amplitude * amplitude
+            peak = max(peak, amplitude)
+            count += 1
+        }
+
+        if isFloat, bits == 32 {
+            let values = bytes.bindMemory(to: Float.self, capacity: byteCount / 4)
+            for index in 0..<(byteCount / 4) { append(Double(values[index])) }
+        } else if isFloat, bits == 64 {
+            let values = bytes.bindMemory(to: Double.self, capacity: byteCount / 8)
+            for index in 0..<(byteCount / 8) { append(values[index]) }
+        } else if isSigned, bits == 16 {
+            let values = bytes.bindMemory(to: Int16.self, capacity: byteCount / 2)
+            for index in 0..<(byteCount / 2) { append(Double(values[index]) / 32_768) }
+        } else if isSigned, bits == 32 {
+            let values = bytes.bindMemory(to: Int32.self, capacity: byteCount / 4)
+            for index in 0..<(byteCount / 4) { append(Double(values[index]) / 2_147_483_648) }
+        } else if isSigned, bits == 24 {
+            let values = bytes.assumingMemoryBound(to: UInt8.self)
+            for index in stride(from: 0, to: byteCount - 2, by: 3) {
+                var value = Int32(values[index])
+                    | Int32(values[index + 1]) << 8
+                    | Int32(values[index + 2]) << 16
+                if value & 0x0080_0000 != 0 { value |= ~0x00FF_FFFF }
+                append(Double(value) / 8_388_608)
+            }
+        }
+        guard count > 0 else { return nil }
+        return (Float(sqrt(sumSquares / Double(count))), Float(peak))
+    }
+
+    private static func decibels(_ amplitude: Float) -> Float {
+        max(-80, min(0, 20 * log10(max(amplitude, 0.0001))))
+    }
+}
+
+struct CameraAudioWaveformOverlay: View {
+    let snapshots: [AudioWaveformSnapshot]
+
+    var body: some View {
+        if !snapshots.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(snapshots.prefix(3)) { snapshot in
+                    AudioWaveformCard(snapshot: snapshot)
+                }
+            }
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
+private struct AudioWaveformCard: View {
+    let snapshot: AudioWaveformSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
+                Text(snapshot.label)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(snapshot.isClipping ? "CLIP" : "\(Int(snapshot.peakDecibels.rounded())) dB")
+                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.78))
+                    .monospacedDigit()
+            }
+            .font(.caption2.weight(.semibold))
+
+            GeometryReader { proxy in
+                Path { path in
+                    guard snapshot.samples.count > 1 else { return }
+                    let centerY = proxy.size.height / 2
+                    let step = proxy.size.width / CGFloat(snapshot.samples.count - 1)
+                    for (index, sample) in snapshot.samples.enumerated() {
+                        let x = CGFloat(index) * step
+                        let height = max(1, CGFloat(sample) * proxy.size.height)
+                        path.move(to: CGPoint(x: x, y: centerY - height / 2))
+                        path.addLine(to: CGPoint(x: x, y: centerY + height / 2))
+                    }
+                }
+                .stroke(snapshot.isClipping ? Color.red : Color.green, lineWidth: 1)
+            }
+            .frame(height: 24)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityLabel("\(snapshot.label), 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨")
+    }
+}
 
 /// Receives the camera's native pixel buffers and exposes only the newest frame.
 final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -1141,21 +1398,37 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var verticalCenter: DualAspectCropCenter = .center
     var horizontalCenter: DualAspectCropCenter = .center
     var lensConfiguration = DualAspectLensConfiguration()
+    var verticalResolution: CaptureVideoResolution = .hd1080
+    var horizontalResolution: CaptureVideoResolution = .hd1080
+    var verticalFrameRate: Double = 30
+    var horizontalFrameRate: Double = 30
 
     private enum CodingKeys: String, CodingKey {
         case verticalCenter
         case horizontalCenter
         case lensConfiguration
+        case verticalResolution
+        case horizontalResolution
+        case verticalFrameRate
+        case horizontalFrameRate
     }
 
     init(
         verticalCenter: DualAspectCropCenter = .center,
         horizontalCenter: DualAspectCropCenter = .center,
-        lensConfiguration: DualAspectLensConfiguration = .init()
+        lensConfiguration: DualAspectLensConfiguration = .init(),
+        verticalResolution: CaptureVideoResolution = .hd1080,
+        horizontalResolution: CaptureVideoResolution = .hd1080,
+        verticalFrameRate: Double = 30,
+        horizontalFrameRate: Double = 30
     ) {
         self.verticalCenter = verticalCenter
         self.horizontalCenter = horizontalCenter
         self.lensConfiguration = lensConfiguration
+        self.verticalResolution = verticalResolution
+        self.horizontalResolution = horizontalResolution
+        self.verticalFrameRate = verticalFrameRate
+        self.horizontalFrameRate = horizontalFrameRate
     }
 
     init(from decoder: Decoder) throws {
@@ -1163,6 +1436,24 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         verticalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .verticalCenter) ?? .center
         horizontalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .horizontalCenter) ?? .center
         lensConfiguration = try container.decodeIfPresent(DualAspectLensConfiguration.self, forKey: .lensConfiguration) ?? .init()
+        verticalResolution = try container.decodeIfPresent(
+            CaptureVideoResolution.self,
+            forKey: .verticalResolution
+        ) ?? .hd1080
+        horizontalResolution = try container.decodeIfPresent(
+            CaptureVideoResolution.self,
+            forKey: .horizontalResolution
+        ) ?? .hd1080
+        verticalFrameRate = try container.decodeIfPresent(Double.self, forKey: .verticalFrameRate) ?? 30
+        horizontalFrameRate = try container.decodeIfPresent(Double.self, forKey: .horizontalFrameRate) ?? 30
+    }
+
+    func resolution(for pane: DualAspectPreviewPane) -> CaptureVideoResolution {
+        pane == .vertical ? verticalResolution : horizontalResolution
+    }
+
+    func frameRate(for pane: DualAspectPreviewPane) -> Double {
+        pane == .vertical ? verticalFrameRate : horizontalFrameRate
     }
 }
 
@@ -1170,6 +1461,7 @@ struct DualAspectPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let secondarySensorDriver: CameraSensorDriver?
     let gridEnabled: Bool
+    let rotationAngle: CGFloat
     let configuration: DualAspectPreviewConfiguration
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
 
@@ -1177,12 +1469,14 @@ struct DualAspectPreview: UIViewRepresentable {
         sensorDriver: CameraSensorDriver,
         secondarySensorDriver: CameraSensorDriver? = nil,
         gridEnabled: Bool,
+        rotationAngle: CGFloat = 90,
         configuration: DualAspectPreviewConfiguration,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
     ) {
         self.sensorDriver = sensorDriver
         self.secondarySensorDriver = secondarySensorDriver
         self.gridEnabled = gridEnabled
+        self.rotationAngle = rotationAngle
         self.configuration = configuration
         self.onConfigurationChanged = onConfigurationChanged
     }
@@ -1194,6 +1488,7 @@ struct DualAspectPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
             gridEnabled: gridEnabled,
+            rotationAngle: rotationAngle,
             configuration: configuration
         )
         return view
@@ -1205,6 +1500,7 @@ struct DualAspectPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
             gridEnabled: gridEnabled,
+            rotationAngle: rotationAngle,
             configuration: configuration
         )
     }
@@ -1223,6 +1519,8 @@ final class DualAspectPreviewView: UIView {
     private var verticalFrameHandlerID: UUID?
     private var horizontalFrameHandlerID: UUID?
     private var reportedFirstFrame = false
+    private var rotationAngle: CGFloat = 90
+    private var sourceFramesNeedOrientation = false
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
 
@@ -1246,6 +1544,7 @@ final class DualAspectPreviewView: UIView {
         sensorDriver: CameraSensorDriver,
         secondarySensorDriver: CameraSensorDriver?,
         gridEnabled: Bool,
+        rotationAngle: CGFloat,
         configuration: DualAspectPreviewConfiguration
     ) {
         let horizontalDriver = secondarySensorDriver ?? sensorDriver
@@ -1263,6 +1562,8 @@ final class DualAspectPreviewView: UIView {
         }
         verticalPane.gridEnabled = gridEnabled
         horizontalPane.gridEnabled = gridEnabled
+        self.rotationAngle = rotationAngle
+        sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
         verticalPane.cropCenter = configuration.verticalCenter
         horizontalPane.cropCenter = configuration.horizontalCenter
@@ -1311,12 +1612,15 @@ final class DualAspectPreviewView: UIView {
     private func display(_ sampleBuffer: CMSampleBuffer, in pane: PreviewPane) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let displayedImage = sourceFramesNeedOrientation
+            ? Self.orientedImage(image, rotationAngle: rotationAngle)
+            : image
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         switch pane {
         case .vertical:
-            verticalPane.display(image, timestamp: timestamp)
+            verticalPane.display(displayedImage, timestamp: timestamp)
         case .horizontal:
-            horizontalPane.display(image, timestamp: timestamp)
+            horizontalPane.display(displayedImage, timestamp: timestamp)
         }
         guard !reportedFirstFrame else { return }
         reportedFirstFrame = true
@@ -1326,6 +1630,18 @@ final class DualAspectPreviewView: UIView {
             "height": String(CVPixelBufferGetHeight(pixelBuffer)),
             "renderer": "metal_latest_frame"
         ])
+    }
+
+    private static func orientedImage(_ image: CIImage, rotationAngle: CGFloat) -> CIImage {
+        let degrees = rotationAngle.truncatingRemainder(dividingBy: 360)
+        guard degrees != 0 else { return image }
+        let rotated = image.transformed(by: CGAffineTransform(
+            rotationAngle: degrees * .pi / 180
+        ))
+        return rotated.transformed(by: CGAffineTransform(
+            translationX: -rotated.extent.minX,
+            y: -rotated.extent.minY
+        ))
     }
 
     override func layoutSubviews() {
@@ -1950,14 +2266,16 @@ final class MultiCamPreviewView: UIView {
             intensity: intensity,
             rotationAngle: rotationAngle,
             mirrored: true,
-            fillsBounds: true
+            fillsBounds: configuration.mode == .pictureInPicture
+                && configuration.mainPane == .back
         )
         backLUTView?.configure(
             sensorDriver: backSensorDriver,
             item: item,
             intensity: intensity,
             rotationAngle: rotationAngle,
-            fillsBounds: true
+            fillsBounds: configuration.mode == .pictureInPicture
+                && configuration.mainPane == .front
         )
     }
 
@@ -1968,9 +2286,9 @@ final class MultiCamPreviewView: UIView {
         backLayerView.frame = frames[.back] ?? .zero
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
-        frontLayer.videoGravity = .resizeAspectFill
-        backLayer.videoGravity = .resizeAspectFill
         let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
+        backLayer.videoGravity = pipPane == .back ? .resizeAspectFill : .resizeAspect
         let circleScale: CGFloat = configuration.pipMask == .circle ? 1.12 : 1
         frontLayer.setAffineTransform(CGAffineTransform(
             scaleX: pipPane == .front ? circleScale : 1,
