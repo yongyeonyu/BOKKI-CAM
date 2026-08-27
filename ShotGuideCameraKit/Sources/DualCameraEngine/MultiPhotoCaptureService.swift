@@ -157,6 +157,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCyclePhases: [MultiPhotoCapturePhase] = []
     private var previewCycleIndex = 0
     private var previewCycleTimer: DispatchSourceTimer?
+    private var previewCycleGeneration: UInt64 = 0
     private var previewBasePhase: MultiPhotoCapturePhase?
     private var frontRefreshPhase: MultiPhotoCapturePhase?
     private var previewPolicy: MultiPhotoPreviewPolicy = .balanced
@@ -267,6 +268,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         invalidateActiveOperation()
         await pausePreviewCycling(clearPhases: true)
         try await waitForDelegatesToDrain(timeout: .seconds(4))
+        await detachAllPreviewLayers()
         try await stopSession()
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -355,29 +357,52 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         guard !layers.isEmpty else { return }
         await withCheckedContinuation { continuation in
             queue.async {
-                let layerIDs = Set(layers.map(ObjectIdentifier.init))
-                let connections = self.previewConnections.filter { connection in
-                    guard let layer = connection.videoPreviewLayer else { return false }
-                    return layerIDs.contains(ObjectIdentifier(layer))
-                }
-                guard !connections.isEmpty else {
-                    continuation.resume()
-                    return
-                }
-                self.session.beginConfiguration()
-                for connection in connections where self.session.connections.contains(connection) {
-                    self.session.removeConnection(connection)
-                }
-                self.previewConnections.removeAll { candidate in
-                    connections.contains { $0 === candidate }
-                }
-                self.previewLayers = self.previewLayers.filter { _, reference in
-                    guard let registered = reference.layer else { return false }
-                    return !layerIDs.contains(ObjectIdentifier(registered))
-                }
-                self.session.commitConfiguration()
+                self.detachPreviewLayersOnQueue(layers)
                 continuation.resume()
             }
+        }
+    }
+
+    private func detachAllPreviewLayers() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.detachPreviewLayersOnQueue(
+                    self.previewLayers.values.compactMap(\.layer)
+                )
+                continuation.resume()
+            }
+        }
+    }
+
+    private func detachPreviewLayersOnQueue(
+        _ layers: [AVCaptureVideoPreviewLayer]
+    ) {
+        guard !layers.isEmpty else { return }
+        let layerIDs = Set(layers.map(ObjectIdentifier.init))
+        let connections = previewConnections.filter { connection in
+            guard let layer = connection.videoPreviewLayer else { return false }
+            return layerIDs.contains(ObjectIdentifier(layer))
+        }
+        if !connections.isEmpty {
+            session.beginConfiguration()
+            for connection in connections where session.connections.contains(connection) {
+                session.removeConnection(connection)
+            }
+            previewConnections.removeAll { candidate in
+                connections.contains { $0 === candidate }
+            }
+            session.commitConfiguration()
+        }
+        previewLayers = previewLayers.filter { _, reference in
+            guard let registered = reference.layer else { return false }
+            return !layerIDs.contains(ObjectIdentifier(registered))
+        }
+
+        // `AVCaptureVideoPreviewLayer.session = nil` performs an internal
+        // session configuration. Keep that mutation inside this queue's
+        // transaction so it cannot overlap `stopRunning()` on teardown.
+        for layer in layers where layer.session === session {
+            layer.session = nil
         }
     }
 
@@ -890,18 +915,23 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func pausePreviewCycling(clearPhases: Bool) async {
         await withCheckedContinuation { continuation in
             queue.async {
-                self.previewCycleTimer?.setEventHandler {}
-                self.previewCycleTimer?.cancel()
-                self.previewCycleTimer = nil
-                if clearPhases {
-                    self.previewCyclePhases.removeAll(keepingCapacity: false)
-                    self.previewCycleIndex = 0
-                    self.previewBasePhase = nil
-                    self.frontRefreshPhase = nil
-                    self.previewPolicy = .balanced
-                }
+                self.invalidatePreviewCycleOnQueue(clearPhases: clearPhases)
                 continuation.resume()
             }
+        }
+    }
+
+    private func invalidatePreviewCycleOnQueue(clearPhases: Bool) {
+        previewCycleGeneration &+= 1
+        previewCycleTimer?.setEventHandler {}
+        previewCycleTimer?.cancel()
+        previewCycleTimer = nil
+        if clearPhases {
+            previewCyclePhases.removeAll(keepingCapacity: false)
+            previewCycleIndex = 0
+            previewBasePhase = nil
+            frontRefreshPhase = nil
+            previewPolicy = .balanced
         }
     }
 
@@ -911,14 +941,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     ) async {
         await withCheckedContinuation { continuation in
             queue.async {
-                self.previewCycleTimer?.setEventHandler {}
-                self.previewCycleTimer?.cancel()
-                self.previewCycleTimer = nil
+                self.invalidatePreviewCycleOnQueue(clearPhases: false)
                 self.previewCyclePhases = phases
                 self.previewCycleIndex = 0
                 self.previewBasePhase = phases.first
                 self.frontRefreshPhase = phases.dropFirst().first { $0.roles == [.front] }
                 self.previewPolicy = policy
+                let generation = self.previewCycleGeneration
                 guard phases.count > 1 else {
                     continuation.resume()
                     return
@@ -927,11 +956,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 let interval = policy == .rearPinned ? 1.0 : 1.5
                 timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(120))
                 timer.setEventHandler { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.previewCycleGeneration == generation else { return }
                     if policy == .rearPinned {
-                        self.refreshFrontPreviewOnQueue()
+                        self.refreshFrontPreviewOnQueue(generation: generation)
                     } else {
-                        self.advancePreviewCycleOnQueue()
+                        self.advancePreviewCycleOnQueue(generation: generation)
                     }
                 }
                 self.previewCycleTimer = timer
@@ -941,8 +970,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func refreshFrontPreviewOnQueue() {
-        guard !captureOperationIsActive,
+    private func refreshFrontPreviewOnQueue(generation: UInt64) {
+        guard previewCycleGeneration == generation,
+              !captureOperationIsActive,
               let basePhase = previewBasePhase,
               let frontPhase = frontRefreshPhase else { return }
         do {
@@ -950,16 +980,20 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             if !session.isRunning { session.startRunning() }
             emit("preview_front_refresh_started", ["refresh_roles": "front"])
             queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
-                guard let self, !self.captureOperationIsActive else { return }
+                guard let self,
+                      self.previewCycleGeneration == generation,
+                      !self.captureOperationIsActive else { return }
                 do {
                     try self.configurePreviewOnQueue(phase: basePhase)
                     if !self.session.isRunning { self.session.startRunning() }
                     self.emit("preview_front_refresh_restored", ["refresh_duration_ms": "250"])
                 } catch {
+                    self.invalidatePreviewCycleOnQueue(clearPhases: false)
                     self.emit("preview_front_refresh_failed", ["error": error.localizedDescription])
                 }
             }
         } catch {
+            invalidatePreviewCycleOnQueue(clearPhases: false)
             emit("preview_front_refresh_failed", ["error": error.localizedDescription])
         }
     }
@@ -1025,8 +1059,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func advancePreviewCycleOnQueue() {
-        guard previewCyclePhases.count > 1, !captureOperationIsActive else { return }
+    private func advancePreviewCycleOnQueue(generation: UInt64) {
+        guard previewCycleGeneration == generation,
+              previewCyclePhases.count > 1,
+              !captureOperationIsActive else { return }
         let nextIndex = (previewCycleIndex + 1) % previewCyclePhases.count
         let phase = previewCyclePhases[nextIndex]
         do {
@@ -1046,10 +1082,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 rollback = "restored"
             } catch {
                 rollback = "failed"
-                previewCycleTimer?.setEventHandler {}
-                previewCycleTimer?.cancel()
-                previewCycleTimer = nil
             }
+            invalidatePreviewCycleOnQueue(clearPhases: false)
             emit("preview_phase_failed", [
                 "phase": String(nextIndex),
                 "roles": phase.roles.map(\.rawValue).joined(separator: ","),

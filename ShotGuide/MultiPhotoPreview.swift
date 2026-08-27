@@ -436,7 +436,6 @@ private final class MultiPhotoPreviewContainer: UIView {
 
     func releaseVideoLayer(_ layer: AVCaptureVideoPreviewLayer) {
         guard videoLayer === layer else { return }
-        layer.session = nil
         videoLayer = nil
     }
 }

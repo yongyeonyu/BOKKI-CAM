@@ -273,6 +273,7 @@ final class CameraCaptureController: ObservableObject {
     private var captureOrientationState: CameraOrientationState?
     private var pendingRecoverySettings: CaptureSettings?
     private var runtimeRecoveryAttempts = 0
+    private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
 
     var dualAspectLensOptions: [CameraLens] {
@@ -320,8 +321,14 @@ final class CameraCaptureController: ObservableObject {
         }
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
-        multiPhotoCaptureService.eventHandler = { event, fields in
+        multiPhotoCaptureService.eventHandler = { [weak self] event, fields in
             CameraDiagnostics.shared.record("multi_photo_service_" + event, fields: fields)
+            guard event == "preview_front_refresh_failed" || event == "preview_phase_failed" else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                self?.handleMultiPhotoServiceFailure(event: event, fields: fields)
+            }
         }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         observeSessionNotifications()
@@ -423,6 +430,7 @@ final class CameraCaptureController: ObservableObject {
         recordingStartTask = nil
         let pendingRecordingFinalization = recordingFinalizeTask
         isLifecycleActive = false
+        isGraphRecoveryInProgress = false
         isModeTransitioning = false
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
@@ -741,7 +749,24 @@ final class CameraCaptureController: ObservableObject {
 
     func reportMultiPhotoPreviewError(_ error: Error) {
         CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_failed")
+        guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto else {
+            CameraDiagnostics.shared.record("multi_photo_preview_failure_ignored_stale_graph")
+            return
+        }
         publishError(error)
+        recoverCameraGraphToPhoto(after: error, source: "multi_photo_preview")
+    }
+
+    private func handleMultiPhotoServiceFailure(
+        event: String,
+        fields: [String: String]
+    ) {
+        guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto else { return }
+        let error = CaptureError.configurationFailed(
+            fields["error"] ?? "멀티 카메라 미리보기 순환에 실패했습니다."
+        )
+        publishError(error)
+        recoverCameraGraphToPhoto(after: error, source: "multi_photo_service_\(event)")
     }
 
     func updateDualAspectPreviewConfiguration(_ configuration: DualAspectPreviewConfiguration) {
@@ -1827,6 +1852,8 @@ final class CameraCaptureController: ObservableObject {
         }
         hasActiveCaptureSession = true
         hasCompletedInitialCameraCheck = true
+        runtimeRecoveryAttempts = 0
+        isGraphRecoveryInProgress = false
         isModeTransitioning = false
         accessState = .ready
         levelMonitor.start()
@@ -1903,6 +1930,7 @@ final class CameraCaptureController: ObservableObject {
     private func recoverFromStartFailure(_ error: Error, generation: Int) async {
         switch error {
         case CaptureError.cameraRestricted, CaptureError.cameraDenied:
+            isGraphRecoveryInProgress = false
             isModeTransitioning = false
             updateAccessState(from: error)
             return
@@ -1931,6 +1959,7 @@ final class CameraCaptureController: ObservableObject {
             CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded")
         } catch {
             guard isLifecycleActive, lifecycleGeneration == generation else { return }
+            isGraphRecoveryInProgress = false
             isModeTransitioning = false
             switch error {
             case CaptureError.cameraRestricted, CaptureError.cameraDenied, CaptureError.cameraUnavailable:
@@ -3181,37 +3210,65 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func recoverFromRuntimeError() {
-        guard runtimeRecoveryAttempts < 1 else {
+        recoverCameraGraphToPhoto(
+            after: CaptureError.cameraUnavailable,
+            source: "runtime_error"
+        )
+    }
+
+    private func recoverCameraGraphToPhoto(after error: Error, source: String) {
+        guard isLifecycleActive, !isRecording else { return }
+        guard !isGraphRecoveryInProgress else {
+            CameraDiagnostics.shared.record("camera_graph_recovery_coalesced", fields: [
+                "source": source
+            ])
+            return
+        }
+        guard runtimeRecoveryAttempts < 2 else {
             hasActiveCaptureSession = false
             activeCaptureGraph = .none
             accessState = .unavailable
-            CameraDiagnostics.shared.record("capture_session_runtime_recovery_exhausted")
+            isModeTransitioning = false
+            CameraDiagnostics.shared.record("camera_graph_recovery_exhausted", fields: [
+                "source": source
+            ])
             let previousShutdown = shutdownTask
             shutdownTask = Task { [weak self] in
                 await previousShutdown?.value
                 guard let self else { return }
-                await resetAllCaptureResources(reason: "runtime_recovery_exhausted")
+                await resetAllCaptureResources(reason: "graph_recovery_exhausted")
             }
             return
         }
 
         runtimeRecoveryAttempts += 1
+        isGraphRecoveryInProgress = true
+        isModeTransitioning = true
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
-        accessState = .checking
         lifecycleGeneration &+= 1
         let previousStartup = startupTask
         startupTask?.cancel()
         startupTask = nil
         let previousShutdown = shutdownTask
+        var fallback = settings
+        fallback.mode = .photo
+        fallback.position = .back
+        fallback.lensID = nil
+        fallback.livePhotoEnabled = false
+        settings = fallback
+        Self.saveSettings(fallback)
+        updateSystemCameraContext()
         shutdownTask = Task { [weak self] in
             await previousShutdown?.value
             await previousStartup?.value
             guard let self else { return }
-            await resetAllCaptureResources(reason: "runtime_error_retry")
+            await resetAllCaptureResources(reason: "graph_error_\(source)")
         }
-        CameraDiagnostics.shared.record("capture_session_runtime_recovery_started", fields: [
-            "attempt": String(runtimeRecoveryAttempts)
+        CameraDiagnostics.shared.record("camera_graph_recovery_started", fields: [
+            "attempt": String(runtimeRecoveryAttempts),
+            "source": source,
+            "error": error.localizedDescription
         ])
         startCapture()
     }
