@@ -151,6 +151,42 @@ final class CameraFeatureModelsTests: XCTestCase {
         ])
     }
 
+    func testPhotoResolutionMigratesLegacyValuesAndPersistsExactDimensions() throws {
+        XCTAssertEqual(CapturePhotoResolution(rawValue: "automatic"), .megapixels48)
+        XCTAssertEqual(CapturePhotoResolution(rawValue: "megapixels24"), .megapixels24)
+        XCTAssertEqual(
+            CapturePhotoResolution(rawValue: "5712x4284"),
+            CapturePhotoResolution(width: 5_712, height: 4_284)
+        )
+        XCTAssertNotEqual(CaptureSettings.default.photoResolution.rawValue, "automatic")
+
+        let resolution = CapturePhotoResolution(width: 4_032, height: 3_024)
+        let encoded = try JSONEncoder().encode(resolution)
+        XCTAssertEqual(try JSONDecoder().decode(CapturePhotoResolution.self, from: encoded), resolution)
+    }
+
+    func testPhotoResolutionLabelsFollowSavedOrientation() {
+        let resolution = CapturePhotoResolution(width: 4_032, height: 3_024)
+        XCTAssertEqual(resolution.displayLabel(portrait: false), "4032 × 3024 · 4:3")
+        XCTAssertEqual(resolution.displayLabel(portrait: true), "3024 × 4032 · 3:4")
+    }
+
+    func testPhotoResolutionsSortEveryUniqueDimensionFromLowToHigh() {
+        XCTAssertEqual(
+            CapturePhotoResolution.sortedUnique([
+                CapturePhotoResolution(width: 8_064, height: 6_048),
+                CapturePhotoResolution(width: 4_032, height: 3_024),
+                CapturePhotoResolution(width: 2_112, height: 1_188),
+                CapturePhotoResolution(width: 4_032, height: 3_024)
+            ]),
+            [
+                CapturePhotoResolution(width: 2_112, height: 1_188),
+                CapturePhotoResolution(width: 4_032, height: 3_024),
+                CapturePhotoResolution(width: 8_064, height: 6_048)
+            ]
+        )
+    }
+
     func testLaunchJournalSafeBootsAfterUncleanAdvancedModeLaunch() {
         let suiteName = "CameraFeatureModelsTests.launch.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

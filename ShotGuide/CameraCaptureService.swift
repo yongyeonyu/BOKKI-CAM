@@ -266,7 +266,9 @@ actor CameraCaptureService {
             result.supportsManualFocus = activeDevice.isFocusModeSupported(.locked)
             result.supportsManualWhiteBalance = activeDevice.isWhiteBalanceModeSupported(.locked)
         }
-        result.supportedPhotoResolutions = supportedPhotoResolutions(for: devices)
+        if let activeDevice = currentVideoInput?.device {
+            result.supportedPhotoResolutions = supportedPhotoResolutions(for: activeDevice)
+        }
         result.supportedVideoCodecs = [.h264, .hevc]
         if result.supportsProRes { result.supportedVideoCodecs.append(.proRes422) }
         capability = result
@@ -1597,9 +1599,11 @@ actor CameraCaptureService {
         // photo when that trade-off is intentional.
         photoOutput.isFastCapturePrioritizationEnabled = false
 
+        let requestedPhotoPixels = settings.photoResolution.pixelCount
         let deferred = usesProcessedPhoto
             && photoOutput.isAutoDeferredPhotoDeliverySupported
-            && settings.photoResolution == .megapixels24
+            && requestedPhotoPixels >= 20_000_000
+            && requestedPhotoPixels < 40_000_000
             && photoOutput.availablePhotoCodecTypes.contains(.hevc)
         photoOutput.isAutoDeferredPhotoDeliveryEnabled = deferred
 
@@ -1938,11 +1942,17 @@ actor CameraCaptureService {
     ) -> AVCaptureDevice.Format? {
         let candidates = device.formats
             .filter { !requiresDepth || !$0.supportedDepthDataFormats.isEmpty }
-        let targetPixels = targetPhotoPixelCount(for: settings, device: device)
-        let formatsMaintainingTarget = candidates.filter {
-            maximumPhotoPixelCount($0) >= targetPixels
+        let requestedDimensions = settings.photoResolution.dimensions
+        let exactFormats = candidates.filter {
+            $0.supportedMaxPhotoDimensions.contains {
+                $0.width == requestedDimensions.width && $0.height == requestedDimensions.height
+            }
         }
-        let rankedCandidates = formatsMaintainingTarget.isEmpty ? candidates : formatsMaintainingTarget
+        let targetPixels = Int64(settings.photoResolution.pixelCount)
+        let formatsMaintainingTarget = candidates.filter { maximumPhotoPixelCount($0) >= targetPixels }
+        let rankedCandidates = !exactFormats.isEmpty
+            ? exactFormats
+            : (formatsMaintainingTarget.isEmpty ? candidates : formatsMaintainingTarget)
         return rankedCandidates.sorted { lhs, rhs in
             // The largest still dimension is not a proxy for the best live
             // camera format. On recent iPhones the 48 MP readout can expose a
@@ -1967,22 +1977,6 @@ actor CameraCaptureService {
             }
             return maximumPhotoPixelCount(lhs) > maximumPhotoPixelCount(rhs)
         }.first
-    }
-
-    private func targetPhotoPixelCount(
-        for settings: CaptureSettings,
-        device: AVCaptureDevice
-    ) -> Int64 {
-        switch settings.photoResolution {
-        case .automatic:
-            return device.formats.map(maximumPhotoPixelCount).max() ?? 0
-        case .megapixels12:
-            return 12_000_000
-        case .megapixels24:
-            return 24_000_000
-        case .megapixels48:
-            return 48_000_000
-        }
     }
 
     private func photoQualityRank(_ format: AVCaptureDevice.Format) -> Int {
@@ -2072,31 +2066,31 @@ actor CameraCaptureService {
             Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
         }) else { return .init() }
 
-        let targetMegapixels: Double?
-        switch settings.photoResolution {
-        case .automatic: targetMegapixels = nil
-        case .megapixels12: targetMegapixels = 12
-        case .megapixels24: targetMegapixels = 24
-        case .megapixels48: targetMegapixels = 48
+        let requested = settings.photoResolution.dimensions
+        if let exact = supported.first(where: {
+            $0.width == requested.width && $0.height == requested.height
+        }) {
+            return exact
         }
-        guard let targetMegapixels else { return largest }
-        return supported.min { lhs, rhs in
-            let left = abs(Double(lhs.width) * Double(lhs.height) / 1_000_000 - targetMegapixels)
-            let right = abs(Double(rhs.width) * Double(rhs.height) / 1_000_000 - targetMegapixels)
-            return left < right
-        } ?? largest
+        let targetPixels = Int64(requested.width) * Int64(requested.height)
+        return supported
+            .filter { Int64($0.width) * Int64($0.height) <= targetPixels }
+            .max { lhs, rhs in
+                Int64(lhs.width) * Int64(lhs.height) < Int64(rhs.width) * Int64(rhs.height)
+            } ?? supported.min { lhs, rhs in
+                Int64(lhs.width) * Int64(lhs.height) < Int64(rhs.width) * Int64(rhs.height)
+            } ?? largest
     }
 
-    private func supportedPhotoResolutions(for devices: [AVCaptureDevice]) -> [CapturePhotoResolution] {
-        let megapixels = devices
-            .flatMap(\.formats)
+    private func supportedPhotoResolutions(for device: AVCaptureDevice) -> [CapturePhotoResolution] {
+        CapturePhotoResolution.sortedUnique(
+            device.formats
             .flatMap(\.supportedMaxPhotoDimensions)
-            .map { Double($0.width) * Double($0.height) / 1_000_000 }
-        var resolutions: [CapturePhotoResolution] = [.automatic]
-        if megapixels.contains(where: { $0 >= 10 }) { resolutions.append(.megapixels12) }
-        if megapixels.contains(where: { $0 >= 20 }) { resolutions.append(.megapixels24) }
-        if megapixels.contains(where: { $0 >= 40 }) { resolutions.append(.megapixels48) }
-        return resolutions
+            .filter { $0.width > 0 && $0.height > 0 }
+            .map {
+                CapturePhotoResolution(width: Int($0.width), height: Int($0.height))
+            }
+        )
     }
 
     private func hardwareZoomFactor(

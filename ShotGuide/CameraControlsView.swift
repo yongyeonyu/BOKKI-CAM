@@ -313,7 +313,7 @@ struct CameraControlsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(photoCodecTitle)
                     .font(.subheadline.weight(.semibold))
-                Text(photoMegapixelTitle)
+                Text(photoResolutionTitle)
                     .font(.caption2.weight(.medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.76))
             }
@@ -664,15 +664,6 @@ struct CameraControlsView: View {
                     ForEach([0, 3, 10], id: \.self) { seconds in
                         Button(seconds == 0 ? cameraUIString("camera.value.off") : "\(seconds)\(cameraUIString("camera.value.seconds"))") {
                             settings.timerDuration = TimeInterval(seconds)
-                            notifySettingsChanged()
-                        }
-                    }
-                }
-                settingMenu(title: cameraUIString("camera.control.aspectRatio"), value: settings.aspectRatio.rawValue) {
-                    ForEach(CameraAspectRatio.allCases) { ratio in
-                        Button(ratio.rawValue) {
-                            settings.aspectRatio = ratio
-                            if ratio != .fourByThree { settings.livePhotoEnabled = false }
                             notifySettingsChanged()
                         }
                     }
@@ -1590,23 +1581,15 @@ struct CameraControlsView: View {
     }
 
     private var photoFormatTitle: String {
-        "\(photoCodecTitle) \(photoMegapixelTitle)"
+        "\(photoCodecTitle) \(photoResolutionTitle)"
     }
 
     private var photoCodecTitle: String {
         settings.photoCodec.rawValue.uppercased()
     }
 
-    private var photoMegapixelTitle: String {
-        switch settings.photoResolution {
-        case .megapixels12: return "12"
-        case .megapixels24: return "24"
-        case .megapixels48: return "48"
-        case .automatic:
-            if capability.supportedPhotoResolutions.contains(.megapixels48) { return "48" }
-            if capability.supportedPhotoResolutions.contains(.megapixels24) { return "24" }
-            return "12"
-        }
+    private var photoResolutionTitle: String {
+        settings.photoResolution.displayLabel(portrait: outputIsPortrait)
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {
@@ -1614,12 +1597,7 @@ struct CameraControlsView: View {
     }
 
     private func photoResolutionLabel(_ resolution: CapturePhotoResolution) -> String {
-        switch resolution {
-        case .automatic: return cameraUIString("camera.value.automatic")
-        case .megapixels12: return "12 MP"
-        case .megapixels24: return "24 MP"
-        case .megapixels48: return "48 MP"
-        }
+        resolution.displayLabel(portrait: outputIsPortrait)
     }
 
     private var currentVideoResolutionTitle: String {

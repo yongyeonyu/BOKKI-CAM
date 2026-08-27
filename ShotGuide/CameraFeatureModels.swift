@@ -358,11 +358,88 @@ enum CapturePhotoCodec: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-enum CapturePhotoResolution: String, CaseIterable, Hashable, Sendable {
-    case automatic
-    case megapixels12
-    case megapixels24
-    case megapixels48
+struct CapturePhotoResolution: RawRepresentable, Codable, Hashable, Sendable {
+    let width: Int
+    let height: Int
+
+    init(width: Int, height: Int) {
+        precondition(width > 0 && height > 0)
+        self.width = width
+        self.height = height
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "automatic":
+            self = .megapixels48
+        case "megapixels12":
+            self = .megapixels12
+        case "megapixels24":
+            self = .megapixels24
+        case "megapixels48":
+            self = .megapixels48
+        default:
+            let parts = rawValue.lowercased().split(separator: "x", omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let width = Int(parts[0]),
+                  let height = Int(parts[1]),
+                  width > 0,
+                  height > 0 else { return nil }
+            self.init(width: width, height: height)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let rawValue = try container.decode(String.self)
+        guard let resolution = Self(rawValue: rawValue) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported photo resolution: \(rawValue)"
+            )
+        }
+        self = resolution
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static let megapixels12 = CapturePhotoResolution(width: 4_032, height: 3_024)
+    static let megapixels24 = CapturePhotoResolution(width: 5_712, height: 4_284)
+    static let megapixels48 = CapturePhotoResolution(width: 8_064, height: 6_048)
+
+    var rawValue: String { "\(width)x\(height)" }
+    var pixelCount: Int { width * height }
+    var dimensions: CMVideoDimensions {
+        CMVideoDimensions(width: Int32(width), height: Int32(height))
+    }
+
+    func displayLabel(portrait: Bool) -> String {
+        let displayWidth = portrait ? min(width, height) : max(width, height)
+        let displayHeight = portrait ? max(width, height) : min(width, height)
+        let divisor = Self.greatestCommonDivisor(displayWidth, displayHeight)
+        return "\(displayWidth) × \(displayHeight) · \(displayWidth / divisor):\(displayHeight / divisor)"
+    }
+
+    static func sortedUnique<S: Sequence>(_ resolutions: S) -> [CapturePhotoResolution]
+    where S.Element == CapturePhotoResolution {
+        Set(resolutions).sorted {
+            if $0.pixelCount != $1.pixelCount { return $0.pixelCount < $1.pixelCount }
+            if $0.width != $1.width { return $0.width < $1.width }
+            return $0.height < $1.height
+        }
+    }
+
+    private static func greatestCommonDivisor(_ lhs: Int, _ rhs: Int) -> Int {
+        var a = abs(lhs)
+        var b = abs(rhs)
+        while b != 0 {
+            (a, b) = (b, a % b)
+        }
+        return max(a, 1)
+    }
 }
 
 enum CaptureVideoCodec: String, Codable, CaseIterable, Hashable, Sendable {
@@ -609,7 +686,7 @@ struct CaptureSettings: Equatable, Sendable {
         torchLevel: 0,
         timerDuration: 0,
         photoCodec: .heif,
-        photoResolution: .automatic,
+        photoResolution: .megapixels48,
         livePhotoEnabled: true,
         aspectRatio: .fourByThree,
         gridEnabled: false,

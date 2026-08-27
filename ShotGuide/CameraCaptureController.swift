@@ -324,12 +324,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private var multiPhotoMaximumPhotoPixelCount: Int? {
-        switch settings.photoResolution {
-        case .automatic: nil
-        case .megapixels12: 12_000_000
-        case .megapixels24: 24_000_000
-        case .megapixels48: 48_000_000
-        }
+        settings.photoResolution.pixelCount
     }
 
     var multiPhotoCaptureEnabled: Bool {
@@ -2460,14 +2455,31 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func reconcileSingleCaptureSettings() async {
-        guard settings.mode == .slowMotion else { return }
-        let applied = await captureService.currentCaptureSettings()
-        guard applied.frameRate != settings.frameRate else { return }
-        settings.frameRate = applied.frameRate
-        Self.saveSettings(settings)
-        CameraDiagnostics.shared.record("slow_motion_controls_reconciled", fields: [
-            "applied_fps": String(applied.frameRate)
-        ])
+        var didChange = false
+        if settings.mode.isPhotoMode,
+           !capability.supportedPhotoResolutions.isEmpty,
+           !capability.supportedPhotoResolutions.contains(settings.photoResolution),
+           let highestSupported = capability.supportedPhotoResolutions.last {
+            let requested = settings.photoResolution
+            settings.photoResolution = highestSupported
+            didChange = true
+            CameraDiagnostics.shared.record("photo_resolution_controls_reconciled", fields: [
+                "requested_resolution": requested.rawValue,
+                "applied_resolution": highestSupported.rawValue,
+                "reason": "requested_dimensions_unavailable"
+            ])
+        }
+        if settings.mode == .slowMotion {
+            let applied = await captureService.currentCaptureSettings()
+            if applied.frameRate != settings.frameRate {
+                settings.frameRate = applied.frameRate
+                didChange = true
+                CameraDiagnostics.shared.record("slow_motion_controls_reconciled", fields: [
+                    "applied_fps": String(applied.frameRate)
+                ])
+            }
+        }
+        if didChange { Self.saveSettings(settings) }
     }
 
     private func reconcileDualVideoConfiguration() async {
@@ -4006,6 +4018,10 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.vectorscopeEnabled
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
+        if let resolution = defaults.string(forKey: "camera.photo.resolution")
+            .flatMap(CapturePhotoResolution.init(rawValue:)) {
+            settings.photoResolution = resolution
+        }
         if let policy = defaults.string(forKey: "camera.video.performancePolicy")
             .flatMap(VideoPerformancePolicy.init(rawValue:)) {
             settings.videoPerformancePolicy = policy
@@ -4041,10 +4057,7 @@ final class CameraCaptureController: ObservableObject {
            [0.5, 1, 2, 5, 10].contains(storedInterval) {
             settings.timeLapseIntervalSeconds = storedInterval
         }
-        if let ratio = defaults.string(forKey: "camera.aspectRatio")
-            .flatMap(CameraAspectRatio.init(rawValue:)) {
-            settings.aspectRatio = ratio
-        }
+        settings.aspectRatio = .fourByThree
         return settings
     }
 
@@ -4075,6 +4088,7 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.rgbParadeEnabled, forKey: "camera.pro.rgbParade")
         defaults.set(settings.vectorscopeEnabled, forKey: "camera.pro.vectorscope")
         defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
+        defaults.set(settings.photoResolution.rawValue, forKey: "camera.photo.resolution")
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
@@ -4090,7 +4104,7 @@ final class CameraCaptureController: ObservableObject {
             defaults.removeObject(forKey: "camera.video.dual.back.lensID")
         }
         defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
-        defaults.set(settings.aspectRatio.rawValue, forKey: "camera.aspectRatio")
+        defaults.removeObject(forKey: "camera.aspectRatio")
     }
 
     private static func loadDualPreviewConfiguration(
@@ -4194,7 +4208,11 @@ final class CameraCaptureController: ObservableObject {
         capability.supportsAEAFLock = true
         capability.supportsAutoMacro = true
         capability.zoomPresets = [0.5, 1, 2, 3].map(CameraZoomPreset.init(factor:))
-        capability.supportedPhotoResolutions = CapturePhotoResolution.allCases
+        capability.supportedPhotoResolutions = CapturePhotoResolution.sortedUnique([
+            .megapixels12,
+            .megapixels24,
+            .megapixels48
+        ])
         capability.supportedVideoCodecs = [.h264, .hevc]
         return capability
     }
