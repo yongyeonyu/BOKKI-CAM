@@ -1944,21 +1944,20 @@ final class MultiCamPreviewView: UIView {
             backLayerView.installContentOverlay(view)
             backLUTView = view
         }
-        let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
         frontLUTView?.configure(
             sensorDriver: frontSensorDriver,
             item: item,
             intensity: intensity,
             rotationAngle: rotationAngle,
             mirrored: true,
-            fillsBounds: pipPane == .front
+            fillsBounds: true
         )
         backLUTView?.configure(
             sensorDriver: backSensorDriver,
             item: item,
             intensity: intensity,
             rotationAngle: rotationAngle,
-            fillsBounds: pipPane == .back
+            fillsBounds: true
         )
     }
 
@@ -1969,14 +1968,26 @@ final class MultiCamPreviewView: UIView {
         backLayerView.frame = frames[.back] ?? .zero
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
-        if configuration.mode == .pictureInPicture {
-            let pipPane = configuration.mainPane.opposite
-            frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
-            backLayer.videoGravity = pipPane == .back ? .resizeAspectFill : .resizeAspect
-        } else {
-            frontLayer.videoGravity = .resizeAspect
-            backLayer.videoGravity = .resizeAspect
-        }
+        frontLayer.videoGravity = .resizeAspectFill
+        backLayer.videoGravity = .resizeAspectFill
+        let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        let circleScale: CGFloat = configuration.pipMask == .circle ? 1.12 : 1
+        frontLayer.setAffineTransform(CGAffineTransform(
+            scaleX: pipPane == .front ? circleScale : 1,
+            y: pipPane == .front ? circleScale : 1
+        ))
+        backLayer.setAffineTransform(CGAffineTransform(
+            scaleX: pipPane == .back ? circleScale : 1,
+            y: pipPane == .back ? circleScale : 1
+        ))
+        frontLUTView?.transform = CGAffineTransform(
+            scaleX: pipPane == .front ? circleScale : 1,
+            y: pipPane == .front ? circleScale : 1
+        )
+        backLUTView?.transform = CGAffineTransform(
+            scaleX: pipPane == .back ? circleScale : 1,
+            y: pipPane == .back ? circleScale : 1
+        )
         frontLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture
             && configuration.mainPane == .back ? pipCornerRadius(for: frontLayerView.bounds) : 0
         backLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture

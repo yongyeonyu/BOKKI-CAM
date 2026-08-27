@@ -61,6 +61,8 @@ struct GuideEditorView: View {
                             thumbnails: camera.multiPhotoThumbnails,
                             previewPlan: camera.multiPhotoPreviewPlan,
                             isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
+                            selectedRoles: camera.selectedMultiPhotoRoles,
+                            onToggleSelection: camera.toggleMultiPhotoRole,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
                         .id(camera.multiPhotoPreviewGeneration)
@@ -223,6 +225,9 @@ struct GuideEditorView: View {
                         onSelect: camera.setMultiPhotoPreviewLayout,
                         canRefreshFrontPreview: camera.multiPhotoPreviewPlan?.canRefreshFrontPreview == true,
                         isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
+                        sensorCyclingEnabled: camera.multiPhotoSensorCyclingEnabled,
+                        selectedCameraCount: camera.multiPhotoCaptureRoles.count,
+                        onSensorCyclingChanged: camera.setMultiPhotoSensorCyclingEnabled,
                         onRefreshFrontPreview: camera.refreshMultiPhotoFrontPreview
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -261,6 +266,7 @@ struct GuideEditorView: View {
                     dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
                     dualBackVideoOptions: camera.availableDualBackVideoOptions,
                     appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
+                    outputIsPortrait: !camera.cameraOrientationState.interfaceOrientation.isLandscape,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
                     isCaptureDisabled: (camera.settings.mode == .dualAspect

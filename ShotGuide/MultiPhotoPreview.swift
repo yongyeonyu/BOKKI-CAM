@@ -23,6 +23,8 @@ struct MultiPhotoPreview: View {
     let thumbnails: [MultiCameraRole: UIImage]
     let previewPlan: MultiPhotoPreviewPlan?
     let isFrontPreviewRefreshing: Bool
+    let selectedRoles: Set<MultiCameraRole>
+    let onToggleSelection: (MultiCameraRole) -> Void
     let onPreviewError: ((Error) -> Void)?
 
     @StateObject private var registry = MultiPhotoPreviewLayerRegistry()
@@ -34,6 +36,8 @@ struct MultiPhotoPreview: View {
         thumbnails: [MultiCameraRole: UIImage] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
         isFrontPreviewRefreshing: Bool = false,
+        selectedRoles: Set<MultiCameraRole> = Set(MultiCameraRole.allCases),
+        onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onPreviewError: ((Error) -> Void)? = nil
     ) {
         self.service = service
@@ -42,6 +46,8 @@ struct MultiPhotoPreview: View {
         self.thumbnails = thumbnails
         self.previewPlan = previewPlan
         self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
+        self.selectedRoles = selectedRoles
+        self.onToggleSelection = onToggleSelection
         self.onPreviewError = onPreviewError
     }
 
@@ -202,11 +208,19 @@ struct MultiPhotoPreview: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(.white.opacity(0.12), lineWidth: 1)
+                .stroke(
+                    selectedRoles.contains(role) ? Color.yellow : .white.opacity(0.12),
+                    lineWidth: selectedRoles.contains(role) ? 3 : 1
+                )
         }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture { onToggleSelection(role) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(role.displayName)
-        .accessibilityValue(availability.localizedValue)
+        .accessibilityValue(
+            "\(availability.localizedValue), \(selectedRoles.contains(role) ? "선택됨" : "선택 안 됨")"
+        )
+        .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -296,6 +310,9 @@ struct MultiPhotoPreviewLayoutBar: View {
     let onSelect: (MultiPhotoPreviewLayout) -> Void
     let canRefreshFrontPreview: Bool
     let isFrontPreviewRefreshing: Bool
+    let sensorCyclingEnabled: Bool
+    let selectedCameraCount: Int
+    let onSensorCyclingChanged: (Bool) -> Void
     let onRefreshFrontPreview: () -> Void
 
     init(
@@ -303,12 +320,18 @@ struct MultiPhotoPreviewLayoutBar: View {
         onSelect: @escaping (MultiPhotoPreviewLayout) -> Void,
         canRefreshFrontPreview: Bool = false,
         isFrontPreviewRefreshing: Bool = false,
+        sensorCyclingEnabled: Bool = true,
+        selectedCameraCount: Int = MultiCameraRole.allCases.count,
+        onSensorCyclingChanged: @escaping (Bool) -> Void = { _ in },
         onRefreshFrontPreview: @escaping () -> Void = {}
     ) {
         self.selected = selected
         self.onSelect = onSelect
         self.canRefreshFrontPreview = canRefreshFrontPreview
         self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
+        self.sensorCyclingEnabled = sensorCyclingEnabled
+        self.selectedCameraCount = selectedCameraCount
+        self.onSensorCyclingChanged = onSensorCyclingChanged
         self.onRefreshFrontPreview = onRefreshFrontPreview
     }
 
@@ -331,6 +354,23 @@ struct MultiPhotoPreviewLayoutBar: View {
                 .accessibilityLabel(layout.localizedTitle)
                 .accessibilityAddTraits(layout == selected ? .isSelected : [])
             }
+            Button {
+                onSensorCyclingChanged(!sensorCyclingEnabled)
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: sensorCyclingEnabled ? "arrow.triangle.2.circlepath.camera.fill" : "pause.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(sensorCyclingEnabled ? Color.yellow : Color.white)
+                        .frame(width: 42, height: 38)
+                    Text("\(selectedCameraCount)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .frame(width: 15, height: 15)
+                        .background(Color.yellow, in: Circle())
+                }
+            }
+            .accessibilityLabel("센서 순환")
+            .accessibilityValue(sensorCyclingEnabled ? "켜짐, \(selectedCameraCount)개 촬영 선택" : "꺼짐, \(selectedCameraCount)개 촬영 선택")
             if canRefreshFrontPreview {
                 Button {
                     onRefreshFrontPreview()

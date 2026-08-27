@@ -210,12 +210,16 @@ struct CameraLens: Identifiable, Hashable, Sendable {
 
 struct CameraFormat: Identifiable, Hashable, Sendable {
     let id: String
+    let deviceID: String
+    let position: CameraLensPosition
     let width: Int
     let height: Int
     let minimumFrameRate: Double
     let maximumFrameRate: Double
     let pixelFormatType: UInt32
     let supportsHDR: Bool
+    let supportsCinematicVideo: Bool
+    let supportsSpatialVideo: Bool
 
     var dimensions: CGSize {
         CGSize(width: width, height: height)
@@ -246,6 +250,8 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
 struct CaptureCapability: Equatable, Sendable {
     var lenses: [CameraLens] = []
     var formats: [CameraFormat] = []
+    var activeVideoDeviceID: String?
+    var activeVideoResolution: CaptureVideoResolution?
     var hasFrontCamera = false
     var hasBackCamera = false
     var supportsDepth = false
@@ -383,19 +389,104 @@ enum CameraAspectRatio: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-enum CaptureVideoResolution: String, Codable, CaseIterable, Hashable, Sendable {
-    case automatic
-    case hd720
-    case hd1080
-    case uhd4K
+struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
+    let width: Int
+    let height: Int
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "automatic": self = .automatic
+        case "hd720": self = .hd720
+        case "hd1080": self = .hd1080
+        case "uhd4K": self = .uhd4K
+        default:
+            let parts = rawValue.lowercased().split(separator: "x", omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let width = Int(parts[0]),
+                  let height = Int(parts[1]),
+                  width > 0,
+                  height > 0 else { return nil }
+            self.init(width: width, height: height)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let rawValue = try container.decode(String.self)
+        guard let resolution = Self(rawValue: rawValue) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported video resolution: \(rawValue)"
+            )
+        }
+        self = resolution
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static let automatic = CaptureVideoResolution(width: 0, height: 0)
+    static let hd720 = CaptureVideoResolution(width: 1_280, height: 720)
+    static let hd1080 = CaptureVideoResolution(width: 1_920, height: 1_080)
+    static let uhd4K = CaptureVideoResolution(width: 3_840, height: 2_160)
+
+    var rawValue: String {
+        isAutomatic ? "automatic" : "\(width)x\(height)"
+    }
+
+    var isAutomatic: Bool {
+        width == 0 || height == 0
+    }
+
+    var pixelCount: Int {
+        width * height
+    }
+
+    var dimensions: CMVideoDimensions? {
+        guard !isAutomatic else { return nil }
+        return CMVideoDimensions(width: Int32(width), height: Int32(height))
+    }
 
     var sessionPreset: AVCaptureSession.Preset {
-        switch self {
-        case .automatic: return .high
-        case .hd720: return .hd1280x720
-        case .hd1080: return .hd1920x1080
-        case .uhd4K: return .hd4K3840x2160
+        switch (width, height) {
+        case (1_280, 720): return .hd1280x720
+        case (1_920, 1_080): return .hd1920x1080
+        case (3_840, 2_160): return .hd4K3840x2160
+        default: return isAutomatic ? .high : .inputPriority
         }
+    }
+
+    func displayLabel(portrait: Bool) -> String {
+        guard !isAutomatic else { return cameraUIString("camera.value.automatic") }
+        let displayWidth = portrait ? min(width, height) : max(width, height)
+        let displayHeight = portrait ? max(width, height) : min(width, height)
+        let divisor = Self.greatestCommonDivisor(displayWidth, displayHeight)
+        return "\(displayWidth) × \(displayHeight) · \(displayWidth / divisor):\(displayHeight / divisor)"
+    }
+
+    static func sortedUnique<S: Sequence>(_ resolutions: S) -> [CaptureVideoResolution]
+    where S.Element == CaptureVideoResolution {
+        Set(resolutions.filter { !$0.isAutomatic }).sorted {
+            if $0.pixelCount != $1.pixelCount { return $0.pixelCount < $1.pixelCount }
+            if $0.width != $1.width { return $0.width < $1.width }
+            return $0.height < $1.height
+        }
+    }
+
+    private static func greatestCommonDivisor(_ lhs: Int, _ rhs: Int) -> Int {
+        var a = abs(lhs)
+        var b = abs(rhs)
+        while b != 0 {
+            (a, b) = (b, a % b)
+        }
+        return max(a, 1)
     }
 }
 
@@ -475,6 +566,7 @@ struct CaptureSettings: Equatable, Sendable {
     var dualFrontFrameRate: Double
     var dualBackVideoResolution: CaptureVideoResolution
     var dualBackFrameRate: Double
+    var dualBackLensID: String?
     var videoCodec: CaptureVideoCodec
     var hdrEnabled: Bool
     var videoPerformancePolicy: VideoPerformancePolicy
@@ -521,13 +613,14 @@ struct CaptureSettings: Equatable, Sendable {
         aspectRatio: .fourByThree,
         gridEnabled: false,
         levelEnabled: true,
-        videoResolution: .automatic,
+        videoResolution: .hd1080,
         frameRate: 30,
         timeLapseIntervalSeconds: 0.5,
-        dualFrontVideoResolution: .automatic,
+        dualFrontVideoResolution: .hd1080,
         dualFrontFrameRate: 30,
-        dualBackVideoResolution: .automatic,
+        dualBackVideoResolution: .hd1080,
         dualBackFrameRate: 30,
+        dualBackLensID: nil,
         videoCodec: .hevc,
         hdrEnabled: true,
         videoPerformancePolicy: .automatic,

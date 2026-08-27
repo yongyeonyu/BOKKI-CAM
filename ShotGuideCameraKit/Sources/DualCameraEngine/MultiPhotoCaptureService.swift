@@ -222,7 +222,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     @discardableResult
-    public func preparePreview(roles: [MultiCameraRole]) async throws -> MultiPhotoPreviewPreparation {
+    public func preparePreview(
+        roles: [MultiCameraRole],
+        previewCyclingEnabled: Bool = true
+    ) async throws -> MultiPhotoPreviewPreparation {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
         await pausePreviewCycling(clearPhases: false)
@@ -251,7 +254,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try validate(operation)
         try await startSession()
         try validate(operation)
-        await startPreviewCycling(phases: phases, policy: previewPlan.policy)
+        if previewCyclingEnabled {
+            await startPreviewCycling(phases: phases, policy: previewPlan.policy)
+        }
         emit("preview_started", [
             "exact_all_live": String(previewPlan.isExactAllLive),
             "live_roles": previewPlan.liveRoles.map(\.rawValue).joined(separator: ","),
@@ -259,6 +264,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             "rotating_roles": previewPlan.rotatingRoles.map(\.rawValue).joined(separator: ","),
             "pinned_roles": previewPlan.pinnedRoles.map(\.rawValue).joined(separator: ","),
             "preview_policy": previewPlan.policy.rawValue,
+            "preview_cycling_enabled": String(previewCyclingEnabled),
             "phase_count": String(phases.count)
         ])
         return MultiPhotoPreviewPreparation(capturePlan: capturePlan, previewPlan: previewPlan)
@@ -410,9 +416,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         roles: [MultiCameraRole],
         lutConfiguration: MultiPhotoLUTConfiguration = .init(),
         lutLibrary: LUTLibrary = .init(),
-        outputFormat: MultiPhotoOutputFormat = .heif
+        outputFormat: MultiPhotoOutputFormat = .heif,
+        maximumPhotoPixelCount: Int? = nil
     ) async throws -> MultiPhotoMemoryResult {
-        let staged = try await captureOriginals(roles: roles)
+        let staged = try await captureOriginals(
+            roles: roles,
+            maximumPhotoPixelCount: maximumPhotoPixelCount
+        )
         return await processStagedOriginals(
             staged,
             lutConfiguration: lutConfiguration,
@@ -425,7 +435,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     /// before any LUT derivative or Photos write is started, allowing callers
     /// to restore the live preview immediately after the final photo delegate.
     public func captureOriginals(
-        roles: [MultiCameraRole]
+        roles: [MultiCameraRole],
+        maximumPhotoPixelCount: Int? = nil
     ) async throws -> MultiPhotoStagedResult {
         let operation = try beginOperation()
         defer { finishOperation(operation) }
@@ -465,7 +476,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "devices": phase.deviceIDs.joined(separator: ",")
                     ])
                     try validate(operation)
-                    try await configure(phase: phase)
+                    try await configure(
+                        phase: phase,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    )
                     try validate(operation)
                     try await startSession()
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
@@ -1097,7 +1111,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         operationLock.withLock { activeOperationID != nil }
     }
 
-    private func configure(phase: MultiPhotoCapturePhase) async throws {
+    private func configure(
+        phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int?
+    ) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 var configurationOpen = false
@@ -1150,7 +1167,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         output.maxPhotoQualityPrioritization = .quality
                         if let dimensions = self.preferredPhotoDimensions(
                             for: device,
-                            preferLowestCost: false
+                            preferLowestCost: false,
+                            maximumPixelCount: maximumPhotoPixelCount
                         ) {
                             output.maxPhotoDimensions = dimensions
                         }
@@ -1165,7 +1183,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     self.session.commitConfiguration()
                     configurationOpen = false
                     if self.session.hardwareCost > 1 {
-                        try self.reduceHardwareCost()
+                        try self.reduceHardwareCost(maximumPhotoPixelCount: maximumPhotoPixelCount)
                     }
                     guard self.session.hardwareCost <= 1 else {
                         throw MultiPhotoCaptureError.hardwareBudgetExceeded(self.session.hardwareCost)
@@ -1563,22 +1581,28 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func preferredPhotoDimensions(
         for device: AVCaptureDevice,
-        preferLowestCost: Bool
+        preferLowestCost: Bool,
+        maximumPixelCount: Int? = nil
     ) -> CMVideoDimensions? {
         let dimensions = device.activeFormat.supportedMaxPhotoDimensions.sorted {
             Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
         }
-        return preferLowestCost ? dimensions.first : dimensions.last
+        if preferLowestCost { return dimensions.first }
+        guard let maximumPixelCount else { return dimensions.last }
+        return dimensions.last(where: {
+            Int64($0.width) * Int64($0.height) <= Int64(maximumPixelCount)
+        }) ?? dimensions.first
     }
 
-    private func reduceHardwareCost() throws {
+    private func reduceHardwareCost(maximumPhotoPixelCount: Int?) throws {
         session.beginConfiguration()
         do {
             for configured in configuredOutputs {
                 try setSustainableFormat(on: configured.device, preferLowestCost: true)
                 if let dimensions = preferredPhotoDimensions(
                     for: configured.device,
-                    preferLowestCost: true
+                    preferLowestCost: true,
+                    maximumPixelCount: maximumPhotoPixelCount
                 ) {
                     configured.output.maxPhotoDimensions = dimensions
                 }

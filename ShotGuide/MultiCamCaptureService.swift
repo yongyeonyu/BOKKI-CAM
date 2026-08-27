@@ -346,12 +346,15 @@ struct DualCaptureDevicePairSelection: Equatable, Sendable {
 /// while still admitting the Ultra Wide Center Stage camera used by iPad.
 enum DualCaptureDevicePairSelector {
     static func select(
-        from supportedSets: [[DualCaptureDeviceDescriptor]]
+        from supportedSets: [[DualCaptureDeviceDescriptor]],
+        preferredBackID: String? = nil
     ) -> DualCaptureDevicePairSelection? {
         var candidates: [(selection: DualCaptureDevicePairSelection, score: Int)] = []
         for set in supportedSets {
             let fronts = set.filter { $0.position == .front }
-            let backs = set.filter { $0.position == .back }
+            let backs = set.filter {
+                $0.position == .back && (preferredBackID == nil || $0.id == preferredBackID)
+            }
             for front in fronts {
                 for back in backs {
                     candidates.append((
@@ -1040,6 +1043,7 @@ actor MultiCamCaptureService {
     private var requestedVideoConfiguration = DualCaptureVideoConfiguration.default1080p30
     private var appliedVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     private var validatedVideoOptions: [DualCaptureVideoOption]?
+    private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
     private var receivedMemoryWarning = false
     private let resourceGovernor = DualCaptureResourceGovernor()
@@ -1050,7 +1054,7 @@ actor MultiCamCaptureService {
     }
 
     func capabilityReport() -> DualCaptureCapabilityReport {
-        let discovery = discoverCameraPair()
+        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
         let front = frontInput?.device ?? discovery.front
         let back = backInput?.device ?? discovery.back
         let frontVideoCapability = front.map(Self.streamCapability)
@@ -1108,13 +1112,15 @@ actor MultiCamCaptureService {
     }
 
     func start(
-        configuration: DualCaptureVideoConfiguration
+        configuration: DualCaptureVideoConfiguration,
+        backDeviceID: String? = nil
     ) async throws -> DualCaptureCapabilityReport {
         CameraDiagnostics.shared.record("multicam_start_requested", fields: [
             "is_multicam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported),
             "requested_resolution": configuration.resolution.rawValue,
             "requested_fps": String(configuration.frameRate),
             "requested_codec": configuration.codec.rawValue,
+            "requested_back_camera": backDeviceID ?? "default",
             "performance_policy": configuration.performancePolicy.rawValue,
             "encoding_quality": configuration.encodingQuality.rawValue,
             "encoder_topology": configuration.encoderTopology.rawValue
@@ -1130,7 +1136,13 @@ actor MultiCamCaptureService {
         }
         try await requestAuthorization()
         do {
-            try configureIfNeeded()
+            if configured,
+               let backDeviceID,
+               backInput?.device.uniqueID != backDeviceID {
+                throw CaptureError.configurationFailed("후면 카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
+            }
+            requestedBackDeviceID = backDeviceID
+            try configureIfNeeded(backDeviceID: backDeviceID)
             if validatedVideoOptions == nil {
                 validatedVideoOptions = try validateVideoOptions()
             }
@@ -1199,16 +1211,23 @@ actor MultiCamCaptureService {
 
     func supportedVideoOptions() -> [DualCaptureVideoOption] {
         if let validatedVideoOptions { return validatedVideoOptions }
-        let discovery = discoverCameraPair()
-        guard let front = discovery.front, let back = discovery.back else { return [] }
+        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
+        guard let front = frontInput?.device ?? discovery.front,
+              let back = backInput?.device ?? discovery.back else { return [] }
         return Self.commonVideoOptions(front: front, back: back)
     }
 
     func supportedVideoOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
-        let discovery = discoverCameraPair()
-        let device = side == .front ? discovery.front : discovery.back
+        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
+        let device = side == .front
+            ? (frontInput?.device ?? discovery.front)
+            : (backInput?.device ?? discovery.back)
         guard let device else { return [] }
         return Self.streamVideoOptions(device: device)
+    }
+
+    func supportedBackCameraIDs() -> [String] {
+        discoverCameraPair().supportedBackCameraIDs
     }
 
     func currentVideoConfiguration() -> DualCaptureAppliedVideoConfiguration? {
@@ -1227,6 +1246,26 @@ actor MultiCamCaptureService {
         recordingRotationAngle = angle
         CameraDiagnostics.shared.record("multicam_recording_rotation_changed", fields: [
             "angle": String(describing: angle)
+        ])
+    }
+
+    func setZoomFactor(_ displayFactor: Double, side: DualCaptureCameraSide) throws {
+        let device = side == .front ? frontInput?.device : backInput?.device
+        guard let device else { throw CaptureError.notConfigured }
+        let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.01)
+        let requestedHardwareFactor = displayFactor / multiplier
+        let appliedHardwareFactor = min(
+            max(requestedHardwareFactor, device.minAvailableVideoZoomFactor),
+            device.maxAvailableVideoZoomFactor
+        )
+        try device.lockForConfiguration()
+        device.videoZoomFactor = appliedHardwareFactor
+        device.unlockForConfiguration()
+        CameraDiagnostics.shared.record("multicam_zoom_applied", fields: [
+            "side": side.rawValue,
+            "device": device.uniqueID,
+            "requested_display_factor": String(displayFactor),
+            "applied_display_factor": String(Double(appliedHardwareFactor) * multiplier)
         ])
     }
 
@@ -1260,6 +1299,7 @@ actor MultiCamCaptureService {
         recorder = nil
         appliedVideoConfiguration = nil
         validatedVideoOptions = nil
+        requestedBackDeviceID = nil
         configured = false
         frontSensorDriver.discardBufferedFrames()
         backSensorDriver.discardBufferedFrames()
@@ -1665,9 +1705,9 @@ actor MultiCamCaptureService {
         ])
     }
 
-    private func configureIfNeeded() throws {
+    private func configureIfNeeded(backDeviceID: String?) throws {
         guard !configured else { return }
-        let discovery = discoverCameraPair()
+        let discovery = discoverCameraPair(preferredBackDeviceID: backDeviceID)
         guard let front = discovery.front, let back = discovery.back else {
             throw CaptureError.unsupported(
                 "이 iPad에서 Apple이 허용한 전·후면 MultiCam 조합을 찾지 못했습니다."
@@ -1913,11 +1953,12 @@ actor MultiCamCaptureService {
         let devices: [AVCaptureDevice]
         let front: AVCaptureDevice?
         let back: AVCaptureDevice?
+        let supportedBackCameraIDs: [String]
         let deviceSummary: String
         let supportedSetSummary: String
     }
 
-    private func discoverCameraPair() -> CameraPairDiscovery {
+    private func discoverCameraPair(preferredBackDeviceID: String? = nil) -> CameraPairDiscovery {
         let types: [AVCaptureDevice.DeviceType] = [
             .builtInWideAngleCamera,
             .builtInUltraWideCamera,
@@ -1934,8 +1975,16 @@ actor MultiCamCaptureService {
         )
         let supportedSets = discovery.supportedMultiCamDeviceSets.map(Array.init)
         let descriptors = supportedSets.map { $0.map(Self.descriptor) }
-        let selection = DualCaptureDevicePairSelector.select(from: descriptors)
+        let selection = DualCaptureDevicePairSelector.select(
+            from: descriptors,
+            preferredBackID: preferredBackDeviceID
+        )
         let devicesByID = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
+        let supportedBackCameraIDs = Set(supportedSets.filter { set in
+            set.contains { $0.position == .front }
+        }.flatMap { set in
+            set.filter { $0.position == .back }.map(\.uniqueID)
+        }).sorted()
         let setSummary = supportedSets.enumerated().map { index, set in
             "set\(index)=[\(set.map(Self.deviceSummary).sorted().joined(separator: ","))]"
         }.joined(separator: ";")
@@ -1943,6 +1992,7 @@ actor MultiCamCaptureService {
             devices: discovery.devices,
             front: selection.flatMap { devicesByID[$0.frontID] },
             back: selection.flatMap { devicesByID[$0.backID] },
+            supportedBackCameraIDs: supportedBackCameraIDs,
             deviceSummary: discovery.devices.map(Self.deviceSummary).joined(separator: ";"),
             supportedSetSummary: setSummary.isEmpty ? "none" : setSummary
         )
@@ -1952,26 +2002,34 @@ actor MultiCamCaptureService {
         front: AVCaptureDevice,
         back: AVCaptureDevice
     ) -> [DualCaptureVideoOption] {
-        let resolutions: [(CaptureVideoResolution, Int, Int)] = [
-            (.hd720, 1_280, 720),
-            (.hd1080, 1_920, 1_080),
-            (.uhd4K, 3_840, 2_160)
-        ]
+        let frontResolutions = Set(multiCamResolutions(for: front))
+        let backResolutions = Set(multiCamResolutions(for: back))
+        let resolutions = CaptureVideoResolution.sortedUnique(frontResolutions.intersection(backResolutions))
         let discoveredFrameRates = (front.formats + back.formats)
             .filter(\.isMultiCamSupported)
             .flatMap { $0.videoSupportedFrameRateRanges.flatMap { [$0.minFrameRate, $0.maxFrameRate] } }
             .filter { $0.isFinite && $0 > 0 }
         let frameRates = Set([24.0, 25.0, 30.0, 60.0] + discoveredFrameRates).sorted()
         var options: [DualCaptureVideoOption] = []
-        for (resolution, width, height) in resolutions {
+        for resolution in resolutions {
             for frameRate in frameRates where
-                matchingMultiCamFormat(on: front, width: width, height: height, frameRate: frameRate) != nil
-                    && matchingMultiCamFormat(on: back, width: width, height: height, frameRate: frameRate) != nil {
+                matchingMultiCamFormat(
+                    on: front,
+                    width: resolution.width,
+                    height: resolution.height,
+                    frameRate: frameRate
+                ) != nil
+                    && matchingMultiCamFormat(
+                        on: back,
+                        width: resolution.width,
+                        height: resolution.height,
+                        frameRate: frameRate
+                    ) != nil {
                 options.append(DualCaptureVideoOption(
                     resolution: resolution,
                     frameRate: frameRate,
-                    width: width,
-                    height: height
+                    width: resolution.width,
+                    height: resolution.height
                 ))
             }
         }
@@ -1979,32 +2037,35 @@ actor MultiCamCaptureService {
     }
 
     private static func streamVideoOptions(device: AVCaptureDevice) -> [DualCaptureVideoOption] {
-        let resolutions: [(CaptureVideoResolution, Int, Int)] = [
-            (.hd720, 1_280, 720),
-            (.hd1080, 1_920, 1_080),
-            (.uhd4K, 3_840, 2_160)
-        ]
+        let resolutions = multiCamResolutions(for: device)
         let discoveredFrameRates = device.formats
             .filter(\.isMultiCamSupported)
             .flatMap { $0.videoSupportedFrameRateRanges.flatMap { [$0.minFrameRate, $0.maxFrameRate] } }
             .filter { $0.isFinite && $0 > 0 }
         let frameRates = Set([24.0, 25.0, 30.0, 60.0] + discoveredFrameRates).sorted()
-        return resolutions.flatMap { resolution, width, height in
+        return resolutions.flatMap { resolution in
             frameRates.compactMap { frameRate in
                 guard matchingMultiCamFormat(
                     on: device,
-                    width: width,
-                    height: height,
+                    width: resolution.width,
+                    height: resolution.height,
                     frameRate: frameRate
                 ) != nil else { return nil }
                 return DualCaptureVideoOption(
                     resolution: resolution,
                     frameRate: frameRate,
-                    width: width,
-                    height: height
+                    width: resolution.width,
+                    height: resolution.height
                 )
             }
         }
+    }
+
+    private static func multiCamResolutions(for device: AVCaptureDevice) -> [CaptureVideoResolution] {
+        CaptureVideoResolution.sortedUnique(device.formats.lazy.filter(\.isMultiCamSupported).map { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return CaptureVideoResolution(width: Int(dimensions.width), height: Int(dimensions.height))
+        })
     }
 
     private static func streamCapability(for device: AVCaptureDevice) -> DualCaptureStreamCapability {
@@ -2369,7 +2430,7 @@ actor MultiCamCaptureService {
         for requested: DualCaptureVideoConfiguration,
         options: [DualCaptureVideoOption]
     ) -> [DualCaptureVideoOption] {
-        if requested.resolution == .automatic {
+        if requested.resolution.isAutomatic {
             return options.sorted { lhs, rhs in
                 let lhsExactFPS = lhs.frameRate == requested.frameRate
                 let rhsExactFPS = rhs.frameRate == requested.frameRate
@@ -2383,7 +2444,7 @@ actor MultiCamCaptureService {
                 return abs(lhs.frameRate - requested.frameRate) < abs(rhs.frameRate - requested.frameRate)
             }
         }
-        let requestedPixels = Self.dimensions(for: requested.resolution).map { $0.width * $0.height } ?? .max
+        let requestedPixels = requested.resolution.isAutomatic ? .max : requested.resolution.pixelCount
         let allowed = options.filter {
             $0.width * $0.height <= requestedPixels && $0.frameRate <= requested.frameRate
         }
@@ -2398,17 +2459,6 @@ actor MultiCamCaptureService {
             let rightPixels = rhs.width * rhs.height
             if leftPixels != rightPixels { return leftPixels > rightPixels }
             return lhs.frameRate > rhs.frameRate
-        }
-    }
-
-    private static func dimensions(
-        for resolution: CaptureVideoResolution
-    ) -> (width: Int, height: Int)? {
-        switch resolution {
-        case .automatic: return nil
-        case .hd720: return (1_280, 720)
-        case .hd1080: return (1_920, 1_080)
-        case .uhd4K: return (3_840, 2_160)
         }
     }
 

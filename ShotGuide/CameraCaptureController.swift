@@ -202,6 +202,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
+    @Published private(set) var availableDualBackCameraIDs: Set<String> = []
     @Published private(set) var appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     @Published private(set) var cameraOrientationState = CameraOrientationState(
         interfaceOrientation: .portrait,
@@ -233,6 +234,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
+    @Published private(set) var selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
+    @Published private(set) var multiPhotoSensorCyclingEnabled = true
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
@@ -258,6 +261,7 @@ final class CameraCaptureController: ObservableObject {
     private var dualResourceMonitorTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
+    private var deferredControlTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var panoramaDirection = 1.0
@@ -275,6 +279,11 @@ final class CameraCaptureController: ObservableObject {
     private var runtimeRecoveryAttempts = 0
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
+    private enum DeferredCameraControl {
+        case mode(CameraMode)
+        case settings(CaptureSettings)
+    }
+    private var deferredCameraControl: DeferredCameraControl?
 
     var dualAspectLensOptions: [CameraLens] {
         capability.lenses.filter {
@@ -299,6 +308,10 @@ final class CameraCaptureController: ObservableObject {
 
     var multiPhotoRoles: [MultiCameraRole] { MultiCameraRole.allCases }
 
+    var multiPhotoCaptureRoles: [MultiCameraRole] {
+        multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
+    }
+
     var multiPhotoCaptureEnabled: Bool {
         settings.mode != .multiPhoto
             || (multiPhotoPlan?.kind != .unavailable && hasActiveCaptureSession)
@@ -319,6 +332,14 @@ final class CameraCaptureController: ObservableObject {
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
             multiPhotoPreviewLayout = layout
         }
+        let storedRoles = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.selectedRoles")?
+            .compactMap(MultiCameraRole.init(rawValue:)) ?? []
+        if !storedRoles.isEmpty {
+            selectedMultiPhotoRoles = Set(storedRoles)
+        }
+        multiPhotoSensorCyclingEnabled = UserDefaults.standard.object(
+            forKey: "camera.multiPhoto.sensorCycling"
+        ) as? Bool ?? true
         selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         multiPhotoCaptureService.eventHandler = { [weak self] event, fields in
@@ -381,6 +402,7 @@ final class CameraCaptureController: ObservableObject {
         cinematicSubjectTask?.cancel()
         dualResourceMonitorTask?.cancel()
         recordingStartTask?.cancel()
+        deferredControlTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -395,7 +417,14 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var availableLenses: [CameraLens] {
-        capability.lenses.filter { $0.position == settings.position }
+        if settings.mode.usesMultiCamSession {
+            return capability.lenses.filter {
+                $0.position == .back
+                    && availableDualBackCameraIDs.contains($0.id)
+                    && !$0.isVirtualDevice
+            }.sorted { $0.nativeZoomFactor < $1.nativeZoomFactor }
+        }
+        return capability.lenses.filter { $0.position == settings.position }
     }
 
     var activePreviewLUT: CameraLUTItem? {
@@ -523,7 +552,11 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
-        guard !isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else {
+        if isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) {
+            deferCameraControl(.mode(mode))
+            return
+        }
+        guard !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else {
             CameraDiagnostics.shared.record("camera_mode_change_rejected", fields: [
                 "requested": mode.rawValue,
                 "current": settings.mode.rawValue,
@@ -606,6 +639,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.dualFrontFrameRate != updated.dualFrontFrameRate
             || previous.dualBackVideoResolution != updated.dualBackVideoResolution
             || previous.dualBackFrameRate != updated.dualBackFrameRate
+            || previous.dualBackLensID != updated.dualBackLensID
             || previous.hdrEnabled != updated.hdrEnabled
             || previous.videoPerformancePolicy != updated.videoPerformancePolicy
             || previous.videoEncodingQuality != updated.videoEncodingQuality
@@ -619,11 +653,21 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
-        guard !(isBusy && needsReconfiguration) else { return }
+        if isBusy && needsReconfiguration {
+            deferCameraControl(.settings(updated))
+            return
+        }
         applySettings(updated, requiresReconfiguration: needsReconfiguration)
 
-        if previous.zoomFactor != updated.zoomFactor {
-            Task { try? await captureService.setZoomFactor(updated.zoomFactor) }
+        if previous.zoomFactor != updated.zoomFactor, !needsReconfiguration {
+            Task { [weak self] in
+                guard let self else { return }
+                if updated.mode.usesMultiCamSession {
+                    try? await multiCamService.setZoomFactor(updated.zoomFactor, side: .back)
+                } else {
+                    try? await captureService.setZoomFactor(updated.zoomFactor)
+                }
+            }
         }
         if previous.exposureBias != updated.exposureBias, !needsReconfiguration {
             scheduleExposureBias(updated.exposureBias)
@@ -668,6 +712,39 @@ final class CameraCaptureController: ObservableObject {
                     self?.publishError(error)
                 }
             }
+        }
+    }
+
+    private func deferCameraControl(_ control: DeferredCameraControl) {
+        deferredCameraControl = control
+        deferredControlTask?.cancel()
+        let controlKind = switch control {
+        case .mode: "mode"
+        case .settings: "settings"
+        }
+        CameraDiagnostics.shared.record("camera_control_deferred", fields: [
+            "kind": controlKind
+        ])
+        deferredControlTask = Task { [weak self] in
+            for _ in 0..<250 {
+                guard let self, !Task.isCancelled else { return }
+                if !isBusy && !isRecording && !isPanoramaCapturing {
+                    let pending = deferredCameraControl
+                    deferredCameraControl = nil
+                    deferredControlTask = nil
+                    switch pending {
+                    case .mode(let mode): setMode(mode)
+                    case .settings(let settings): applySettings(settings)
+                    case nil: break
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard let self, !Task.isCancelled else { return }
+            deferredCameraControl = nil
+            deferredControlTask = nil
+            CameraDiagnostics.shared.record("camera_control_deferred_timeout")
         }
     }
 
@@ -725,6 +802,55 @@ final class CameraCaptureController: ObservableObject {
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
         guard !isBusy else { return }
         multiPhotoPreviewLayout = layout
+    }
+
+    func toggleMultiPhotoRole(_ role: MultiCameraRole) {
+        guard settings.mode == .multiPhoto, !isBusy else { return }
+        let availableRoles = Set(
+            multiPhotoCaptureService.discoverCapability().devices.map(\.role)
+        )
+        guard availableRoles.contains(role) else { return }
+        var updated = selectedMultiPhotoRoles
+        if updated.contains(role) {
+            guard updated.count > 1 else { return }
+            updated.remove(role)
+        } else {
+            updated.insert(role)
+        }
+        selectedMultiPhotoRoles = updated
+        UserDefaults.standard.set(
+            multiPhotoRoles.filter(updated.contains).map(\.rawValue),
+            forKey: "camera.multiPhoto.selectedRoles"
+        )
+        CameraDiagnostics.shared.record("multi_photo_selection_changed", fields: [
+            "roles": multiPhotoCaptureRoles.map(\.rawValue).joined(separator: ",")
+        ])
+    }
+
+    func setMultiPhotoSensorCyclingEnabled(_ enabled: Bool) {
+        guard multiPhotoSensorCyclingEnabled != enabled else { return }
+        multiPhotoSensorCyclingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "camera.multiPhoto.sensorCycling")
+        guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto, !isBusy else { return }
+        isBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { isBusy = false }
+            do {
+                let preparation = try await multiPhotoCaptureService.preparePreview(
+                    roles: multiPhotoRoles,
+                    previewCyclingEnabled: enabled
+                )
+                multiPhotoPlan = preparation.capturePlan
+                multiPhotoPreviewPlan = preparation.previewPlan
+                multiPhotoPreviewGeneration &+= 1
+                CameraDiagnostics.shared.record("multi_photo_sensor_cycling_changed", fields: [
+                    "enabled": String(enabled)
+                ])
+            } catch {
+                publishError(error)
+            }
+        }
     }
 
     func refreshMultiPhotoFrontPreview() {
@@ -1016,9 +1142,19 @@ final class CameraCaptureController: ObservableObject {
 
     private func captureMultiPhoto() {
         guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
-        guard multiPhotoPlan?.kind != .unavailable, hasActiveCaptureSession else {
+        let captureRoles = multiPhotoCaptureRoles
+        let selectedPlan = multiPhotoCaptureService.plan(for: captureRoles)
+        let maximumPhotoPixelCount: Int? = switch settings.photoResolution {
+        case .automatic: nil
+        case .megapixels12: 12_000_000
+        case .megapixels24: 24_000_000
+        case .megapixels48: 48_000_000
+        }
+        guard !captureRoles.isEmpty,
+              selectedPlan.kind != .unavailable,
+              hasActiveCaptureSession else {
             publishError(CaptureError.unsupported(
-                multiPhotoPlan?.reason ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
+                selectedPlan.reason ?? "선택한 카메라 촬영 조합을 구성할 수 없습니다."
             ))
             return
         }
@@ -1040,7 +1176,7 @@ final class CameraCaptureController: ObservableObject {
             multiPhotoProgress = MultiPhotoWorkProgress(
                 stage: .capturing,
                 completed: 0,
-                total: multiPhotoRoles.count
+                total: captureRoles.count
             )
             do {
                 await applyVideoRotation(for: orientationState)
@@ -1055,7 +1191,7 @@ final class CameraCaptureController: ObservableObject {
 
                 try validateMultiPhotoCapture(generation: generation)
                 let lutConfiguration = MultiPhotoLUTConfiguration(
-                    selections: multiPhotoRoles.compactMap { role in
+                    selections: captureRoles.compactMap { role in
                         let identifier = self.selectedLUTIdentifier
                         guard identifier != "identity" else { return nil }
                         return MultiPhotoLUTSelection(
@@ -1068,11 +1204,12 @@ final class CameraCaptureController: ObservableObject {
                 let lutLibrary = LUTLibrary(availableLUTs.map(\.cube))
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 CameraDiagnostics.shared.record("multi_photo_capture_started", fields: [
-                    "requested_roles": multiPhotoRoles.map(\.rawValue).joined(separator: ","),
-                    "planned_strategy": multiPhotoPlan?.strategy?.rawValue ?? "unknown"
+                    "requested_roles": captureRoles.map(\.rawValue).joined(separator: ","),
+                    "planned_strategy": selectedPlan.strategy?.rawValue ?? "unknown"
                 ])
                 let staged = try await multiPhotoCaptureService.captureOriginals(
-                    roles: multiPhotoRoles
+                    roles: captureRoles,
+                    maximumPhotoPixelCount: maximumPhotoPixelCount
                 )
                 captureOrientationState = nil
                 updateVideoRotation()
@@ -1080,7 +1217,7 @@ final class CameraCaptureController: ObservableObject {
                 multiPhotoProgress = MultiPhotoWorkProgress(
                     stage: .capturing,
                     completed: staged.take.assets.count,
-                    total: multiPhotoRoles.count
+                    total: captureRoles.count
                 )
                 CameraDiagnostics.shared.record("multi_photo_originals_staged", fields: [
                     "take_id": staged.take.takeID,
@@ -1132,7 +1269,8 @@ final class CameraCaptureController: ObservableObject {
               !Task.isCancelled else { return }
         do {
             let preparation = try await multiPhotoCaptureService.preparePreview(
-                roles: multiPhotoRoles
+                roles: multiPhotoRoles,
+                previewCyclingEnabled: multiPhotoSensorCyclingEnabled
             )
             multiPhotoPlan = preparation.capturePlan
             multiPhotoPreviewPlan = preparation.previewPlan
@@ -1713,6 +1851,15 @@ final class CameraCaptureController: ObservableObject {
                     return
                 }
                 let dualReport = await multiCamService.capabilityReport()
+                availableDualBackCameraIDs = Set(await multiCamService.supportedBackCameraIDs())
+                if let selectedLensID = settings.dualBackLensID,
+                   !availableDualBackCameraIDs.contains(selectedLensID) {
+                    settings.dualBackLensID = nil
+                }
+                if settings.dualBackLensID == nil {
+                    settings.dualBackLensID = dualReport.backCameraID
+                }
+                Self.saveSettings(settings)
                 discovered.supportsDualCapture = dualReport.isSupported
                 discovered.supportsCreator = dualReport.isSupported
                 let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
@@ -1732,7 +1879,8 @@ final class CameraCaptureController: ObservableObject {
                         return
                     }
                     let preparation = try await multiPhotoCaptureService.preparePreview(
-                        roles: multiPhotoRoles
+                        roles: multiPhotoRoles,
+                        previewCyclingEnabled: multiPhotoSensorCyclingEnabled
                     )
                     multiPhotoPlan = preparation.capturePlan
                     multiPhotoPreviewPlan = preparation.previewPlan
@@ -1789,7 +1937,8 @@ final class CameraCaptureController: ObservableObject {
                         return
                     }
                     _ = try await multiCamService.start(
-                        configuration: dualVideoConfiguration(for: settings)
+                        configuration: dualVideoConfiguration(for: settings),
+                        backDeviceID: settings.dualBackLensID
                     )
                     await reconcileDualVideoConfiguration()
                     dualPreviewGeneration += 1
@@ -2202,9 +2351,6 @@ final class CameraCaptureController: ObservableObject {
         var captureSettings = requestedSettings ?? settings
         let shouldDeferVideoSaveForLUT = selectedVideoLUT != nil && captureSettings.saveToPhotos
         if shouldDeferVideoSaveForLUT { captureSettings.saveToPhotos = false }
-        let appliesVideoAspect = [.video, .slowMotion, .cinematic, .timeLapse]
-            .contains(captureSettings.mode)
-        if appliesVideoAspect { captureSettings.saveToPhotos = false }
         if captureSettings.mode == .timeLapse { captureSettings.includeAudio = false }
         if captureSettings.videoCodec == .av1Experimental {
             captureSettings.videoCodec = .hevc
@@ -2423,36 +2569,6 @@ final class CameraCaptureController: ObservableObject {
                     )
                 } else {
                     result = try await captureService.stopRecording()
-                    if [.video, .slowMotion, .cinematic, .timeLapse].contains(settings.mode),
-                       let sourceURL = result.fileURL {
-                        do {
-                            let derivative = try await dualAspectProcessor.process(
-                                sourceURL: sourceURL,
-                                aspectRatio: settings.aspectRatio
-                            )
-                            var metadata = result.metadata
-                            metadata["shotguideAspectRatio"] = settings.aspectRatio.rawValue
-                            metadata["outputWidth"] = String(derivative.outputWidth)
-                            metadata["outputHeight"] = String(derivative.outputHeight)
-                            result = CaptureResult(
-                                kind: .video,
-                                fileURL: derivative.fileURL,
-                                mode: result.mode,
-                                capturedAt: result.capturedAt,
-                                metadata: metadata
-                            )
-                            if settings.saveToPhotos, selectedVideoLUT == nil {
-                                try await saveVideosToPhotoLibrary([derivative.fileURL])
-                                result.savedToPhotos = true
-                            }
-                        } catch {
-                            CameraDiagnostics.shared.record(error: error, event: "video_aspect_export_failed")
-                            if settings.saveToPhotos, selectedVideoLUT == nil {
-                                try await saveVideosToPhotoLibrary([sourceURL])
-                                result.savedToPhotos = true
-                            }
-                        }
-                    }
                     if settings.mode == .dualAspect, let sourceURL = result.fileURL {
                         do {
                             let cropConfiguration = dualAspectPreviewConfiguration
@@ -3545,18 +3661,25 @@ final class CameraCaptureController: ObservableObject {
             .flatMap(DualEncoderTopology.init(rawValue:)) {
             settings.dualEncoderTopology = topology
         }
+        if let resolution = defaults.string(forKey: "camera.video.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.videoResolution = resolution.isAutomatic ? .hd1080 : resolution
+        }
+        settings.frameRate = (defaults.object(forKey: "camera.video.frameRate") as? NSNumber)?.doubleValue
+            ?? settings.frameRate
         if let resolution = defaults.string(forKey: "camera.video.dual.front.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
-            settings.dualFrontVideoResolution = resolution
+            settings.dualFrontVideoResolution = resolution.isAutomatic ? .hd1080 : resolution
         }
         settings.dualFrontFrameRate = (defaults.object(forKey: "camera.video.dual.front.frameRate") as? NSNumber)?.doubleValue
             ?? settings.dualFrontFrameRate
         if let resolution = defaults.string(forKey: "camera.video.dual.back.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
-            settings.dualBackVideoResolution = resolution
+            settings.dualBackVideoResolution = resolution.isAutomatic ? .hd1080 : resolution
         }
         settings.dualBackFrameRate = (defaults.object(forKey: "camera.video.dual.back.frameRate") as? NSNumber)?.doubleValue
             ?? settings.dualBackFrameRate
+        settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
         if let storedInterval = (defaults.object(forKey: "camera.timeLapse.interval") as? NSNumber)?.doubleValue,
            [0.5, 1, 2, 5, 10].contains(storedInterval) {
             settings.timeLapseIntervalSeconds = storedInterval
@@ -3598,10 +3721,17 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
+        defaults.set(settings.videoResolution.rawValue, forKey: "camera.video.resolution")
+        defaults.set(settings.frameRate, forKey: "camera.video.frameRate")
         defaults.set(settings.dualFrontVideoResolution.rawValue, forKey: "camera.video.dual.front.resolution")
         defaults.set(settings.dualFrontFrameRate, forKey: "camera.video.dual.front.frameRate")
         defaults.set(settings.dualBackVideoResolution.rawValue, forKey: "camera.video.dual.back.resolution")
         defaults.set(settings.dualBackFrameRate, forKey: "camera.video.dual.back.frameRate")
+        if let dualBackLensID = settings.dualBackLensID {
+            defaults.set(dualBackLensID, forKey: "camera.video.dual.back.lensID")
+        } else {
+            defaults.removeObject(forKey: "camera.video.dual.back.lensID")
+        }
         defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
         defaults.set(settings.aspectRatio.rawValue, forKey: "camera.aspectRatio")
     }

@@ -179,12 +179,16 @@ actor CameraCaptureService {
                 result.formats.append(
                     CameraFormat(
                         id: id,
+                        deviceID: device.uniqueID,
+                        position: position,
                         width: Int(dimensions.width),
                         height: Int(dimensions.height),
                         minimumFrameRate: minimumFrameRate,
                         maximumFrameRate: maximumFrameRate,
                         pixelFormatType: CMFormatDescriptionGetMediaSubType(format.formatDescription),
-                        supportsHDR: format.isVideoHDRSupported
+                        supportsHDR: format.isVideoHDRSupported,
+                        supportsCinematicVideo: format.isCinematicVideoCaptureSupported,
+                        supportsSpatialVideo: format.isSpatialVideoCaptureSupported
                     )
                 )
             }
@@ -237,6 +241,12 @@ actor CameraCaptureService {
         result.supportsAutoMacro = devices.contains { !$0.constituentDevices.isEmpty }
         result.supportsPano = result.hasBackCamera
         if let activeDevice = currentVideoInput?.device {
+            let activeDimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
+            result.activeVideoDeviceID = activeDevice.uniqueID
+            result.activeVideoResolution = CaptureVideoResolution(
+                width: Int(activeDimensions.width),
+                height: Int(activeDimensions.height)
+            )
             result.zoomPresets = zoomPresets(for: activeDevice)
             result.minimumISO = activeDevice.activeFormat.minISO
             result.maximumISO = activeDevice.activeFormat.maxISO
@@ -1809,6 +1819,23 @@ actor CameraCaptureService {
 
         if let preferredFormat {
             device.activeFormat = preferredFormat
+            if settings.mode.requiresVideoRecording {
+                let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
+                let appliedResolution = CaptureVideoResolution(
+                    width: Int(dimensions.width),
+                    height: Int(dimensions.height)
+                )
+                CameraDiagnostics.shared.record("video_format_applied", fields: [
+                    "device": device.uniqueID,
+                    "requested_resolution": settings.videoResolution.rawValue,
+                    "applied_resolution": appliedResolution.rawValue,
+                    "requested_frame_rate": String(settings.frameRate),
+                    "fallback_reason": appliedResolution == settings.videoResolution
+                        || settings.videoResolution.isAutomatic
+                        ? "none"
+                        : "exact_format_unavailable"
+                ])
+            }
         }
 
         if settings.mode == .slowMotion,
@@ -1934,12 +1961,7 @@ actor CameraCaptureService {
         for device: AVCaptureDevice,
         settings: CaptureSettings
     ) -> AVCaptureDevice.Format? {
-        let target: CMVideoDimensions? = switch settings.videoResolution {
-        case .automatic: nil
-        case .hd720: CMVideoDimensions(width: 1280, height: 720)
-        case .hd1080: CMVideoDimensions(width: 1920, height: 1080)
-        case .uhd4K: CMVideoDimensions(width: 3840, height: 2160)
-        }
+        let target = settings.videoResolution.dimensions
         let candidates = device.formats.filter { format in
             format.videoSupportedFrameRateRanges.contains { range in
                 range.minFrameRate <= settings.frameRate && range.maxFrameRate >= settings.frameRate
@@ -1955,12 +1977,7 @@ actor CameraCaptureService {
         for device: AVCaptureDevice,
         settings: CaptureSettings
     ) -> AVCaptureDevice.Format? {
-        let target: CMVideoDimensions? = switch settings.videoResolution {
-        case .automatic: nil
-        case .hd720: CMVideoDimensions(width: 1280, height: 720)
-        case .hd1080: CMVideoDimensions(width: 1920, height: 1080)
-        case .uhd4K: CMVideoDimensions(width: 3840, height: 2160)
-        }
+        let target = settings.videoResolution.dimensions
         let requestedFrameRate = settings.frameRate > 0 ? settings.frameRate : 30
         let candidates = device.formats.filter {
             $0.isCinematicVideoCaptureSupported

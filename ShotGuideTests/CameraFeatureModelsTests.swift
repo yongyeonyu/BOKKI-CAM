@@ -104,6 +104,50 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.videoPerformancePolicy, .automatic)
         XCTAssertEqual(settings.videoEncodingQuality, .high)
         XCTAssertEqual(settings.dualEncoderTopology, .automatic)
+        XCTAssertEqual(settings.videoResolution, .hd1080)
+        XCTAssertEqual(settings.dualFrontVideoResolution, .hd1080)
+        XCTAssertEqual(settings.dualBackVideoResolution, .hd1080)
+    }
+
+    func testVideoResolutionMigratesLegacyValuesAndPersistsExactDimensions() throws {
+        XCTAssertEqual(CaptureVideoResolution(rawValue: "hd720"), .hd720)
+        XCTAssertEqual(CaptureVideoResolution(rawValue: "hd1080"), .hd1080)
+        XCTAssertEqual(CaptureVideoResolution(rawValue: "uhd4K"), .uhd4K)
+        XCTAssertEqual(
+            CaptureVideoResolution(rawValue: "2560x1440"),
+            CaptureVideoResolution(width: 2_560, height: 1_440)
+        )
+        XCTAssertEqual(CaptureVideoResolution.hd1080.rawValue, "1920x1080")
+
+        let encoded = try JSONEncoder().encode(CaptureVideoResolution(width: 2_560, height: 1_440))
+        XCTAssertEqual(
+            try JSONDecoder().decode(CaptureVideoResolution.self, from: encoded),
+            CaptureVideoResolution(width: 2_560, height: 1_440)
+        )
+    }
+
+    func testVideoResolutionLabelsFollowStoredOrientationAndReducedRatio() {
+        let resolution = CaptureVideoResolution(width: 1_920, height: 1_080)
+        XCTAssertEqual(resolution.displayLabel(portrait: false), "1920 × 1080 · 16:9")
+        XCTAssertEqual(resolution.displayLabel(portrait: true), "1080 × 1920 · 9:16")
+    }
+
+    func testVideoResolutionsSortEveryUniqueDimensionFromLowToHigh() {
+        let resolutions = CaptureVideoResolution.sortedUnique([
+            CaptureVideoResolution(width: 3_840, height: 2_160),
+            CaptureVideoResolution(width: 1_920, height: 1_080),
+            CaptureVideoResolution(width: 1_280, height: 720),
+            CaptureVideoResolution(width: 1_920, height: 1_080),
+            .automatic,
+            CaptureVideoResolution(width: 2_560, height: 1_440)
+        ])
+
+        XCTAssertEqual(resolutions, [
+            CaptureVideoResolution(width: 1_280, height: 720),
+            CaptureVideoResolution(width: 1_920, height: 1_080),
+            CaptureVideoResolution(width: 2_560, height: 1_440),
+            CaptureVideoResolution(width: 3_840, height: 2_160)
+        ])
     }
 
     func testLaunchJournalSafeBootsAfterUncleanAdvancedModeLaunch() {
@@ -494,6 +538,41 @@ final class CameraFeatureModelsTests: XCTestCase {
             isVirtual: false
         )
         XCTAssertNil(DualCaptureDevicePairSelector.select(from: [[front], [back]]))
+    }
+
+    func testDualCapturePairSelectorUsesRequestedCompatibleBackCamera() {
+        let front = DualCaptureDeviceDescriptor(
+            id: "front",
+            position: .front,
+            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            isVirtual: false
+        )
+        let backWide = DualCaptureDeviceDescriptor(
+            id: "back-wide",
+            position: .back,
+            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            isVirtual: false
+        )
+        let backTelephoto = DualCaptureDeviceDescriptor(
+            id: "back-telephoto",
+            position: .back,
+            deviceType: AVCaptureDevice.DeviceType.builtInTelephotoCamera.rawValue,
+            isVirtual: false
+        )
+
+        XCTAssertEqual(
+            DualCaptureDevicePairSelector.select(
+                from: [[front, backWide], [front, backTelephoto]],
+                preferredBackID: backTelephoto.id
+            ),
+            DualCaptureDevicePairSelection(frontID: front.id, backID: backTelephoto.id)
+        )
+        XCTAssertNil(
+            DualCaptureDevicePairSelector.select(
+                from: [[front, backWide], [front, backTelephoto]],
+                preferredBackID: "unsupported"
+            )
+        )
     }
 
     func testCameraDiagnosticsWritesJSONLAndBuildsExportPackage() throws {

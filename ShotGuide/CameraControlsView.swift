@@ -72,13 +72,7 @@ extension CaptureSettings {
             case .raw: "RAW"
             }
         } else {
-            let resolution: String
-            switch videoResolution {
-            case .automatic: resolution = cameraUIString("camera.value.automatic")
-            case .hd720: resolution = "720p"
-            case .hd1080: resolution = "1080p"
-            case .uhd4K: resolution = "4K"
-            }
+            let resolution = videoResolution.displayLabel(portrait: false)
             return "\(resolution) \(Int(frameRate))"
         }
     }
@@ -109,6 +103,7 @@ struct CameraControlsView: View {
     let dualFrontVideoOptions: [DualCaptureVideoOption]
     let dualBackVideoOptions: [DualCaptureVideoOption]
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
+    let outputIsPortrait: Bool
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
@@ -156,6 +151,7 @@ struct CameraControlsView: View {
         dualFrontVideoOptions: [DualCaptureVideoOption] = [],
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
+        outputIsPortrait: Bool = false,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
@@ -191,6 +187,7 @@ struct CameraControlsView: View {
         self.dualFrontVideoOptions = dualFrontVideoOptions
         self.dualBackVideoOptions = dualBackVideoOptions
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
+        self.outputIsPortrait = outputIsPortrait
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
@@ -391,22 +388,16 @@ struct CameraControlsView: View {
     }
 
     private var availableVideoResolutions: [CaptureVideoResolution] {
-        guard capability.hasFrontCamera || capability.hasBackCamera else { return [] }
-        var resolutions: [CaptureVideoResolution] = [.automatic]
-        if capability.formats.contains(where: { max($0.width, $0.height) >= 1280 }) {
-            resolutions.append(.hd720)
-        }
-        if capability.formats.contains(where: { max($0.width, $0.height) >= 1920 }) {
-            resolutions.append(.hd1080)
-        }
-        if capability.formats.contains(where: { max($0.width, $0.height) >= 3840 }) {
-            resolutions.append(.uhd4K)
-        }
-        return resolutions
+        CaptureVideoResolution.sortedUnique(activeCameraFormats.filter(formatSupportsCurrentMode).map {
+            CaptureVideoResolution(width: $0.width, height: $0.height)
+        })
     }
 
     private var videoResolutionChoices: [CaptureVideoResolution] {
-        mode.usesMultiCamSession ? CaptureVideoResolution.allCases : availableVideoResolutions
+        if mode.usesMultiCamSession {
+            return CaptureVideoResolution.sortedUnique(dualVideoOptions.map(\.resolution))
+        }
+        return availableVideoResolutions
     }
 
     private var videoCodecChoices: [CaptureVideoCodec] {
@@ -417,7 +408,6 @@ struct CameraControlsView: View {
 
     private func supportsVideoResolution(_ resolution: CaptureVideoResolution) -> Bool {
         guard mode.usesMultiCamSession else { return availableVideoResolutions.contains(resolution) }
-        if resolution == .automatic { return !dualVideoOptions.isEmpty }
         return dualVideoOptions.contains { $0.resolution == resolution }
     }
 
@@ -429,7 +419,7 @@ struct CameraControlsView: View {
         guard mode.usesMultiCamSession else { return availableFrameRates.contains(frameRate) }
         return dualVideoOptions.contains {
             $0.frameRate == frameRate
-                && (settings.videoResolution == .automatic || $0.resolution == settings.videoResolution)
+                && $0.resolution == settings.videoResolution
         }
     }
 
@@ -437,7 +427,7 @@ struct CameraControlsView: View {
         settings.videoResolution = resolution
         if mode.usesMultiCamSession {
             let supportedRates = dualVideoOptions
-                .filter { resolution == .automatic || $0.resolution == resolution }
+                .filter { $0.resolution == resolution }
                 .map(\.frameRate)
             if !supportedRates.contains(settings.frameRate), let replacement = supportedRates.max() {
                 settings.frameRate = replacement
@@ -487,14 +477,13 @@ struct CameraControlsView: View {
         side: DualCaptureCameraSide
     ) -> Bool {
         let options = dualOptions(for: side)
-        if resolution == .automatic { return !options.isEmpty }
         return options.contains { $0.resolution == resolution }
     }
 
     private func dualFrameRateChoices(for side: DualCaptureCameraSide) -> [Double] {
         let resolution = dualResolution(for: side)
         return Array(Set(dualOptions(for: side).filter {
-            resolution == .automatic || $0.resolution == resolution
+            $0.resolution == resolution
         }.map(\.frameRate))).sorted()
     }
 
@@ -509,7 +498,7 @@ struct CameraControlsView: View {
             updated.dualBackVideoResolution = resolution
         }
         let rates = dualOptions(for: side).filter {
-            resolution == .automatic || $0.resolution == resolution
+            $0.resolution == resolution
         }.map(\.frameRate)
         let currentFrameRate = side == .front ? updated.dualFrontFrameRate : updated.dualBackFrameRate
         if !rates.contains(currentFrameRate), let replacement = rates.max() {
@@ -718,22 +707,43 @@ struct CameraControlsView: View {
 
     private var lensStrip: some View {
         HStack(spacing: 8) {
-            ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
-                Button {
-                    settings.zoomFactor = preset.factor
-                    notifySettingsChanged()
-                } label: {
-                    Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
-                        .frame(width: 42, height: 42)
-                        .background(
-                            isSelectedZoom(preset.factor) ? .black.opacity(0.58) : .clear,
-                            in: Circle()
-                        )
+            if mode.usesMultiCamSession, !availableLenses.isEmpty {
+                ForEach(availableLenses) { lens in
+                    Button {
+                        settings.dualBackLensID = lens.id
+                        settings.zoomFactor = lens.nativeZoomFactor
+                        notifySettingsChanged()
+                    } label: {
+                        Text(lens.title)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
+                            .frame(width: 42, height: 42)
+                            .background(
+                                settings.dualBackLensID == lens.id ? .black.opacity(0.58) : .clear,
+                                in: Circle()
+                            )
+                    }
+                    .accessibilityLabel(lens.accessibilityTitle)
+                    .accessibilityAddTraits(settings.dualBackLensID == lens.id ? .isSelected : [])
                 }
-                .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
-                .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
+            } else {
+                ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
+                    Button {
+                        settings.zoomFactor = preset.factor
+                        notifySettingsChanged()
+                    } label: {
+                        Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
+                            .frame(width: 42, height: 42)
+                            .background(
+                                isSelectedZoom(preset.factor) ? .black.opacity(0.58) : .clear,
+                                in: Circle()
+                            )
+                    }
+                    .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
+                    .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
+                }
             }
         }
         .padding(.horizontal, 18)
@@ -755,7 +765,7 @@ struct CameraControlsView: View {
                             ),
                             value: dualResolutionTitle(for: side)
                         ) {
-                            ForEach(CaptureVideoResolution.allCases, id: \.self) { resolution in
+                            ForEach(CaptureVideoResolution.sortedUnique(dualOptions(for: side).map(\.resolution)), id: \.self) { resolution in
                                 Button(videoResolutionLabel(resolution)) {
                                     setDualResolution(resolution, side: side)
                                 }
@@ -798,17 +808,6 @@ struct CameraControlsView: View {
                 }
             }
             HStack(spacing: 10) {
-                settingMenu(
-                    title: cameraUIString("camera.control.aspectRatio"),
-                    value: settings.aspectRatio.rawValue
-                ) {
-                    ForEach(CameraAspectRatio.allCases) { ratio in
-                        Button(ratio.rawValue) {
-                            settings.aspectRatio = ratio
-                            notifySettingsChanged()
-                        }
-                    }
-                }
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
                     ForEach(videoCodecChoices, id: \.self) { codec in
                         Button(videoCodecLabel(codec)) {
@@ -1065,21 +1064,32 @@ struct CameraControlsView: View {
 
             ForEach(availableLenses) { lens in
                 Button {
-                    settings.position = lens.position
-                    settings.lensID = lens.id
-                    settings.zoomFactor = 1
+                    if mode.usesMultiCamSession {
+                        settings.dualBackLensID = lens.id
+                        settings.zoomFactor = lens.nativeZoomFactor
+                    } else {
+                        settings.position = lens.position
+                        settings.lensID = lens.id
+                        settings.zoomFactor = 1
+                    }
                     notifySettingsChanged()
                 } label: {
                     Text(lens.title)
                         .font(.caption.weight(.bold).monospacedDigit())
                         .frame(minWidth: 44, minHeight: 32)
                         .background(
-                            settings.lensID == lens.id ? .white.opacity(0.24) : .clear,
+                            (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
+                                ? .white.opacity(0.24)
+                                : .clear,
                             in: Capsule()
                         )
                 }
                 .accessibilityLabel(lens.accessibilityTitle)
-                .accessibilityAddTraits(settings.lensID == lens.id ? .isSelected : [])
+                .accessibilityAddTraits(
+                    (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
+                        ? .isSelected
+                        : []
+                )
             }
             Spacer(minLength: 0)
         }
@@ -1634,16 +1644,16 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
-        videoResolutionLabel(settings.videoResolution)
+        let requested = videoResolutionLabel(settings.videoResolution)
+        guard !mode.usesMultiCamSession,
+              let applied = capability.activeVideoResolution,
+              !settings.videoResolution.isAutomatic,
+              applied != settings.videoResolution else { return requested }
+        return "\(requested) → \(videoResolutionLabel(applied))"
     }
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
-        switch resolution {
-        case .automatic: return cameraUIString("camera.value.automatic")
-        case .hd720: return "720p"
-        case .hd1080: return "1080p"
-        case .uhd4K: return "4K"
-        }
+        resolution.displayLabel(portrait: outputIsPortrait)
     }
 
     private var currentVideoCodecTitle: String {
@@ -1686,9 +1696,16 @@ struct CameraControlsView: View {
     }
 
     private var availableFrameRates: [Double] {
+        let formats = activeCameraFormats.filter { format in
+            let selectedResolution = settings.videoResolution
+            return selectedResolution.isAutomatic
+                || (format.width == selectedResolution.width && format.height == selectedResolution.height)
+        }
         switch mode {
         case .slowMotion:
-            return capability.formats.contains(where: { $0.maximumFrameRate >= 240 }) ? [120, 240] : [120]
+            return [120, 240].filter { frameRate in
+                formats.contains { $0.minimumFrameRate <= frameRate && $0.maximumFrameRate >= frameRate }
+            }
         case .cinematic:
             let minimum = capability.cinematicMinimumFrameRate
             let maximum = capability.cinematicMaximumFrameRate
@@ -1701,7 +1718,32 @@ struct CameraControlsView: View {
         case .timeLapse:
             return [30]
         default:
-            return capability.formats.contains(where: { $0.maximumFrameRate >= 60 }) ? [24, 25, 30, 60] : [24, 25, 30]
+            return [24, 25, 30, 48, 50, 60, 120, 240].filter { frameRate in
+                formats.contains { $0.minimumFrameRate <= frameRate && $0.maximumFrameRate >= frameRate }
+            }
+        }
+    }
+
+    private var activeCameraFormats: [CameraFormat] {
+        let deviceID = settings.lensID ?? capability.activeVideoDeviceID
+        return capability.formats.filter {
+            $0.position == settings.position && (deviceID == nil || $0.deviceID == deviceID)
+        }
+    }
+
+    private func formatSupportsCurrentMode(_ format: CameraFormat) -> Bool {
+        switch mode {
+        case .slowMotion:
+            return format.maximumFrameRate >= max(settings.frameRate, 120)
+        case .cinematic:
+            return format.supportsCinematicVideo
+                && format.minimumFrameRate <= settings.frameRate
+                && format.maximumFrameRate >= settings.frameRate
+        case .spatialVideo:
+            return format.supportsSpatialVideo
+        default:
+            return format.minimumFrameRate <= settings.frameRate
+                && format.maximumFrameRate >= settings.frameRate
         }
     }
 
