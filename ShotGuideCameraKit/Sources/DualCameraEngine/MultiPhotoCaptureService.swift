@@ -278,16 +278,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     public func attachPreviewLayers(
         _ layers: [MultiCameraRole: AVCaptureVideoPreviewLayer]
     ) async throws {
-        try ensureCaptureIsIdle()
+        let operation = try beginOperation()
+        defer { finishOperation(operation) }
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                self.session.beginConfiguration()
-                var configurationOpen = true
-                for connection in self.previewConnections where self.session.connections.contains(connection) {
-                    self.session.removeConnection(connection)
-                }
-                self.previewConnections.removeAll(keepingCapacity: true)
+                var configurationOpen = false
                 do {
+                    try self.validate(operation)
+                    self.session.beginConfiguration()
+                    configurationOpen = true
+                    for connection in self.previewConnections where self.session.connections.contains(connection) {
+                        self.session.removeConnection(connection)
+                    }
+                    self.previewConnections.removeAll(keepingCapacity: true)
                     self.previewLayers = layers.mapValues(PreviewLayerReference.init)
                     guard !self.configuredPreviewInputs.isEmpty else {
                         self.session.commitConfiguration()
@@ -879,10 +882,23 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 "roles": phase.roles.map(\.rawValue).joined(separator: ",")
             ])
         } catch {
+            let previousPhase = previewCyclePhases[previewCycleIndex]
+            var rollback = "not_attempted"
+            do {
+                try configurePreviewOnQueue(phase: previousPhase)
+                if !session.isRunning { session.startRunning() }
+                rollback = "restored"
+            } catch {
+                rollback = "failed"
+                previewCycleTimer?.setEventHandler {}
+                previewCycleTimer?.cancel()
+                previewCycleTimer = nil
+            }
             emit("preview_phase_failed", [
                 "phase": String(nextIndex),
                 "roles": phase.roles.map(\.rawValue).joined(separator: ","),
-                "error": error.localizedDescription
+                "error": error.localizedDescription,
+                "rollback": rollback
             ])
         }
     }

@@ -6,11 +6,17 @@ import UIKit
 
 /// Receives the camera's native pixel buffers and exposes only the newest frame.
 final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    struct FrameProgress: Sendable {
+        let sequence: UInt64
+        let presentationTimestamp: CMTime?
+    }
+
     private let lock = NSLock()
     private var latestBuffer: CVPixelBuffer?
     private var latestPresentationTimestamp: CMTime?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CMSampleBuffer) -> Void] = [:]
+    private var frameSequence: UInt64 = 0
     private let recentBufferLimit: Int
 
     init(bufferLimit: Int = 6) {
@@ -28,6 +34,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         lock.lock()
         latestBuffer = pixelBuffer
         latestPresentationTimestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        frameSequence &+= 1
         recentBuffers.append(pixelBuffer)
         if recentBuffers.count > recentBufferLimit {
             recentBuffers.removeFirst(recentBuffers.count - recentBufferLimit)
@@ -58,6 +65,16 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         return timestamp
     }
 
+    func frameProgress() -> FrameProgress {
+        lock.lock()
+        let progress = FrameProgress(
+            sequence: frameSequence,
+            presentationTimestamp: latestPresentationTimestamp
+        )
+        lock.unlock()
+        return progress
+    }
+
     @discardableResult
     func addLiveFrameHandler(_ handler: @escaping (CMSampleBuffer) -> Void) -> UUID {
         let id = UUID()
@@ -77,6 +94,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         lock.lock()
         latestBuffer = nil
         latestPresentationTimestamp = nil
+        frameSequence = 0
         recentBuffers.removeAll(keepingCapacity: false)
         lock.unlock()
     }

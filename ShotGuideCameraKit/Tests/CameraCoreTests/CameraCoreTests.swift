@@ -476,4 +476,38 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(unavailable.reason, "requested_role_device_unavailable")
         XCTAssertTrue(unavailable.feeds.isEmpty)
     }
+
+    func testPreviewPlannerPreservesDeviceIDFromSupportedSetForDuplicateRoleCandidates() {
+        let capability = MultiPhotoCaptureCapability(
+            devices: [
+                MultiCameraDevice(id: "wide-default", role: .backWide),
+                MultiCameraDevice(id: "wide-supported", role: .backWide),
+                MultiCameraDevice(id: "front-supported", role: .front)
+            ],
+            supportedSets: [
+                MultiPhotoSupportedDeviceSet(
+                    deviceIDs: ["wide-supported", "front-supported"]
+                )
+            ]
+        )
+
+        let plan = MultiPhotoPreviewPlanner(capability: capability)
+            .plan(for: [.backWide, .front])
+
+        XCTAssertTrue(plan.isAvailable)
+        XCTAssertEqual(plan.feeds.map(\.deviceID), ["wide-supported", "front-supported"])
+    }
+
+    func testPreviewPlanRejectsDuplicateDeviceBindings() {
+        let plan = MultiPhotoPreviewPlan(
+            requestedRoles: [.backWide, .front],
+            feeds: [
+                MultiPhotoPreviewFeed(role: .backWide, deviceID: "same-device", mode: .live),
+                MultiPhotoPreviewFeed(role: .front, deviceID: "same-device", mode: .rotating)
+            ],
+            isExactAllLive: false
+        )
+
+        XCTAssertFalse(plan.isAvailable)
+    }
 }

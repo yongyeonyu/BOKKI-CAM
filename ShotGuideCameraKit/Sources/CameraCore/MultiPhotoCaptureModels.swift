@@ -131,7 +131,13 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     public var rotatingRoles: [MultiCameraRole] { rotatingFeeds.map(\.role) }
     public var maximumConcurrentLiveRoles: Int { liveFeeds.count }
     public var isAvailable: Bool {
-        !requestedRoles.isEmpty && unavailableRoles.isEmpty && !feeds.isEmpty
+        guard !requestedRoles.isEmpty, unavailableRoles.isEmpty else { return false }
+        let requested = Set(requestedRoles)
+        let feedRoles = feeds.map(\.role)
+        let feedDeviceIDs = feeds.map(\.deviceID)
+        return Set(feedRoles) == requested
+            && feedRoles.count == requestedRoles.count
+            && Set(feedDeviceIDs).count == feedDeviceIDs.count
     }
     public var isExactFourWayLive: Bool {
         requestedRoles.count == 4 && isExactAllLive && liveFeeds.count == 4
@@ -208,7 +214,8 @@ public struct MultiPhotoPreviewPlanner: Sendable {
             }
             return firstRoleIndex(in: phases[lhs].roles, roles: roles) > firstRoleIndex(in: phases[rhs].roles, roles: roles)
         } ?? 0
-        let liveRoles = phases[livePhaseIndex].roles
+        let livePhase = phases[livePhaseIndex]
+        let liveRoles = livePhase.roles
         var rotatingPhases = phases.enumerated().compactMap { index, phase in
             index == livePhaseIndex ? nil : phase
         }
@@ -220,7 +227,12 @@ public struct MultiPhotoPreviewPlanner: Sendable {
             coveredRoles.insert(role)
         }
         let feeds = roles.compactMap { role -> MultiPhotoPreviewFeed? in
-            guard let deviceID = capability.deviceID(for: role) else { return nil }
+            let liveDeviceID = zip(livePhase.roles, livePhase.deviceIDs)
+                .first(where: { $0.0 == role })?.1
+            let rotatingDeviceID = rotatingPhases.lazy.compactMap { phase in
+                zip(phase.roles, phase.deviceIDs).first(where: { $0.0 == role })?.1
+            }.first
+            guard let deviceID = liveDeviceID ?? rotatingDeviceID else { return nil }
             if liveRoles.contains(role) {
                 return MultiPhotoPreviewFeed(role: role, deviceID: deviceID, mode: .live)
             }
@@ -254,16 +266,21 @@ public struct MultiPhotoPreviewPlanner: Sendable {
         let requested = Set(roles)
         let candidates = capability.supportedSets.compactMap { supported -> PreviewPhase? in
             guard supported.isSustainable else { return nil }
-            let candidateRoles = supported.deviceIDs.compactMap { deviceID in
-                capability.physicalDevices.first(where: { $0.id == deviceID })?.role
-            }
+            let devicesByID = Dictionary(
+                uniqueKeysWithValues: capability.physicalDevices.map { ($0.id, $0) }
+            )
+            let candidateRoles = supported.deviceIDs.compactMap { devicesByID[$0]?.role }
             guard candidateRoles.count == supported.deviceIDs.count,
                   !candidateRoles.isEmpty,
                   Set(candidateRoles).isSubset(of: requested) else { return nil }
             let orderedRoles = roles.filter { candidateRoles.contains($0) }
+            let orderedDeviceIDs = orderedRoles.compactMap { role in
+                supported.deviceIDs.first { devicesByID[$0]?.role == role }
+            }
+            guard orderedRoles.count == orderedDeviceIDs.count else { return nil }
             return PreviewPhase(
                 roles: orderedRoles,
-                deviceIDs: orderedRoles.compactMap { capability.deviceID(for: $0) }
+                deviceIDs: orderedDeviceIDs
             )
         }
         let orderedCandidates = orderedPhases(candidates, relativeTo: roles)

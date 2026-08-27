@@ -441,7 +441,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var readinessBeganAt: Date?
     private var didStart = false
     private var didFinish = false
+    private var startupError: Error?
     private let pendingVideoLimit = 6
+    private let pendingAudioLimit = 24
     private var appendAttempts = 0
     private var backPressureDrops = 0
 
@@ -480,7 +482,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
         lock.lock()
         defer { lock.unlock() }
-        guard !didFinish, let timestamp = sampleTimestamp(sampleBuffer) else { return }
+        guard !didFinish, startupError == nil,
+              let timestamp = sampleTimestamp(sampleBuffer) else { return }
         switch side {
         case .front:
             if frontFirst == nil {
@@ -521,7 +524,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard !didFinish,
+        guard !didFinish, startupError == nil,
               audioRoutes.contains(where: { $0.routeID == routeID }),
               let timestamp = sampleTimestamp(sampleBuffer) else { return }
         if audioFirstByRoute[routeID] == nil {
@@ -531,7 +534,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 "pts_seconds": String(timestamp.seconds)
             ])
         }
-        if !didStart { audioPendingByRoute[routeID, default: []].append(sampleBuffer) }
+        if !didStart {
+            audioPendingByRoute[routeID, default: []].append(sampleBuffer)
+            if let count = audioPendingByRoute[routeID]?.count, count > pendingAudioLimit {
+                audioPendingByRoute[routeID]?.removeFirst(count - pendingAudioLimit)
+            }
+        }
         else {
             appendAudioSample(sampleBuffer, routeID: routeID)
         }
@@ -548,6 +556,11 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 return
             }
             didFinish = true
+            if let startupError {
+                lock.unlock()
+                continuation.resume(throwing: startupError)
+                return
+            }
             guard didStart, let commonStart, let frontFirst, let backFirst else {
                 lock.unlock()
                 continuation.resume(throwing: CaptureError.captureFailed("멀티캠의 양쪽 첫 프레임을 받지 못했습니다."))
@@ -573,8 +586,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 writer.finishWriting { group.leave() }
             }
             group.notify(queue: .global(qos: .userInitiated)) {
-                let failed = writers.first { $0.status == .failed }
-                if let error = failed?.error {
+                let incomplete = writers.first { $0.status != .completed }
+                if let incomplete {
+                    let error = incomplete.error
+                        ?? CaptureError.captureFailed(
+                            "멀티캠 writer가 완료되지 않았습니다: \(incomplete.status.rawValue)"
+                        )
                     CameraDiagnostics.shared.record(error: error, event: "multicam_writer_finish_failed")
                     continuation.resume(throwing: error)
                     return
@@ -625,7 +642,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     }
 
     private func startIfReadyLocked() {
-        guard !didStart, let frontFirst, let backFirst else { return }
+        guard !didStart, startupError == nil, let frontFirst, let backFirst else { return }
         let expectedAudioRouteIDs = Set(audioRoutes.map(\.routeID))
         let availableAudioRouteIDs = Set(audioFirstByRoute.keys)
         let missingAudioRouteIDs = expectedAudioRouteIDs.subtracting(availableAudioRouteIDs)
@@ -644,9 +661,11 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
               let backSample = backPending.first,
               let frontFormat = CMSampleBufferGetFormatDescription(frontSample),
               let backFormat = CMSampleBufferGetFormatDescription(backSample) else { return }
+        var createdWriters: [AVAssetWriter] = []
         do {
             let frontWriter = try AVAssetWriter(outputURL: frontURL, fileType: .mov)
             let backWriter = try AVAssetWriter(outputURL: backURL, fileType: .mov)
+            createdWriters.append(contentsOf: [frontWriter, backWriter])
             let frontInput = AVAssetWriterInput(
                 mediaType: .video,
                 outputSettings: videoSettings(for: frontFormat, frameRate: frontFrameRate),
@@ -667,7 +686,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
             frontInput.expectsMediaDataInRealTime = true
             backInput.expectsMediaDataInRealTime = true
-            guard frontWriter.canAdd(frontInput), backWriter.canAdd(backInput) else { return }
+            guard frontWriter.canAdd(frontInput), backWriter.canAdd(backInput) else {
+                throw CaptureError.captureFailed("멀티캠 영상 writer 입력을 추가할 수 없습니다.")
+            }
             frontWriter.add(frontInput)
             backWriter.add(backInput)
 
@@ -682,7 +703,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
-                guard frontWriter.canAdd(input) else { return }
+                guard frontWriter.canAdd(input) else {
+                    throw CaptureError.captureFailed("전면 영상 오디오 입력을 추가할 수 없습니다.")
+                }
                 frontWriter.add(input)
                 frontAudioInput = input
             }
@@ -695,7 +718,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
-                guard backWriter.canAdd(input) else { return }
+                guard backWriter.canAdd(input) else {
+                    throw CaptureError.captureFailed("후면 영상 오디오 입력을 추가할 수 없습니다.")
+                }
                 backWriter.add(input)
                 backAudioInput = input
             }
@@ -707,21 +732,33 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                       let sample = audioPendingByRoute[route.routeID]?.first,
                       let format = CMSampleBufferGetFormatDescription(sample) else { continue }
                 let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+                createdWriters.append(writer)
                 let input = AVAssetWriterInput(
                     mediaType: .audio,
                     outputSettings: Self.linearPCMAudioSettings(for: format),
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
-                guard writer.canAdd(input) else { return }
+                guard writer.canAdd(input) else {
+                    throw CaptureError.captureFailed("미사용 마이크 WAV 입력을 추가할 수 없습니다.")
+                }
                 writer.add(input)
                 stemWriters[route.routeID] = writer
                 stemInputs[route.routeID] = input
             }
 
             let epoch = ([frontFirst, backFirst] + Array(audioFirstByRoute.values)).max() ?? max(frontFirst, backFirst)
-            guard frontWriter.startWriting(), backWriter.startWriting() else { return }
-            guard stemWriters.values.allSatisfy({ $0.startWriting() }) else { return }
+            guard frontWriter.startWriting() else {
+                throw frontWriter.error ?? CaptureError.captureFailed("전면 영상 writer를 시작할 수 없습니다.")
+            }
+            guard backWriter.startWriting() else {
+                throw backWriter.error ?? CaptureError.captureFailed("후면 영상 writer를 시작할 수 없습니다.")
+            }
+            for writer in stemWriters.values {
+                guard writer.startWriting() else {
+                    throw writer.error ?? CaptureError.captureFailed("미사용 마이크 writer를 시작할 수 없습니다.")
+                }
+            }
             frontWriter.startSession(atSourceTime: epoch)
             backWriter.startSession(atSourceTime: epoch)
             stemWriters.values.forEach { $0.startSession(atSourceTime: epoch) }
@@ -747,6 +784,14 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             backPending.removeAll(keepingCapacity: false)
             audioPendingByRoute.removeAll(keepingCapacity: false)
         } catch {
+            startupError = error
+            createdWriters.forEach { $0.cancelWriting() }
+            ([frontURL, backURL] + Array(stemURLs.values)).forEach {
+                try? FileManager.default.removeItem(at: $0)
+            }
+            frontPending.removeAll(keepingCapacity: false)
+            backPending.removeAll(keepingCapacity: false)
+            audioPendingByRoute.removeAll(keepingCapacity: false)
             CameraDiagnostics.shared.record(error: error, event: "multicam_writer_start_failed")
         }
     }
@@ -1491,6 +1536,10 @@ actor MultiCamCaptureService {
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
+        defer {
+            self.recorder = nil
+            delegates.removeAll()
+        }
         let frameTotals = frameTelemetry.totals()
         let manifest = try await recorder.finish()
         let manifestData = try JSONEncoder().encode(manifest)
@@ -1498,23 +1547,25 @@ actor MultiCamCaptureService {
             to: manifest.frontVideoURL.deletingLastPathComponent().appendingPathComponent("sync.json"),
             options: .atomic
         )
-        async let frontReadback: Void = Self.recordTrackReadback(
+        let expectsFrontAudio = manifest.audioStems.contains { $0.role == .frontCamera }
+        let expectsBackAudio = manifest.audioStems.contains { $0.role == .backCamera }
+        async let frontReadback: Void = Self.validateTrackReadback(
             at: manifest.frontVideoURL,
-            side: "front"
+            side: "front",
+            expectsAudio: expectsFrontAudio
         )
-        async let backReadback: Void = Self.recordTrackReadback(
+        async let backReadback: Void = Self.validateTrackReadback(
             at: manifest.backVideoURL,
-            side: "back"
+            side: "back",
+            expectsAudio: expectsBackAudio
         )
-        _ = await (frontReadback, backReadback)
+        _ = try await (frontReadback, backReadback)
         CameraDiagnostics.shared.record("multicam_frame_telemetry", fields: [
             "delivered_frames": String(frameTotals.delivered),
             "dropped_frames": String(frameTotals.dropped),
             "dropped_frame_rate": String(frameTotals.droppedFrameRate),
             "encoder_back_pressure": String(recorder.backPressureRate())
         ])
-        self.recorder = nil
-        delegates.removeAll()
         return DualCaptureTake(
             frontVideoURL: manifest.frontVideoURL,
             backVideoURL: manifest.backVideoURL,
@@ -1524,11 +1575,24 @@ actor MultiCamCaptureService {
         )
     }
 
-    private static func recordTrackReadback(at url: URL, side: String) async {
+    private static func validateTrackReadback(
+        at url: URL,
+        side: String,
+        expectsAudio: Bool
+    ) async throws {
         do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            guard fileSize > 0 else {
+                throw CaptureError.captureFailed("\(side) 영상 파일이 비어 있습니다.")
+            }
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 throw CaptureError.captureFailed("\(side) 영상 트랙이 없습니다.")
+            }
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !expectsAudio || !audioTracks.isEmpty else {
+                throw CaptureError.captureFailed("\(side) 영상 오디오 트랙이 없습니다.")
             }
             async let naturalSize = track.load(.naturalSize)
             async let transform = track.load(.preferredTransform)
@@ -1536,6 +1600,9 @@ actor MultiCamCaptureService {
             async let dataRate = track.load(.estimatedDataRate)
             async let duration = asset.load(.duration)
             let values = try await (naturalSize, transform, frameRate, dataRate, duration)
+            guard values.4.isValid, values.4.seconds.isFinite, values.4.seconds > 0 else {
+                throw CaptureError.captureFailed("\(side) 영상 재생 시간이 유효하지 않습니다.")
+            }
             let presentationBounds = CGRect(origin: .zero, size: values.0)
                 .applying(values.1)
                 .standardized
@@ -1548,7 +1615,9 @@ actor MultiCamCaptureService {
                 "presentation_height": String(Int(presentationBounds.height.rounded())),
                 "nominal_fps": String(values.2),
                 "estimated_bit_rate": String(values.3),
-                "duration_seconds": String(values.4.seconds)
+                "duration_seconds": String(values.4.seconds),
+                "file_bytes": String(fileSize),
+                "audio_track_count": String(audioTracks.count)
             ])
         } catch {
             CameraDiagnostics.shared.record(
@@ -1556,6 +1625,7 @@ actor MultiCamCaptureService {
                 event: "multicam_recording_track_readback_failed",
                 fields: ["side": side, "file": url.lastPathComponent]
             )
+            throw error
         }
     }
 

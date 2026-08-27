@@ -249,6 +249,7 @@ final class CameraCaptureController: ObservableObject {
     private var exposureTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
     private var dualResourceMonitorTask: Task<Void, Never>?
+    private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var panoramaDirection = 1.0
@@ -401,7 +402,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func stop() {
-        CameraLaunchJournal.markClean()
+        if isRecording, recordingFinalizeTask == nil {
+            stopRecording()
+        }
+        let pendingRecordingFinalization = recordingFinalizeTask
         isLifecycleActive = false
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
@@ -419,10 +423,17 @@ final class CameraCaptureController: ObservableObject {
             "is_recording": String(isRecording)
         ])
         let previousShutdown = shutdownTask
+        let stopGeneration = lifecycleGeneration
         shutdownTask = Task { [weak self] in
             await previousShutdown?.value
+            await pendingRecordingFinalization?.value
             guard let self else { return }
             await resetAllCaptureResources(reason: "lifecycle_stop")
+            guard !isLifecycleActive, lifecycleGeneration == stopGeneration else { return }
+            CameraLaunchJournal.markClean()
+            CameraDiagnostics.shared.record("camera_controller_stopped_cleanly", fields: [
+                "generation": String(stopGeneration)
+            ])
         }
     }
 
@@ -1752,24 +1763,30 @@ final class CameraCaptureController: ObservableObject {
         guard !drivers.isEmpty else { return false }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
-        var lastTimestamps = Array<CMTime?>(repeating: nil, count: drivers.count)
+        let initialProgress = drivers.map { $0.frameProgress() }
         var advancingCounts = Array(repeating: 0, count: drivers.count)
+        var lastSequences = initialProgress.map(\.sequence)
         while clock.now < deadline, !Task.isCancelled {
             for index in drivers.indices {
-                guard let timestamp = drivers[index].currentPresentationTimestamp(), timestamp.isValid else {
+                let progress = drivers[index].frameProgress()
+                if progress.sequence < lastSequences[index] {
+                    lastSequences[index] = progress.sequence
+                    advancingCounts[index] = 0
                     continue
                 }
-                if let previous = lastTimestamps[index], CMTimeCompare(timestamp, previous) > 0 {
-                    advancingCounts[index] += 1
+                if progress.sequence > lastSequences[index] {
+                    advancingCounts[index] += Int(progress.sequence - lastSequences[index])
+                    lastSequences[index] = progress.sequence
                 }
-                lastTimestamps[index] = timestamp
             }
             if advancingCounts.allSatisfy({ $0 >= 2 }) { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }
         CameraDiagnostics.shared.record("camera_first_frame_timeout", fields: [
             "drivers": String(drivers.count),
-            "advancing_counts": advancingCounts.map(String.init).joined(separator: ",")
+            "advancing_counts": advancingCounts.map(String.init).joined(separator: ","),
+            "initial_sequences": initialProgress.map { String($0.sequence) }.joined(separator: ","),
+            "final_sequences": lastSequences.map(String.init).joined(separator: ",")
         ])
         return false
     }
@@ -1832,7 +1849,7 @@ final class CameraCaptureController: ObservableObject {
             case CaptureError.cameraRestricted, CaptureError.cameraDenied, CaptureError.cameraUnavailable:
                 updateAccessState(from: error)
             default:
-                accessState = .ready
+                accessState = .unavailable
             }
             publishError(error)
             CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo_failed")
@@ -1931,8 +1948,10 @@ final class CameraCaptureController: ObservableObject {
         startupTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if lifecycleGeneration == generation { startupTask = nil }
-                isBusy = false
+                if lifecycleGeneration == generation {
+                    startupTask = nil
+                    isBusy = false
+                }
             }
             do {
                 var discovered = try await captureService.reconfigure(settings: updated)
@@ -2089,13 +2108,15 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
-    private func stopRecording(restorePreviewSettings: Bool = false) {
+    @discardableResult
+    private func stopRecording(restorePreviewSettings: Bool = false) -> Task<Void, Never> {
+        if let recordingFinalizeTask { return recordingFinalizeTask }
         isBusy = true
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         stopRecordingTimer()
         let recordingDurationAtStop = recordingDuration
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             var soakReason = "recording_stopped"
             var soakResult = "pass"
@@ -2294,7 +2315,10 @@ final class CameraCaptureController: ObservableObject {
             isQuickTake = false
             isBusy = false
             recordingDuration = 0
+            recordingFinalizeTask = nil
         }
+        recordingFinalizeTask = task
+        return task
     }
 
     private func exportCompletedTakeIfNeeded(_ result: CaptureResult) async -> CaptureResult {
