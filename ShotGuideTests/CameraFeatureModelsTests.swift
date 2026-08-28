@@ -16,6 +16,33 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testModePickerCommitsOnlyFinalSnappedModeOnce() {
+        var coordinator = ModePickerInteractionCoordinator()
+        let gestureID = UUID()
+        coordinator.beginDrag(gestureID: gestureID)
+        coordinator.updatePendingMode("video")
+        coordinator.updatePendingMode("multiPhoto")
+
+        XCTAssertEqual(
+            coordinator.finishSnap(finalModeID: "multiPhoto", currentModeID: "photo"),
+            "multiPhoto"
+        )
+        XCTAssertEqual(coordinator.commitCount, 1)
+        XCTAssertEqual(coordinator.phase, .idle)
+        XCTAssertNil(coordinator.finishSnap(finalModeID: "video", currentModeID: "photo"))
+        XCTAssertEqual(coordinator.commitCount, 1)
+    }
+
+    func testModePickerDoesNotCommitBeforeFinalSnap() {
+        var coordinator = ModePickerInteractionCoordinator()
+        coordinator.beginDrag(gestureID: UUID())
+        coordinator.updatePendingMode("video")
+
+        XCTAssertEqual(coordinator.phase, .dragging)
+        XCTAssertEqual(coordinator.pendingModeID, "video")
+        XCTAssertEqual(coordinator.commitCount, 0)
+    }
+
     func testModeClassification() {
         XCTAssertTrue(CameraMode.photo.isPhotoMode)
         XCTAssertTrue(CameraMode.multiPhoto.isPhotoMode)

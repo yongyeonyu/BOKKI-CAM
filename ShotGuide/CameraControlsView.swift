@@ -1,6 +1,7 @@
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
+import Foundation
 import SwiftUI
 
 func cameraUIString(_ key: String) -> String {
@@ -80,6 +81,64 @@ extension CaptureSettings {
 
 // MARK: - Camera controls
 
+enum ModePickerInteractionPhase: String, Equatable {
+    case idle
+    case pressing
+    case dragging
+    case committing
+}
+
+struct ModePickerInteractionCoordinator: Equatable {
+    private(set) var phase: ModePickerInteractionPhase = .idle
+    private(set) var pendingModeID: String?
+    private(set) var gestureID: UUID?
+    private(set) var commitCount = 0
+
+    mutating func beginDrag(gestureID: UUID) {
+        phase = .dragging
+        self.gestureID = gestureID
+        pendingModeID = nil
+        commitCount = 0
+    }
+
+    mutating func updatePendingMode(_ modeID: String) {
+        guard phase == .dragging else { return }
+        pendingModeID = modeID
+    }
+
+    mutating func commitTap(modeID: String, currentModeID: String) -> String? {
+        guard phase == .idle else { return nil }
+        phase = .pressing
+        pendingModeID = modeID
+        phase = .committing
+        let result = modeID == currentModeID ? nil : modeID
+        if result != nil { commitCount = 1 }
+        phase = .idle
+        pendingModeID = nil
+        return result
+    }
+
+    mutating func finishSnap(finalModeID: String, currentModeID: String) -> String? {
+        guard phase == .dragging, gestureID != nil else { return nil }
+        pendingModeID = finalModeID
+        phase = .committing
+        let result = finalModeID == currentModeID ? nil : finalModeID
+        if result != nil { commitCount += 1 }
+        phase = .idle
+        pendingModeID = nil
+        gestureID = nil
+        return result
+    }
+
+    mutating func cancelDrag() {
+        guard phase == .dragging else { return }
+        phase = .idle
+        pendingModeID = nil
+        gestureID = nil
+        commitCount = 0
+    }
+}
+
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -90,6 +149,11 @@ struct CameraControlsView: View {
     @State private var quickTakeGestureStarted = false
     @State private var recordingIndicatorPulse = false
     @GestureState private var modePickerDragInProgress = false
+    @State private var modePickerDragging = false
+    @State private var modePickerInteraction = ModePickerInteractionCoordinator()
+    @State private var modePickerVisualID: String?
+    @State private var modePickerScrollPhase = "idle"
+    @State private var modePickerCommitScheduled = false
     @Binding var mode: CameraMode
     @Binding var settings: CaptureSettings
     @Binding var isRecording: Bool
@@ -124,14 +188,7 @@ struct CameraControlsView: View {
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
     private var visibleModes: [CameraMode] {
-        availableModes
-    }
-
-    private var displayedModes: [CameraMode] {
-        guard let index = visibleModes.firstIndex(of: mode) else { return [mode] }
-        let lower = max(visibleModes.startIndex, index - 1)
-        let upper = min(visibleModes.index(before: visibleModes.endIndex), index + 1)
-        return Array(visibleModes[lower...upper])
+        availableModes.isEmpty ? [mode] : availableModes
     }
 
     init(
@@ -1139,34 +1196,22 @@ struct CameraControlsView: View {
     }
 
     private var modePicker: some View {
-        HStack(spacing: 2) {
-            ForEach(displayedModes) { candidate in
-                Button {
-                    guard !modePickerDragInProgress else { return }
-                    commitMode(candidate)
-                } label: {
-                    Text(modeDisplayTitle(candidate))
-                        .font(.system(size: 13, weight: mode == candidate ? .semibold : .medium))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                        .allowsTightening(true)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(mode == candidate ? .yellow : .white.opacity(0.9))
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                        .background {
-                            if mode == candidate {
-                                Capsule()
-                                    .fill(.white.opacity(0.07))
-                                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-                            }
-                        }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(visibleModes) { candidate in
+                    Button {
+                        handleModePickerTap(candidate)
+                    } label: {
+                        modePickerItem(candidate)
+                    }
+                    .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
+                    .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
+                    .accessibilityAddTraits(mode == candidate ? .isSelected : [])
+                    .id(candidate.rawValue)
                 }
-                .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
-                .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
-                .accessibilityAddTraits(mode == candidate ? .isSelected : [])
             }
+            .padding(.horizontal, 71)
+            .scrollTargetLayout()
         }
         .frame(width: 210, height: 48)
         .background(.white.opacity(0.12), in: Capsule())
@@ -1174,30 +1219,208 @@ struct CameraControlsView: View {
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .accessibilityValue(mode.rawValue)
         .disabled(isRecording)
+        .scrollPosition(id: $modePickerVisualID, anchor: .center)
+        .scrollTargetBehavior(.viewAligned)
+        .onAppear {
+            modePickerVisualID = mode.rawValue
+        }
+        .onChange(of: mode) { _, newMode in
+            guard !modePickerDragging,
+                  modePickerInteraction.phase == .idle else { return }
+            modePickerVisualID = newMode.rawValue
+        }
+        .onChange(of: modePickerVisualID) { _, newID in
+            guard modePickerDragging, let newID else { return }
+            modePickerInteraction.updatePendingMode(newID)
+        }
+        .onScrollPhaseChange { _, phase in
+            handleModePickerScrollPhase(phase)
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .updating($modePickerDragInProgress) { _, state, _ in
                     state = true
                 }
+                .onChanged { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    beginModePickerDragIfNeeded(value)
+                }
                 .onEnded { value in
-                    guard abs(value.translation.width) > abs(value.translation.height),
-                          let currentIndex = visibleModes.firstIndex(of: mode)
-                    else { return }
-                    let projected = abs(value.predictedEndTranslation.width) > abs(value.translation.width)
-                        ? value.predictedEndTranslation.width
-                        : value.translation.width
-                    let stepCount = max(1, Int((abs(projected) / 70).rounded()))
-                    let nextIndex = projected < 0
-                        ? min(currentIndex + stepCount, visibleModes.count - 1)
-                        : max(currentIndex - stepCount, 0)
-                    commitMode(visibleModes[nextIndex])
+                    guard modePickerDragging else { return }
+                    let gestureID = modePickerInteraction.gestureID ?? UUID()
+                    recordModePickerEvent(
+                        "mode_gesture_release",
+                        gestureID: gestureID,
+                        source: "drag",
+                        pendingMode: modePickerInteraction.pendingModeID.flatMap(CameraMode.init(rawValue:)),
+                        translation: value.translation,
+                        predictedEndTranslation: value.predictedEndTranslation
+                    )
                 }
         )
     }
 
-    private func commitMode(_ candidate: CameraMode) {
-        guard candidate != mode else { return }
-        mode = candidate
+    private func modePickerItem(_ candidate: CameraMode) -> some View {
+        let isCurrent = mode == candidate
+        return Text(modeDisplayTitle(candidate))
+            .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .allowsTightening(true)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(isCurrent ? Color.yellow : Color.white.opacity(0.9))
+            .padding(.horizontal, 4)
+            .frame(width: 68, height: 42)
+            .background(modePickerBackground(for: candidate))
+    }
+
+    @ViewBuilder
+    private func modePickerBackground(for candidate: CameraMode) -> some View {
+        if mode == candidate {
+            Capsule()
+                .fill(.white.opacity(0.07))
+                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        }
+    }
+
+    private func beginModePickerDragIfNeeded(_ value: DragGesture.Value) {
+        guard !modePickerDragging else { return }
+        let gestureID = UUID()
+        modePickerDragging = true
+        modePickerCommitScheduled = false
+        modePickerInteraction.beginDrag(gestureID: gestureID)
+        recordModePickerEvent(
+            "mode_gesture_begin",
+            gestureID: gestureID,
+            source: "drag",
+            translation: value.translation,
+            predictedEndTranslation: value.predictedEndTranslation
+        )
+    }
+
+    private func handleModePickerScrollPhase(_ phase: ScrollPhase) {
+        modePickerScrollPhase = String(describing: phase)
+        if phase == .decelerating,
+           let gestureID = modePickerInteraction.gestureID {
+            recordModePickerEvent(
+                "mode_gesture_decelerate",
+                gestureID: gestureID,
+                source: "drag",
+                pendingMode: modePickerInteraction.pendingModeID.flatMap(CameraMode.init(rawValue:))
+            )
+        }
+        guard phase == .idle,
+              modePickerDragging,
+              !modePickerCommitScheduled,
+              let gestureID = modePickerInteraction.gestureID else { return }
+        modePickerCommitScheduled = true
+        DispatchQueue.main.async {
+            guard self.modePickerDragging,
+                  self.modePickerInteraction.gestureID == gestureID else {
+                self.modePickerCommitScheduled = false
+                return
+            }
+            self.finishModePickerSnap(gestureID: gestureID)
+        }
+    }
+
+    private func finishModePickerSnap(gestureID: UUID) {
+        modePickerCommitScheduled = false
+        let finalModeID = modePickerVisualID ?? modePickerInteraction.pendingModeID
+        guard let finalModeID,
+              let finalMode = visibleModes.first(where: { $0.rawValue == finalModeID }) else {
+            modePickerInteraction.cancelDrag()
+            modePickerDragging = false
+            return
+        }
+        recordModePickerEvent(
+            "mode_gesture_snap",
+            gestureID: gestureID,
+            source: "drag",
+            pendingMode: finalMode,
+            finalMode: finalMode
+        )
+        let committedModeID = modePickerInteraction.finishSnap(
+            finalModeID: finalMode.rawValue,
+            currentModeID: mode.rawValue
+        )
+        if let committedModeID,
+           let committedMode = CameraMode(rawValue: committedModeID) {
+            mode = committedMode
+            recordModePickerEvent(
+                "mode_gesture_commit",
+                gestureID: gestureID,
+                source: "drag",
+                finalMode: committedMode,
+                commitCount: modePickerInteraction.commitCount
+            )
+        }
+        modePickerVisualID = finalMode.rawValue
+        modePickerDragging = false
+    }
+
+    private func handleModePickerTap(_ candidate: CameraMode) {
+        guard !modePickerDragInProgress, !modePickerDragging else { return }
+        let gestureID = UUID()
+        recordModePickerEvent(
+            "mode_gesture_begin",
+            gestureID: gestureID,
+            source: "tap",
+            pendingMode: candidate
+        )
+        let committedModeID = modePickerInteraction.commitTap(
+            modeID: candidate.rawValue,
+            currentModeID: mode.rawValue
+        )
+        if let committedModeID,
+           let committedMode = CameraMode(rawValue: committedModeID) {
+            mode = committedMode
+            recordModePickerEvent(
+                "mode_gesture_commit",
+                gestureID: gestureID,
+                source: "tap",
+                finalMode: committedMode,
+                commitCount: modePickerInteraction.commitCount
+            )
+        }
+        modePickerVisualID = candidate.rawValue
+    }
+
+    private func recordModePickerEvent(
+        _ event: String,
+        gestureID: UUID,
+        source: String,
+        pendingMode: CameraMode? = nil,
+        finalMode: CameraMode? = nil,
+        translation: CGSize? = nil,
+        predictedEndTranslation: CGSize? = nil,
+        commitCount: Int? = nil
+    ) {
+        var fields: [String: String] = [
+            "operation_id": gestureID.uuidString,
+            "source": source,
+            "source_mode": mode.rawValue,
+            "pending_mode": pendingMode?.rawValue ?? "none",
+            "final_mode": finalMode?.rawValue ?? "none",
+            "scroll_phase": modePickerScrollPhase
+        ]
+        if let translation {
+            fields["translation"] = String(describing: translation)
+        }
+        if let predictedEndTranslation {
+            fields["predicted_end_translation"] = String(describing: predictedEndTranslation)
+            fields["velocity_estimate"] = String(
+                describing: CGSize(
+                    width: predictedEndTranslation.width - (translation?.width ?? 0),
+                    height: predictedEndTranslation.height - (translation?.height ?? 0)
+                )
+            )
+        }
+        if let commitCount {
+            fields["commit_count"] = String(commitCount)
+        }
+        CameraDiagnostics.shared.record(event, fields: fields)
     }
 
     private var shutterBar: some View {
