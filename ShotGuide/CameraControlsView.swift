@@ -970,6 +970,23 @@ struct CameraControlsView: View {
                     }
                 }
             }
+            if mode.usesMultiCamSession && capability.supportsAudio {
+                HStack(spacing: 10) {
+                    settingMenu(
+                        title: "오디오 파일",
+                        value: dualCaptureAudioOutputPolicyTitle(settings.dualCaptureAudioOutputPolicy)
+                    ) {
+                        ForEach(DualCaptureAudioOutputPolicy.allCases, id: \.self) { policy in
+                            Button(dualCaptureAudioOutputPolicyTitle(policy)) {
+                                settings.dualCaptureAudioOutputPolicy = policy
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                    .disabled(!settings.includeAudio)
+                    .accessibilityIdentifier("shotguide.multicam.audioOutputPolicy")
+                }
+            }
             if mode.usesMultiCamSession {
                 HStack(spacing: 10) {
                     settingMenu(
@@ -1946,6 +1963,15 @@ struct CameraControlsView: View {
 
     private var currentVideoCodecTitle: String {
         videoCodecLabel(settings.videoCodec)
+    }
+
+    private func dualCaptureAudioOutputPolicyTitle(
+        _ policy: DualCaptureAudioOutputPolicy
+    ) -> String {
+        switch policy {
+        case .moviesOnly: return "MOV only"
+        case .moviesAndPCM24Bit: return "MOV+24-bit PCM WAV"
+        }
     }
 
     private func videoCodecLabel(_ codec: CaptureVideoCodec) -> String {

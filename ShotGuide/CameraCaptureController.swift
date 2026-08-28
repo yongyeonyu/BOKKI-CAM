@@ -192,6 +192,7 @@ enum CameraReliabilitySoakProfile: String, CaseIterable {
         settings.videoEncodingQuality = .high
         settings.dualEncoderTopology = .automatic
         settings.hdrEnabled = false
+        settings.dualCaptureAudioOutputPolicy = .moviesAndPCM24Bit
     }
 }
 
@@ -3520,7 +3521,8 @@ final class CameraCaptureController: ObservableObject {
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
-                        previewFrameDelivery: activeDualPreviewLUT != nil
+                        previewFrameDelivery: activeDualPreviewLUT != nil,
+                        audioOutputPolicy: captureSettings.dualCaptureAudioOutputPolicy
                     )
                 } else {
                     try await captureService.startRecording(
@@ -5429,6 +5431,10 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.vectorscopeEnabled
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
+        if let policy = defaults.string(forKey: "camera.video.dual.audioOutputPolicy")
+            .flatMap(DualCaptureAudioOutputPolicy.init(rawValue:)) {
+            settings.dualCaptureAudioOutputPolicy = policy
+        }
         if let resolution = defaults.string(forKey: "camera.photo.resolution")
             .flatMap(CapturePhotoResolution.init(rawValue:)) {
             settings.photoResolution = resolution
@@ -5503,6 +5509,10 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.rgbParadeEnabled, forKey: "camera.pro.rgbParade")
         defaults.set(settings.vectorscopeEnabled, forKey: "camera.pro.vectorscope")
         defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
+        defaults.set(
+            settings.dualCaptureAudioOutputPolicy.rawValue,
+            forKey: "camera.video.dual.audioOutputPolicy"
+        )
         defaults.set(settings.photoResolution.rawValue, forKey: "camera.photo.resolution")
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
