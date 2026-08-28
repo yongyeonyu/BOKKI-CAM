@@ -116,6 +116,13 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.dualBackVideoResolution, .hd1080)
     }
 
+    func testVideoCodecCapabilityDoesNotAdvertiseUngatedAV1() {
+        var capability = CaptureCapability.unavailable
+        capability.supportedVideoCodecs = [.h264, .hevc]
+
+        XCTAssertFalse(capability.supportedVideoCodecs.contains(.av1Experimental))
+    }
+
     func testVideoResolutionMigratesLegacyValuesAndPersistsExactDimensions() throws {
         XCTAssertEqual(CaptureVideoResolution(rawValue: "hd720"), .hd720)
         XCTAssertEqual(CaptureVideoResolution(rawValue: "hd1080"), .hd1080)

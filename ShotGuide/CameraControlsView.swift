@@ -425,9 +425,7 @@ struct CameraControlsView: View {
     }
 
     private var videoCodecChoices: [CaptureVideoCodec] {
-        var choices = mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
-        choices.append(.av1Experimental)
-        return choices
+        mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
     }
 
     private func supportsVideoResolution(_ resolution: CaptureVideoResolution) -> Bool {
