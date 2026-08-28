@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AVKit
+import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
@@ -1833,6 +1834,21 @@ final class CameraCaptureController: ObservableObject {
                                 codec: request.photoCodec
                             )
                         }.value
+                        if shouldSaveFinalPhoto,
+                           request.outputStoragePolicy == .originalAndProcessed,
+                           derivative != data {
+                            _ = try await captureService.saveProcessedPhoto(
+                                data,
+                                mode: request.mode,
+                                metadata: nativeResult.metadata.merging([
+                                    "outputRole": "original",
+                                    "nativeOriginalPreserved": "true"
+                                ]) { _, new in new },
+                                saveToPhotos: true,
+                                codec: request.photoCodec,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                        }
                         result = try await captureService.saveProcessedPhoto(
                             derivative,
                             mode: request.mode,
@@ -1963,6 +1979,7 @@ final class CameraCaptureController: ObservableObject {
 
                 captureTask = nil
                 let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
+                let outputStoragePolicy = settings.outputStoragePolicy
                 multiPhotoProcessingTask = Task { [weak self] in
                     await self?.finishMultiPhotoProcessing(
                         staged,
@@ -1970,6 +1987,7 @@ final class CameraCaptureController: ObservableObject {
                         lutLibrary: colorEffectLibrary,
                         outputFormat: outputFormat,
                         saveToPhotos: shouldSaveToPhotos,
+                        outputStoragePolicy: outputStoragePolicy,
                         metadataSnapshot: metadataSnapshot,
                         requestedRoles: captureRoles
                     )
@@ -2034,6 +2052,7 @@ final class CameraCaptureController: ObservableObject {
         lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
+        outputStoragePolicy: CaptureOutputStoragePolicy,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         requestedRoles: [MultiCameraRole]? = nil,
         existingStagingDirectory: URL? = nil,
@@ -2065,6 +2084,7 @@ final class CameraCaptureController: ObservableObject {
                     lutConfiguration: lutConfiguration,
                     outputFormat: outputFormat,
                     saveToPhotos: saveToPhotos,
+                    outputStoragePolicy: outputStoragePolicy,
                     metadataSnapshot: metadataSnapshot
                 )
             }
@@ -2099,6 +2119,7 @@ final class CameraCaptureController: ObservableObject {
                     existingIdentifiers: existingPhotoLibraryIdentifiers,
                     existingFailures: existingPhotoLibraryFailures,
                     checkpointDirectory: stagingDirectory,
+                    outputStoragePolicy: outputStoragePolicy,
                     metadataSnapshot: metadataSnapshot
                 ) { [weak self] completed, total in
                     self?.multiPhotoProgress = MultiPhotoWorkProgress(
@@ -2112,6 +2133,7 @@ final class CameraCaptureController: ObservableObject {
                 memoryResult,
                 photoLibraryIdentifiers: saveSummary.identifiers,
                 photoLibraryFailures: saveSummary.failures,
+                outputStoragePolicy: outputStoragePolicy,
                 metadataSnapshot: metadataSnapshot
             )
             let thumbnails = makeMultiPhotoThumbnails(memoryResult)
@@ -2148,18 +2170,21 @@ final class CameraCaptureController: ObservableObject {
                     "assetCount": String(memoryResult.take.assets.count),
                     "derivedAssetCount": String(memoryResult.manifest.derivedAssets.count),
                     "derivativeErrorCount": String(memoryResult.manifest.errors.count),
+                    "outputStoragePolicy": outputStoragePolicy.rawValue,
                     "maximumHostDeltaNanoseconds": String(maximumHostDelta),
                     "maximumPresentationDeltaNanoseconds": String(maximumPresentationDelta),
                     "photoLibraryFailureCount": String(saveSummary.failures.count),
                     "manifestURL": manifestURL.path,
                     "guideComposited": "false"
                 ],
-                savedToPhotos: saveSummary.identifiers.count == assetCount
+                savedToPhotos: saveSummary.failures.isEmpty
+                    && saveSummary.identifiers.count == saveSummary.expectedCount
             )
             recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
             photoLibrarySync.refresh()
             if let stagingDirectory,
-               !saveToPhotos || (saveSummary.failures.isEmpty && saveSummary.identifiers.count == assetCount) {
+               !saveToPhotos || (saveSummary.failures.isEmpty
+                    && saveSummary.identifiers.count == saveSummary.expectedCount) {
                 try? FileManager.default.removeItem(at: stagingDirectory)
             }
             let stagedRoles = staged.take.assets.map(\.role)
@@ -2175,6 +2200,7 @@ final class CameraCaptureController: ObservableObject {
                 "saved=\(memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","))",
                 "savedCount=\(memoryResult.take.assets.count)",
                 "photos=\(saveSummary.identifiers.count)",
+                "expectedPhotos=\(saveSummary.expectedCount)",
                 "failures=\(saveSummary.failures.count)"
             ].joined(separator: ";")
             CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
@@ -2188,6 +2214,8 @@ final class CameraCaptureController: ObservableObject {
                 "saved_roles": memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","),
                 "saved_count": String(memoryResult.take.assets.count),
                 "photo_library_saved_count": String(saveSummary.identifiers.count),
+                "photo_library_expected_count": String(saveSummary.expectedCount),
+                "output_storage_policy": outputStoragePolicy.rawValue,
                 "derived_asset_count": String(memoryResult.manifest.derivedAssets.count),
                 "derivative_error_count": String(memoryResult.manifest.errors.count),
                 "maximum_host_delta_nanoseconds": String(maximumHostDelta),
@@ -2211,6 +2239,7 @@ final class CameraCaptureController: ObservableObject {
         lutConfiguration: MultiPhotoLUTConfiguration,
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
+        outputStoragePolicy: CaptureOutputStoragePolicy,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> URL {
         try await Task.detached(priority: .utility) {
@@ -2248,6 +2277,7 @@ final class CameraCaptureController: ObservableObject {
                 lutConfiguration: lutConfiguration,
                 outputFormat: outputFormat,
                 saveToPhotos: saveToPhotos,
+                outputStoragePolicy: outputStoragePolicy,
                 photoLibraryIdentifiers: [:],
                 photoLibraryFailures: [:],
                 capturedAt: metadataSnapshot?.capturedAt ?? Date(),
@@ -2312,6 +2342,7 @@ final class CameraCaptureController: ObservableObject {
                     lutLibrary: loadedLibrary,
                     outputFormat: job.outputFormat,
                     saveToPhotos: job.saveToPhotos,
+                    outputStoragePolicy: job.outputStoragePolicy,
                     metadataSnapshot: job.metadataSnapshot,
                     existingStagingDirectory: job.directory,
                     existingPhotoLibraryIdentifiers: job.photoLibraryIdentifiers,
@@ -2432,6 +2463,7 @@ final class CameraCaptureController: ObservableObject {
                     lutConfiguration: journal.lutConfiguration,
                     outputFormat: journal.outputFormat,
                     saveToPhotos: journal.saveToPhotos,
+                    outputStoragePolicy: journal.outputStoragePolicy,
                     photoLibraryIdentifiers: journal.photoLibraryIdentifiers,
                     photoLibraryFailures: journal.photoLibraryFailures,
                     metadataSnapshot: journal.metadataSnapshot,
@@ -4134,22 +4166,37 @@ final class CameraCaptureController: ObservableObject {
         existingIdentifiers: [String: String] = [:],
         existingFailures: [String: String] = [:],
         checkpointDirectory: URL? = nil,
+        outputStoragePolicy: CaptureOutputStoragePolicy,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         progress: ((Int, Int) -> Void)? = nil
     ) async -> MultiPhotoLibrarySaveSummary {
         let derivativeByOriginalID = Dictionary(
             uniqueKeysWithValues: result.manifest.derivedAssets.map { ($0.originalAssetID, $0) }
         )
-        let items = result.take.assets.compactMap {
-            asset -> (assetID: String, data: Data, role: MultiCameraRole)? in
+        let items = result.take.assets.flatMap {
+            asset -> [(assetID: String, data: Data, role: MultiCameraRole, outputRole: String)] in
             if let derivative = derivativeByOriginalID[asset.id],
                let data = result.dataByDerivedAssetID[derivative.id] {
-                return (derivative.id, data, asset.role)
+                let processed = (derivative.id, data, asset.role, "processed")
+                if outputStoragePolicy == .originalAndProcessed,
+                   let originalData = result.dataByAssetID[asset.id] {
+                    return [
+                        (asset.id, originalData, asset.role, "original"),
+                        processed
+                    ]
+                }
+                return [processed]
             }
-            return result.dataByAssetID[asset.id].map { (asset.id, $0, asset.role) }
+            guard let data = result.dataByAssetID[asset.id] else { return [] }
+            return [(asset.id, data, asset.role, "processed")]
         }
-        let expectedIDs = result.take.assets.map { asset in
-            derivativeByOriginalID[asset.id]?.id ?? asset.id
+        let expectedIDs = result.take.assets.flatMap { asset -> [String] in
+            if let derivative = derivativeByOriginalID[asset.id] {
+                return outputStoragePolicy == .originalAndProcessed
+                    ? [asset.id, derivative.id]
+                    : [derivative.id]
+            }
+            return [asset.id]
         }
         let presentIDs = Set(items.map(\.assetID))
         let missingAssetIDs = expectedIDs.filter { !presentIDs.contains($0) }
@@ -4158,7 +4205,8 @@ final class CameraCaptureController: ObservableObject {
                 identifiers: [:],
                 failures: Dictionary(uniqueKeysWithValues: missingAssetIDs.map {
                     ($0, "encoded_photo_data_missing")
-                })
+                }),
+                expectedCount: expectedIDs.count
             )
         }
         let status = await withCheckedContinuation { continuation in
@@ -4171,7 +4219,8 @@ final class CameraCaptureController: ObservableObject {
                 identifiers: [:],
                 failures: Dictionary(uniqueKeysWithValues: expectedIDs.map {
                     ($0, "photo_library_permission_denied")
-                })
+                }),
+                expectedCount: expectedIDs.count
             )
         }
         let album: PHAssetCollection
@@ -4182,7 +4231,8 @@ final class CameraCaptureController: ObservableObject {
                 identifiers: [:],
                 failures: Dictionary(uniqueKeysWithValues: expectedIDs.map {
                     ($0, error.localizedDescription)
-                })
+                }),
+                expectedCount: expectedIDs.count
             )
         }
         var identifiers = existingMultiPhotoIdentifiers(
@@ -4196,7 +4246,9 @@ final class CameraCaptureController: ObservableObject {
             let assetID = item.assetID
             let metadata = metadataSnapshot?.addingMediaFields([
                 "cameraRole": item.role.rawValue,
-                "captureType": "multiPhoto"
+                "captureType": "multiPhoto",
+                "outputRole": item.outputRole,
+                "nativeOriginalPreserved": String(item.outputRole == "original")
             ])
             let data = metadata?.embeddingImageMetadata(
                 in: item.data,
@@ -4267,7 +4319,11 @@ final class CameraCaptureController: ObservableObject {
                 continue
             }
         }
-        return MultiPhotoLibrarySaveSummary(identifiers: identifiers, failures: failures)
+        return MultiPhotoLibrarySaveSummary(
+            identifiers: identifiers,
+            failures: failures,
+            expectedCount: expectedIDs.count
+        )
     }
 
     private func existingMultiPhotoIdentifiers(
@@ -4331,6 +4387,7 @@ final class CameraCaptureController: ObservableObject {
         _ result: MultiPhotoMemoryResult,
         photoLibraryIdentifiers: [String: String],
         photoLibraryFailures: [String: String],
+        outputStoragePolicy: CaptureOutputStoragePolicy,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) throws -> URL {
         let root = try FileManager.default.url(
@@ -4352,6 +4409,7 @@ final class CameraCaptureController: ObservableObject {
             captureManifest: result.manifest,
             photoLibraryIdentifiers: photoLibraryIdentifiers,
             photoLibraryFailures: photoLibraryFailures,
+            outputStoragePolicy: outputStoragePolicy,
             captureMetadata: metadataSnapshot,
             savedAt: Date()
         )
@@ -5471,6 +5529,10 @@ final class CameraCaptureController: ObservableObject {
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
         ) as? Bool ?? false
+        if let policy = defaults.string(forKey: "camera.output.storagePolicy")
+            .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) {
+            settings.outputStoragePolicy = policy
+        }
         settings.aspectRatio = .fourByThree
         return settings
     }
@@ -5522,6 +5584,10 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(
             settings.locationTaggingEnabled,
             forKey: "camera.metadata.locationTagging"
+        )
+        defaults.set(
+            settings.outputStoragePolicy.rawValue,
+            forKey: "camera.output.storagePolicy"
         )
         defaults.removeObject(forKey: "camera.aspectRatio")
     }
@@ -5639,11 +5705,12 @@ final class CameraCaptureController: ObservableObject {
 }
 
 private struct StoredMultiPhotoManifest: Encodable {
-    let schemaVersion = 3
+    let schemaVersion = 4
     let take: MultiPhotoTake
     let captureManifest: MultiPhotoCaptureManifest
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
+    let outputStoragePolicy: CaptureOutputStoragePolicy
     let captureMetadata: CaptureMetadataSnapshot?
     let savedAt: Date
 }
@@ -5658,6 +5725,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
     let lutConfiguration: MultiPhotoLUTConfiguration
     let outputFormat: MultiPhotoOutputFormat
     let saveToPhotos: Bool
+    let outputStoragePolicy: CaptureOutputStoragePolicy
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let capturedAt: Date
@@ -5671,7 +5739,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, take, phaseTimings, assetFiles, lutConfiguration
-        case outputFormat, saveToPhotos, photoLibraryIdentifiers
+        case outputFormat, saveToPhotos, outputStoragePolicy, photoLibraryIdentifiers
         case photoLibraryFailures, capturedAt, metadataSnapshot
         case recoveryAttemptCount, lastRecoveryAttemptAt
     }
@@ -5683,6 +5751,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         lutConfiguration: MultiPhotoLUTConfiguration,
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
+        outputStoragePolicy: CaptureOutputStoragePolicy,
         photoLibraryIdentifiers: [String: String],
         photoLibraryFailures: [String: String],
         capturedAt: Date,
@@ -5690,13 +5759,14 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         recoveryAttemptCount: Int = 0,
         lastRecoveryAttemptAt: Date? = nil
     ) {
-        schemaVersion = 4
+        schemaVersion = 5
         self.take = take
         self.phaseTimings = phaseTimings
         self.assetFiles = assetFiles
         self.lutConfiguration = lutConfiguration
         self.outputFormat = outputFormat
         self.saveToPhotos = saveToPhotos
+        self.outputStoragePolicy = outputStoragePolicy
         self.photoLibraryIdentifiers = photoLibraryIdentifiers
         self.photoLibraryFailures = photoLibraryFailures
         self.capturedAt = capturedAt
@@ -5723,6 +5793,10 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             forKey: .outputFormat
         ) ?? .heif
         saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
+        outputStoragePolicy = try values.decodeIfPresent(
+            CaptureOutputStoragePolicy.self,
+            forKey: .outputStoragePolicy
+        ) ?? .processedOnly
         photoLibraryIdentifiers = try values.decodeIfPresent(
             [String: String].self,
             forKey: .photoLibraryIdentifiers
@@ -5757,6 +5831,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             lutConfiguration: lutConfiguration,
             outputFormat: outputFormat,
             saveToPhotos: saveToPhotos,
+            outputStoragePolicy: outputStoragePolicy,
             photoLibraryIdentifiers: identifiers,
             photoLibraryFailures: failures,
             capturedAt: capturedAt,
@@ -5774,6 +5849,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             lutConfiguration: lutConfiguration,
             outputFormat: outputFormat,
             saveToPhotos: saveToPhotos,
+            outputStoragePolicy: outputStoragePolicy,
             photoLibraryIdentifiers: photoLibraryIdentifiers,
             photoLibraryFailures: photoLibraryFailures,
             capturedAt: capturedAt,
@@ -5789,6 +5865,7 @@ private struct RecoveredMultiPhotoJob: Sendable {
     let lutConfiguration: MultiPhotoLUTConfiguration
     let outputFormat: MultiPhotoOutputFormat
     let saveToPhotos: Bool
+    let outputStoragePolicy: CaptureOutputStoragePolicy
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let metadataSnapshot: CaptureMetadataSnapshot?
@@ -5798,8 +5875,13 @@ private struct RecoveredMultiPhotoJob: Sendable {
 private struct MultiPhotoLibrarySaveSummary {
     let identifiers: [String: String]
     let failures: [String: String]
+    let expectedCount: Int
 
-    static let empty = MultiPhotoLibrarySaveSummary(identifiers: [:], failures: [:])
+    static let empty = MultiPhotoLibrarySaveSummary(
+        identifiers: [:],
+        failures: [:],
+        expectedCount: 0
+    )
 }
 
 private extension Array where Element == CameraMode {

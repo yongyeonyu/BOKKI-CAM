@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreLocation
 import ImageIO
 import struct CameraCore.CaptureClock
+import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
@@ -132,6 +133,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.aspectRatio, .fourByThree)
         XCTAssertEqual(settings.photoCodec, .heif)
         XCTAssertTrue(settings.saveToPhotos)
+        XCTAssertEqual(settings.outputStoragePolicy, .processedOnly)
         XCTAssertTrue(settings.autoMacroEnabled)
         XCTAssertFalse(settings.focusExposureLocked)
         XCTAssertEqual(settings.cinematicFocusBehavior, .automatic)
@@ -330,6 +332,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             lutConfiguration: MultiPhotoLUTConfiguration(),
             outputFormat: .heif,
             saveToPhotos: true,
+            outputStoragePolicy: .originalAndProcessed,
             photoLibraryIdentifiers: [:],
             photoLibraryFailures: [:],
             capturedAt: Date(timeIntervalSince1970: 100)
@@ -361,12 +364,13 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONSerialization.data(withJSONObject: legacyObject)
         )
 
-        XCTAssertEqual(decoded.schemaVersion, 4)
+        XCTAssertEqual(decoded.schemaVersion, 5)
         XCTAssertEqual(decoded.take.takeID, "resume-take")
         XCTAssertEqual(decoded.take.assets.map(\.role), roles)
         XCTAssertEqual(Set(decoded.assetFiles.keys), Set(assets.map(\.id)))
         XCTAssertEqual(decoded.outputFormat, .heif)
         XCTAssertTrue(decoded.saveToPhotos)
+        XCTAssertEqual(decoded.outputStoragePolicy, .originalAndProcessed)
         XCTAssertEqual(checkpointed.photoLibraryIdentifiers["asset-0"], "local-id")
         XCTAssertEqual(checkpointed.photoLibraryFailures["asset-1"], "photos-write-failed")
         XCTAssertEqual(checkpointed.take.assets, decoded.take.assets)
@@ -379,6 +383,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(thirdAttempt.recoveryAttemptCount, 3)
         XCTAssertTrue(thirdAttempt.hasReachedRecoveryAttemptLimit)
         XCTAssertEqual(legacy.schemaVersion, 3)
+        XCTAssertEqual(legacy.outputStoragePolicy, .processedOnly)
         XCTAssertEqual(legacy.recoveryAttemptCount, 0)
         XCTAssertNil(legacy.lastRecoveryAttemptAt)
     }

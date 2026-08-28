@@ -615,7 +615,7 @@ actor CameraCaptureService {
 
         guard requested.saveToPhotos, let data = result.data else { return result }
         var savedResult = result
-        if result.metadata["focusStackCaptureExecuted"] == "true",
+        if requested.outputStoragePolicy == .originalAndProcessed,
            let nativeData = result.photoPayload?.imageData,
            nativeData != data {
             let nativeSaved = try await savePhotoToLibrary(

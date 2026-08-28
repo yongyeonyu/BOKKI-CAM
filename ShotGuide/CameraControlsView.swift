@@ -1,3 +1,4 @@
+import enum CameraCore.CaptureOutputStoragePolicy
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -722,6 +723,18 @@ struct CameraControlsView: View {
                     ForEach(CameraOrientationLock.allCases) { lock in
                         Button(cameraUIString(lock.localizationKey)) {
                             onOrientationLockChanged(lock)
+                        }
+                    }
+                }
+                .disabled(isRecording)
+                settingMenu(
+                    title: cameraUIString("camera.output.storagePolicy"),
+                    value: outputStoragePolicyTitle
+                ) {
+                    ForEach(CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
+                        Button(outputStoragePolicyTitle(policy)) {
+                            settings.outputStoragePolicy = policy
+                            notifySettingsChanged()
                         }
                     }
                 }
@@ -1913,6 +1926,19 @@ struct CameraControlsView: View {
 
     private var photoFormatTitle: String {
         "\(photoCodecTitle) \(photoResolutionTitle)"
+    }
+
+    private var outputStoragePolicyTitle: String {
+        outputStoragePolicyTitle(settings.outputStoragePolicy)
+    }
+
+    private func outputStoragePolicyTitle(_ policy: CaptureOutputStoragePolicy) -> String {
+        switch policy {
+        case .processedOnly:
+            return cameraUIString("camera.output.processedOnly")
+        case .originalAndProcessed:
+            return cameraUIString("camera.output.originalAndProcessed")
+        }
     }
 
     private var photoCodecTitle: String {

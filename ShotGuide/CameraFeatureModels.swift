@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import enum CameraCore.CaptureOutputStoragePolicy
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -769,6 +770,7 @@ struct CaptureSettings: Equatable, Sendable {
     var autoMacroEnabled: Bool
     var locationTaggingEnabled: Bool
     var saveToPhotos: Bool
+    var outputStoragePolicy: CaptureOutputStoragePolicy
 
     static let `default` = CaptureSettings(
         mode: .photo,
@@ -823,7 +825,8 @@ struct CaptureSettings: Equatable, Sendable {
         focusExposureLocked: false,
         autoMacroEnabled: true,
         locationTaggingEnabled: false,
-        saveToPhotos: true
+        saveToPhotos: true,
+        outputStoragePolicy: .processedOnly
     )
 }
 
