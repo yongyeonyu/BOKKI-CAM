@@ -272,6 +272,52 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(loadedDuration.seconds, 0.15)
     }
 
+    func testUnusedAudioCompanionCancellationRemovesPartialMovie() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideUnusedAudioCancellation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let wavURL = rootURL.appendingPathComponent("microphone-unused-01.wav")
+        let movieURL = wavURL.deletingPathExtension().appendingPathExtension("audio.mov")
+        try makeWAV(at: wavURL, duration: 0.2)
+
+        let task = Task {
+            try await UnusedAudioCompanionMovieProcessor().process(
+                wavURL: wavURL,
+                frontVideoURL: rootURL.appendingPathComponent("front.mov"),
+                backVideoURL: rootURL.appendingPathComponent("back.mov")
+            )
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("취소된 companion 처리가 성공으로 끝났습니다.")
+        } catch is CancellationError {
+            // Expected.
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movieURL.path))
+    }
+
+    func testMediaTrackReadbackValidatesWAVSampleTimeline() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideReadbackTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let wavURL = rootURL.appendingPathComponent("audio.wav")
+        try makeWAV(at: wavURL, duration: 0.2)
+
+        let timeline = try await MediaTrackReadback.validateAudio(
+            at: wavURL,
+            expectedDurationSeconds: 0.2,
+            label: "테스트 WAV"
+        )
+
+        XCTAssertGreaterThan(timeline.sampleCount, 0)
+        XCTAssertEqual(timeline.minimumPresentationSeconds, 0, accuracy: 0.001)
+        XCTAssertGreaterThan(timeline.maximumEndSeconds, 0.15)
+        XCTAssertEqual(timeline.maximumRegressionSeconds, 0, accuracy: 0.001)
+    }
+
     func testQualityLabRequiresExplicitOptInAndDeletesEverything() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideTests-\(UUID().uuidString)", isDirectory: true)

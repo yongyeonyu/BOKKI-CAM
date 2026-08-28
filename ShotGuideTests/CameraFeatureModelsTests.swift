@@ -588,7 +588,89 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(snapshot.samples.count, 48)
         XCTAssertGreaterThan(snapshot.rmsDecibels, -12)
         XCTAssertGreaterThan(snapshot.peakDecibels, -0.1)
+        XCTAssertGreaterThan(snapshot.peakHoldDecibels, -0.1)
         XCTAssertTrue(snapshot.isClipping)
+        XCTAssertEqual(snapshot.updateSequence, 1)
+    }
+
+    func testAudioWaveformMeterCapsAggregatePublicationRate() throws {
+        let meter = AudioWaveformMeter()
+        let settled = expectation(description: "aggregate publication settled")
+        var publicationCount = 0
+        meter.setObserver { _ in publicationCount += 1 }
+        let sampleBuffer = try makePCM16SampleBuffer([0, 4_096, -8_192, 16_384])
+
+        for route in ["front", "back", "unused"] {
+            meter.consume(sampleBuffer, routeID: route, label: route)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled.fulfill() }
+
+        wait(for: [settled], timeout: 1)
+        XCTAssertEqual(publicationCount, 1)
+    }
+
+    func testAudioWaveformMeterDropsPreviousGenerationAfterReset() throws {
+        let meter = AudioWaveformMeter()
+        let settled = expectation(description: "reset publication settled")
+        var publications: [[AudioWaveformSnapshot]] = []
+        meter.setObserver { publications.append($0) }
+        let sampleBuffer = try makePCM16SampleBuffer([0, 4_096, -8_192, 16_384])
+        let staleGeneration = meter.currentGeneration()
+
+        meter.consume(
+            sampleBuffer,
+            routeID: "front",
+            label: "front",
+            generation: staleGeneration
+        )
+        meter.reset()
+        meter.consume(
+            sampleBuffer,
+            routeID: "front",
+            label: "front",
+            generation: staleGeneration
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled.fulfill() }
+
+        wait(for: [settled], timeout: 1)
+        XCTAssertEqual(publications, [[]])
+    }
+
+    func testAudioWaveformMeterCapsRouteCardinality() throws {
+        let meter = AudioWaveformMeter()
+        let boundedPublication = expectation(description: "bounded route publication")
+        var received: [AudioWaveformSnapshot] = []
+        meter.setObserver { snapshots in
+            received = snapshots
+            if snapshots.count == 8 { boundedPublication.fulfill() }
+        }
+        let sampleBuffer = try makePCM16SampleBuffer([0, 4_096, -8_192, 16_384])
+
+        for index in 0..<9 {
+            meter.consume(sampleBuffer, routeID: "route-\(index)", label: "route-\(index)")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            meter.consume(sampleBuffer, routeID: "route-0", label: "route-0")
+        }
+
+        wait(for: [boundedPublication], timeout: 1)
+        XCTAssertEqual(received.count, 8)
+        XCTAssertFalse(received.contains { $0.routeID == "route-8" })
+    }
+
+    func testAudioWaveformMeterRejectsOversizedSampleBuffer() throws {
+        let meter = AudioWaveformMeter()
+        let publication = expectation(description: "oversized sample ignored")
+        publication.isInverted = true
+        meter.setObserver { _ in publication.fulfill() }
+
+        meter.consume(
+            try makePCM16SampleBuffer([Int16](repeating: 1, count: 524_289)),
+            routeID: "front",
+            label: "front"
+        )
+
+        wait(for: [publication], timeout: 0.1)
     }
 
     func testDualCapturePairSelectorAdmitsIPadCenterStageUltraWideCamera() {
@@ -703,6 +785,187 @@ final class CameraFeatureModelsTests: XCTestCase {
         let exportedLegacy = try XCTUnwrap(entries.first(where: { $0.event == "legacy_event" }))
         XCTAssertEqual(exportedLegacy.fields["manifest"], CameraPrivacySanitizer.redacted)
         XCTAssertFalse(exportedLegacy.fields["device", default: ""].contains("avcapturedevice"))
+    }
+
+    func testCameraDiagnosticsClampsReliabilitySoakDuration() {
+        XCTAssertEqual(
+            CameraDiagnostics.reliabilitySoakDurationSeconds(arguments: []),
+            10 * 60
+        )
+        XCTAssertEqual(
+            CameraDiagnostics.reliabilitySoakDurationSeconds(
+                arguments: ["app", "-ShotGuideUITestSoakDuration", "600"]
+            ),
+            600
+        )
+        XCTAssertEqual(
+            CameraDiagnostics.reliabilitySoakDurationSeconds(
+                arguments: ["app", "-ShotGuideUITestSoakDuration", "1"]
+            ),
+            60
+        )
+        XCTAssertEqual(
+            CameraDiagnostics.reliabilitySoakDurationSeconds(
+                arguments: ["app", "-ShotGuideUITestSoakDuration", "99999"]
+            ),
+            120 * 60
+        )
+    }
+
+    func testCameraDiagnosticsRejectsPrematureReliabilitySoakPass() {
+        let completion = CameraDiagnostics.validatedReliabilitySoakCompletion(
+            reason: "recording_stopped",
+            result: "pass",
+            expectedDurationSeconds: 600,
+            recordingElapsedSeconds: 254.8
+        )
+
+        XCTAssertEqual(completion.reason, "recording_stopped_before_expected_duration")
+        XCTAssertEqual(completion.result, "fail")
+    }
+
+    func testCameraDiagnosticsRejectsReliabilitySoakPassWithoutElapsedTime() {
+        let completion = CameraDiagnostics.validatedReliabilitySoakCompletion(
+            reason: "recording_stopped",
+            result: "pass",
+            expectedDurationSeconds: 600,
+            recordingElapsedSeconds: nil
+        )
+
+        XCTAssertEqual(completion.reason, "recording_elapsed_seconds_missing")
+        XCTAssertEqual(completion.result, "fail")
+    }
+
+    func testCameraDiagnosticsAcceptsReliabilitySoakWithinTimerTolerance() {
+        let completion = CameraDiagnostics.validatedReliabilitySoakCompletion(
+            reason: "recording_stopped",
+            result: "pass",
+            expectedDurationSeconds: 600,
+            recordingElapsedSeconds: 598.0
+        )
+
+        XCTAssertEqual(completion.reason, "recording_stopped")
+        XCTAssertEqual(completion.result, "pass")
+    }
+
+    func testReliabilitySoakProfilesApplyIndependentDualSettings() {
+        for profile in CameraReliabilitySoakProfile.allCases {
+            var settings = CaptureSettings.default
+            profile.apply(to: &settings)
+
+            XCTAssertEqual(settings.dualFrontVideoResolution, profile.resolution)
+            XCTAssertEqual(settings.dualFrontFrameRate, profile.frameRate)
+            XCTAssertEqual(settings.dualBackVideoResolution, profile.resolution)
+            XCTAssertEqual(settings.dualBackFrameRate, profile.frameRate)
+            XCTAssertEqual(settings.videoPerformancePolicy, .resolutionAndFrameRatePriority)
+            XCTAssertEqual(settings.dualEncoderTopology, .automatic)
+            XCTAssertFalse(settings.hdrEnabled)
+        }
+        XCTAssertEqual(
+            CameraReliabilitySoakProfile.requested(arguments: [
+                "app", "-ShotGuideUITestSoak", "-ShotGuideUITestSoakProfile", "4k30"
+            ]),
+            .uhd4K30
+        )
+        XCTAssertNil(CameraReliabilitySoakProfile.requested(arguments: [
+            "app", "-ShotGuideUITestSoak", "-ShotGuideUITestSoakProfile", "invalid"
+        ]))
+    }
+
+    func testDualCaptureBitratePlannerKeepsFHD60BelowAggregateBudget() {
+        let plan = DualCaptureBitratePlanner.plan(
+            frontDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
+            frontFrameRate: 60,
+            backDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
+            backFrameRate: 60,
+            codec: .hevc,
+            bitrateMultiplier: 1
+        )
+
+        XCTAssertFalse(plan.wasConstrained)
+        XCTAssertEqual(plan.requestedFrontBitsPerSecond, 13_685_760)
+        XCTAssertEqual(plan.appliedFrontBitsPerSecond, plan.requestedFrontBitsPerSecond)
+        XCTAssertEqual(plan.appliedBackBitsPerSecond, plan.requestedBackBitsPerSecond)
+    }
+
+    func testDualCaptureBitratePlannerCapsDual4K30WithoutReducingFormat() {
+        let plan = DualCaptureBitratePlanner.plan(
+            frontDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
+            frontFrameRate: 30,
+            backDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
+            backFrameRate: 30,
+            codec: .hevc,
+            bitrateMultiplier: 1
+        )
+
+        XCTAssertTrue(plan.wasConstrained)
+        XCTAssertEqual(plan.requestedFrontBitsPerSecond, 27_371_520)
+        XCTAssertEqual(plan.appliedFrontBitsPerSecond, 15_000_000)
+        XCTAssertEqual(plan.appliedBackBitsPerSecond, 15_000_000)
+        XCTAssertLessThanOrEqual(
+            plan.appliedFrontBitsPerSecond + plan.appliedBackBitsPerSecond,
+            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
+        )
+    }
+
+    func testDualCaptureBitratePlannerPreservesQualityLevelsBelow4KCap() {
+        let dimensions = CMVideoDimensions(width: 3_840, height: 2_160)
+        let balanced = DualCaptureBitratePlanner.plan(
+            frontDimensions: dimensions,
+            frontFrameRate: 30,
+            backDimensions: dimensions,
+            backFrameRate: 30,
+            codec: .hevc,
+            bitrateMultiplier: 0.82
+        )
+        let economy = DualCaptureBitratePlanner.plan(
+            frontDimensions: dimensions,
+            frontFrameRate: 30,
+            backDimensions: dimensions,
+            backFrameRate: 30,
+            codec: .hevc,
+            bitrateMultiplier: 0.65
+        )
+
+        XCTAssertEqual(balanced.appliedFrontBitsPerSecond, 12_300_000)
+        XCTAssertEqual(balanced.appliedBackBitsPerSecond, 12_300_000)
+        XCTAssertEqual(economy.appliedFrontBitsPerSecond, 9_750_000)
+        XCTAssertEqual(economy.appliedBackBitsPerSecond, 9_750_000)
+        XCTAssertLessThan(
+            economy.appliedFrontBitsPerSecond,
+            balanced.appliedFrontBitsPerSecond
+        )
+    }
+
+    func testDualCaptureBitratePlannerPreservesFloorForAsymmetricAndH264Streams() {
+        let asymmetric = DualCaptureBitratePlanner.plan(
+            frontDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
+            frontFrameRate: 60,
+            backDimensions: CMVideoDimensions(width: 640, height: 480),
+            backFrameRate: 30,
+            codec: .hevc,
+            bitrateMultiplier: 1
+        )
+        let h264 = DualCaptureBitratePlanner.plan(
+            frontDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
+            frontFrameRate: 60,
+            backDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
+            backFrameRate: 60,
+            codec: .h264,
+            bitrateMultiplier: 1
+        )
+
+        XCTAssertEqual(
+            asymmetric.appliedBackBitsPerSecond,
+            DualCaptureBitratePlanner.minimumStreamBitsPerSecond
+        )
+        XCTAssertLessThanOrEqual(
+            asymmetric.appliedFrontBitsPerSecond + asymmetric.appliedBackBitsPerSecond,
+            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
+        )
+        XCTAssertTrue(h264.wasConstrained)
+        XCTAssertEqual(h264.appliedFrontBitsPerSecond, 15_000_000)
+        XCTAssertEqual(h264.appliedBackBitsPerSecond, 15_000_000)
     }
 
     func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {

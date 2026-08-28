@@ -1,0 +1,44 @@
+{
+  "configurations" : [
+    {
+      "id" : "A0000000-0000-0000-0000-000000000003",
+      "name" : "Real Device Camera Worst Case (Opt-in)",
+      "options" : {
+        "commandLineArgumentEntries" : [
+          {
+            "argument" : "-ShotGuideUITestWorstCase",
+            "enabled" : true
+          },
+          {
+            "argument" : "-ShotGuideUITestWorstCaseIterations",
+            "enabled" : true
+          },
+          {
+            "argument" : "$(SHOTGUIDE_WORST_CASE_ITERATIONS)",
+            "enabled" : true
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:ShotGuide.xcodeproj",
+      "identifier" : "E10000000000000000000001",
+      "name" : "ShotGuide"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:ShotGuide.xcodeproj",
+        "identifier" : "E60000000000000000000001",
+        "name" : "ShotGuideUITests"
+      },
+      "selectedTests" : [
+        "ShotGuideUITests/testModeAndCameraSwitchWorstCaseWhenExplicitlyRequested"
+      ]
+    }
+  ],
+  "version" : 1
+}

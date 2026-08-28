@@ -169,6 +169,31 @@ struct DualCaptureTake: Equatable, Sendable {
     let audioURL: URL?
     let audioStemURLs: [URL]
     let manifest: DualCaptureSyncManifest
+    let readback: DualCaptureTakeReadback?
+}
+
+struct DualCaptureTrackReadback: Equatable, Sendable {
+    let encodedWidth: Int
+    let encodedHeight: Int
+    let nominalFrameRate: Double
+    let measuredFrameRate: Double
+    let durationSeconds: Double
+    let videoSampleCount: Int
+    let audioSampleCount: Int
+    let audioTrackCount: Int
+    let videoEndSeconds: Double
+}
+
+struct DualCaptureTakeReadback: Equatable, Sendable {
+    let front: DualCaptureTrackReadback
+    let back: DualCaptureTrackReadback
+    let audioStemCount: Int
+    let audioStemSampleCount: Int
+    let deliveredFrames: Int
+    let droppedFrames: Int
+    let droppedFrameReasons: [String: Int]
+    let encoderBackPressure: Double
+    let audioWriterBackPressure: Double
 }
 
 struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
@@ -403,6 +428,13 @@ private struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
     let sourcePosition: String
 }
 
+private enum DualCaptureAudioAppendResult: String {
+    case queued
+    case accepted
+    case dropped
+    case ignored
+}
+
 private func publicCameraMetadataFields(for device: AVCaptureDevice?) -> [String: String] {
     guard let device else { return [:] }
     return [
@@ -412,12 +444,119 @@ private func publicCameraMetadataFields(for device: AVCaptureDevice?) -> [String
     ]
 }
 
+struct DualCaptureBitratePlan: Equatable, Sendable {
+    let requestedFrontBitsPerSecond: Int
+    let requestedBackBitsPerSecond: Int
+    let appliedFrontBitsPerSecond: Int
+    let appliedBackBitsPerSecond: Int
+
+    var wasConstrained: Bool {
+        requestedFrontBitsPerSecond != appliedFrontBitsPerSecond
+            || requestedBackBitsPerSecond != appliedBackBitsPerSecond
+    }
+}
+
+enum DualCaptureBitratePlanner {
+    static let minimumStreamBitsPerSecond = 5_000_000
+    static let maximumAggregateBitsPerSecond = 30_000_000
+
+    static func plan(
+        frontDimensions: CMVideoDimensions,
+        frontFrameRate: Double,
+        backDimensions: CMVideoDimensions,
+        backFrameRate: Double,
+        codec: AVVideoCodecType,
+        bitrateMultiplier: Double,
+        maximumAggregateBitsPerSecond: Int = maximumAggregateBitsPerSecond
+    ) -> DualCaptureBitratePlan {
+        let multiplier = min(max(bitrateMultiplier, 0.35), 1)
+        let highFront = requestedBitsPerSecond(
+            dimensions: frontDimensions,
+            frameRate: frontFrameRate,
+            codec: codec,
+            bitrateMultiplier: 1
+        )
+        let highBack = requestedBitsPerSecond(
+            dimensions: backDimensions,
+            frameRate: backFrameRate,
+            codec: codec,
+            bitrateMultiplier: 1
+        )
+        let requestedFront = qualityAdjusted(highFront, multiplier: multiplier)
+        let requestedBack = qualityAdjusted(highBack, multiplier: multiplier)
+        let aggregateLimit = max(
+            maximumAggregateBitsPerSecond,
+            minimumStreamBitsPerSecond * 2
+        )
+        guard highFront + highBack > aggregateLimit else {
+            return DualCaptureBitratePlan(
+                requestedFrontBitsPerSecond: requestedFront,
+                requestedBackBitsPerSecond: requestedBack,
+                appliedFrontBitsPerSecond: requestedFront,
+                appliedBackBitsPerSecond: requestedBack
+            )
+        }
+
+        let frontReducible = highFront - minimumStreamBitsPerSecond
+        let backReducible = highBack - minimumStreamBitsPerSecond
+        let reducibleTotal = max(frontReducible + backReducible, 1)
+        let availableAboveFloor = aggregateLimit - minimumStreamBitsPerSecond * 2
+        let ratio = Double(availableAboveFloor) / Double(reducibleTotal)
+        let highAppliedFront = minimumStreamBitsPerSecond + Int(Double(frontReducible) * ratio)
+        let highAppliedBack = minimumStreamBitsPerSecond + Int(Double(backReducible) * ratio)
+        let appliedFront = min(
+            requestedFront,
+            qualityAdjusted(highAppliedFront, multiplier: multiplier)
+        )
+        let appliedBack = min(
+            requestedBack,
+            qualityAdjusted(highAppliedBack, multiplier: multiplier)
+        )
+        return DualCaptureBitratePlan(
+            requestedFrontBitsPerSecond: requestedFront,
+            requestedBackBitsPerSecond: requestedBack,
+            appliedFrontBitsPerSecond: appliedFront,
+            appliedBackBitsPerSecond: appliedBack
+        )
+    }
+
+    private static func qualityAdjusted(_ bitsPerSecond: Int, multiplier: Double) -> Int {
+        max(minimumStreamBitsPerSecond, Int(Double(bitsPerSecond) * multiplier))
+    }
+
+    private static func requestedBitsPerSecond(
+        dimensions: CMVideoDimensions,
+        frameRate: Double,
+        codec: AVVideoCodecType,
+        bitrateMultiplier: Double
+    ) -> Int {
+        let pixelsPerSecond = Double(max(dimensions.width, 1))
+            * Double(max(dimensions.height, 1))
+            * max(frameRate, 1)
+        let bitsPerPixel = codec == .hevc ? 0.11 : 0.18
+        return Int(min(
+            max(Double(minimumStreamBitsPerSecond), pixelsPerSecond * bitsPerPixel * bitrateMultiplier),
+            140_000_000
+        ))
+    }
+}
+
 /// The recorder waits until each configured stream has produced a first sample
 /// and then trims every writer to the latest first PTS. That gives both movies
 /// and every unused-microphone WAV the same media epoch without manufacturing
 /// timestamps or relying on private sensor APIs.
 private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
+    private enum VideoAppendResult {
+        case accepted
+        case rejected(String)
+    }
+
     private let lock = NSLock()
+    private let videoAppendGroup = DispatchGroup()
+    private let audioAppendGroup = DispatchGroup()
+    private let frontWriterLock = NSLock()
+    private let backWriterLock = NSLock()
+    private let stemWriterLocks: [String: NSLock]
     private let frontURL: URL
     private let backURL: URL
     private let audioRoutes: [DualCaptureAudioRouteDescriptor]
@@ -456,10 +595,13 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var didStart = false
     private var didFinish = false
     private var startupError: Error?
-    private let pendingVideoLimit = 6
+    private let pendingVideoLimit = 1
     private let pendingAudioLimit = 24
-    private var appendAttempts = 0
-    private var backPressureDrops = 0
+    private var videoAppendAttempts = 0
+    private var videoBackPressureDrops = 0
+    private var audioAppendAttempts = 0
+    private var audioBackPressureDrops = 0
+    private var videoAppendFailureReasons: [String: Int] = [:]
 
     init(
         frontURL: URL,
@@ -483,6 +625,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         self.frontURL = frontURL
         self.backURL = backURL
         self.audioRoutes = audioRoutes
+        stemWriterLocks = Dictionary(uniqueKeysWithValues: audioRoutes.map {
+            ($0.routeID, NSLock())
+        })
         self.frontAudioRouteID = frontAudioRouteID
         self.backAudioRouteID = backAudioRouteID
         self.stemURLs = stemURLs
@@ -504,9 +649,13 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
         lock.lock()
-        defer { lock.unlock() }
         guard !didFinish, startupError == nil,
-              let timestamp = sampleTimestamp(sampleBuffer) else { return }
+              let timestamp = sampleTimestamp(sampleBuffer) else {
+            lock.unlock()
+            return
+        }
+        let input: AVAssetWriterInput?
+        let writerLock: NSLock
         switch side {
         case .front:
             if frontFirst == nil {
@@ -522,7 +671,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     frontPending.removeFirst(frontPending.count - pendingVideoLimit)
                 }
             }
-            else { append(sampleBuffer, to: frontInput) }
+            input = frontInput
+            writerLock = frontWriterLock
             frontCount += 1
         case .back:
             if backFirst == nil {
@@ -538,18 +688,36 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     backPending.removeFirst(backPending.count - pendingVideoLimit)
                 }
             }
-            else { append(sampleBuffer, to: backInput) }
+            input = backInput
+            writerLock = backWriterLock
             backCount += 1
         }
-        startIfReadyLocked()
+        if !didStart {
+            startIfReadyLocked()
+            lock.unlock()
+            return
+        }
+        videoAppendGroup.enter()
+        lock.unlock()
+        defer { videoAppendGroup.leave() }
+        _ = appendVideoConcurrently(
+            sampleBuffer,
+            to: input,
+            writerLock: writerLock
+        )
     }
 
-    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+    func appendAudio(
+        _ sampleBuffer: CMSampleBuffer,
+        routeID: String
+    ) -> DualCaptureAudioAppendResult {
         lock.lock()
-        defer { lock.unlock() }
         guard !didFinish, startupError == nil,
               audioRoutes.contains(where: { $0.routeID == routeID }),
-              let timestamp = sampleTimestamp(sampleBuffer) else { return }
+              let timestamp = sampleTimestamp(sampleBuffer) else {
+            lock.unlock()
+            return .ignored
+        }
         if audioFirstByRoute[routeID] == nil {
             audioFirstByRoute[routeID] = timestamp
             CameraDiagnostics.shared.record("multicam_first_audio_sample", fields: [
@@ -562,106 +730,181 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if let count = audioPendingByRoute[routeID]?.count, count > pendingAudioLimit {
                 audioPendingByRoute[routeID]?.removeFirst(count - pendingAudioLimit)
             }
-        }
-        else {
-            appendAudioSample(sampleBuffer, routeID: routeID)
+            audioCounts[routeID, default: 0] += 1
+            startIfReadyLocked()
+            lock.unlock()
+            return .queued
         }
         audioCounts[routeID, default: 0] += 1
-        startIfReadyLocked()
+        audioAppendGroup.enter()
+        lock.unlock()
+        defer { audioAppendGroup.leave() }
+        return appendAudioSampleConcurrently(sampleBuffer, routeID: routeID)
     }
 
     func finish() async throws -> DualCaptureSyncManifest {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            guard !didFinish else {
-                lock.unlock()
-                continuation.resume(throwing: CaptureError.captureFailed("멀티캠 녹화가 이미 종료되었습니다."))
-                return
+        let finishContext = try lock.withLock {
+            guard !self.didFinish else {
+                throw CaptureError.captureFailed("멀티캠 녹화가 이미 종료되었습니다.")
             }
-            didFinish = true
-            if let startupError {
-                lock.unlock()
-                continuation.resume(throwing: startupError)
-                return
+            self.didFinish = true
+            if let startupError = self.startupError { throw startupError }
+            guard self.didStart,
+                  let commonStart = self.commonStart,
+                  let frontFirst = self.frontFirst,
+                  let backFirst = self.backFirst else {
+                throw CaptureError.captureFailed("멀티캠의 양쪽 첫 프레임을 받지 못했습니다.")
             }
-            guard didStart, let commonStart, let frontFirst, let backFirst else {
-                lock.unlock()
-                continuation.resume(throwing: CaptureError.captureFailed("멀티캠의 양쪽 첫 프레임을 받지 못했습니다."))
-                return
-            }
-            ([frontInput, backInput, frontAudioInput, backAudioInput].compactMap { $0 }
-                + Array(stemInputs.values))
-                .compactMap { $0 }
-                .forEach { $0.markAsFinished() }
-            let writers = [frontWriter, backWriter].compactMap { $0 } + Array(stemWriters.values)
-            let frontCount = self.frontCount
-            let backCount = self.backCount
-            let audioCounts = self.audioCounts
-            let audioFirstByRoute = self.audioFirstByRoute
-            self.frontWriter = nil
-            self.backWriter = nil
-            self.stemWriters.removeAll()
-            lock.unlock()
-
-            let group = DispatchGroup()
-            for writer in writers {
-                group.enter()
-                writer.finishWriting { group.leave() }
-            }
-            group.notify(queue: .global(qos: .userInitiated)) {
-                let incomplete = writers.first { $0.status != .completed }
-                if let incomplete {
-                    let error = incomplete.error
-                        ?? CaptureError.captureFailed(
-                            "멀티캠 writer가 완료되지 않았습니다: \(incomplete.status.rawValue)"
-                        )
-                    CameraDiagnostics.shared.record(error: error, event: "multicam_writer_finish_failed")
-                    continuation.resume(throwing: error)
-                    return
-                }
-                CameraDiagnostics.shared.record("multicam_recording_finished", fields: [
-                    "common_start_seconds": String(commonStart.seconds),
-                    "front_first_seconds": String(frontFirst.seconds),
-                    "back_first_seconds": String(backFirst.seconds),
-                    "audio_route_count": String(audioFirstByRoute.count),
-                    "front_frame_count": String(frontCount),
-                    "back_frame_count": String(backCount),
-                    "audio_sample_count": String(audioCounts.values.reduce(0, +))
-                ])
-                let audioStems = self.audioRoutes.compactMap { route -> DualCaptureAudioStem? in
-                    guard let first = audioFirstByRoute[route.routeID] else { return nil }
-                    return DualCaptureAudioStem(
-                        routeID: route.routeID,
-                        role: route.role,
-                        sourcePosition: route.sourcePosition,
-                        firstSampleSeconds: first.seconds,
-                        sampleCount: audioCounts[route.routeID, default: 0],
-                        fileURL: self.stemURLs[route.routeID]
-                    )
-                }
-                let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
-                continuation.resume(returning: DualCaptureSyncManifest(
-                    commonStartSeconds: commonStart.seconds,
-                    frontFirstSampleSeconds: frontFirst.seconds,
-                    backFirstSampleSeconds: backFirst.seconds,
-                    audioFirstSampleSeconds: audioStems.map(\.firstSampleSeconds).min(),
-                    frontFrameCount: frontCount,
-                    backFrameCount: backCount,
-                    audioSampleCount: audioCounts.values.reduce(0, +),
-                    frontVideoURL: self.frontURL,
-                    backVideoURL: self.backURL,
-                    audioURL: compatibilityAudioURL,
-                    audioStems: audioStems
-                ))
-            }
+            return (
+                commonStart: commonStart,
+                frontFirst: frontFirst,
+                backFirst: backFirst,
+                frontVideoInput: self.frontInput,
+                backVideoInput: self.backInput,
+                frontAudioInput: self.frontAudioInput,
+                backAudioInput: self.backAudioInput,
+                stemInputs: self.stemInputs,
+                writers: [self.frontWriter, self.backWriter].compactMap { $0 }
+                    + Array(self.stemWriters.values)
+            )
         }
+        let recordingStart = finishContext.commonStart
+        let frontFirstSample = finishContext.frontFirst
+        let backFirstSample = finishContext.backFirst
+        let writers = finishContext.writers
+
+        let videoDrainBeganAt = ProcessInfo.processInfo.systemUptime
+        guard await waitForGroup(videoAppendGroup, timeout: 5) else {
+            writers.forEach { $0.cancelWriting() }
+            _ = await waitForGroup(videoAppendGroup, timeout: 1)
+            let error = CaptureError.captureFailed("멀티캠 영상 writer 입력 종료가 5초를 초과했습니다.")
+            CameraDiagnostics.shared.record(error: error, event: "multicam_video_append_drain_timed_out")
+            throw error
+        }
+        let videoDrainMilliseconds = max(
+            0,
+            (ProcessInfo.processInfo.systemUptime - videoDrainBeganAt) * 1_000
+        )
+        let appendError = lock.withLock { startupError }
+        if let appendError {
+            writers.forEach { $0.cancelWriting() }
+            throw appendError
+        }
+
+        frontWriterLock.withLock { finishContext.frontVideoInput?.markAsFinished() }
+        backWriterLock.withLock { finishContext.backVideoInput?.markAsFinished() }
+
+        guard await waitForGroup(audioAppendGroup, timeout: 5) else {
+            writers.forEach { $0.cancelWriting() }
+            let error = CaptureError.captureFailed("멀티캠 오디오 writer 입력 종료가 5초를 초과했습니다.")
+            CameraDiagnostics.shared.record(error: error, event: "multicam_audio_append_drain_timed_out")
+            throw error
+        }
+        frontWriterLock.withLock { finishContext.frontAudioInput?.markAsFinished() }
+        backWriterLock.withLock { finishContext.backAudioInput?.markAsFinished() }
+        for routeID in finishContext.stemInputs.keys.sorted() {
+            guard let input = finishContext.stemInputs[routeID],
+                  let writerLock = stemWriterLocks[routeID] else {
+                continue
+            }
+            writerLock.withLock { input.markAsFinished() }
+        }
+
+        let statistics = lock.withLock {
+            let snapshot = (
+                frontCount: frontCount,
+                backCount: backCount,
+                audioCounts: audioCounts,
+                audioFirstByRoute: audioFirstByRoute,
+                videoAppendFailureReasons: videoAppendFailureReasons,
+                videoAppendAttempts: videoAppendAttempts,
+                audioAppendAttempts: audioAppendAttempts,
+                audioBackPressureDrops: audioBackPressureDrops
+            )
+            frontWriter = nil
+            backWriter = nil
+            stemWriters.removeAll()
+            return snapshot
+        }
+
+        await finishWriters(writers)
+        if let incomplete = writers.first(where: { $0.status != AVAssetWriter.Status.completed }) {
+            let error = incomplete.error
+                ?? CaptureError.captureFailed(
+                    "멀티캠 writer가 완료되지 않았습니다: \(incomplete.status.rawValue)"
+                )
+            CameraDiagnostics.shared.record(error: error, event: "multicam_writer_finish_failed")
+            throw error
+        }
+
+        let audioFirstSeconds = statistics.audioFirstByRoute.values.map(\.seconds)
+        let audioFirstMinimum = audioFirstSeconds.min()
+        let audioFirstMaximum = audioFirstSeconds.max()
+        let videoAppendFailures = statistics.videoAppendFailureReasons
+            .keys
+            .sorted()
+            .map { reason in
+                "\(reason)=\(statistics.videoAppendFailureReasons[reason, default: 0])"
+            }
+            .joined(separator: ",")
+        CameraDiagnostics.shared.record("multicam_recording_finished", fields: [
+            "common_start_seconds": String(recordingStart.seconds),
+            "front_first_seconds": String(frontFirstSample.seconds),
+            "back_first_seconds": String(backFirstSample.seconds),
+            "audio_first_seconds": audioFirstMinimum.map { String($0) } ?? "none",
+            "audio_first_skew_ms": String(
+                format: "%.3f",
+                max(0, (audioFirstMaximum ?? 0) - (audioFirstMinimum ?? 0)) * 1_000
+            ),
+            "audio_route_count": String(statistics.audioFirstByRoute.count),
+            "front_frame_count": String(statistics.frontCount),
+            "back_frame_count": String(statistics.backCount),
+            "audio_sample_count": String(statistics.audioCounts.values.reduce(0, +)),
+            "video_append_attempts": String(statistics.videoAppendAttempts),
+            "audio_append_attempts": String(statistics.audioAppendAttempts),
+            "audio_append_failures": String(statistics.audioBackPressureDrops),
+            "video_append_drain_ms": String(format: "%.3f", videoDrainMilliseconds),
+            "video_append_failures": videoAppendFailures
+        ])
+        let audioStems = audioRoutes.compactMap { route -> DualCaptureAudioStem? in
+            guard let first = statistics.audioFirstByRoute[route.routeID] else { return nil }
+            return DualCaptureAudioStem(
+                routeID: route.routeID,
+                role: route.role,
+                sourcePosition: route.sourcePosition,
+                firstSampleSeconds: first.seconds,
+                sampleCount: statistics.audioCounts[route.routeID, default: 0],
+                fileURL: stemURLs[route.routeID]
+            )
+        }
+        let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
+        return DualCaptureSyncManifest(
+            commonStartSeconds: recordingStart.seconds,
+            frontFirstSampleSeconds: frontFirstSample.seconds,
+            backFirstSampleSeconds: backFirstSample.seconds,
+            audioFirstSampleSeconds: audioStems.map(\.firstSampleSeconds).min(),
+            frontFrameCount: statistics.frontCount,
+            backFrameCount: statistics.backCount,
+            audioSampleCount: statistics.audioCounts.values.reduce(0, +),
+            frontVideoURL: frontURL,
+            backVideoURL: backURL,
+            audioURL: compatibilityAudioURL,
+            audioStems: audioStems
+        )
     }
 
     func backPressureRate() -> Double {
         lock.lock()
         defer { lock.unlock() }
-        guard appendAttempts > 0 else { return 0 }
-        return Double(backPressureDrops) / Double(appendAttempts)
+        guard videoAppendAttempts > 0 else { return 0 }
+        return Double(videoBackPressureDrops) / Double(videoAppendAttempts)
+    }
+
+    func audioBackPressureRate() -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        guard audioAppendAttempts > 0 else { return 0 }
+        return Double(audioBackPressureDrops) / Double(audioAppendAttempts)
     }
 
     private func startIfReadyLocked() {
@@ -690,6 +933,25 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let backWriter = try AVAssetWriter(outputURL: backURL, fileType: .mov)
             let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
             let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
+            let bitratePlan = DualCaptureBitratePlanner.plan(
+                frontDimensions: frontDimensions,
+                frontFrameRate: frontFrameRate,
+                backDimensions: backDimensions,
+                backFrameRate: backFrameRate,
+                codec: videoCodec,
+                bitrateMultiplier: bitrateMultiplier
+            )
+            CameraDiagnostics.shared.record("multicam_encoding_bitrate_plan", fields: [
+                "front_requested_bps": String(bitratePlan.requestedFrontBitsPerSecond),
+                "back_requested_bps": String(bitratePlan.requestedBackBitsPerSecond),
+                "front_applied_bps": String(bitratePlan.appliedFrontBitsPerSecond),
+                "back_applied_bps": String(bitratePlan.appliedBackBitsPerSecond),
+                "aggregate_limit_bps": String(DualCaptureBitratePlanner.maximumAggregateBitsPerSecond),
+                "constrained": String(bitratePlan.wasConstrained),
+                "video_sink": "direct_append",
+                "encoder_realtime": "true",
+                "prioritize_encoding_speed": String(bitratePlan.wasConstrained)
+            ])
             frontWriter.metadata = frontMetadataSnapshot?.addingMediaFields([
                 "width": String(frontDimensions.width),
                 "height": String(frontDimensions.height),
@@ -703,12 +965,22 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             createdWriters.append(contentsOf: [frontWriter, backWriter])
             let frontInput = AVAssetWriterInput(
                 mediaType: .video,
-                outputSettings: videoSettings(for: frontFormat, frameRate: frontFrameRate),
+                outputSettings: videoSettings(
+                    for: frontFormat,
+                    frameRate: frontFrameRate,
+                    bitRate: bitratePlan.appliedFrontBitsPerSecond,
+                    prioritizeEncodingSpeed: bitratePlan.wasConstrained
+                ),
                 sourceFormatHint: frontFormat
             )
             let backInput = AVAssetWriterInput(
                 mediaType: .video,
-                outputSettings: videoSettings(for: backFormat, frameRate: backFrameRate),
+                outputSettings: videoSettings(
+                    for: backFormat,
+                    frameRate: backFrameRate,
+                    bitRate: bitratePlan.appliedBackBitsPerSecond,
+                    prioritizeEncodingSpeed: bitratePlan.wasConstrained
+                ),
                 sourceFormatHint: backFormat
             )
             frontInput.transform = Self.videoTransform(
@@ -807,12 +1079,16 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             self.stemInputs = stemInputs
             commonStart = epoch
             didStart = true
-            frontPending.forEach { appendIfAtOrAfterEpoch($0, to: self.frontInput, epoch: epoch) }
-            backPending.forEach { appendIfAtOrAfterEpoch($0, to: self.backInput, epoch: epoch) }
+            frontPending.forEach { sample in
+                appendVideoIfAtOrAfterEpoch(sample, to: self.frontInput, epoch: epoch)
+            }
+            backPending.forEach { sample in
+                appendVideoIfAtOrAfterEpoch(sample, to: self.backInput, epoch: epoch)
+            }
             for (routeID, samples) in audioPendingByRoute {
                 samples.forEach { sample in
                     guard let timestamp = sampleTimestamp(sample), timestamp >= epoch else { return }
-                    appendAudioSample(sample, routeID: routeID)
+                    _ = appendAudioSampleLocked(sample, routeID: routeID)
                 }
             }
             frontPending.removeAll(keepingCapacity: false)
@@ -831,29 +1107,192 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
-    private func appendAudioSample(_ sampleBuffer: CMSampleBuffer, routeID: String) {
-        if routeID == frontAudioRouteID { append(sampleBuffer, to: frontAudioInput) }
-        if routeID == backAudioRouteID { append(sampleBuffer, to: backAudioInput) }
-        append(sampleBuffer, to: stemInputs[routeID])
-    }
-
-    private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
-        guard let input else { return }
-        appendAttempts += 1
-        guard input.isReadyForMoreMediaData else {
-            backPressureDrops += 1
-            return
+    private func appendAudioSampleLocked(
+        _ sampleBuffer: CMSampleBuffer,
+        routeID: String
+    ) -> DualCaptureAudioAppendResult {
+        var targetCount = 0
+        var acceptedCount = 0
+        if routeID == frontAudioRouteID, let frontAudioInput {
+            targetCount += 1
+            if appendLocked(sampleBuffer, to: frontAudioInput) { acceptedCount += 1 }
         }
-        if !input.append(sampleBuffer) { backPressureDrops += 1 }
+        if routeID == backAudioRouteID, let backAudioInput {
+            targetCount += 1
+            if appendLocked(sampleBuffer, to: backAudioInput) { acceptedCount += 1 }
+        }
+        if let stemInput = stemInputs[routeID] {
+            targetCount += 1
+            if appendLocked(sampleBuffer, to: stemInput) { acceptedCount += 1 }
+        }
+        guard targetCount > 0 else { return .ignored }
+        return acceptedCount == targetCount ? .accepted : .dropped
     }
 
-    private func appendIfAtOrAfterEpoch(
+    private func appendAudioSampleConcurrently(
+        _ sampleBuffer: CMSampleBuffer,
+        routeID: String
+    ) -> DualCaptureAudioAppendResult {
+        var targetCount = 0
+        var acceptedCount = 0
+        if routeID == frontAudioRouteID, let frontAudioInput {
+            targetCount += 1
+            if appendConcurrently(
+                sampleBuffer,
+                to: frontAudioInput,
+                writerLock: frontWriterLock
+            ) { acceptedCount += 1 }
+        }
+        if routeID == backAudioRouteID, let backAudioInput {
+            targetCount += 1
+            if appendConcurrently(
+                sampleBuffer,
+                to: backAudioInput,
+                writerLock: backWriterLock
+            ) { acceptedCount += 1 }
+        }
+        if let stemInput = stemInputs[routeID], let writerLock = stemWriterLocks[routeID] {
+            targetCount += 1
+            if appendConcurrently(
+                sampleBuffer,
+                to: stemInput,
+                writerLock: writerLock
+            ) { acceptedCount += 1 }
+        }
+        guard targetCount > 0 else { return .ignored }
+        return acceptedCount == targetCount ? .accepted : .dropped
+    }
+
+    private func appendLocked(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) -> Bool {
+        guard let input else { return false }
+        audioAppendAttempts += 1
+        guard input.isReadyForMoreMediaData else {
+            audioBackPressureDrops += 1
+            return false
+        }
+        guard input.append(sampleBuffer) else {
+            audioBackPressureDrops += 1
+            return false
+        }
+        return true
+    }
+
+    private func appendVideoLocked(
+        _ sampleBuffer: CMSampleBuffer,
+        to input: AVAssetWriterInput?
+    ) -> Bool {
+        videoAppendAttempts += 1
+        let result: VideoAppendResult
+        if let input {
+            if !input.isReadyForMoreMediaData {
+                result = .rejected("input_not_ready")
+            } else {
+                result = input.append(sampleBuffer)
+                    ? .accepted
+                    : .rejected("sample_buffer_append_failed")
+            }
+        } else {
+            result = .rejected("missing_video_input")
+        }
+        switch result {
+        case .accepted:
+            return true
+        case let .rejected(reason):
+            videoBackPressureDrops += 1
+            videoAppendFailureReasons[reason, default: 0] += 1
+            return false
+        }
+    }
+
+    private func appendVideoConcurrently(
+        _ sampleBuffer: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        writerLock: NSLock
+    ) -> Bool {
+        guard let input else {
+            lock.lock()
+            videoAppendAttempts += 1
+            videoBackPressureDrops += 1
+            videoAppendFailureReasons["missing_video_input", default: 0] += 1
+            lock.unlock()
+            return false
+        }
+        writerLock.lock()
+        lock.lock()
+        let canAppend = !didFinish && startupError == nil
+        lock.unlock()
+        guard canAppend else {
+            writerLock.unlock()
+            return false
+        }
+        let result: VideoAppendResult
+        if !input.isReadyForMoreMediaData {
+            result = .rejected("input_not_ready")
+        } else {
+            result = input.append(sampleBuffer)
+                ? .accepted
+                : .rejected("sample_buffer_append_failed")
+        }
+        writerLock.unlock()
+        lock.lock()
+        videoAppendAttempts += 1
+        if case let .rejected(reason) = result {
+            videoBackPressureDrops += 1
+            videoAppendFailureReasons[reason, default: 0] += 1
+        }
+        lock.unlock()
+        if case .accepted = result { return true }
+        return false
+    }
+
+    private func waitForGroup(_ group: DispatchGroup, timeout: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: group.wait(timeout: .now() + timeout) == .success)
+            }
+        }
+    }
+
+    private func finishWriters(_ writers: [AVAssetWriter]) async {
+        await withCheckedContinuation { continuation in
+            let group = DispatchGroup()
+            for writer in writers {
+                group.enter()
+                writer.finishWriting { group.leave() }
+            }
+            group.notify(queue: .global(qos: .userInitiated)) {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func appendConcurrently(
+        _ sampleBuffer: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        writerLock: NSLock
+    ) -> Bool {
+        guard let input else { return false }
+        writerLock.lock()
+        defer { writerLock.unlock() }
+        lock.lock()
+        let canAppend = !didFinish && startupError == nil
+        lock.unlock()
+        guard canAppend else { return false }
+        let accepted = input.isReadyForMoreMediaData && input.append(sampleBuffer)
+        lock.lock()
+        audioAppendAttempts += 1
+        if !accepted { audioBackPressureDrops += 1 }
+        lock.unlock()
+        return accepted
+    }
+
+    private func appendVideoIfAtOrAfterEpoch(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
         epoch: CMTime
     ) {
         guard let timestamp = sampleTimestamp(sampleBuffer), timestamp >= epoch else { return }
-        append(sampleBuffer, to: input)
+        _ = appendVideoLocked(sampleBuffer, to: input)
     }
 
     private func sampleTimestamp(_ sampleBuffer: CMSampleBuffer) -> CMTime? {
@@ -863,22 +1302,20 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     private func videoSettings(
         for format: CMFormatDescription,
-        frameRate: Double
+        frameRate: Double,
+        bitRate: Int,
+        prioritizeEncodingSpeed: Bool
     ) -> [String: Any] {
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-        let pixelsPerSecond = Double(dimensions.width) * Double(dimensions.height) * max(frameRate, 1)
-        let bitsPerPixel = videoCodec == .hevc ? 0.11 : 0.18
-        let bitRate = Int(
-            min(
-                max(5_000_000, pixelsPerSecond * bitsPerPixel * bitrateMultiplier),
-                140_000_000
-            )
-        )
         var compressionProperties: [String: Any] = [
             AVVideoAverageBitRateKey: bitRate,
             AVVideoExpectedSourceFrameRateKey: Int(frameRate.rounded()),
-            AVVideoAllowFrameReorderingKey: true
+            AVVideoAllowFrameReorderingKey: false,
+            kVTCompressionPropertyKey_RealTime as String: true
         ]
+        if prioritizeEncodingSpeed {
+            compressionProperties[kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality as String] = true
+        }
         if hdrEnabled, videoCodec == .hevc {
             compressionProperties[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
         }
@@ -951,6 +1388,8 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
     let audioWaveformRouteID: String?
     let audioWaveformLabel: String?
     let audioWaveformIsShared: Bool
+    let audioWaveformGeneration: AudioWaveformMeter.Generation?
+    private var didRecordWaveformWriterBridge = false
 
     init(
         side: DualCaptureCameraSide?,
@@ -972,6 +1411,7 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
         self.audioWaveformRouteID = audioWaveformRouteID
         self.audioWaveformLabel = audioWaveformLabel
         self.audioWaveformIsShared = audioWaveformIsShared
+        audioWaveformGeneration = audioWaveformMeter?.currentGeneration()
     }
 
     func captureOutput(
@@ -991,11 +1431,34 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
                     sampleBuffer,
                     routeID: audioWaveformRouteID,
                     label: audioWaveformLabel,
-                    isShared: audioWaveformIsShared
+                    isShared: audioWaveformIsShared,
+                    generation: audioWaveformGeneration
                 )
             }
-            recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
+            let appendResult = recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
+            if !didRecordWaveformWriterBridge,
+               audioWaveformMeter != nil,
+               let appendResult,
+               appendResult == .accepted {
+                let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                if timestamp.isNumeric {
+                    didRecordWaveformWriterBridge = true
+                    CameraDiagnostics.shared.record("audio_waveform_writer_same_sample", fields: [
+                        "role": waveformDiagnosticRole,
+                        "pts_seconds": String(format: "%.6f", timestamp.seconds),
+                        "writer_disposition": appendResult.rawValue
+                    ])
+                }
+            }
         }
+    }
+
+    private var waveformDiagnosticRole: String {
+        let route = audioWaveformRouteID?.lowercased() ?? ""
+        if route.contains("front") { return "front" }
+        if route.contains("back") { return "back" }
+        if route.contains("unused") { return "unused" }
+        return audioWaveformIsShared ? "shared" : "microphone"
     }
 
     func captureOutput(
@@ -1004,7 +1467,28 @@ private final class DualCaptureSampleBufferDelegate: NSObject, AVCaptureVideoDat
         from connection: AVCaptureConnection
     ) {
         guard let side else { return }
-        frameTelemetry?.recordDropped(side: side)
+        frameTelemetry?.recordDropped(
+            side: side,
+            reason: Self.droppedFrameReason(sampleBuffer)
+        )
+    }
+
+    private static func droppedFrameReason(_ sampleBuffer: CMSampleBuffer) -> String {
+        guard let reason = CMGetAttachment(
+            sampleBuffer,
+            key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
+            attachmentModeOut: nil
+        ) as? String else { return "unknown" }
+        if reason == kCMSampleBufferDroppedFrameReason_FrameWasLate as String {
+            return "frame_was_late"
+        }
+        if reason == kCMSampleBufferDroppedFrameReason_OutOfBuffers as String {
+            return "out_of_buffers"
+        }
+        if reason == kCMSampleBufferDroppedFrameReason_Discontinuity as String {
+            return "discontinuity"
+        }
+        return "other"
     }
 }
 
@@ -1012,6 +1496,7 @@ private final class DualCaptureFrameTelemetry: @unchecked Sendable {
     struct Totals: Sendable {
         let delivered: Int
         let dropped: Int
+        let droppedReasons: [String: Int]
 
         var droppedFrameRate: Double {
             let total = delivered + dropped
@@ -1024,6 +1509,8 @@ private final class DualCaptureFrameTelemetry: @unchecked Sendable {
     private var intervalDropped = 0
     private var totalDelivered = 0
     private var totalDropped = 0
+    private var intervalDroppedReasons: [String: Int] = [:]
+    private var totalDroppedReasons: [String: Int] = [:]
 
     func reset() {
         lock.lock()
@@ -1031,6 +1518,8 @@ private final class DualCaptureFrameTelemetry: @unchecked Sendable {
         intervalDropped = 0
         totalDelivered = 0
         totalDropped = 0
+        intervalDroppedReasons.removeAll(keepingCapacity: true)
+        totalDroppedReasons.removeAll(keepingCapacity: true)
         lock.unlock()
     }
 
@@ -1041,10 +1530,13 @@ private final class DualCaptureFrameTelemetry: @unchecked Sendable {
         lock.unlock()
     }
 
-    func recordDropped(side: DualCaptureCameraSide) {
+    func recordDropped(side: DualCaptureCameraSide, reason: String) {
         lock.lock()
         intervalDropped += 1
         totalDropped += 1
+        let key = "\(side.rawValue)_\(reason)"
+        intervalDroppedReasons[key, default: 0] += 1
+        totalDroppedReasons[key, default: 0] += 1
         lock.unlock()
     }
 
@@ -1055,13 +1547,18 @@ private final class DualCaptureFrameTelemetry: @unchecked Sendable {
         let rate = total > 0 ? Double(intervalDropped) / Double(total) : 0
         intervalDelivered = 0
         intervalDropped = 0
+        intervalDroppedReasons.removeAll(keepingCapacity: true)
         return rate
     }
 
     func totals() -> Totals {
         lock.lock()
         defer { lock.unlock() }
-        return Totals(delivered: totalDelivered, dropped: totalDropped)
+        return Totals(
+            delivered: totalDelivered,
+            dropped: totalDropped,
+            droppedReasons: totalDroppedReasons
+        )
     }
 }
 
@@ -1077,8 +1574,8 @@ private struct ConfiguredDualCaptureAudioRoute {
 /// lifecycle. The UI can opt into this service only after checking the report.
 actor MultiCamCaptureService {
     nonisolated let session: AVCaptureMultiCamSession
-    nonisolated let frontSensorDriver = CameraSensorDriver(bufferLimit: 4)
-    nonisolated let backSensorDriver = CameraSensorDriver(bufferLimit: 4)
+    nonisolated let frontSensorDriver = CameraSensorDriver(bufferLimit: 1)
+    nonisolated let backSensorDriver = CameraSensorDriver(bufferLimit: 1)
 
     private let frontOutput = AVCaptureVideoDataOutput()
     private let backOutput = AVCaptureVideoDataOutput()
@@ -1332,14 +1829,31 @@ actor MultiCamCaptureService {
     }
 
     func stop() async throws {
-        if isRecording { _ = try await stopRecording() }
+        var recordingError: Error?
+        if isRecording {
+            do {
+                _ = try await stopRecording()
+            } catch {
+                recordingError = error
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "multicam_recording_stop_failed_during_teardown"
+                )
+            }
+        }
         if session.isRunning { session.stopRunning() }
         receivedMemoryWarning = false
         CameraDiagnostics.shared.record("multicam_session_stopped")
+        if let recordingError { throw recordingError }
     }
 
     func reset() async throws {
-        try await stop()
+        var stopError: Error?
+        do {
+            try await stop()
+        } catch {
+            stopError = error
+        }
         frontOutput.setSampleBufferDelegate(nil, queue: nil)
         backOutput.setSampleBufferDelegate(nil, queue: nil)
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
@@ -1366,6 +1880,7 @@ actor MultiCamCaptureService {
         frontSensorDriver.discardBufferedFrames()
         backSensorDriver.discardBufferedFrames()
         CameraDiagnostics.shared.record("multicam_graph_reset")
+        if let stopError { throw stopError }
     }
 
     private func resourceDecision() -> DualCaptureResourceDecision {
@@ -1560,7 +2075,7 @@ actor MultiCamCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
-        guard !isRecording else { throw CaptureError.alreadyRecording }
+        guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
         let takeDirectory = try makeTakeDirectory()
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
@@ -1574,6 +2089,9 @@ actor MultiCamCaptureService {
                 )
             )
         })
+        let writerCodec: AVVideoCodecType = appliedVideoConfiguration.applied.codec == .h264
+            ? .h264
+            : .hevc
         let recorder = DualCaptureRecordingCoordinator(
             frontURL: frontURL,
             backURL: backURL,
@@ -1581,7 +2099,7 @@ actor MultiCamCaptureService {
             frontAudioRouteID: frontAudioRouteID,
             backAudioRouteID: backAudioRouteID,
             stemURLs: stemURLs,
-            videoCodec: appliedVideoConfiguration.applied.codec == .h264 ? .h264 : .hevc,
+            videoCodec: writerCodec,
             hdrEnabled: appliedVideoConfiguration.applied.hdrEnabled,
             frontFrameRate: appliedVideoConfiguration.applied.frameRate(for: .front),
             backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
@@ -1617,6 +2135,8 @@ actor MultiCamCaptureService {
             )
         }
         delegates = [frontDelegate, backDelegate] + audioDelegates
+        frontOutput.alwaysDiscardsLateVideoFrames = false
+        backOutput.alwaysDiscardsLateVideoFrames = false
         frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
         for (route, delegate) in zip(audioRoutes, audioDelegates) {
@@ -1635,6 +2155,7 @@ actor MultiCamCaptureService {
             "back_resolution": appliedVideoConfiguration.applied.resolution(for: .back).rawValue,
             "back_frame_rate": String(appliedVideoConfiguration.applied.frameRate(for: .back)),
             "codec": appliedVideoConfiguration.applied.codec.rawValue,
+            "video_sink": "direct_append",
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
         CameraDiagnostics.shared.record("multicam_recording_started", fields: startedFields)
@@ -1646,51 +2167,132 @@ actor MultiCamCaptureService {
         isRecording = false
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
+        frontOutput.alwaysDiscardsLateVideoFrames = true
+        backOutput.alwaysDiscardsLateVideoFrames = true
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
+        frontQueue.sync {}
+        backQueue.sync {}
+        audioRoutes.forEach { $0.queue.sync {} }
         defer {
             self.recorder = nil
             installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
         let manifest = try await recorder.finish()
-        let manifestData = try CameraPrivacySanitizer.sanitizedJSONData(manifest)
-        try manifestData.write(
-            to: manifest.frontVideoURL.deletingLastPathComponent().appendingPathComponent("sync.json"),
-            options: .atomic
-        )
-        let expectsFrontAudio = manifest.audioStems.contains { $0.role == .frontCamera }
-        let expectsBackAudio = manifest.audioStems.contains { $0.role == .backCamera }
-        async let frontReadback: Void = Self.validateTrackReadback(
-            at: manifest.frontVideoURL,
-            side: "front",
-            expectsAudio: expectsFrontAudio
-        )
-        async let backReadback: Void = Self.validateTrackReadback(
-            at: manifest.backVideoURL,
-            side: "back",
-            expectsAudio: expectsBackAudio
-        )
-        _ = try await (frontReadback, backReadback)
-        CameraDiagnostics.shared.record("multicam_frame_telemetry", fields: [
-            "delivered_frames": String(frameTotals.delivered),
-            "dropped_frames": String(frameTotals.dropped),
-            "dropped_frame_rate": String(frameTotals.droppedFrameRate),
-            "encoder_back_pressure": String(recorder.backPressureRate())
-        ])
-        return DualCaptureTake(
-            frontVideoURL: manifest.frontVideoURL,
-            backVideoURL: manifest.backVideoURL,
-            audioURL: manifest.audioURL,
-            audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
-            manifest: manifest
-        )
+        let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
+        do {
+            let manifestData = try CameraPrivacySanitizer.sanitizedJSONData(manifest)
+            try manifestData.write(
+                to: takeDirectory.appendingPathComponent("sync.json"),
+                options: .atomic
+            )
+            let hasSharedAudio = manifest.audioStems.contains { $0.role == .aggregate }
+            let expectsFrontAudio = hasSharedAudio
+                || manifest.audioStems.contains { $0.role == .frontCamera }
+            let expectsBackAudio = hasSharedAudio
+                || manifest.audioStems.contains { $0.role == .backCamera }
+            async let frontReadback = Self.validateTrackReadback(
+                at: manifest.frontVideoURL,
+                side: "front",
+                expectsAudio: expectsFrontAudio
+            )
+            async let backReadback = Self.validateTrackReadback(
+                at: manifest.backVideoURL,
+                side: "back",
+                expectsAudio: expectsBackAudio
+            )
+            let movieReadbacks = try await (frontReadback, backReadback)
+            let expectedStemDuration = max(
+                movieReadbacks.0.videoEndSeconds,
+                movieReadbacks.1.videoEndSeconds
+            )
+            var audioStemReadbackCount = 0
+            var audioStemSampleCount = 0
+            for stem in manifest.audioStems {
+                guard let fileURL = stem.fileURL else { continue }
+                let readback = try await MediaTrackReadback.validateAudio(
+                    at: fileURL,
+                    expectedDurationSeconds: expectedStemDuration,
+                    label: "\(stem.role.rawValue) 마이크 WAV"
+                )
+                audioStemReadbackCount += 1
+                audioStemSampleCount += readback.sampleCount
+                CameraDiagnostics.shared.record("multicam_audio_stem_readback", fields: [
+                    "role": stem.role.rawValue,
+                    "file_extension": fileURL.pathExtension.lowercased(),
+                    "sample_count": String(readback.sampleCount),
+                    "first_pts_seconds": String(format: "%.6f", readback.firstPresentationSeconds),
+                    "last_pts_seconds": String(format: "%.6f", readback.lastPresentationSeconds),
+                    "end_seconds": String(format: "%.6f", readback.maximumEndSeconds),
+                    "max_pts_regression_ms": String(
+                        format: "%.3f",
+                        readback.maximumRegressionSeconds * 1_000
+                    )
+                ])
+            }
+            let droppedFrameReasons = frameTotals.droppedReasons
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            CameraDiagnostics.shared.record("multicam_frame_telemetry", fields: [
+                "delivered_frames": String(frameTotals.delivered),
+                "dropped_frames": String(frameTotals.dropped),
+                "dropped_frame_reasons": droppedFrameReasons,
+                "dropped_frame_rate": String(frameTotals.droppedFrameRate),
+                "encoder_back_pressure": String(recorder.backPressureRate()),
+                "audio_writer_back_pressure": String(recorder.audioBackPressureRate())
+            ])
+            let takeReadback = DualCaptureTakeReadback(
+                front: movieReadbacks.0,
+                back: movieReadbacks.1,
+                audioStemCount: audioStemReadbackCount,
+                audioStemSampleCount: audioStemSampleCount,
+                deliveredFrames: frameTotals.delivered,
+                droppedFrames: frameTotals.dropped,
+                droppedFrameReasons: frameTotals.droppedReasons,
+                encoderBackPressure: recorder.backPressureRate(),
+                audioWriterBackPressure: recorder.audioBackPressureRate()
+            )
+            CameraDiagnostics.shared.record("multicam_recording_readback_complete", fields: [
+                "front_encoded_dimensions": "\(takeReadback.front.encodedWidth)x\(takeReadback.front.encodedHeight)",
+                "front_nominal_fps": String(takeReadback.front.nominalFrameRate),
+                "front_measured_fps": String(format: "%.3f", takeReadback.front.measuredFrameRate),
+                "front_duration_seconds": String(format: "%.3f", takeReadback.front.durationSeconds),
+                "back_encoded_dimensions": "\(takeReadback.back.encodedWidth)x\(takeReadback.back.encodedHeight)",
+                "back_nominal_fps": String(takeReadback.back.nominalFrameRate),
+                "back_measured_fps": String(format: "%.3f", takeReadback.back.measuredFrameRate),
+                "back_duration_seconds": String(format: "%.3f", takeReadback.back.durationSeconds),
+                "front_audio_track_count": String(takeReadback.front.audioTrackCount),
+                "back_audio_track_count": String(takeReadback.back.audioTrackCount),
+                "audio_stem_count": String(takeReadback.audioStemCount),
+                "audio_stem_sample_count": String(takeReadback.audioStemSampleCount),
+                "dropped_frames": String(takeReadback.droppedFrames),
+                "dropped_frame_reasons": droppedFrameReasons,
+                "encoder_back_pressure": String(takeReadback.encoderBackPressure),
+                "audio_writer_back_pressure": String(takeReadback.audioWriterBackPressure)
+            ])
+            return DualCaptureTake(
+                frontVideoURL: manifest.frontVideoURL,
+                backVideoURL: manifest.backVideoURL,
+                audioURL: manifest.audioURL,
+                audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+                manifest: manifest,
+                readback: takeReadback
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: takeDirectory)
+            CameraDiagnostics.shared.record("multicam_failed_staging_removed", fields: [
+                "exists_after": String(FileManager.default.fileExists(atPath: takeDirectory.path))
+            ])
+            throw error
+        }
     }
 
     private static func validateTrackReadback(
         at url: URL,
         side: String,
         expectsAudio: Bool
-    ) async throws {
+    ) async throws -> DualCaptureTrackReadback {
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
@@ -1701,22 +2303,36 @@ actor MultiCamCaptureService {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 throw CaptureError.captureFailed("\(side) 영상 트랙이 없습니다.")
             }
-            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-            guard !expectsAudio || !audioTracks.isEmpty else {
-                throw CaptureError.captureFailed("\(side) 영상 오디오 트랙이 없습니다.")
-            }
+            let readback = try await MediaTrackReadback.validateMovie(
+                at: url,
+                expectsAudio: expectsAudio,
+                label: "\(side) 녹화"
+            )
             async let naturalSize = track.load(.naturalSize)
             async let transform = track.load(.preferredTransform)
             async let frameRate = track.load(.nominalFrameRate)
             async let dataRate = track.load(.estimatedDataRate)
-            async let duration = asset.load(.duration)
-            let values = try await (naturalSize, transform, frameRate, dataRate, duration)
-            guard values.4.isValid, values.4.seconds.isFinite, values.4.seconds > 0 else {
-                throw CaptureError.captureFailed("\(side) 영상 재생 시간이 유효하지 않습니다.")
+            let values = try await (
+                naturalSize,
+                transform,
+                frameRate,
+                dataRate
+            )
+            let audioStartSeconds = readback.firstAudioPresentationSeconds
+            let videoStartSeconds = readback.video.minimumPresentationSeconds
+            let audioVideoStartSkewMilliseconds = audioStartSeconds.map {
+                abs($0 - videoStartSeconds) * 1_000
             }
             let presentationBounds = CGRect(origin: .zero, size: values.0)
                 .applying(values.1)
                 .standardized
+            let measuredDuration = max(
+                readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
+                0
+            )
+            let measuredFrameRate = measuredDuration > 0
+                ? Double(readback.video.sampleCount) / measuredDuration
+                : 0
             CameraDiagnostics.shared.record("multicam_recording_track_readback", fields: [
                 "side": side,
                 "file_extension": url.pathExtension.lowercased(),
@@ -1725,11 +2341,44 @@ actor MultiCamCaptureService {
                 "presentation_width": String(Int(presentationBounds.width.rounded())),
                 "presentation_height": String(Int(presentationBounds.height.rounded())),
                 "nominal_fps": String(values.2),
+                "measured_fps": String(format: "%.3f", measuredFrameRate),
                 "estimated_bit_rate": String(values.3),
-                "duration_seconds": String(values.4.seconds),
+                "duration_seconds": String(readback.durationSeconds),
                 "file_bytes": String(fileSize),
-                "audio_track_count": String(audioTracks.count)
+                "video_sample_count": String(readback.video.sampleCount),
+                "audio_sample_count": String(readback.audioSampleCount),
+                "audio_track_count": String(readback.audio.count),
+                "video_start_seconds": String(format: "%.6f", videoStartSeconds),
+                "video_last_pts_seconds": String(
+                    format: "%.6f",
+                    readback.video.lastPresentationSeconds
+                ),
+                "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
+                "video_max_pts_regression_ms": String(
+                    format: "%.3f",
+                    readback.video.maximumRegressionSeconds * 1_000
+                ),
+                "audio_start_seconds": audioStartSeconds.map {
+                    String(format: "%.6f", $0)
+                } ?? "none",
+                "audio_end_seconds": readback.lastAudioEndSeconds.map {
+                    String(format: "%.6f", $0)
+                } ?? "none",
+                "audio_video_start_skew_ms": audioVideoStartSkewMilliseconds.map {
+                    String(format: "%.3f", $0)
+                } ?? "none"
             ])
+            return DualCaptureTrackReadback(
+                encodedWidth: Int(values.0.width.rounded()),
+                encodedHeight: Int(values.0.height.rounded()),
+                nominalFrameRate: Double(values.2),
+                measuredFrameRate: measuredFrameRate,
+                durationSeconds: readback.durationSeconds,
+                videoSampleCount: readback.video.sampleCount,
+                audioSampleCount: readback.audioSampleCount,
+                audioTrackCount: readback.audio.count,
+                videoEndSeconds: readback.video.maximumEndSeconds
+            )
         } catch {
             CameraDiagnostics.shared.record(
                 error: error,
@@ -2235,9 +2884,23 @@ actor MultiCamCaptureService {
         height: Int,
         frameRate: Double
     ) -> AVCaptureDevice.Format? {
-        device.formats
-            .filter(\.isMultiCamSupported)
-            .filter { format in
+        matchingMultiCamFormats(
+            on: device,
+            width: width,
+            height: height,
+            frameRate: frameRate
+        ).first
+    }
+
+    private static func matchingMultiCamFormats(
+        on device: AVCaptureDevice,
+        width: Int,
+        height: Int,
+        frameRate: Double
+    ) -> [AVCaptureDevice.Format] {
+        device.formats.enumerated()
+            .filter { _, format in
+                guard format.isMultiCamSupported else { return false }
                 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 return max(Int(dimensions.width), Int(dimensions.height)) == width
                     && min(Int(dimensions.width), Int(dimensions.height)) == height
@@ -2245,11 +2908,20 @@ actor MultiCamCaptureService {
                         $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
                     }
             }
-            .max { lhs, rhs in
-                let left = lhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
-                let right = rhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
-                return left < right
+            .sorted { lhs, rhs in
+                let leftMaximum = lhs.element.videoSupportedFrameRateRanges
+                    .map(\.maxFrameRate).max() ?? 0
+                let rightMaximum = rhs.element.videoSupportedFrameRateRanges
+                    .map(\.maxFrameRate).max() ?? 0
+                let leftExcess = max(0, leftMaximum - frameRate)
+                let rightExcess = max(0, rightMaximum - frameRate)
+                if leftExcess != rightExcess { return leftExcess < rightExcess }
+                if lhs.element.isVideoBinned != rhs.element.isVideoBinned {
+                    return lhs.element.isVideoBinned
+                }
+                return lhs.offset < rhs.offset
             }
+            .map(\.element)
     }
 
     private func validateVideoOptions() throws -> [DualCaptureVideoOption] {
@@ -2268,7 +2940,10 @@ actor MultiCamCaptureService {
         let frontMaxDuration = front.activeVideoMaxFrameDuration
         let backMinDuration = back.activeVideoMinFrameDuration
         let backMaxDuration = back.activeVideoMaxFrameDuration
+        let frontMinimumFrameDurationOverride = frontInput?.videoMinFrameDurationOverride
+        let backMinimumFrameDurationOverride = backInput?.videoMinFrameDurationOverride
         defer {
+            session.beginConfiguration()
             try? restoreFormat(
                 frontFormat,
                 minimumDuration: frontMinDuration,
@@ -2281,40 +2956,103 @@ actor MultiCamCaptureService {
                 maximumDuration: backMaxDuration,
                 on: back
             )
+            if let frontMinimumFrameDurationOverride {
+                frontInput?.videoMinFrameDurationOverride = frontMinimumFrameDurationOverride
+            }
+            if let backMinimumFrameDurationOverride {
+                backInput?.videoMinFrameDurationOverride = backMinimumFrameDurationOverride
+            }
+            session.commitConfiguration()
         }
 
         var validated: [DualCaptureVideoOption] = []
         for option in candidates {
-            guard let frontCandidate = Self.matchingMultiCamFormat(
+            let frontCandidates = Self.matchingMultiCamFormats(
                 on: front,
                 width: option.width,
                 height: option.height,
                 frameRate: option.frameRate
-            ), let backCandidate = Self.matchingMultiCamFormat(
+            )
+            let backCandidates = Self.matchingMultiCamFormats(
                 on: back,
                 width: option.width,
                 height: option.height,
                 frameRate: option.frameRate
-            ) else { continue }
-            try applyFormats(
-                front: frontCandidate,
-                back: backCandidate,
-                frontFrameRate: option.frameRate,
-                backFrameRate: option.frameRate,
-                frontDevice: front,
-                backDevice: back,
-                hdrEnabled: nil
             )
-            let hardwareCost = session.hardwareCost
-            let pressureCost = session.systemPressureCost
-            let accepted = hardwareCost <= 1 && pressureCost <= 1
-            if accepted { validated.append(option) }
+            var best: (
+                front: AVCaptureDevice.Format,
+                back: AVCaptureDevice.Format,
+                hardwareCost: Float,
+                pressureCost: Float,
+                accepted: Bool
+            )?
+            for frontCandidate in frontCandidates {
+                for backCandidate in backCandidates {
+                    do {
+                        try applyFormats(
+                            front: frontCandidate,
+                            back: backCandidate,
+                            frontFrameRate: option.frameRate,
+                            backFrameRate: option.frameRate,
+                            frontDevice: front,
+                            backDevice: back,
+                            hdrEnabled: nil
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "multicam_video_option_format_candidate_failed"
+                        )
+                        continue
+                    }
+                    let hardwareCost = session.hardwareCost
+                    let pressureCost = session.systemPressureCost
+                    let accepted = hardwareCost <= 1 && pressureCost <= 1
+                    let shouldSelect = best == nil
+                        || (accepted && best?.accepted == false)
+                        || (accepted == best?.accepted && pressureCost < (best?.pressureCost ?? .greatestFiniteMagnitude))
+                        || (accepted == best?.accepted
+                            && pressureCost == best?.pressureCost
+                            && hardwareCost < (best?.hardwareCost ?? .greatestFiniteMagnitude))
+                    if shouldSelect {
+                        best = (frontCandidate, backCandidate, hardwareCost, pressureCost, accepted)
+                    }
+                    CameraDiagnostics.shared.record("multicam_video_option_format_preflight", fields: [
+                        "resolution": option.resolution.rawValue,
+                        "frame_rate": String(option.frameRate),
+                        "front_format_id": Self.formatID(
+                            for: frontCandidate,
+                            index: front.formats.firstIndex { $0 === frontCandidate } ?? -1
+                        ),
+                        "back_format_id": Self.formatID(
+                            for: backCandidate,
+                            index: back.formats.firstIndex { $0 === backCandidate } ?? -1
+                        ),
+                        "front_binned": String(frontCandidate.isVideoBinned),
+                        "back_binned": String(backCandidate.isVideoBinned),
+                        "hardware_cost": String(hardwareCost),
+                        "system_pressure_cost": String(pressureCost),
+                        "accepted": String(accepted)
+                    ])
+                }
+            }
+            guard let best else { continue }
+            if best.accepted { validated.append(option) }
             CameraDiagnostics.shared.record("multicam_video_option_preflight", fields: [
                 "resolution": option.resolution.rawValue,
                 "frame_rate": String(option.frameRate),
-                "hardware_cost": String(hardwareCost),
-                "system_pressure_cost": String(pressureCost),
-                "accepted": String(accepted)
+                "front_format_id": Self.formatID(
+                    for: best.front,
+                    index: front.formats.firstIndex { $0 === best.front } ?? -1
+                ),
+                "back_format_id": Self.formatID(
+                    for: best.back,
+                    index: back.formats.firstIndex { $0 === best.back } ?? -1
+                ),
+                "format_pair_count": String(frontCandidates.count * backCandidates.count),
+                "hardware_cost": String(best.hardwareCost),
+                "system_pressure_cost": String(best.pressureCost),
+                "accepted": String(best.accepted)
             ])
         }
         return validated
@@ -2358,12 +3096,14 @@ actor MultiCamCaptureService {
         let previousFront = (
             front.activeFormat,
             front.activeVideoMinFrameDuration,
-            front.activeVideoMaxFrameDuration
+            front.activeVideoMaxFrameDuration,
+            frontInput?.videoMinFrameDurationOverride
         )
         let previousBack = (
             back.activeFormat,
             back.activeVideoMinFrameDuration,
-            back.activeVideoMaxFrameDuration
+            back.activeVideoMaxFrameDuration,
+            backInput?.videoMinFrameDurationOverride
         )
         defer {
             if selected == nil {
@@ -2380,6 +3120,12 @@ actor MultiCamCaptureService {
                     maximumDuration: previousBack.2,
                     on: back
                 )
+                if let previousFrontMinimumFrameDurationOverride = previousFront.3 {
+                    frontInput?.videoMinFrameDurationOverride = previousFrontMinimumFrameDurationOverride
+                }
+                if let previousBackMinimumFrameDurationOverride = previousBack.3 {
+                    backInput?.videoMinFrameDurationOverride = previousBackMinimumFrameDurationOverride
+                }
                 session.commitConfiguration()
             }
         }
@@ -2393,54 +3139,149 @@ actor MultiCamCaptureService {
             return $0.2 < $1.2
         }
         for (_, _, _, frontOption, backOption) in candidatePairs {
-            guard let frontFormat = Self.matchingMultiCamFormat(
+            let frontFormats = Self.matchingMultiCamFormats(
                 on: front,
                 width: frontOption.width,
                 height: frontOption.height,
                 frameRate: frontOption.frameRate
-            ), let backFormat = Self.matchingMultiCamFormat(
+            )
+            let backFormats = Self.matchingMultiCamFormats(
                 on: back,
                 width: backOption.width,
                 height: backOption.height,
                 frameRate: backOption.frameRate
-            ) else { continue }
-            let hdrApplied = requested.hdrEnabled
-                && codec == .hevc
-                && frontFormat.isVideoHDRSupported
-                && backFormat.isVideoHDRSupported
-                && frontOutput.availableVideoPixelFormatTypes.contains(
-                    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                )
-                && backOutput.availableVideoPixelFormatTypes.contains(
-                    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                )
+            )
+            var best: (
+                front: AVCaptureDevice.Format,
+                back: AVCaptureDevice.Format,
+                hdrApplied: Bool,
+                hardwareCost: Float,
+                pressureCost: Float,
+                accepted: Bool
+            )?
+            for frontFormat in frontFormats {
+                for backFormat in backFormats {
+                    let hdrApplied = requested.hdrEnabled
+                        && codec == .hevc
+                        && frontFormat.isVideoHDRSupported
+                        && backFormat.isVideoHDRSupported
+                        && frontOutput.availableVideoPixelFormatTypes.contains(
+                            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                        )
+                        && backOutput.availableVideoPixelFormatTypes.contains(
+                            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                        )
+                    do {
+                        try applyFormats(
+                            front: frontFormat,
+                            back: backFormat,
+                            frontFrameRate: frontOption.frameRate,
+                            backFrameRate: backOption.frameRate,
+                            frontDevice: front,
+                            backDevice: back,
+                            hdrEnabled: hdrApplied
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "multicam_independent_format_candidate_failed"
+                        )
+                        continue
+                    }
+                    let hardwareCost = session.hardwareCost
+                    let pressureCost = session.systemPressureCost
+                    let accepted = hardwareCost <= 1 && pressureCost <= 1
+                    let preservesRequestedHDR = !requested.hdrEnabled || hdrApplied
+                    let bestPreservesRequestedHDR = best.map {
+                        !requested.hdrEnabled || $0.hdrApplied
+                    } ?? false
+                    let shouldSelect = best == nil
+                        || (accepted && best?.accepted == false)
+                        || (accepted == best?.accepted
+                            && preservesRequestedHDR
+                            && !bestPreservesRequestedHDR)
+                        || (accepted == best?.accepted
+                            && preservesRequestedHDR == bestPreservesRequestedHDR
+                            && pressureCost < (best?.pressureCost ?? .greatestFiniteMagnitude))
+                        || (accepted == best?.accepted
+                            && preservesRequestedHDR == bestPreservesRequestedHDR
+                            && pressureCost == best?.pressureCost
+                            && hardwareCost < (best?.hardwareCost ?? .greatestFiniteMagnitude))
+                    if shouldSelect {
+                        best = (
+                            frontFormat,
+                            backFormat,
+                            hdrApplied,
+                            hardwareCost,
+                            pressureCost,
+                            accepted
+                        )
+                    }
+                    CameraDiagnostics.shared.record(
+                        "multicam_independent_format_candidate_preflight",
+                        fields: [
+                            "front": "\(frontOption.resolution.rawValue)@\(frontOption.frameRate)",
+                            "back": "\(backOption.resolution.rawValue)@\(backOption.frameRate)",
+                            "front_format_id": Self.formatID(
+                                for: frontFormat,
+                                index: front.formats.firstIndex { $0 === frontFormat } ?? -1
+                            ),
+                            "back_format_id": Self.formatID(
+                                for: backFormat,
+                                index: back.formats.firstIndex { $0 === backFormat } ?? -1
+                            ),
+                            "front_binned": String(frontFormat.isVideoBinned),
+                            "back_binned": String(backFormat.isVideoBinned),
+                            "hardware_cost": String(hardwareCost),
+                            "system_pressure_cost": String(pressureCost),
+                            "accepted": String(accepted)
+                        ]
+                    )
+                }
+            }
+            guard let best else { continue }
+            CameraDiagnostics.shared.record("multicam_independent_format_preflight", fields: [
+                "front": "\(frontOption.resolution.rawValue)@\(frontOption.frameRate)",
+                "back": "\(backOption.resolution.rawValue)@\(backOption.frameRate)",
+                "front_format_id": Self.formatID(
+                    for: best.front,
+                    index: front.formats.firstIndex { $0 === best.front } ?? -1
+                ),
+                "back_format_id": Self.formatID(
+                    for: best.back,
+                    index: back.formats.firstIndex { $0 === best.back } ?? -1
+                ),
+                "format_pair_count": String(frontFormats.count * backFormats.count),
+                "hardware_cost": String(best.hardwareCost),
+                "system_pressure_cost": String(best.pressureCost),
+                "accepted": String(best.accepted)
+            ])
+            guard best.accepted else { continue }
             do {
                 try applyFormats(
-                    front: frontFormat,
-                    back: backFormat,
+                    front: best.front,
+                    back: best.back,
                     frontFrameRate: frontOption.frameRate,
                     backFrameRate: backOption.frameRate,
                     frontDevice: front,
                     backDevice: back,
-                    hdrEnabled: hdrApplied
+                    hdrEnabled: best.hdrApplied
                 )
             } catch {
                 CameraDiagnostics.shared.record(
                     error: error,
-                    event: "multicam_independent_format_candidate_failed"
+                    event: "multicam_independent_format_selection_failed"
                 )
                 continue
             }
-            let accepted = session.hardwareCost <= 1 && session.systemPressureCost <= 1
-            CameraDiagnostics.shared.record("multicam_independent_format_preflight", fields: [
-                "front": "\(frontOption.resolution.rawValue)@\(frontOption.frameRate)",
-                "back": "\(backOption.resolution.rawValue)@\(backOption.frameRate)",
-                "hardware_cost": String(session.hardwareCost),
-                "system_pressure_cost": String(session.systemPressureCost),
-                "accepted": String(accepted)
-            ])
-            guard accepted else { continue }
-            selected = (frontOption, backOption, frontFormat, backFormat, hdrApplied)
+            guard session.hardwareCost <= 1, session.systemPressureCost <= 1 else {
+                CameraDiagnostics.shared.record("multicam_independent_format_selection_cost_changed", fields: [
+                    "hardware_cost": String(session.hardwareCost),
+                    "system_pressure_cost": String(session.systemPressureCost)
+                ])
+                continue
+            }
+            selected = (frontOption, backOption, best.front, best.back, best.hdrApplied)
             break
         }
         guard let selected else {
@@ -2532,6 +3373,12 @@ actor MultiCamCaptureService {
             "back_format_id": result.backFormatID ?? "unknown",
             "front_applied_fps": result.frontFrameRate.map { String($0) } ?? "unknown",
             "back_applied_fps": result.backFrameRate.map { String($0) } ?? "unknown",
+            "front_input_max_fps": frontInput.flatMap {
+                Self.frameRate(from: $0.videoMinFrameDurationOverride)
+            }.map { String($0) } ?? "unbounded",
+            "back_input_max_fps": backInput.flatMap {
+                Self.frameRate(from: $0.videoMinFrameDurationOverride)
+            }.map { String($0) } ?? "unbounded",
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
@@ -2583,8 +3430,16 @@ actor MultiCamCaptureService {
         backDevice: AVCaptureDevice,
         hdrEnabled: Bool?
     ) throws {
+        guard let frontInput,
+              let backInput,
+              frontInput.device === frontDevice,
+              backInput.device === backDevice else {
+            throw CaptureError.notConfigured
+        }
         let previousFront = (frontDevice.activeFormat, frontDevice.activeVideoMinFrameDuration, frontDevice.activeVideoMaxFrameDuration)
         let previousBack = (backDevice.activeFormat, backDevice.activeVideoMinFrameDuration, backDevice.activeVideoMaxFrameDuration)
+        let previousFrontMinimumFrameDurationOverride = frontInput.videoMinFrameDurationOverride
+        let previousBackMinimumFrameDurationOverride = backInput.videoMinFrameDurationOverride
         session.beginConfiguration()
         do {
             try setFormat(
@@ -2599,6 +3454,22 @@ actor MultiCamCaptureService {
                 hdrEnabled: hdrEnabled,
                 on: backDevice
             )
+            frontInput.videoMinFrameDurationOverride = CMTime(
+                seconds: 1 / frontFrameRate,
+                preferredTimescale: 60_000
+            )
+            backInput.videoMinFrameDurationOverride = CMTime(
+                seconds: 1 / backFrameRate,
+                preferredTimescale: 60_000
+            )
+            guard let frontInputMaximumFrameRate = Self.frameRate(
+                from: frontInput.videoMinFrameDurationOverride
+            ), abs(frontInputMaximumFrameRate - frontFrameRate) <= 0.1,
+                  let backInputMaximumFrameRate = Self.frameRate(
+                    from: backInput.videoMinFrameDurationOverride
+                  ), abs(backInputMaximumFrameRate - backFrameRate) <= 0.1 else {
+                throw CaptureError.configurationFailed("MultiCam 입력 FPS 상한 적용 결과가 요청과 다릅니다.")
+            }
             session.commitConfiguration()
         } catch {
             try? restoreFormat(
@@ -2613,6 +3484,8 @@ actor MultiCamCaptureService {
                 maximumDuration: previousBack.2,
                 on: backDevice
             )
+            frontInput.videoMinFrameDurationOverride = previousFrontMinimumFrameDurationOverride
+            backInput.videoMinFrameDurationOverride = previousBackMinimumFrameDurationOverride
             session.commitConfiguration()
             throw error
         }
@@ -2791,8 +3664,8 @@ actor DualAspectLensCaptureService {
 
     init() {
         session = AVCaptureMultiCamSession()
-        verticalSensorDriver = CameraSensorDriver(bufferLimit: 4)
-        horizontalSensorDriver = CameraSensorDriver(bufferLimit: 4)
+        verticalSensorDriver = CameraSensorDriver(bufferLimit: 1)
+        horizontalSensorDriver = CameraSensorDriver(bufferLimit: 1)
     }
 
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
@@ -3012,6 +3885,9 @@ actor DualAspectLensCaptureService {
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
         audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        verticalQueue.sync {}
+        horizontalQueue.sync {}
+        audioQueue.sync {}
         delegates.removeAll()
         defer { installAudioWaveformDelegate() }
         let manifest = try await recorder.finish()
@@ -3047,7 +3923,8 @@ actor DualAspectLensCaptureService {
             backVideoURL: derivatives.horizontal.fileURL,
             audioURL: manifest.audioURL,
             audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
-            manifest: processedManifest
+            manifest: processedManifest,
+            readback: nil
         )
     }
 

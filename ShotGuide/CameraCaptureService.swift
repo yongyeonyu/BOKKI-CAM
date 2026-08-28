@@ -41,6 +41,7 @@ actor CameraCaptureService {
     private var photoDelegate: PhotoCaptureDelegate?
     private var movieDelegate: MovieRecordingDelegate?
     private var movieContinuation: CheckedContinuation<CaptureResult, Error>?
+    private var movieStopTimeoutTask: Task<Void, Never>?
     private var timeLapseRecorder: TimeLapseRecordingCoordinator?
     private var recordingSettings: CaptureSettings?
     private var recordingURL: URL?
@@ -48,6 +49,7 @@ actor CameraCaptureService {
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
     private var videoRotationAngle: CGFloat = 90
+    private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
     init() {
         session = AVCaptureSession()
@@ -60,6 +62,8 @@ actor CameraCaptureService {
     }
 
     deinit {
+        movieStopTimeoutTask?.cancel()
+        movieContinuation?.resume(throwing: CaptureError.cancelled)
         timeLapseRecorder?.cancel()
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         metadataOutput.setMetadataObjectsDelegate(nil, queue: nil)
@@ -280,6 +284,10 @@ actor CameraCaptureService {
 
     func start(settings: CaptureSettings = .default) async throws -> CaptureCapability {
         lifecycle = .configuring
+        CameraDiagnostics.shared.record("single_session_start_begin", fields: [
+            "mode": settings.mode.rawValue,
+            "session_running": String(session.isRunning)
+        ])
         let authorization = await requestAuthorization()
         guard authorization == .authorized else {
             lifecycle = .failed
@@ -288,15 +296,28 @@ actor CameraCaptureService {
         currentSettings = settings
         do {
             try configureSession(for: settings)
+            CameraDiagnostics.shared.record("single_session_configuration_completed", fields: [
+                "mode": settings.mode.rawValue,
+                "input_count": String(session.inputs.count),
+                "output_count": String(session.outputs.count)
+            ])
         } catch {
             lifecycle = .failed
             throw error
         }
-        if !session.isRunning { session.startRunning() }
+        if !session.isRunning {
+            CameraDiagnostics.shared.record("single_session_start_running_requested", fields: [
+                "mode": settings.mode.rawValue
+            ])
+            session.startRunning()
+        }
         guard session.isRunning else {
             lifecycle = .failed
             throw CaptureError.cameraUnavailable
         }
+        CameraDiagnostics.shared.record("single_session_start_running_completed", fields: [
+            "mode": settings.mode.rawValue
+        ])
         lifecycle = .ready
         return discoverCapabilities()
     }
@@ -330,6 +351,10 @@ actor CameraCaptureService {
     /// transition. The next `start` rebuilds every connection on the actor's
     /// serialized executor, so an old renderer cannot keep receiving frames.
     func reset() {
+        if movieContinuation != nil {
+            CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")
+            completeMovieRecording(.failure(CaptureError.cancelled))
+        }
         if session.isRunning { session.stopRunning() }
         timeLapseRecorder?.cancel()
         timeLapseRecorder = nil
@@ -353,6 +378,8 @@ actor CameraCaptureService {
         photoDelegate = nil
         movieDelegate = nil
         movieContinuation = nil
+        movieStopTimeoutTask?.cancel()
+        movieStopTimeoutTask = nil
         recordingSettings = nil
         recordingURL = nil
         recordingMetadataSnapshot = nil
@@ -1013,8 +1040,24 @@ actor CameraCaptureService {
             }
         }
 
+        let requestedGraph = CaptureGraphDescriptor.forSettings(requested)
+        let expectedPosition: AVCaptureDevice.Position = requested.position == .front ? .front : .back
+        var requestedSessionSettings = requested
+        requestedSessionSettings.saveToPhotos = currentSettings.saveToPhotos
+        let canReuseSession = isConfigured
+            && activeGraph == requestedGraph
+            && currentSettings == requestedSessionSettings
+            && currentVideoInput?.device.position == expectedPosition
+            && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
         currentSettings = requested
-        try configureSession(for: requested)
+        if canReuseSession {
+            CameraDiagnostics.shared.record("recording_session_configuration_reused", fields: [
+                "mode": requested.mode.rawValue,
+                "output_count": String(session.outputs.count)
+            ])
+        } else {
+            try configureSession(for: requested)
+        }
         if requested.includeAudio && requested.mode != .timeLapse {
             try addAudioInputIfNeeded()
         }
@@ -1099,27 +1142,120 @@ actor CameraCaptureService {
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         let shouldSave = recordingSettings?.saveToPhotos == true
+        let expectsAudio = recordingSettings?.includeAudio == true
         let metadataSnapshot = recordingMetadataSnapshot
+        let pendingURL = recordingURL
         defer { recordingMetadataSnapshot = nil }
         lifecycle = .processing
-        var result: CaptureResult = try await withCheckedThrowingContinuation { continuation in
-            movieContinuation = continuation
-            movieOutput.stopRecording()
+        var result: CaptureResult
+        do {
+            result = try await withCheckedThrowingContinuation { continuation in
+                movieContinuation = continuation
+                movieStopTimeoutTask?.cancel()
+                movieStopTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
+                    do {
+                        try await Task.sleep(nanoseconds: Self.movieStopTimeoutNanoseconds)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.movieRecordingStopTimedOut()
+                }
+                movieOutput.stopRecording()
+            }
+        } catch {
+            if let pendingURL { Self.removeFailedRecording(at: pendingURL, stage: "writer") }
+            lifecycle = .failed
+            throw error
         }
-        if result.mode == .slowMotion {
-            result = try await retimedVideoResult(result)
+        if let url = result.fileURL {
+            do {
+                try await Self.validateRecordingTrackReadback(
+                    at: url,
+                    expectsAudio: expectsAudio
+                )
+            } catch {
+                Self.removeFailedRecording(at: url, stage: "readback")
+                lifecycle = .failed
+                throw error
+            }
         }
-        if result.mode == .cinematic {
-            result = await cinematicValidatedResult(result)
+        do {
+            if result.mode == .slowMotion {
+                result = try await retimedVideoResult(result)
+            }
+            if result.mode == .cinematic {
+                result = await cinematicValidatedResult(result)
+            }
+            if shouldSave, let url = result.fileURL {
+                result.savedToPhotos = try await saveVideoToLibrary(
+                    url,
+                    metadataSnapshot: metadataSnapshot
+                )
+            }
+            lifecycle = .ready
+            return result
+        } catch {
+            lifecycle = .failed
+            throw error
         }
-        if shouldSave, let url = result.fileURL {
-            result.savedToPhotos = try await saveVideoToLibrary(
-                url,
-                metadataSnapshot: metadataSnapshot
+    }
+
+    private static func removeFailedRecording(at url: URL, stage: String) {
+        let existed = FileManager.default.fileExists(atPath: url.path)
+        try? FileManager.default.removeItem(at: url)
+        CameraDiagnostics.shared.record("recording_failed_staging_removed", fields: [
+            "stage": stage,
+            "file_extension": url.pathExtension.lowercased(),
+            "existed": String(existed),
+            "exists_after": String(FileManager.default.fileExists(atPath: url.path))
+        ])
+    }
+
+    private static func validateRecordingTrackReadback(
+        at url: URL,
+        expectsAudio: Bool
+    ) async throws {
+        do {
+            let readback = try await MediaTrackReadback.validateMovie(
+                at: url,
+                expectsAudio: expectsAudio,
+                label: "녹화"
             )
+            let videoStart = readback.video.minimumPresentationSeconds
+            let audioStart = readback.firstAudioPresentationSeconds
+            CameraDiagnostics.shared.record("recording_track_readback", fields: [
+                "file_extension": url.pathExtension.lowercased(),
+                "duration_seconds": String(readback.durationSeconds),
+                "video_sample_count": String(readback.video.sampleCount),
+                "audio_sample_count": String(readback.audioSampleCount),
+                "audio_track_count": String(readback.audio.count),
+                "video_start_seconds": String(format: "%.6f", videoStart),
+                "video_last_pts_seconds": String(
+                    format: "%.6f",
+                    readback.video.lastPresentationSeconds
+                ),
+                "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
+                "video_max_pts_regression_ms": String(
+                    format: "%.3f",
+                    readback.video.maximumRegressionSeconds * 1_000
+                ),
+                "audio_start_seconds": audioStart.map { String(format: "%.6f", $0) } ?? "none",
+                "audio_end_seconds": readback.lastAudioEndSeconds.map {
+                    String(format: "%.6f", $0)
+                } ?? "none",
+                "audio_video_start_skew_ms": audioStart.map {
+                    String(format: "%.3f", abs($0 - videoStart) * 1_000)
+                } ?? "none"
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "recording_track_readback_failed",
+                fields: ["file_extension": url.pathExtension.lowercased()]
+            )
+            throw error
         }
-        lifecycle = .ready
-        return result
     }
 
     private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
@@ -2534,15 +2670,10 @@ actor CameraCaptureService {
     }
 
     private func finishRecording(url: URL?, error: Error?) {
-        defer {
-            movieDelegate = nil
-            recordingSettings = nil
-            recordingURL = nil
-            movieContinuation = nil
-        }
-        guard let continuation = movieContinuation else { return }
+        guard movieContinuation != nil else { return }
+        let result: Result<CaptureResult, Error>
         if let error {
-            continuation.resume(throwing: CaptureError.captureFailed(error.localizedDescription))
+            result = .failure(CaptureError.captureFailed(error.localizedDescription))
         } else if let url, let settings = recordingSettings {
             let metadataSnapshot = recordingMetadataSnapshot
             var metadata = metadataSnapshot?.mediaFields ?? [:]
@@ -2554,7 +2685,7 @@ actor CameraCaptureService {
                     "cinematicFocusBehavior": settings.cinematicFocusBehavior.rawValue
                 ]) { _, new in new }
             }
-            continuation.resume(returning: CaptureResult(
+            result = .success(CaptureResult(
                 kind: .video,
                 fileURL: url,
                 mode: settings.mode,
@@ -2562,8 +2693,31 @@ actor CameraCaptureService {
                 metadata: metadata
             ))
         } else {
-            continuation.resume(throwing: CaptureError.captureFailed("동영상 파일이 생성되지 않았습니다."))
+            result = .failure(CaptureError.captureFailed("동영상 파일이 생성되지 않았습니다."))
         }
+        completeMovieRecording(result)
+    }
+
+    private func movieRecordingStopTimedOut() {
+        guard movieContinuation != nil else { return }
+        CameraDiagnostics.shared.record("recording_stop_timed_out", fields: [
+            "timeout_seconds": "30",
+            "movie_output_recording": String(movieOutput.isRecording)
+        ])
+        completeMovieRecording(
+            .failure(CaptureError.captureFailed("동영상 녹화 종료 시간이 초과되었습니다."))
+        )
+    }
+
+    private func completeMovieRecording(_ result: Result<CaptureResult, Error>) {
+        guard let continuation = movieContinuation else { return }
+        movieContinuation = nil
+        movieStopTimeoutTask?.cancel()
+        movieStopTimeoutTask = nil
+        movieDelegate = nil
+        recordingSettings = nil
+        recordingURL = nil
+        continuation.resume(with: result)
     }
 
     private func resolveDevice(for settings: CaptureSettings) -> AVCaptureDevice? {
@@ -3449,12 +3603,14 @@ private final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputO
 
 private final class AudioWaveformSampleBufferDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private let meter: AudioWaveformMeter
+    private let generation: AudioWaveformMeter.Generation
     private let routeID: String
     private let label: String
     private let isShared: Bool
 
     init(meter: AudioWaveformMeter, routeID: String, label: String, isShared: Bool) {
         self.meter = meter
+        generation = meter.currentGeneration()
         self.routeID = routeID
         self.label = label
         self.isShared = isShared
@@ -3470,7 +3626,8 @@ private final class AudioWaveformSampleBufferDelegate: NSObject, AVCaptureAudioD
             sampleBuffer,
             routeID: routeID,
             label: label,
-            isShared: isShared
+            isShared: isShared,
+            generation: generation
         )
     }
 }

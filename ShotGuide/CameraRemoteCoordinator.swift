@@ -56,7 +56,7 @@ final class CameraRemoteCoordinator: NSObject {
         guard let camera, let action = message["action"] as? String else { return }
         switch action {
         case "capture":
-            camera.capture()
+            camera.captureFromRemote()
         case "pause":
             camera.toggleRecordingPause()
         case "flip":

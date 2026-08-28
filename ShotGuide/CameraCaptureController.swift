@@ -64,6 +64,51 @@ struct CameraLaunchRecoveryState: Equatable {
     let recoveredFromUncleanLaunch: Bool
 }
 
+enum CameraReliabilitySoakProfile: String, CaseIterable {
+    case fhd30
+    case fhd60
+    case uhd4K30 = "4k30"
+
+    var resolution: CaptureVideoResolution {
+        switch self {
+        case .fhd30, .fhd60: .hd1080
+        case .uhd4K30: .uhd4K
+        }
+    }
+
+    var frameRate: Double {
+        switch self {
+        case .fhd30, .uhd4K30: 30
+        case .fhd60: 60
+        }
+    }
+
+    var accessibilityValue: String {
+        let stream = "\(resolution.rawValue)@\(Int(frameRate))"
+        return "front=\(stream);back=\(stream)"
+    }
+
+    static func requested(arguments: [String]) -> CameraReliabilitySoakProfile? {
+        guard arguments.contains("-ShotGuideUITestSoak"),
+              let optionIndex = arguments.firstIndex(of: "-ShotGuideUITestSoakProfile"),
+              arguments.indices.contains(optionIndex + 1) else { return nil }
+        return CameraReliabilitySoakProfile(rawValue: arguments[optionIndex + 1])
+    }
+
+    func apply(to settings: inout CaptureSettings) {
+        settings.videoResolution = resolution
+        settings.frameRate = frameRate
+        settings.dualFrontVideoResolution = resolution
+        settings.dualFrontFrameRate = frameRate
+        settings.dualBackVideoResolution = resolution
+        settings.dualBackFrameRate = frameRate
+        settings.videoPerformancePolicy = .resolutionAndFrameRatePriority
+        settings.videoEncodingQuality = .high
+        settings.dualEncoderTopology = .automatic
+        settings.hdrEnabled = false
+    }
+}
+
 struct CameraLaunchJournal {
     private static let activeKey = "camera.launch.active"
     private static let recoveryModeKey = "camera.launch.recovery.mode"
@@ -244,6 +289,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
     @Published private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
+    @Published private(set) var reliabilitySoakFinalResultValue = "pending"
+    @Published private(set) var reliabilitySoakWaveformValue = "pending"
 
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
@@ -289,6 +336,12 @@ final class CameraCaptureController: ObservableObject {
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
     private var lastRideTrackLocation: CLLocation?
+    private var audioWaveformSeenRoles: Set<String> = []
+    private var audioWaveformTelemetryStartedUptime = 0.0
+    private var audioWaveformTelemetrySnapshotCount = 0
+    private var skipsPhotoSaveForUITesting: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSkipPhotoSave")
+    }
     private enum DeferredCameraControl {
         case mode(CameraMode)
         case settings(CaptureSettings)
@@ -344,6 +397,7 @@ final class CameraCaptureController: ObservableObject {
     init() {
         let loadedSettings = Self.loadSettings()
         let launchArguments = ProcessInfo.processInfo.arguments
+        Self.purgeUITestCaptureStagingIfRequested(arguments: launchArguments)
         let testInitialMode = launchArguments.firstIndex(of: "-ShotGuideInitialMode").flatMap {
             launchArguments.indices.contains($0 + 1)
                 ? CameraMode(rawValue: launchArguments[$0 + 1])
@@ -357,6 +411,17 @@ final class CameraCaptureController: ObservableObject {
             settings.mode = testInitialMode
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
+        }
+        let soakProfile = CameraReliabilitySoakProfile.requested(arguments: launchArguments)
+        if let soakProfile {
+            soakProfile.apply(to: &settings)
+            CameraDiagnostics.shared.record("reliability_soak_profile_requested", fields: [
+                "profile": soakProfile.rawValue,
+                "front_resolution": soakProfile.resolution.rawValue,
+                "front_frame_rate": String(soakProfile.frameRate),
+                "back_resolution": soakProfile.resolution.rawValue,
+                "back_frame_rate": String(soakProfile.frameRate)
+            ])
         }
         if launchRecovery.pendingSettings != nil {
             Self.saveSettings(launchRecovery.settings)
@@ -378,7 +443,9 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoSensorCyclingEnabled = UserDefaults.standard.object(
             forKey: "camera.multiPhoto.sensorCycling"
         ) as? Bool ?? true
-        selectedLUTIdentifier = UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity"
+        selectedLUTIdentifier = soakProfile == nil
+            ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
+            : "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         locationTaggingStatus = locationService.statusText
         rideLocationAuthorization = locationService.authorizationStatus
@@ -392,7 +459,7 @@ final class CameraCaptureController: ObservableObject {
         }
         audioWaveformMeter.setObserver { [weak self] snapshots in
             Task { @MainActor [weak self] in
-                self?.audioWaveforms = snapshots
+                self?.handleAudioWaveformSnapshots(snapshots)
             }
         }
         multiPhotoCaptureService.eventHandler = { [weak self] event, fields in
@@ -560,7 +627,61 @@ final class CameraCaptureController: ObservableObject {
         if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
         isLifecycleActive = true
         updateLocationService(active: true)
+        if hasActiveCaptureSession {
+            levelMonitor.start()
+            CameraDiagnostics.shared.record("camera_preview_resumed_after_interruption", fields: [
+                "graph": activeCaptureGraph.rawValue,
+                "mode": settings.mode.rawValue
+            ])
+            return
+        }
         startCapture()
+    }
+
+    func suspendForBackground() {
+        guard isLifecycleActive else { return }
+        guard startupTask == nil, hasActiveCaptureSession else {
+            stop()
+            return
+        }
+        if isRecording, recordingFinalizeTask == nil {
+            stopRecording()
+        }
+        let pendingRecordingStart = recordingStartTask
+        recordingStartTask?.cancel()
+        recordingStartTask = nil
+        let pendingRecordingFinalization = recordingFinalizeTask
+        isLifecycleActive = false
+        updateLocationService(active: false)
+        isGraphRecoveryInProgress = false
+        isModeTransitioning = false
+        lifecycleGeneration &+= 1
+        captureTask?.cancel()
+        captureTask = nil
+        dualResourceMonitorTask?.cancel()
+        dualResourceMonitorTask = nil
+        cancelPanorama()
+        levelMonitor.stop()
+        CameraDiagnostics.shared.record("camera_controller_suspended_for_background", fields: [
+            "graph": activeCaptureGraph.rawValue,
+            "mode": settings.mode.rawValue,
+            "is_recording": String(isRecording)
+        ])
+
+        let previousShutdown = shutdownTask
+        let suspendGeneration = lifecycleGeneration
+        shutdownTask = Task { [weak self] in
+            await previousShutdown?.value
+            await pendingRecordingStart?.value
+            await pendingRecordingFinalization?.value
+            guard let self,
+                  !isLifecycleActive,
+                  lifecycleGeneration == suspendGeneration else { return }
+            CameraLaunchJournal.markClean()
+            CameraDiagnostics.shared.record("camera_controller_background_suspension_settled", fields: [
+                "generation": String(suspendGeneration)
+            ])
+        }
     }
 
     func stop() {
@@ -578,7 +699,8 @@ final class CameraCaptureController: ObservableObject {
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
         lifecycleGeneration &+= 1
-        startupTask?.cancel()
+        let pendingStartup = startupTask
+        pendingStartup?.cancel()
         startupTask = nil
         captureTask?.cancel()
         captureTask = nil
@@ -595,6 +717,7 @@ final class CameraCaptureController: ObservableObject {
         let stopGeneration = lifecycleGeneration
         shutdownTask = Task { [weak self] in
             await previousShutdown?.value
+            await pendingStartup?.value
             await pendingRecordingStart?.value
             await pendingRecordingFinalization?.value
             guard let self else { return }
@@ -649,8 +772,93 @@ final class CameraCaptureController: ObservableObject {
         diagnosticsShareURL = nil
     }
 
+    private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
+        audioWaveforms = snapshots
+        guard !snapshots.isEmpty else {
+            audioWaveformSeenRoles.removeAll()
+            audioWaveformTelemetryStartedUptime = 0
+            audioWaveformTelemetrySnapshotCount = 0
+            reliabilitySoakWaveformValue = "pending"
+            return
+        }
+
+        for snapshot in snapshots {
+            let role = Self.audioWaveformRole(for: snapshot)
+            guard audioWaveformSeenRoles.insert(role).inserted else { continue }
+            CameraDiagnostics.shared.record("audio_waveform_route_live", fields: [
+                "mode": settings.mode.rawValue,
+                "role": role,
+                "shared": String(snapshot.isShared),
+                "rms_db": String(format: "%.1f", snapshot.rmsDecibels),
+                "peak_db": String(format: "%.1f", snapshot.peakDecibels),
+                "pts_seconds": String(format: "%.6f", snapshot.presentationTime)
+            ])
+        }
+
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if audioWaveformTelemetryStartedUptime == 0 {
+            audioWaveformTelemetryStartedUptime = uptime
+        }
+        audioWaveformTelemetrySnapshotCount += 1
+        let telemetryDuration = uptime - audioWaveformTelemetryStartedUptime
+        guard telemetryDuration >= 5 else { return }
+        let timestamps = snapshots.map(\.presentationTime).filter { $0.isFinite && $0 > 0 }
+        let ptsSkewMilliseconds: Double
+        if let minimum = timestamps.min(), let maximum = timestamps.max() {
+            ptsSkewMilliseconds = max(0, (maximum - minimum) * 1_000)
+        } else {
+            ptsSkewMilliseconds = 0
+        }
+        CameraDiagnostics.shared.record("audio_waveform_telemetry", fields: [
+            "mode": settings.mode.rawValue,
+            "route_count": String(snapshots.count),
+            "clipping_routes": String(snapshots.filter(\.isClipping).count),
+            "max_peak_db": String(format: "%.1f", snapshots.map(\.peakDecibels).max() ?? -80),
+            "pts_skew_ms": String(format: "%.1f", ptsSkewMilliseconds),
+            "ui_snapshot_hz": String(
+                format: "%.1f",
+                Double(audioWaveformTelemetrySnapshotCount) / telemetryDuration
+            ),
+            "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState)
+        ])
+        if requestedReliabilitySoakProfile != nil {
+            var sequences: [String: UInt64] = [:]
+            for snapshot in snapshots {
+                let role = Self.audioWaveformRole(for: snapshot)
+                sequences[role] = max(sequences[role, default: 0], snapshot.updateSequence)
+            }
+            reliabilitySoakWaveformValue = sequences
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ";")
+        }
+        audioWaveformTelemetryStartedUptime = uptime
+        audioWaveformTelemetrySnapshotCount = 0
+    }
+
+    private static func audioWaveformRole(for snapshot: AudioWaveformSnapshot) -> String {
+        let route = snapshot.routeID.lowercased()
+        if route.contains("front") { return "front" }
+        if route.contains("back") { return "back" }
+        if route.contains("unused") { return "unused" }
+        return snapshot.isShared ? "shared" : "microphone"
+    }
+
+    private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
+    }
+
     func setMode(_ mode: CameraMode) {
-        if isBusy, !isRecording, !isPanoramaCapturing, availableModes.contains(mode) {
+        if (isBusy || isModeTransitioning),
+           !isRecording,
+           !isPanoramaCapturing,
+           availableModes.contains(mode) {
             deferCameraControl(.mode(mode))
             return
         }
@@ -659,6 +867,7 @@ final class CameraCaptureController: ObservableObject {
                 "requested": mode.rawValue,
                 "current": settings.mode.rawValue,
                 "busy": String(isBusy),
+                "transitioning": String(isModeTransitioning),
                 "recording": String(isRecording),
                 "panorama": String(isPanoramaCapturing),
                 "available": String(availableModes.contains(mode))
@@ -752,7 +961,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
-        if isBusy && needsReconfiguration {
+        if (isBusy || isModeTransitioning) && needsReconfiguration {
             deferCameraControl(.settings(updated))
             return
         }
@@ -825,9 +1034,9 @@ final class CameraCaptureController: ObservableObject {
             "kind": controlKind
         ])
         deferredControlTask = Task { [weak self] in
-            for _ in 0..<250 {
+            for _ in 0..<750 {
                 guard let self, !Task.isCancelled else { return }
-                if !isBusy && !isRecording && !isPanoramaCapturing {
+                if !isBusy && !isModeTransitioning && !isRecording && !isPanoramaCapturing {
                     let pending = deferredCameraControl
                     deferredCameraControl = nil
                     deferredControlTask = nil
@@ -1234,6 +1443,18 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capture() {
+        capture(source: "ui")
+    }
+
+    func captureFromCameraEvent() {
+        capture(source: "camera_capture_event")
+    }
+
+    func captureFromRemote() {
+        capture(source: "watch_remote")
+    }
+
+    private func capture(source: String) {
         guard !isModeTransitioning else { return }
         if settings.mode == .multiPhoto {
             captureMultiPhoto()
@@ -1252,7 +1473,7 @@ final class CameraCaptureController: ObservableObject {
         if isRecording {
             stopRecording(restorePreviewSettings: isQuickTake)
         } else if settings.mode.requiresVideoRecording {
-            startRecording()
+            startRecording(source: source)
         } else {
             capturePhoto()
         }
@@ -1869,7 +2090,7 @@ final class CameraCaptureController: ObservableObject {
         if isRecording {
             stopRecording()
         } else {
-            startRecording()
+            startRecording(source: "toggle_recording")
         }
     }
 
@@ -1955,7 +2176,7 @@ final class CameraCaptureController: ObservableObject {
         quickSettings.frameRate = 30
         quickSettings.videoResolution = .hd1080
         isQuickTake = true
-        startRecording(settings: quickSettings)
+        startRecording(settings: quickSettings, source: "quick_take")
     }
 
     func stopQuickTake() {
@@ -1987,7 +2208,9 @@ final class CameraCaptureController: ObservableObject {
         CameraDiagnostics.shared.record("lut_selection_changed", fields: [
             "from": previous,
             "to": identifier,
-            "mode": settings.mode.rawValue
+            "mode": settings.mode.rawValue,
+            "orientation_epoch": String(cameraOrientationState.epoch),
+            "rotation_angle": String(cameraOrientationState.videoRotationAngle)
         ])
     }
 
@@ -2037,6 +2260,7 @@ final class CameraCaptureController: ObservableObject {
         }
 #endif
         if !hasCompletedInitialCameraCheck { accessState = .checking }
+        let pendingShutdown = shutdownTask
         startupTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -2044,7 +2268,7 @@ final class CameraCaptureController: ObservableObject {
                     startupTask = nil
                 }
             }
-            await shutdownTask?.value
+            await pendingShutdown?.value
             guard !Task.isCancelled else { return }
             do {
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -2254,6 +2478,7 @@ final class CameraCaptureController: ObservableObject {
         case .none:
             ready = false
         }
+        try Task.checkCancellation()
         guard ready else { throw CaptureError.cameraUnavailable }
         guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
             throw CancellationError()
@@ -2298,6 +2523,7 @@ final class CameraCaptureController: ObservableObject {
             if advancingCounts.allSatisfy({ $0 >= 2 }) { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        if Task.isCancelled { return false }
         CameraDiagnostics.shared.record("camera_first_frame_timeout", fields: [
             "drivers": String(drivers.count),
             "advancing_counts": advancingCounts.map(String.init).joined(separator: ","),
@@ -2419,7 +2645,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
-        guard !(isBusy && requiresReconfiguration) else { return }
+        guard !((isBusy || isModeTransitioning) && requiresReconfiguration) else { return }
         let previousSettings = settings
         if requiresReconfiguration {
             appliedDualVideoConfiguration = nil
@@ -2497,7 +2723,9 @@ final class CameraCaptureController: ObservableObject {
                 discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                 capability = discovered
                 await reconcileSingleCaptureSettings()
-                guard await waitForAdvancingFrames(from: [sensorDriver]) else {
+                let ready = await waitForAdvancingFrames(from: [sensorDriver])
+                try Task.checkCancellation()
+                guard ready else {
                     throw CaptureError.cameraUnavailable
                 }
                 activeCaptureGraph = .single
@@ -2512,11 +2740,17 @@ final class CameraCaptureController: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled,
+                      isLifecycleActive,
+                      lifecycleGeneration == generation else { return }
                 CameraDiagnostics.shared.record(
                     error: error,
                     event: "camera_warm_reconfiguration_failed"
                 )
                 await captureService.reset()
+                guard !Task.isCancelled,
+                      isLifecycleActive,
+                      lifecycleGeneration == generation else { return }
                 await captureService.setVideoFrameSink(sensorDriver)
                 do {
                     var discovered = try await captureService.start(settings: updated)
@@ -2526,7 +2760,9 @@ final class CameraCaptureController: ObservableObject {
                     discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                     capability = discovered
                     await reconcileSingleCaptureSettings()
-                    guard await waitForAdvancingFrames(from: [sensorDriver]) else {
+                    let ready = await waitForAdvancingFrames(from: [sensorDriver])
+                    try Task.checkCancellation()
+                    guard ready else {
                         throw CaptureError.cameraUnavailable
                     }
                     activeCaptureGraph = .single
@@ -2538,7 +2774,12 @@ final class CameraCaptureController: ObservableObject {
                         "mode": updated.mode.rawValue,
                         "generation": String(generation)
                     ])
+                } catch is CancellationError {
+                    return
                 } catch {
+                    guard !Task.isCancelled,
+                          isLifecycleActive,
+                          lifecycleGeneration == generation else { return }
                     isModeTransitioning = false
                     hasActiveCaptureSession = false
                     activeCaptureGraph = .none
@@ -2625,11 +2866,157 @@ final class CameraCaptureController: ObservableObject {
         ])
     }
 
-    private func startRecording(settings requestedSettings: CaptureSettings? = nil) {
-        guard recordingStartTask == nil, !isModeTransitioning else { return }
+    var reliabilitySoakAppliedProfileValue: String {
+        guard let appliedDualVideoConfiguration else { return "pending" }
+        let frontFrameRate = appliedDualVideoConfiguration.frontFrameRate
+            ?? appliedDualVideoConfiguration.applied.frameRate(for: .front)
+        let backFrameRate = appliedDualVideoConfiguration.backFrameRate
+            ?? appliedDualVideoConfiguration.applied.frameRate(for: .back)
+        return "front=\(appliedDualVideoConfiguration.frontWidth)x"
+            + "\(appliedDualVideoConfiguration.frontHeight)@\(Int(frontFrameRate.rounded()));"
+            + "back=\(appliedDualVideoConfiguration.backWidth)x"
+            + "\(appliedDualVideoConfiguration.backHeight)@\(Int(backFrameRate.rounded()))"
+    }
+
+    private var requestedReliabilitySoakProfile: CameraReliabilitySoakProfile? {
+        CameraReliabilitySoakProfile.requested(arguments: ProcessInfo.processInfo.arguments)
+    }
+
+    private func reliabilitySoakReadbackFields(
+        take: DualCaptureTake,
+        applied: DualCaptureAppliedVideoConfiguration?
+    ) throws -> [String: String] {
+        guard let profile = requestedReliabilitySoakProfile else { return [:] }
+        guard let applied, let readback = take.readback else {
+            throw CaptureError.captureFailed("듀얼 녹화의 실제 포맷 또는 미디어 readback이 없습니다.")
+        }
+
+        let expectedDuration = Double(CameraDiagnostics.reliabilitySoakDurationSeconds())
+        let targetWidth = profile.resolution.width
+        let targetHeight = profile.resolution.height
+        let targetFrameRate = profile.frameRate
+        let frontActiveFrameRate = applied.frontFrameRate
+            ?? applied.applied.frameRate(for: .front)
+        let backActiveFrameRate = applied.backFrameRate
+            ?? applied.applied.frameRate(for: .back)
+        var failures: [String] = []
+
+        if applied.frontWidth != targetWidth || applied.frontHeight != targetHeight {
+            failures.append("front_active_dimensions")
+        }
+        if applied.backWidth != targetWidth || applied.backHeight != targetHeight {
+            failures.append("back_active_dimensions")
+        }
+        if abs(frontActiveFrameRate - targetFrameRate) > 0.6 {
+            failures.append("front_active_fps")
+        }
+        if abs(backActiveFrameRate - targetFrameRate) > 0.6 {
+            failures.append("back_active_fps")
+        }
+        if readback.front.encodedWidth != targetWidth
+            || readback.front.encodedHeight != targetHeight {
+            failures.append("front_encoded_dimensions")
+        }
+        if readback.back.encodedWidth != targetWidth
+            || readback.back.encodedHeight != targetHeight {
+            failures.append("back_encoded_dimensions")
+        }
+        if abs(readback.front.nominalFrameRate - targetFrameRate) > 1
+            || abs(readback.front.measuredFrameRate - targetFrameRate) > 1 {
+            failures.append("front_encoded_fps")
+        }
+        if abs(readback.back.nominalFrameRate - targetFrameRate) > 1
+            || abs(readback.back.measuredFrameRate - targetFrameRate) > 1 {
+            failures.append("back_encoded_fps")
+        }
+        if readback.front.durationSeconds + 2 < expectedDuration {
+            failures.append("front_duration")
+        }
+        if readback.back.durationSeconds + 2 < expectedDuration {
+            failures.append("back_duration")
+        }
+        if readback.front.audioTrackCount == 0 || readback.front.audioSampleCount == 0 {
+            failures.append("front_audio_track")
+        }
+        if readback.back.audioTrackCount == 0 || readback.back.audioSampleCount == 0 {
+            failures.append("back_audio_track")
+        }
+        if readback.audioStemCount == 0 || readback.audioStemSampleCount == 0 {
+            failures.append("wav_stem")
+        }
+        if audioWaveformSeenRoles.count < 3 {
+            failures.append("waveform_routes")
+        }
+        if readback.deliveredFrames == 0 || readback.droppedFrames != 0 {
+            failures.append("capture_frame_drop")
+        }
+        if readback.encoderBackPressure > 0 {
+            failures.append("encoder_back_pressure")
+        }
+        if readback.audioWriterBackPressure > 0 {
+            failures.append("audio_writer_back_pressure")
+        }
+        let droppedFrameReasons = readback.droppedFrameReasons
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ",")
+
+        let fields: [String: String] = [
+            "profile": profile.rawValue,
+            "actual_profile": reliabilitySoakAppliedProfileValue,
+            "front_nominal_fps": String(readback.front.nominalFrameRate),
+            "front_measured_fps": String(format: "%.3f", readback.front.measuredFrameRate),
+            "front_duration_seconds": String(format: "%.3f", readback.front.durationSeconds),
+            "back_nominal_fps": String(readback.back.nominalFrameRate),
+            "back_measured_fps": String(format: "%.3f", readback.back.measuredFrameRate),
+            "back_duration_seconds": String(format: "%.3f", readback.back.durationSeconds),
+            "front_audio_track_count": String(readback.front.audioTrackCount),
+            "back_audio_track_count": String(readback.back.audioTrackCount),
+            "audio_stem_count": String(readback.audioStemCount),
+            "audio_stem_sample_count": String(readback.audioStemSampleCount),
+            "waveform_route_count": String(audioWaveformSeenRoles.count),
+            "dropped_frames": String(readback.droppedFrames),
+            "dropped_frame_reasons": droppedFrameReasons,
+            "encoder_back_pressure": String(readback.encoderBackPressure),
+            "audio_writer_back_pressure": String(readback.audioWriterBackPressure),
+            "fallback_reasons": applied.fallbackReasons.joined(separator: ","),
+            "result": failures.isEmpty ? "pass" : "fail",
+            "failures": failures.joined(separator: ",")
+        ]
+        CameraDiagnostics.shared.record("reliability_soak_media_validation", fields: fields)
+        guard failures.isEmpty else {
+            throw CaptureError.captureFailed(
+                "듀얼 녹화 실기기 readback 실패: \(failures.joined(separator: ", "))"
+            )
+        }
+        return fields
+    }
+
+    private func startRecording(
+        settings requestedSettings: CaptureSettings? = nil,
+        source: String
+    ) {
+        CameraDiagnostics.shared.record("recording_start_requested", fields: [
+            "mode": (requestedSettings ?? settings).mode.rawValue,
+            "source": source,
+            "access_state": String(describing: accessState),
+            "is_busy": String(isBusy),
+            "is_mode_transitioning": String(isModeTransitioning),
+            "has_pending_start": String(recordingStartTask != nil),
+            "lifecycle_active": String(isLifecycleActive)
+        ])
+        guard recordingStartTask == nil, !isModeTransitioning else {
+            CameraDiagnostics.shared.record("recording_start_rejected", fields: [
+                "mode": (requestedSettings ?? settings).mode.rawValue,
+                "source": source,
+                "reason": recordingStartTask != nil ? "start_already_pending" : "mode_transitioning"
+            ])
+            return
+        }
         isBusy = true
         updateVideoRotation()
         var captureSettings = requestedSettings ?? settings
+        if skipsPhotoSaveForUITesting { captureSettings.saveToPhotos = false }
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
         recordingLUTSnapshot = colorEffectSnapshot
         let shouldDeferVideoSave = captureSettings.saveToPhotos
@@ -2671,6 +3058,7 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             var backendStarted = false
             do {
+                audioWaveformSeenRoles.removeAll()
                 await applyVideoRotation(for: orientationState)
                 try Task.checkCancellation()
                 if usesIndependentDualAspect {
@@ -2701,6 +3089,9 @@ final class CameraCaptureController: ObservableObject {
                 isRecordingPaused = false
                 isBusy = false
                 recordingDuration = 0
+                if requestedReliabilitySoakProfile != nil {
+                    reliabilitySoakFinalResultValue = "recording"
+                }
                 startRecordingTimer()
                 if usesMultiCam {
                     startDualResourceMonitor()
@@ -2736,6 +3127,9 @@ final class CameraCaptureController: ObservableObject {
                     recordingStartTask = nil
                     publishError(error)
                 }
+                if requestedReliabilitySoakProfile != nil {
+                    reliabilitySoakFinalResultValue = "fail:recording_start"
+                }
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
                 recordingMetadataSnapshot = nil
@@ -2769,10 +3163,15 @@ final class CameraCaptureController: ObservableObject {
         dualResourceMonitorTask = nil
         stopRecordingTimer()
         let recordingDurationAtStop = recordingDuration
+        let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
         let task = Task { [weak self] in
             guard let self else { return }
             var soakReason = "recording_stopped"
             var soakResult = "pass"
+            var soakFields: [String: String] = [
+                "mode": settings.mode.rawValue,
+                "recording_elapsed_seconds": String(format: "%.1f", recordingDurationAtStop)
+            ]
             var stagingFiles = Set<URL>()
             var stagingDirectories = Set<URL>()
             var canDeleteStaging = true
@@ -2834,7 +3233,7 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
-                    if settings.saveToPhotos {
+                    if shouldSaveToPhotos {
                         try await saveVideosToPhotoLibrary(
                             [verticalURL, horizontalURL],
                             metadataSnapshot: metadataSnapshot
@@ -2847,12 +3246,18 @@ final class CameraCaptureController: ObservableObject {
                         mode: .dualAspect,
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
-                        savedToPhotos: settings.saveToPhotos
+                        savedToPhotos: shouldSaveToPhotos
                     )
                 } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording()
                     stagingDirectories.insert(take.frontVideoURL.deletingLastPathComponent())
                     let appliedConfiguration = await multiCamService.currentVideoConfiguration()
+                    soakFields.merge(
+                        try reliabilitySoakReadbackFields(
+                            take: take,
+                            applied: appliedConfiguration
+                        )
+                    ) { _, new in new }
                     var preferredURL = take.backVideoURL
                     var pairedURL = take.frontVideoURL
                     var metadata: [String: String] = [
@@ -2919,10 +3324,21 @@ final class CameraCaptureController: ObservableObject {
                         for: take,
                         metadataSnapshot: metadataSnapshot
                     )
+                    let expectedUnusedAudioCompanionCount = take.manifest.audioStems.filter {
+                        $0.role == .unused && $0.fileURL != nil
+                    }.count
+                    if unusedAudioCompanions.count != expectedUnusedAudioCompanionCount {
+                        canDeleteStaging = false
+                        if requestedReliabilitySoakProfile != nil {
+                            throw CaptureError.captureFailed(
+                                "미사용 마이크 동반 MOV 생성 결과가 WAV stem 수와 일치하지 않습니다."
+                            )
+                        }
+                    }
                     metadata["unusedAudioCompanionURLs"] = unusedAudioCompanions
                         .map(\.movieURL.path)
                         .joined(separator: ";")
-                    if settings.saveToPhotos {
+                    if shouldSaveToPhotos {
                         let videoIdentifiers = try await saveVideosToPhotoLibrary(
                             [preferredURL, pairedURL] + unusedAudioCompanions.map(\.movieURL),
                             metadataSnapshot: metadataSnapshot
@@ -2930,7 +3346,8 @@ final class CameraCaptureController: ObservableObject {
                         let audioIdentifiers = await saveAudioFilesToPhotoLibrary(
                             unusedAudioCompanions.map(\.wavURL)
                         )
-                        canDeleteStaging = audioIdentifiers.count == unusedAudioCompanions.count
+                        canDeleteStaging = canDeleteStaging
+                            && audioIdentifiers.count == unusedAudioCompanions.count
                         metadata["photoLibraryVideoIdentifiers"] = videoIdentifiers.joined(separator: ";")
                         metadata["photoLibraryAudioIdentifiers"] = audioIdentifiers.joined(separator: ";")
                     }
@@ -2941,7 +3358,7 @@ final class CameraCaptureController: ObservableObject {
                         mode: settings.mode,
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
-                        savedToPhotos: settings.saveToPhotos
+                        savedToPhotos: shouldSaveToPhotos
                     )
                 } else {
                     result = try await captureService.stopRecording()
@@ -3002,7 +3419,7 @@ final class CameraCaptureController: ObservableObject {
                             }
                             metadata["vertical9x16URL"] = verticalURL.path
                             metadata["horizontal16x9URL"] = horizontalURL.path
-                            if settings.saveToPhotos {
+                            if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
                                     [verticalURL, horizontalURL],
                                     metadataSnapshot: metadataSnapshot
@@ -3015,7 +3432,7 @@ final class CameraCaptureController: ObservableObject {
                                 mode: .dualAspect,
                                 capturedAt: result.capturedAt,
                                 metadata: metadata,
-                                savedToPhotos: settings.saveToPhotos
+                                savedToPhotos: shouldSaveToPhotos
                             )
                         } catch {
                             CameraDiagnostics.shared.record(
@@ -3024,7 +3441,7 @@ final class CameraCaptureController: ObservableObject {
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
                             publishError(error)
-                            if settings.saveToPhotos {
+                            if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
                                     [sourceURL],
                                     metadataSnapshot: metadataSnapshot
@@ -3044,7 +3461,7 @@ final class CameraCaptureController: ObservableObject {
                                 metadataSnapshot: metadataSnapshot
                             )
                             stagingFiles.insert(derivative.derivativeURL)
-                            if settings.saveToPhotos {
+                            if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
                                     [derivative.derivativeURL],
                                     metadataSnapshot: metadataSnapshot
@@ -3062,7 +3479,7 @@ final class CameraCaptureController: ObservableObject {
                                 mode: result.mode,
                                 capturedAt: result.capturedAt,
                                 metadata: metadata,
-                                savedToPhotos: settings.saveToPhotos
+                                savedToPhotos: shouldSaveToPhotos
                             )
                         } catch {
                             CameraDiagnostics.shared.record(
@@ -3070,7 +3487,7 @@ final class CameraCaptureController: ObservableObject {
                                 event: "video_lut_derivative_failed",
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
-                            if settings.saveToPhotos {
+                            if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
                                     [sourceURL],
                                     metadataSnapshot: metadataSnapshot
@@ -3083,12 +3500,24 @@ final class CameraCaptureController: ObservableObject {
                 if let url = result.fileURL {
                     recentThumbnail = await Self.videoThumbnail(at: url)
                 }
-                if canDeleteStaging, result.savedToPhotos || !settings.saveToPhotos {
-                    await removeCaptureStaging(
+                if canDeleteStaging, result.savedToPhotos || !shouldSaveToPhotos {
+                    let removed = await removeCaptureStaging(
                         files: stagingFiles,
                         directories: stagingDirectories
                     )
-                    result = captureResultWithoutLocalMedia(result)
+                    if requestedReliabilitySoakProfile != nil {
+                        soakFields["staging_removed"] = String(removed)
+                        guard removed else {
+                            throw CaptureError.captureFailed("soak 촬영물 staging을 제거하지 못했습니다.")
+                        }
+                    }
+                    if removed {
+                        result = captureResultWithoutLocalMedia(result)
+                    }
+                }
+                if requestedReliabilitySoakProfile != nil,
+                   soakFields["result"] != "pass" {
+                    throw CaptureError.captureFailed("soak 미디어 readback 완료값이 없습니다.")
                 }
                 recentResult = result
                 photoLibrarySync.refresh()
@@ -3098,16 +3527,33 @@ final class CameraCaptureController: ObservableObject {
             } catch {
                 soakReason = "capture_error"
                 soakResult = "fail"
-                publishError(error)
+                if requestedReliabilitySoakProfile != nil,
+                   !stagingFiles.isEmpty || !stagingDirectories.isEmpty {
+                    soakFields["staging_removed"] = String(await removeCaptureStaging(
+                        files: stagingFiles,
+                        directories: stagingDirectories
+                    ))
+                }
+                if isLifecycleActive {
+                    publishError(error)
+                } else {
+                    CameraDiagnostics.shared.record(
+                        error: error,
+                        event: "recording_finalize_error_suppressed_for_lifecycle_stop",
+                        fields: ["mode": settings.mode.rawValue]
+                    )
+                }
             }
-            CameraDiagnostics.shared.finishReliabilitySoak(
+            let soakCompletion = CameraDiagnostics.shared.finishReliabilitySoak(
                 reason: soakReason,
                 result: soakResult,
-                fields: [
-                    "mode": settings.mode.rawValue,
-                    "recording_elapsed_seconds": String(format: "%.1f", recordingDurationAtStop)
-                ]
+                fields: soakFields
             )
+            if let soakCompletion {
+                reliabilitySoakFinalResultValue = soakCompletion.result == "pass"
+                    ? "pass"
+                    : "fail:\(soakCompletion.reason)"
+            }
             isRecording = false
             isRecordingPaused = false
             isQuickTake = false
@@ -3568,19 +4014,48 @@ final class CameraCaptureController: ObservableObject {
     private func removeCaptureStaging(
         files: Set<URL>,
         directories: Set<URL>
-    ) async {
-        await Task.detached(priority: .utility) {
+    ) async -> Bool {
+        let verifySoakRoot = requestedReliabilitySoakProfile != nil
+        let residualCounts = await Task.detached(priority: .utility) {
             for file in files {
                 try? FileManager.default.removeItem(at: file)
             }
             for directory in directories.sorted(by: { $0.path.count > $1.path.count }) {
                 try? FileManager.default.removeItem(at: directory)
             }
+            let remainingRootEntries: Int
+            if verifySoakRoot {
+                let roots = Set(directories.map { $0.deletingLastPathComponent() })
+                remainingRootEntries = roots.reduce(into: 0) { count, root in
+                    count += (try? FileManager.default.contentsOfDirectory(
+                        at: root,
+                        includingPropertiesForKeys: nil
+                    ).count) ?? 0
+                }
+            } else {
+                remainingRootEntries = 0
+            }
+            return (
+                files.filter { FileManager.default.fileExists(atPath: $0.path) }.count,
+                directories.filter { FileManager.default.fileExists(atPath: $0.path) }.count,
+                remainingRootEntries
+            )
         }.value
-        CameraDiagnostics.shared.record("capture_staging_removed", fields: [
+        let fields = [
             "file_count": String(files.count),
-            "directory_count": String(directories.count)
-        ])
+            "directory_count": String(directories.count),
+            "remaining_file_count": String(residualCounts.0),
+            "remaining_directory_count": String(residualCounts.1),
+            "remaining_soak_root_entry_count": String(residualCounts.2)
+        ]
+        let removed = residualCounts.0 == 0
+            && residualCounts.1 == 0
+            && (!verifySoakRoot || residualCounts.2 == 0)
+        CameraDiagnostics.shared.record(
+            removed ? "capture_staging_removed" : "capture_staging_removal_failed",
+            fields: fields
+        )
+        return removed
     }
 
     private func captureResultWithoutLocalMedia(_ result: CaptureResult) -> CaptureResult {
@@ -4149,6 +4624,41 @@ final class CameraCaptureController: ObservableObject {
         case .denied: return "denied"
         case .authorized: return "authorized"
         @unknown default: return "unknown"
+        }
+    }
+
+    private static func purgeUITestCaptureStagingIfRequested(arguments: [String]) {
+        guard arguments.contains("-ShotGuideUITestSoak"),
+              arguments.contains("-ShotGuideUITestSkipPhotoSave"),
+              arguments.contains("-ShotGuideUITestPurgeCaptureStaging"),
+              let applicationSupport = try? FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+              ) else { return }
+        let root = applicationSupport.appendingPathComponent(
+            "ShotGuide/DualCaptures",
+            isDirectory: true
+        )
+        let entryCount = (try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        ).count) ?? 0
+        do {
+            if FileManager.default.fileExists(atPath: root.path) {
+                try FileManager.default.removeItem(at: root)
+            }
+            CameraDiagnostics.shared.record("reliability_soak_staging_purged", fields: [
+                "entry_count": String(entryCount),
+                "remaining": String(FileManager.default.fileExists(atPath: root.path))
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "reliability_soak_staging_purge_failed",
+                fields: ["entry_count": String(entryCount)]
+            )
         }
     }
 

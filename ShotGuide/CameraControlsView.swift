@@ -530,6 +530,7 @@ struct CameraControlsView: View {
                 Image(systemName: "circle.lefthalf.filled")
             }
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
+            .accessibilityIdentifier("shotguide.camera.lut")
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
@@ -1101,6 +1102,7 @@ struct CameraControlsView: View {
         .background(.white.opacity(0.12), in: Capsule())
         .accessibilityIdentifier("shotguide.camera.modePicker")
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
+        .accessibilityValue(mode.rawValue)
         .disabled(isRecording)
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
@@ -1202,6 +1204,8 @@ struct CameraControlsView: View {
                     .background(.black.opacity(0.42), in: Circle())
             }
             .accessibilityLabel(cameraUIString("camera.capture.flip"))
+            .accessibilityValue(settings.position == .front ? "front" : "back")
+            .accessibilityIdentifier("shotguide.camera.flip")
             .disabled(isRecording)
         }
         .padding(.horizontal, 22)

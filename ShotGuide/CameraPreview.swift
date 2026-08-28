@@ -11,31 +11,43 @@ struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
     let samples: [Float]
     let rmsDecibels: Float
     let peakDecibels: Float
+    let peakHoldDecibels: Float
     let isClipping: Bool
     let isShared: Bool
     let presentationTime: Double
+    let updateSequence: UInt64
 
     var id: String { routeID }
 }
 
 final class AudioWaveformMeter: @unchecked Sendable {
+    typealias Generation = UInt64
+
     private struct RouteState {
         var label: String
         var points: [Float] = []
         var nextPointIndex = 0
         var rmsDecibels: Float = -80
         var peakDecibels: Float = -80
+        var peakHoldDecibels: Float = -80
+        var peakHoldUntilUptime = 0.0
+        var displayAmplitude: Float = 0
         var isClipping = false
         var isShared = false
         var presentationTime = 0.0
-        var lastPublishedUptime = 0.0
+        var updateSequence: UInt64 = 0
     }
 
     private let lock = NSLock()
     private var routes: [String: RouteState] = [:]
     private var observer: (([AudioWaveformSnapshot]) -> Void)?
+    private var lastPublishedUptime = 0.0
+    private var generation: Generation = 0
     private let pointLimit = 48
-    private let publishInterval = 1.0 / 20.0
+    private let routeLimit = 8
+    private let publishInterval = 1.0 / 24.0
+    private let peakHoldDuration = 1.0
+    private static let maximumSampleBytes = 1_048_576
 
     func setObserver(_ observer: @escaping ([AudioWaveformSnapshot]) -> Void) {
         lock.lock()
@@ -43,50 +55,96 @@ final class AudioWaveformMeter: @unchecked Sendable {
         lock.unlock()
     }
 
+    func currentGeneration() -> Generation {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
     func consume(
         _ sampleBuffer: CMSampleBuffer,
         routeID: String,
         label: String,
-        isShared: Bool = false
+        isShared: Bool = false,
+        generation expectedGeneration: Generation? = nil
     ) {
+        lock.lock()
+        let isExpectedGeneration = expectedGeneration == nil || expectedGeneration == generation
+        lock.unlock()
+        guard isExpectedGeneration else { return }
         guard let measurement = Self.measure(sampleBuffer) else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         var callback: (([AudioWaveformSnapshot]) -> Void)?
         var snapshots: [AudioWaveformSnapshot] = []
+        var publicationGeneration: Generation = 0
         lock.lock()
+        guard expectedGeneration == nil || expectedGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        guard routes[routeID] != nil || routes.count < routeLimit else {
+            lock.unlock()
+            return
+        }
         var state = routes[routeID] ?? RouteState(label: label)
         state.label = label
         state.rmsDecibels = Self.decibels(measurement.rms)
         state.peakDecibels = Self.decibels(measurement.peak)
+        state.displayAmplitude = max(measurement.rms, state.displayAmplitude * 0.92)
+        if state.peakDecibels >= state.peakHoldDecibels || uptime >= state.peakHoldUntilUptime {
+            state.peakHoldDecibels = state.peakDecibels
+            state.peakHoldUntilUptime = uptime + peakHoldDuration
+        }
         state.isClipping = measurement.peak >= 0.98
         state.isShared = isShared
         state.presentationTime = timestamp.isFinite ? timestamp : 0
-        if state.points.count < pointLimit {
-            state.points.append(measurement.rms)
-        } else {
-            state.points[state.nextPointIndex] = measurement.rms
-            state.nextPointIndex = (state.nextPointIndex + 1) % pointLimit
-        }
-        let shouldPublish = uptime - state.lastPublishedUptime >= publishInterval
-        if shouldPublish { state.lastPublishedUptime = uptime }
+        state.updateSequence &+= 1
         routes[routeID] = state
+        let shouldPublish = uptime - lastPublishedUptime >= publishInterval
         if shouldPublish {
+            lastPublishedUptime = uptime
+            for key in Array(routes.keys) {
+                guard var route = routes[key] else { continue }
+                if route.points.count < pointLimit {
+                    route.points.append(route.displayAmplitude)
+                } else {
+                    route.points[route.nextPointIndex] = route.displayAmplitude
+                    route.nextPointIndex = (route.nextPointIndex + 1) % pointLimit
+                }
+                routes[key] = route
+            }
             callback = observer
+            publicationGeneration = generation
             snapshots = routes.map { Self.snapshot(routeID: $0.key, state: $0.value, limit: pointLimit) }
                 .sorted { $0.routeID < $1.routeID }
         }
         lock.unlock()
         guard let callback else { return }
-        DispatchQueue.main.async { callback(snapshots) }
+        DispatchQueue.main.async { [weak self] in
+            guard self?.isCurrent(publicationGeneration) == true else { return }
+            callback(snapshots)
+        }
     }
 
     func reset() {
         lock.lock()
+        generation &+= 1
         routes.removeAll()
+        lastPublishedUptime = 0
         let callback = observer
+        let resetGeneration = generation
         lock.unlock()
-        DispatchQueue.main.async { callback?([]) }
+        DispatchQueue.main.async { [weak self] in
+            guard self?.isCurrent(resetGeneration) == true else { return }
+            callback?([])
+        }
+    }
+
+    private func isCurrent(_ expectedGeneration: Generation) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == expectedGeneration
     }
 
     private static func snapshot(
@@ -107,9 +165,11 @@ final class AudioWaveformMeter: @unchecked Sendable {
             samples: ordered,
             rmsDecibels: state.rmsDecibels,
             peakDecibels: state.peakDecibels,
+            peakHoldDecibels: state.peakHoldDecibels,
             isClipping: state.isClipping,
             isShared: state.isShared,
-            presentationTime: state.presentationTime
+            presentationTime: state.presentationTime,
+            updateSequence: state.updateSequence
         )
     }
 
@@ -119,7 +179,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
               description.mFormatID == kAudioFormatLinearPCM,
               let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
         let length = CMBlockBufferGetDataLength(blockBuffer)
-        guard length > 0 else { return nil }
+        guard length > 0, length <= maximumSampleBytes else { return nil }
         var lengthAtOffset = 0
         var totalLength = 0
         var bytes: UnsafeMutablePointer<Int8>?
@@ -209,55 +269,302 @@ struct CameraAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
 
     var body: some View {
-        if !snapshots.isEmpty {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("오디오 웨이브폼")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.82))
+                .padding(.horizontal, 2)
+
+            if snapshots.isEmpty {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("마이크 입력 대기")
+                        .font(.caption.weight(.semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 42)
+                .background(
+                    .black.opacity(0.68),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .accessibilityIdentifier("shotguide.audio.waveform.waiting")
+            } else {
                 ForEach(snapshots.prefix(3)) { snapshot in
                     AudioWaveformCard(snapshot: snapshot)
                 }
             }
-            .accessibilityElement(children: .contain)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.audio.waveform")
+    }
+}
+
+struct MultiCamAudioWaveformOverlay: View {
+    let snapshots: [AudioWaveformSnapshot]
+    let configuration: MultiCamPreviewConfiguration
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frames = paneFrames(in: CGRect(origin: .zero, size: proxy.size))
+            let unused = Array(
+                snapshots
+                    .filter { $0.routeID.localizedCaseInsensitiveContains("unused") }
+                    .prefix(3)
+            )
+
+            if let snapshot = snapshot(for: .front), let frame = frames[.front] {
+                paneCard(snapshot, pane: .front, frame: frame, size: proxy.size, unusedCount: unused.count)
+            }
+            if let snapshot = snapshot(for: .back), let frame = frames[.back] {
+                paneCard(snapshot, pane: .back, frame: frame, size: proxy.size, unusedCount: unused.count)
+            }
+            if !unused.isEmpty {
+                let controlClearance: CGFloat = proxy.size.height >= proxy.size.width ? 270 : 150
+                VStack(spacing: 4) {
+                    ForEach(Array(unused.enumerated()), id: \.element.id) { index, snapshot in
+                        ZStack {
+                            AudioWaveformCard(snapshot: snapshot, compact: true)
+                        }
+                            .frame(height: 48)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("shotguide.audio.waveform.unused.\(index)")
+                    }
+                }
+                    .frame(width: min(proxy.size.width - 36, 280))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, controlClearance)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("shotguide.audio.waveform.unused")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.audio.waveform")
+    }
+
+    private func snapshot(for pane: MultiCamPreviewPane) -> AudioWaveformSnapshot? {
+        let token = pane == .front ? "front" : "back"
+        return snapshots.first { $0.routeID.localizedCaseInsensitiveContains(token) }
+            ?? snapshots.first(where: \.isShared)
+    }
+
+    private func paneCard(
+        _ snapshot: AudioWaveformSnapshot,
+        pane: MultiCamPreviewPane,
+        frame: CGRect,
+        size: CGSize,
+        unusedCount: Int
+    ) -> some View {
+        let width = max(96, min(frame.width - 12, 260))
+        let touchesControlEdge = frame.maxY >= size.height - 8
+        let controlClearance: CGFloat = size.height >= size.width ? 270 : 150
+        let bottomClearance: CGFloat = touchesControlEdge
+            ? controlClearance + CGFloat(unusedCount) * 52
+            : 6
+        let halfHeight: CGFloat = 24
+        let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
+        return ZStack {
+            AudioWaveformCard(snapshot: snapshot, compact: true)
+        }
+            .frame(width: width, height: halfHeight * 2)
+            .position(x: frame.midX, y: y)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.audio.waveform.\(pane.rawValue)")
+    }
+
+    private func paneFrames(in bounds: CGRect) -> [MultiCamPreviewPane: CGRect] {
+        guard !bounds.isEmpty else { return [.front: .zero, .back: .zero] }
+        switch configuration.mode {
+        case .pictureInPicture:
+            let pipBounds = bounds.insetBy(dx: 12, dy: 12)
+            var pipFrame = configuration.pipRect.resolved(in: pipBounds)
+            if configuration.pipMask == .circle {
+                let side = min(pipFrame.width, pipFrame.height)
+                pipFrame = CGRect(
+                    x: pipFrame.midX - side / 2,
+                    y: pipFrame.midY - side / 2,
+                    width: side,
+                    height: side
+                )
+            }
+            return [configuration.mainPane: bounds, configuration.mainPane.opposite: pipFrame]
+        case .speaker:
+            return splitFrames(in: bounds, mainFraction: 0.70)
+        case .equalSplit:
+            return splitFrames(in: bounds, mainFraction: 0.50)
+        }
+    }
+
+    private func splitFrames(
+        in bounds: CGRect,
+        mainFraction: CGFloat
+    ) -> [MultiCamPreviewPane: CGRect] {
+        let spacing = min(configuration.paneSpacing, min(bounds.width, bounds.height) / 8)
+        let main = configuration.mainPane
+        if bounds.width >= bounds.height {
+            let mainWidth = max(0, (bounds.width - spacing) * mainFraction)
+            let mainFrame = CGRect(x: 0, y: 0, width: mainWidth, height: bounds.height)
+            let secondaryFrame = CGRect(
+                x: mainFrame.maxX + spacing,
+                y: 0,
+                width: max(0, bounds.width - mainFrame.maxX - spacing),
+                height: bounds.height
+            )
+            return [main: mainFrame, main.opposite: secondaryFrame]
+        }
+        let mainHeight = max(0, (bounds.height - spacing) * mainFraction)
+        let mainFrame = CGRect(x: 0, y: 0, width: bounds.width, height: mainHeight)
+        let secondaryFrame = CGRect(
+            x: 0,
+            y: mainFrame.maxY + spacing,
+            width: bounds.width,
+            height: max(0, bounds.height - mainFrame.maxY - spacing)
+        )
+        return [main: mainFrame, main.opposite: secondaryFrame]
+    }
+}
+
+struct DualAspectAudioWaveformOverlay: View {
+    let snapshots: [AudioWaveformSnapshot]
+
+    var body: some View {
+        GeometryReader { proxy in
+            if let snapshot = snapshots.first(where: \.isShared) ?? snapshots.first {
+                let frames = paneFrames(in: CGRect(origin: .zero, size: proxy.size))
+                paneCard(snapshot, pane: .vertical, frame: frames.vertical, size: proxy.size)
+                paneCard(snapshot, pane: .horizontal, frame: frames.horizontal, size: proxy.size)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.audio.waveform")
+    }
+
+    private func paneCard(
+        _ snapshot: AudioWaveformSnapshot,
+        pane: DualAspectPreviewPane,
+        frame: CGRect,
+        size: CGSize
+    ) -> some View {
+        let width = max(96, min(frame.width - 12, 260))
+        let controlClearance: CGFloat = size.height >= size.width ? 270 : 150
+        let bottomClearance: CGFloat = frame.maxY >= size.height - 8 ? controlClearance : 8
+        let halfHeight: CGFloat = 24
+        let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
+        return ZStack {
+            AudioWaveformCard(snapshot: snapshot, compact: true)
+        }
+            .frame(width: width, height: halfHeight * 2)
+            .position(x: frame.midX, y: y)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.audio.waveform.\(pane.rawValue)")
+    }
+
+    private func paneFrames(in bounds: CGRect) -> (vertical: CGRect, horizontal: CGRect) {
+        let spacing: CGFloat = 2
+        if bounds.width >= bounds.height {
+            let width = (bounds.width - spacing) / 2
+            return (
+                CGRect(x: 0, y: 0, width: width, height: bounds.height),
+                CGRect(x: width + spacing, y: 0, width: width, height: bounds.height)
+            )
+        }
+        let height = (bounds.height - spacing) / 2
+        return (
+            CGRect(x: 0, y: 0, width: bounds.width, height: height),
+            CGRect(x: 0, y: height + spacing, width: bounds.width, height: height)
+        )
     }
 }
 
 private struct AudioWaveformCard: View {
     let snapshot: AudioWaveformSnapshot
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
             HStack(spacing: 5) {
                 Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
                 Text(snapshot.label)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(snapshot.isClipping ? "CLIP" : "\(Int(snapshot.peakDecibels.rounded())) dB")
+                Text(levelText)
                     .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.78))
                     .monospacedDigit()
             }
             .font(.caption2.weight(.semibold))
 
             GeometryReader { proxy in
-                Path { path in
-                    guard snapshot.samples.count > 1 else { return }
-                    let centerY = proxy.size.height / 2
-                    let step = proxy.size.width / CGFloat(snapshot.samples.count - 1)
-                    for (index, sample) in snapshot.samples.enumerated() {
-                        let x = CGFloat(index) * step
-                        let height = max(1, CGFloat(sample) * proxy.size.height)
-                        path.move(to: CGPoint(x: x, y: centerY - height / 2))
-                        path.addLine(to: CGPoint(x: x, y: centerY + height / 2))
+                ZStack {
+                    Path { path in
+                        guard snapshot.samples.count > 1 else { return }
+                        let centerY = proxy.size.height / 2
+                        let step = proxy.size.width / CGFloat(snapshot.samples.count - 1)
+                        for (index, sample) in snapshot.samples.enumerated() {
+                            let x = CGFloat(index) * step
+                            let height = max(2, normalizedHeight(sample) * proxy.size.height)
+                            path.move(to: CGPoint(x: x, y: centerY - height / 2))
+                            path.addLine(to: CGPoint(x: x, y: centerY + height / 2))
+                        }
                     }
+                    .stroke(waveformColor, lineWidth: 1.5)
+
+                    PeakHoldLines(decibels: snapshot.peakHoldDecibels)
                 }
-                .stroke(snapshot.isClipping ? Color.red : Color.green, lineWidth: 1)
             }
-            .frame(height: 24)
+            .frame(height: compact ? 18 : 32)
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, compact ? 7 : 9)
+        .padding(.vertical, compact ? 4 : 7)
         .frame(maxWidth: .infinity)
         .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(snapshot.label), 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨")
+        .accessibilityValue(
+            "\(snapshot.isClipping ? "clipping" : "live") update \(snapshot.updateSequence)"
+        )
+        .accessibilityIdentifier("shotguide.audio.waveform.live")
+    }
+
+    private var waveformColor: Color {
+        if snapshot.isClipping { return .red }
+        if snapshot.routeID.localizedCaseInsensitiveContains("front") { return .green }
+        if snapshot.routeID.localizedCaseInsensitiveContains("back") { return .cyan }
+        if snapshot.routeID.localizedCaseInsensitiveContains("unused") { return .yellow }
+        return .mint
+    }
+
+    private var levelText: String {
+        if snapshot.isClipping { return "CLIP" }
+        if snapshot.rmsDecibels <= -75 { return "무음" }
+        return "\(Int(snapshot.peakDecibels.rounded())) dB · H \(Int(snapshot.peakHoldDecibels.rounded()))"
+    }
+
+    private func normalizedHeight(_ amplitude: Float) -> CGFloat {
+        let decibels = 20 * log10(max(CGFloat(amplitude), 0.001))
+        return min(1, max(0, (decibels + 60) / 60))
+    }
+}
+
+private struct PeakHoldLines: View {
+    let decibels: Float
+
+    var body: some View {
+        GeometryReader { proxy in
+            let normalized = min(1, max(0, (CGFloat(decibels) + 60) / 60))
+            let offset = normalized * proxy.size.height / 2
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: proxy.size.height / 2 - offset))
+                path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height / 2 - offset))
+                path.move(to: CGPoint(x: 0, y: proxy.size.height / 2 + offset))
+                path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height / 2 + offset))
+            }
+            .stroke(.white.opacity(0.42), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -277,7 +584,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let recentBufferLimit: Int
 
     init(bufferLimit: Int = 6) {
-        recentBufferLimit = max(2, min(bufferLimit, 12))
+        recentBufferLimit = max(1, min(bufferLimit, 12))
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
     }
@@ -481,21 +788,19 @@ final class CameraPreviewView: UIView {
     }
 }
 
+/// Single-camera LUT preview. CameraCaptureService's video-data connection has
+/// already applied the current rotation and front-camera mirroring.
 struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let item: CameraLUTItem
     let intensity: Double
-    let rotationAngle: CGFloat
-    let mirrored: Bool
 
     func makeUIView(context: Context) -> LUTCameraPreviewView {
         let view = LUTCameraPreviewView(frame: .zero)
         view.configure(
             sensorDriver: sensorDriver,
             item: item,
-            intensity: intensity,
-            rotationAngle: rotationAngle,
-            mirrored: mirrored
+            intensity: intensity
         )
         return view
     }
@@ -504,9 +809,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         uiView.configure(
             sensorDriver: sensorDriver,
             item: item,
-            intensity: intensity,
-            rotationAngle: rotationAngle,
-            mirrored: mirrored
+            intensity: intensity
         )
     }
 
@@ -583,7 +886,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if itemChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
                 "lut": item.id,
-                "cube_bytes": String(cubeByteCount)
+                "cube_bytes": String(cubeByteCount),
+                "renderer_rotation_angle": String(describing: rotationAngle),
+                "renderer_mirrored": String(mirrored)
             ])
         }
         if self.sensorDriver !== sensorDriver {

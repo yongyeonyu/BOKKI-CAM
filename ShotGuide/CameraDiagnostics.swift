@@ -235,6 +235,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     /// not start this timer.
     func startReliabilitySoakIfRequested() {
         guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return }
+        let expectedDuration = Self.reliabilitySoakDurationSeconds()
         lock.lock()
         guard reliabilityHeartbeatTimer == nil else {
             lock.unlock()
@@ -245,7 +246,7 @@ final class CameraDiagnostics: @unchecked Sendable {
 
         UIDevice.current.isBatteryMonitoringEnabled = true
         record("reliability_soak_started", fields: [
-            "expected_duration_seconds": "1200",
+            "expected_duration_seconds": String(expectedDuration),
             "heartbeat_interval_seconds": "30",
             "sensor_validation": "real_device_required"
         ])
@@ -264,8 +265,36 @@ final class CameraDiagnostics: @unchecked Sendable {
         timer.resume()
     }
 
-    func finishReliabilitySoak(reason: String, result: String, fields: [String: String] = [:]) {
-        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return }
+    static func reliabilitySoakDurationSeconds(arguments: [String] = ProcessInfo.processInfo.arguments) -> Int {
+        guard let optionIndex = arguments.firstIndex(of: "-ShotGuideUITestSoakDuration"),
+              arguments.indices.contains(optionIndex + 1),
+              let requested = Int(arguments[optionIndex + 1]) else { return 10 * 60 }
+        return min(max(requested, 60), 120 * 60)
+    }
+
+    static func validatedReliabilitySoakCompletion(
+        reason: String,
+        result: String,
+        expectedDurationSeconds: Int,
+        recordingElapsedSeconds: Double?
+    ) -> (reason: String, result: String) {
+        guard result == "pass" else { return (reason, result) }
+        guard let recordingElapsedSeconds else {
+            return ("recording_elapsed_seconds_missing", "fail")
+        }
+        guard recordingElapsedSeconds + 2 >= Double(expectedDurationSeconds) else {
+            return ("recording_stopped_before_expected_duration", "fail")
+        }
+        return (reason, result)
+    }
+
+    @discardableResult
+    func finishReliabilitySoak(
+        reason: String,
+        result: String,
+        fields: [String: String] = [:]
+    ) -> (reason: String, result: String)? {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return nil }
         lock.lock()
         let started = reliabilitySoakStartedUptime
         let timer = reliabilityHeartbeatTimer
@@ -275,8 +304,20 @@ final class CameraDiagnostics: @unchecked Sendable {
         timer?.cancel()
 
         var details = fields
-        details["reason"] = reason
-        details["result"] = result
+        let expectedDuration = Self.reliabilitySoakDurationSeconds()
+        let completion = Self.validatedReliabilitySoakCompletion(
+            reason: reason,
+            result: result,
+            expectedDurationSeconds: expectedDuration,
+            recordingElapsedSeconds: fields["recording_elapsed_seconds"].flatMap(Double.init)
+        )
+        details["reason"] = completion.reason
+        details["result"] = completion.result
+        details["expected_duration_seconds"] = String(expectedDuration)
+        if completion.result != result {
+            details["requested_reason"] = reason
+            details["requested_result"] = result
+        }
         if let started {
             details["elapsed_seconds"] = String(
                 format: "%.1f",
@@ -284,6 +325,7 @@ final class CameraDiagnostics: @unchecked Sendable {
             )
         }
         record("reliability_soak_finished", fields: details)
+        return completion
     }
 
     private func recordReliabilityHeartbeat() {

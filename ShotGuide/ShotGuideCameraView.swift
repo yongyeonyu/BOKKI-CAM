@@ -115,10 +115,7 @@ struct GuideEditorView: View {
                             LUTCameraPreview(
                                 sensorDriver: camera.sensorDriver,
                                 item: lut,
-                                intensity: camera.lutIntensity,
-                                rotationAngle: camera.videoRotationAngle,
-                                mirrored: camera.settings.position == .front
-                                    && camera.settings.mirrorFrontCamera
+                                intensity: camera.lutIntensity
                             )
                         } else {
                             CameraPreview(
@@ -272,11 +269,30 @@ struct GuideEditorView: View {
                 if camera.settings.mode.requiresVideoRecording,
                    camera.settings.mode != .timeLapse,
                    camera.settings.includeAudio {
-                    CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 205)
+                    if camera.audioWaveforms.isEmpty {
+                        CameraAudioWaveformOverlay(snapshots: [])
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 205)
+                            .allowsHitTesting(false)
+                    } else if camera.activeCaptureGraph == .multiCam {
+                        MultiCamAudioWaveformOverlay(
+                            snapshots: camera.audioWaveforms,
+                            configuration: camera.dualPreviewConfiguration
+                        )
+                        .ignoresSafeArea()
                         .allowsHitTesting(false)
+                    } else if camera.activeCaptureGraph == .dualAspect {
+                        DualAspectAudioWaveformOverlay(snapshots: camera.audioWaveforms)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                    } else {
+                        CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 205)
+                            .allowsHitTesting(false)
+                    }
                 }
 
                 if let focusPoint {
@@ -327,6 +343,24 @@ struct GuideEditorView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .ignoresSafeArea(edges: .bottom)
 
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
+                    VStack(spacing: 0) {
+                        Text("soak profile")
+                            .accessibilityIdentifier("shotguide.soak.appliedProfile")
+                            .accessibilityValue(camera.reliabilitySoakAppliedProfileValue)
+                        Text("soak result")
+                            .accessibilityIdentifier("shotguide.soak.finalResult")
+                            .accessibilityValue(camera.reliabilitySoakFinalResultValue)
+                        Text("soak waveform")
+                            .accessibilityIdentifier("shotguide.soak.waveform")
+                            .accessibilityValue(camera.reliabilitySoakWaveformValue)
+                    }
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                }
+
                 captureStatusOverlay
                 if camera.settings.mode == .dualAspect,
                    !camera.dualAspectLensCaptureEnabled,
@@ -354,7 +388,7 @@ struct GuideEditorView: View {
             case .active:
                 camera.resumePreview()
             case .background:
-                camera.stop()
+                camera.suspendForBackground()
             default:
                 break
             }
@@ -599,7 +633,7 @@ struct GuideEditorView: View {
 
     private func cameraCaptureEvent(_ event: AVCaptureEvent) async {
         guard event.phase == .ended else { return }
-        await MainActor.run { camera.capture() }
+        await MainActor.run { camera.captureFromCameraEvent() }
     }
 
     private static let durationFormatter: DateComponentsFormatter = {
@@ -689,6 +723,7 @@ private struct CameraLUTPickerView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("\(displayName(for: item)) \(cameraUIString("camera.lut.label"))")
                             .accessibilityValue(selectedIdentifier == item.id ? cameraUIString("camera.value.selected") : "")
+                            .accessibilityIdentifier("shotguide.lut.option.\(item.id)")
                         }
                     }
                     .padding(.horizontal, 18)
@@ -721,6 +756,7 @@ private struct CameraLUTPickerView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(cameraUIString("camera.action.done")) { dismiss() }
+                        .accessibilityIdentifier("shotguide.lut.done")
                 }
             }
         }

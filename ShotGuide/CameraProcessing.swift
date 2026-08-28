@@ -34,6 +34,219 @@ struct UnusedAudioCompanionMovie: Equatable, Sendable {
     let movieURL: URL
 }
 
+struct MediaSampleTimeline: Equatable, Sendable {
+    let sampleCount: Int
+    let firstPresentationSeconds: Double
+    let minimumPresentationSeconds: Double
+    let lastPresentationSeconds: Double
+    let maximumEndSeconds: Double
+    let maximumRegressionSeconds: Double
+}
+
+struct MovieTrackReadback: Equatable, Sendable {
+    let durationSeconds: Double
+    let video: MediaSampleTimeline
+    let audio: [MediaSampleTimeline]
+
+    var firstAudioPresentationSeconds: Double? {
+        audio.map(\.minimumPresentationSeconds).min()
+    }
+
+    var lastAudioEndSeconds: Double? {
+        audio.map(\.maximumEndSeconds).max()
+    }
+
+    var audioSampleCount: Int {
+        audio.reduce(0) { $0 + $1.sampleCount }
+    }
+}
+
+enum MediaTrackReadback {
+    private static let startToleranceSeconds = 0.12
+    private static let durationToleranceSeconds = 0.35
+    private static let audioRegressionToleranceSeconds = 0.001
+    private static let videoRegressionToleranceSeconds = 0.25
+
+    static func validateMovie(
+        at url: URL,
+        expectsAudio: Bool,
+        label: String
+    ) async throws -> MovieTrackReadback {
+        let asset = AVURLAsset(url: url)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("\(label) 영상 트랙이 없습니다.")
+        }
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !expectsAudio || !audioTracks.isEmpty else {
+            throw CaptureError.captureFailed("\(label) 오디오 트랙이 없습니다.")
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
+            throw CaptureError.captureFailed("\(label) 재생 시간이 유효하지 않습니다.")
+        }
+
+        let video = try await timeline(asset: asset, track: videoTrack, label: "\(label) 영상")
+        try validate(
+            video,
+            assetDurationSeconds: duration.seconds,
+            label: "\(label) 영상",
+            regressionToleranceSeconds: videoRegressionToleranceSeconds
+        )
+        var audio: [MediaSampleTimeline] = []
+        for (index, track) in audioTracks.enumerated() {
+            let summary = try await timeline(
+                asset: asset,
+                track: track,
+                label: "\(label) 오디오 \(index + 1)"
+            )
+            try validate(
+                summary,
+                assetDurationSeconds: duration.seconds,
+                label: "\(label) 오디오 \(index + 1)",
+                regressionToleranceSeconds: audioRegressionToleranceSeconds
+            )
+            audio.append(summary)
+        }
+
+        if let audioStart = audio.map(\.minimumPresentationSeconds).min() {
+            let startSkew = abs(audioStart - video.minimumPresentationSeconds)
+            guard startSkew <= startToleranceSeconds else {
+                throw CaptureError.captureFailed("\(label) 오디오와 영상 시작 PTS가 일치하지 않습니다.")
+            }
+        }
+        if let audioEnd = audio.map(\.maximumEndSeconds).max() {
+            let endSkew = abs(audioEnd - video.maximumEndSeconds)
+            guard endSkew <= durationToleranceSeconds else {
+                throw CaptureError.captureFailed("\(label) 오디오와 영상 길이가 일치하지 않습니다.")
+            }
+        }
+        return MovieTrackReadback(
+            durationSeconds: duration.seconds,
+            video: video,
+            audio: audio
+        )
+    }
+
+    static func validateAudio(
+        at url: URL,
+        expectedDurationSeconds: Double,
+        label: String
+    ) async throws -> MediaSampleTimeline {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw CaptureError.captureFailed("\(label) 오디오 트랙이 없습니다.")
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
+            throw CaptureError.captureFailed("\(label) 재생 시간이 유효하지 않습니다.")
+        }
+        let summary = try await timeline(asset: asset, track: track, label: label)
+        try validate(
+            summary,
+            assetDurationSeconds: duration.seconds,
+            label: label,
+            regressionToleranceSeconds: audioRegressionToleranceSeconds
+        )
+        guard abs(summary.maximumEndSeconds - expectedDurationSeconds) <= durationToleranceSeconds else {
+            throw CaptureError.captureFailed("\(label)와 영상 길이가 일치하지 않습니다.")
+        }
+        return summary
+    }
+
+    private static func timeline(
+        asset: AVAsset,
+        track: AVAssetTrack,
+        label: String
+    ) async throws -> MediaSampleTimeline {
+        let timeRange = try await track.load(.timeRange)
+        guard timeRange.start.isNumeric,
+              timeRange.duration.isNumeric,
+              timeRange.start.seconds.isFinite,
+              timeRange.duration.seconds.isFinite,
+              timeRange.duration.seconds > 0 else {
+            throw CaptureError.captureFailed("\(label) 트랙 시간이 유효하지 않습니다.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("\(label) sample reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? CaptureError.captureFailed("\(label) sample reader를 시작할 수 없습니다.")
+        }
+
+        var sampleCount = 0
+        var first = 0.0
+        var minimum = Double.greatestFiniteMagnitude
+        var last = 0.0
+        var maximumEnd = -Double.greatestFiniteMagnitude
+        var previous: Double?
+        var maximumRegression = 0.0
+        while let sample = output.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            let presentationTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard presentationTime.isNumeric, presentationTime.seconds.isFinite else {
+                reader.cancelReading()
+                throw CaptureError.captureFailed("\(label) sample PTS가 유효하지 않습니다.")
+            }
+            let presentationSeconds = presentationTime.seconds
+            if sampleCount == 0 { first = presentationSeconds }
+            minimum = min(minimum, presentationSeconds)
+            if let previous {
+                maximumRegression = max(maximumRegression, previous - presentationSeconds)
+            }
+            previous = presentationSeconds
+            last = presentationSeconds
+            let sampleDuration = CMSampleBufferGetOutputDuration(sample)
+            let endSeconds = sampleDuration.isNumeric && sampleDuration.seconds.isFinite
+                ? presentationSeconds + max(0, sampleDuration.seconds)
+                : presentationSeconds
+            maximumEnd = max(maximumEnd, endSeconds)
+            sampleCount += 1
+        }
+        guard reader.status == .completed else {
+            throw reader.error ?? CaptureError.captureFailed("\(label) sample readback이 완료되지 않았습니다.")
+        }
+        guard sampleCount > 0 else {
+            throw CaptureError.captureFailed("\(label) sample이 없습니다.")
+        }
+
+        let trackStart = timeRange.start.seconds
+        let trackEnd = CMTimeRangeGetEnd(timeRange).seconds
+        guard abs(minimum - trackStart) <= startToleranceSeconds,
+              abs(maximumEnd - trackEnd) <= durationToleranceSeconds else {
+            throw CaptureError.captureFailed("\(label) sample PTS와 트랙 범위가 일치하지 않습니다.")
+        }
+        return MediaSampleTimeline(
+            sampleCount: sampleCount,
+            firstPresentationSeconds: first,
+            minimumPresentationSeconds: minimum,
+            lastPresentationSeconds: last,
+            maximumEndSeconds: maximumEnd,
+            maximumRegressionSeconds: maximumRegression
+        )
+    }
+
+    private static func validate(
+        _ timeline: MediaSampleTimeline,
+        assetDurationSeconds: Double,
+        label: String,
+        regressionToleranceSeconds: Double
+    ) throws {
+        guard abs(timeline.minimumPresentationSeconds) <= startToleranceSeconds else {
+            throw CaptureError.captureFailed("\(label) sample 시작 PTS가 0 기준이 아닙니다.")
+        }
+        guard timeline.maximumRegressionSeconds <= regressionToleranceSeconds else {
+            throw CaptureError.captureFailed("\(label) sample PTS가 역행했습니다.")
+        }
+        guard abs(timeline.maximumEndSeconds - assetDurationSeconds) <= durationToleranceSeconds else {
+            throw CaptureError.captureFailed("\(label) sample 길이와 파일 길이가 일치하지 않습니다.")
+        }
+    }
+}
+
 actor UnusedAudioCompanionMovieProcessor {
     func process(
         wavURL: URL,
@@ -41,15 +254,18 @@ actor UnusedAudioCompanionMovieProcessor {
         backVideoURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> UnusedAudioCompanionMovie {
+        try Task.checkCancellation()
         let asset = AVURLAsset(url: wavURL)
         guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
             throw CaptureError.captureFailed("미사용 마이크 WAV의 오디오 트랙을 찾을 수 없습니다.")
         }
+        try Task.checkCancellation()
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, duration.seconds > 0 else {
             throw CaptureError.captureFailed("미사용 마이크 WAV의 길이가 올바르지 않습니다.")
         }
         let formatDescriptions = try await audioTrack.load(.formatDescriptions)
+        try Task.checkCancellation()
         guard let audioFormat = formatDescriptions.first else {
             throw CaptureError.captureFailed("미사용 마이크 WAV 형식을 확인할 수 없습니다.")
         }
@@ -118,28 +334,50 @@ actor UnusedAudioCompanionMovieProcessor {
             throw reader.error ?? CaptureError.captureFailed("미사용 마이크 WAV reader를 시작할 수 없습니다.")
         }
         writer.startSession(atSourceTime: .zero)
+        var didComplete = false
+        defer {
+            if !didComplete {
+                if reader.status == .reading { reader.cancelReading() }
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: outputURL)
+            }
+        }
 
         let frame = try makeReferenceFrame(
             frontFilename: frontVideoURL.lastPathComponent,
             backFilename: backVideoURL.lastPathComponent,
             audioFilename: wavURL.lastPathComponent
         )
-        try await append(frame, to: adaptor, input: videoInput, at: .zero)
+        try await append(
+            frame,
+            to: adaptor,
+            input: videoInput,
+            writer: writer,
+            reader: reader,
+            at: .zero
+        )
         let lastFrameTime = CMTime(
             seconds: max(duration.seconds - 1.0 / 30.0, 1.0 / 30.0),
             preferredTimescale: 600
         )
-        try await append(frame, to: adaptor, input: videoInput, at: lastFrameTime)
+        try await append(
+            frame,
+            to: adaptor,
+            input: videoInput,
+            writer: writer,
+            reader: reader,
+            at: lastFrameTime
+        )
         videoInput.markAsFinished()
 
         while let sampleBuffer = audioOutput.copyNextSampleBuffer() {
-            while !audioInput.isReadyForMoreMediaData {
-                if writer.status == .failed || reader.status == .failed {
-                    throw writer.error ?? reader.error
-                        ?? CaptureError.captureFailed("미사용 마이크 동반 MOV 오디오 입력이 중단되었습니다.")
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
+            try Task.checkCancellation()
+            try await waitUntilReadyForMediaData(
+                audioInput,
+                writer: writer,
+                reader: reader,
+                context: "오디오"
+            )
             guard audioInput.append(sampleBuffer) else {
                 throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV에 오디오를 기록할 수 없습니다.")
             }
@@ -149,11 +387,13 @@ actor UnusedAudioCompanionMovieProcessor {
         }
         audioInput.markAsFinished()
         writer.endSession(atSourceTime: duration)
+        try Task.checkCancellation()
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV가 완료되지 않았습니다.")
         }
 
+        didComplete = true
         return UnusedAudioCompanionMovie(wavURL: wavURL, movieURL: outputURL)
     }
 
@@ -161,13 +401,42 @@ actor UnusedAudioCompanionMovieProcessor {
         _ buffer: CVPixelBuffer,
         to adaptor: AVAssetWriterInputPixelBufferAdaptor,
         input: AVAssetWriterInput,
+        writer: AVAssetWriter,
+        reader: AVAssetReader,
         at time: CMTime
     ) async throws {
-        while !input.isReadyForMoreMediaData {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        try await waitUntilReadyForMediaData(
+            input,
+            writer: writer,
+            reader: reader,
+            context: "영상"
+        )
         guard adaptor.append(buffer, withPresentationTime: time) else {
             throw CaptureError.captureFailed("미사용 마이크 동반 MOV의 검은 화면을 기록할 수 없습니다.")
+        }
+    }
+
+    private func waitUntilReadyForMediaData(
+        _ input: AVAssetWriterInput,
+        writer: AVAssetWriter?,
+        reader: AVAssetReader?,
+        context: String
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while !input.isReadyForMoreMediaData {
+            try Task.checkCancellation()
+            if writer?.status == .failed || writer?.status == .cancelled
+                || reader?.status == .failed || reader?.status == .cancelled {
+                throw writer?.error ?? reader?.error
+                    ?? CaptureError.captureFailed("미사용 마이크 동반 MOV \(context) 입력이 중단되었습니다.")
+            }
+            guard clock.now < deadline else {
+                throw CaptureError.captureFailed(
+                    "미사용 마이크 동반 MOV \(context) 입력 대기가 5초를 초과했습니다."
+                )
+            }
+            try await Task.sleep(for: .milliseconds(2))
         }
     }
 
@@ -403,7 +672,8 @@ actor DualAspectVideoProcessor {
             of: videoTrack,
             at: .zero
         )
-        if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first,
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+        if let sourceAudio,
            let compositionAudio = composition.addMutableTrack(
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
@@ -452,7 +722,8 @@ actor DualAspectVideoProcessor {
         try await Self.validateOutput(
             at: outputURL,
             expectsPortrait: expectsPortrait,
-            expectedSize: outputSize
+            expectedSize: outputSize,
+            expectsAudio: sourceAudio != nil
         )
         return DualAspectDerivative(
             aspectRatio: aspectRatioLabel,
@@ -469,12 +740,18 @@ actor DualAspectVideoProcessor {
     private static func validateOutput(
         at url: URL,
         expectsPortrait: Bool?,
-        expectedSize: CGSize
+        expectedSize: CGSize,
+        expectsAudio: Bool
     ) async throws {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw CaptureError.captureFailed("동시비율 결과 영상 트랙을 확인할 수 없습니다.")
         }
+        let readback = try await MediaTrackReadback.validateMovie(
+            at: url,
+            expectsAudio: expectsAudio,
+            label: "동시비율 결과"
+        )
         let naturalSize = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
         let isIdentity = abs(transform.a - 1) < 0.001
@@ -492,6 +769,34 @@ actor DualAspectVideoProcessor {
               abs(naturalSize.height - expectedSize.height) < 1 else {
             throw CaptureError.captureFailed("동시비율 결과 영상이 실제 방향 또는 identity transform 조건을 만족하지 않습니다.")
         }
+        let videoStart = readback.video.minimumPresentationSeconds
+        let audioStart = readback.firstAudioPresentationSeconds
+        CameraDiagnostics.shared.record("dual_aspect_recording_track_readback", fields: [
+            "file_extension": url.pathExtension.lowercased(),
+            "encoded_width": String(Int(naturalSize.width.rounded())),
+            "encoded_height": String(Int(naturalSize.height.rounded())),
+            "duration_seconds": String(readback.durationSeconds),
+            "video_sample_count": String(readback.video.sampleCount),
+            "audio_sample_count": String(readback.audioSampleCount),
+            "audio_track_count": String(readback.audio.count),
+            "video_start_seconds": String(format: "%.6f", videoStart),
+            "video_last_pts_seconds": String(
+                format: "%.6f",
+                readback.video.lastPresentationSeconds
+            ),
+            "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
+            "video_max_pts_regression_ms": String(
+                format: "%.3f",
+                readback.video.maximumRegressionSeconds * 1_000
+            ),
+            "audio_start_seconds": audioStart.map { String(format: "%.6f", $0) } ?? "none",
+            "audio_end_seconds": readback.lastAudioEndSeconds.map {
+                String(format: "%.6f", $0)
+            } ?? "none",
+            "audio_video_start_skew_ms": audioStart.map {
+                String(format: "%.3f", abs($0 - videoStart) * 1_000)
+            } ?? "none"
+        ])
     }
 
     private static func outputSize(

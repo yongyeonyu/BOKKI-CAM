@@ -8,6 +8,22 @@
           {
             "argument" : "-ShotGuideUITestSoak",
             "enabled" : true
+          },
+          {
+            "argument" : "-ShotGuideUITestSoakDuration",
+            "enabled" : true
+          },
+          {
+            "argument" : "$(SHOTGUIDE_SOAK_DURATION_SECONDS)",
+            "enabled" : true
+          },
+          {
+            "argument" : "-ShotGuideUITestSoakProfile",
+            "enabled" : true
+          },
+          {
+            "argument" : "$(SHOTGUIDE_SOAK_PROFILE)",
+            "enabled" : true
           }
         ]
       }
