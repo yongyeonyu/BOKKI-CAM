@@ -2,12 +2,12 @@
 import AVKit
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoLUTConfiguration
-import struct CameraCore.MultiPhotoLUTSelection
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoPreviewPlan
 import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.MultiPhotoPhaseTiming
+import struct CameraCore.MultiPhotoDimensions
 import Combine
 @preconcurrency import CoreLocation
 import CoreMotion
@@ -281,10 +281,10 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
     @Published private(set) var isMultiPhotoFrontPreviewRefreshing = false
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
+    @Published private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
     @Published private(set) var selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
-    @Published private(set) var multiPhotoSensorCyclingEnabled = true
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
@@ -389,6 +389,13 @@ final class CameraCaptureController: ObservableObject {
         settings.photoResolution.pixelCount
     }
 
+    private var multiPhotoRequestedPhotoDimensions: MultiPhotoDimensions {
+        MultiPhotoDimensions(
+            width: settings.photoResolution.width,
+            height: settings.photoResolution.height
+        )
+    }
+
     var multiPhotoCaptureEnabled: Bool {
         settings.mode != .multiPhoto
             || (multiPhotoPlan?.kind != .unavailable && hasActiveCaptureSession)
@@ -440,9 +447,6 @@ final class CameraCaptureController: ObservableObject {
         if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
             selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
         }
-        multiPhotoSensorCyclingEnabled = UserDefaults.standard.object(
-            forKey: "camera.multiPhoto.sensorCycling"
-        ) as? Bool ?? true
         selectedLUTIdentifier = soakProfile == nil
             ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
             : "identity"
@@ -469,6 +473,12 @@ final class CameraCaptureController: ObservableObject {
             }
             Task { @MainActor [weak self] in
                 self?.handleMultiPhotoServiceFailure(event: event, fields: fields)
+            }
+        }
+        multiPhotoCaptureService.previewFrameHandler = { [weak self] role, data, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let image = UIImage(data: data) else { return }
+                self.multiPhotoThumbnails[role] = image
             }
         }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -1135,33 +1145,6 @@ final class CameraCaptureController: ObservableObject {
         ])
     }
 
-    func setMultiPhotoSensorCyclingEnabled(_ enabled: Bool) {
-        guard multiPhotoSensorCyclingEnabled != enabled else { return }
-        multiPhotoSensorCyclingEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "camera.multiPhoto.sensorCycling")
-        guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto, !isBusy else { return }
-        isBusy = true
-        Task { [weak self] in
-            guard let self else { return }
-            defer { isBusy = false }
-            do {
-                let preparation = try await multiPhotoCaptureService.preparePreview(
-                    roles: multiPhotoRoles,
-                    previewCyclingEnabled: enabled,
-                    maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
-                )
-                multiPhotoPlan = preparation.capturePlan
-                multiPhotoPreviewPlan = preparation.previewPlan
-                multiPhotoPreviewGeneration &+= 1
-                CameraDiagnostics.shared.record("multi_photo_sensor_cycling_changed", fields: [
-                    "enabled": String(enabled)
-                ])
-            } catch {
-                publishError(error)
-            }
-        }
-    }
-
     func refreshMultiPhotoFrontPreview() {
         guard settings.mode == .multiPhoto,
               !isBusy,
@@ -1632,14 +1615,12 @@ final class CameraCaptureController: ObservableObject {
                     mediaFields: ["captureType": "multiPhoto"]
                 )
                 let lutConfiguration = MultiPhotoLUTConfiguration(
-                    selections: captureRoles.compactMap { role in
-                        guard colorEffectSnapshot.usesCreativeEffect else { return nil }
-                        return MultiPhotoLUTSelection(
-                            role: role,
-                            identifier: colorEffectSnapshot.identifier,
-                            intensity: colorEffectSnapshot.intensity
-                        )
-                    }
+                    identifier: colorEffectSnapshot.usesCreativeEffect
+                        ? colorEffectSnapshot.identifier
+                        : nil,
+                    intensity: colorEffectSnapshot.usesCreativeEffect
+                        ? colorEffectSnapshot.intensity
+                        : 0
                 )
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 CameraDiagnostics.shared.record("multi_photo_capture_started", fields: [
@@ -1648,6 +1629,7 @@ final class CameraCaptureController: ObservableObject {
                 ])
                 let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: captureRoles,
+                    requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                     maximumPhotoPixelCount: maximumPhotoPixelCount
                 )
                 captureOrientationState = nil
@@ -1710,7 +1692,8 @@ final class CameraCaptureController: ObservableObject {
         do {
             let preparation = try await multiPhotoCaptureService.preparePreview(
                 roles: multiPhotoRoles,
-                previewCyclingEnabled: multiPhotoSensorCyclingEnabled,
+                previewCyclingEnabled: true,
+                requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                 maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
             )
             multiPhotoPlan = preparation.capturePlan
@@ -1816,6 +1799,7 @@ final class CameraCaptureController: ObservableObject {
             let thumbnails = makeMultiPhotoThumbnails(memoryResult)
             multiPhotoThumbnails = thumbnails
             multiPhotoPlan = memoryResult.take.plan
+            multiPhotoAppliedPhotoDimensions = memoryResult.take.plan.resolution?.appliedByRole ?? [:]
 
             let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
                 ?? memoryResult.take.assets.first
@@ -1930,10 +1914,10 @@ final class CameraCaptureController: ObservableObject {
                 capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                 metadataSnapshot: metadataSnapshot
             )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(journal).write(
+            try CameraPrivacySanitizer.sanitizedJSONData(
+                journal,
+                dateEncodingStrategy: .iso8601
+            ).write(
                 to: directory.appendingPathComponent("staging.json"),
                 options: .atomic
             )
@@ -1958,10 +1942,10 @@ final class CameraCaptureController: ObservableObject {
                 identifiers: photoLibraryIdentifiers,
                 failures: photoLibraryFailures
             )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(updated).write(to: journalURL, options: .atomic)
+            try CameraPrivacySanitizer.sanitizedJSONData(
+                updated,
+                dateEncodingStrategy: .iso8601
+            ).write(to: journalURL, options: .atomic)
         }.value
     }
 
@@ -2357,7 +2341,8 @@ final class CameraCaptureController: ObservableObject {
                     }
                     let preparation = try await multiPhotoCaptureService.preparePreview(
                         roles: multiPhotoRoles,
-                        previewCyclingEnabled: multiPhotoSensorCyclingEnabled,
+                        previewCyclingEnabled: true,
+                        requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                         maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
                     )
                     multiPhotoPlan = preparation.capturePlan
@@ -2473,8 +2458,14 @@ final class CameraCaptureController: ObservableObject {
             } ?? [dualAspectPreviewSensorDriver]
             ready = await waitForAdvancingFrames(from: drivers)
         case .multiPhoto:
-            try await Task.sleep(for: .milliseconds(300))
-            ready = multiPhotoCaptureService.session.isRunning
+            if let role = multiPhotoPreviewPlan?.liveRoles.first {
+                ready = (try? await multiPhotoCaptureService.waitForAdvancingPreviewFrame(
+                    for: role,
+                    timeout: .seconds(5)
+                )) != nil
+            } else {
+                ready = false
+            }
         case .none:
             ready = false
         }

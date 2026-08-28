@@ -61,6 +61,7 @@ struct GuideEditorView: View {
                             roles: camera.multiPhotoRoles,
                             layout: camera.multiPhotoPreviewLayout,
                             thumbnails: camera.multiPhotoThumbnails,
+                            appliedPhotoDimensions: camera.multiPhotoAppliedPhotoDimensions,
                             previewPlan: camera.multiPhotoPreviewPlan,
                             isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
                             selectedRoles: camera.selectedMultiPhotoRoles,
@@ -244,9 +245,6 @@ struct GuideEditorView: View {
                         onSelect: camera.setMultiPhotoPreviewLayout,
                         canRefreshFrontPreview: camera.multiPhotoPreviewPlan?.canRefreshFrontPreview == true,
                         isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
-                        sensorCyclingEnabled: camera.multiPhotoSensorCyclingEnabled,
-                        selectedCameraCount: camera.multiPhotoCaptureRoles.count,
-                        onSensorCyclingChanged: camera.setMultiPhotoSensorCyclingEnabled,
                         onRefreshFrontPreview: camera.refreshMultiPhotoFrontPreview
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

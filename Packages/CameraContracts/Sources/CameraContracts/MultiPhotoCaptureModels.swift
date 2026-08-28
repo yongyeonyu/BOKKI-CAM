@@ -460,19 +460,81 @@ public struct MultiPhotoLUTSelection: Codable, Equatable, Sendable {
 }
 
 public struct MultiPhotoLUTConfiguration: Codable, Equatable, Sendable {
-    public let selections: [MultiPhotoLUTSelection]
+    public let identifier: String?
+    public let intensity: Double
+    public let version: String?
+    public let workingSpace: String?
 
-    public init(selections: [MultiPhotoLUTSelection] = []) {
-        var seen = Set<MultiCameraRole>()
-        self.selections = selections.filter { seen.insert($0.role).inserted }
+    private enum CodingKeys: String, CodingKey {
+        case identifier, intensity, version, workingSpace, selections
+    }
+
+    public init(
+        identifier: String? = nil,
+        intensity: Double = 0,
+        version: String? = nil,
+        workingSpace: String? = nil
+    ) {
+        self.identifier = identifier
+        self.intensity = min(max(intensity, 0), 1)
+        self.version = version
+        self.workingSpace = workingSpace
+    }
+
+    /// Compatibility initializer for manifests written before the global
+    /// LUT contract. The first canonical selection becomes the take snapshot;
+    /// role-specific overrides are not retained.
+    public init(selections: [MultiPhotoLUTSelection]) {
+        let canonical = MultiCameraRole.allCases
+            .compactMap { role in selections.first(where: { $0.role == role }) }
+            .first(where: { $0.identifier != nil && !$0.identifier!.isEmpty })
+        self.init(
+            identifier: canonical?.identifier,
+            intensity: canonical?.intensity ?? 0
+        )
+    }
+
+    /// Kept as a source-compatible view for older callers. Every role sees
+    /// the same immutable take snapshot.
+    public var selections: [MultiPhotoLUTSelection] {
+        guard let identifier, !identifier.isEmpty else { return [] }
+        return MultiCameraRole.allCases.map {
+            MultiPhotoLUTSelection(role: $0, identifier: identifier, intensity: intensity)
+        }
     }
 
     public func selection(for role: MultiCameraRole) -> MultiPhotoLUTSelection? {
-        selections.first(where: { $0.role == role })
+        guard let identifier, !identifier.isEmpty else { return nil }
+        return MultiPhotoLUTSelection(role: role, identifier: identifier, intensity: intensity)
     }
 
     public func identifier(for role: MultiCameraRole) -> String? {
-        selection(for: role)?.identifier
+        identifier
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let explicitIdentifier = try values.decodeIfPresent(String.self, forKey: .identifier)
+        let explicitIntensity = try values.decodeIfPresent(Double.self, forKey: .intensity)
+        let legacySelections = try values.decodeIfPresent(
+            [MultiPhotoLUTSelection].self,
+            forKey: .selections
+        ) ?? []
+        let legacySelection = MultiCameraRole.allCases
+            .compactMap { role in legacySelections.first(where: { $0.role == role }) }
+            .first(where: { $0.identifier != nil && !$0.identifier!.isEmpty })
+        identifier = explicitIdentifier ?? legacySelection?.identifier
+        intensity = min(max(explicitIntensity ?? legacySelection?.intensity ?? 0, 0), 1)
+        version = try values.decodeIfPresent(String.self, forKey: .version)
+        workingSpace = try values.decodeIfPresent(String.self, forKey: .workingSpace)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(identifier, forKey: .identifier)
+        try values.encode(intensity, forKey: .intensity)
+        try values.encodeIfPresent(version, forKey: .version)
+        try values.encodeIfPresent(workingSpace, forKey: .workingSpace)
     }
 }
 

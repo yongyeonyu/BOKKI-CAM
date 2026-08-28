@@ -457,6 +457,41 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     }
 
+    func testMultiPhotoTileSelectionTogglesOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 멀티센서 타일 선택은 실기기에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let tile = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.tile.backWide")
+            .firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 15))
+        XCTAssertTrue(tile.isHittable)
+        let initiallySelected = tile.value as? String ?? ""
+        XCTAssertTrue(initiallySelected.contains("선택됨"), "광각 타일의 기본 선택 상태가 아닙니다.")
+
+        tile.tap()
+        let deselected = waitForValueChange(in: tile, from: initiallySelected, timeout: 5)
+        XCTAssertNotNil(deselected, "광각 타일 선택 해제가 반영되지 않았습니다.")
+        XCTAssertTrue((tile.value as? String)?.contains("선택 안 됨") == true)
+
+        let deselectedValue = tile.value as? String ?? ""
+        tile.tap()
+        XCTAssertNotNil(
+            waitForValueChange(in: tile, from: deselectedValue, timeout: 5),
+            "광각 타일 재선택이 반영되지 않았습니다."
+        )
+        XCTAssertTrue((tile.value as? String)?.contains("선택됨") == true)
+    }
+
     func testDualRecordingSoakWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak"),

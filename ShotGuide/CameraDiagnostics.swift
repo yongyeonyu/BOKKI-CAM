@@ -98,6 +98,9 @@ enum CameraPrivacySanitizer {
             || normalized.contains("url")
             || normalized.contains("manifest")
             || normalized.contains("deviceid")
+            || normalized == "device"
+            || normalized.contains("uniqueid")
+            || normalized.contains("cameraid")
             || normalized.contains("photolibraryidentifier")
     }
 

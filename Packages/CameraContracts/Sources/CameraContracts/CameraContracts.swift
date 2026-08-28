@@ -264,25 +264,64 @@ public struct MultiPhotoCapturePhase: Codable, Equatable, Sendable {
     }
 }
 
+public struct MultiPhotoDimensions: Codable, Equatable, Hashable, Sendable {
+    public let width: Int
+    public let height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = max(0, width)
+        self.height = max(0, height)
+    }
+
+    public var pixelCount: Int64 { Int64(width) * Int64(height) }
+}
+
+public struct MultiPhotoResolutionConfiguration: Codable, Equatable, Sendable {
+    public let requested: MultiPhotoDimensions?
+    public let appliedByRole: [MultiCameraRole: MultiPhotoDimensions]
+    public let adjustmentReasons: [MultiCameraRole: String]
+
+    public init(
+        requested: MultiPhotoDimensions?,
+        appliedByRole: [MultiCameraRole: MultiPhotoDimensions] = [:],
+        adjustmentReasons: [MultiCameraRole: String] = [:]
+    ) {
+        self.requested = requested
+        self.appliedByRole = appliedByRole
+        self.adjustmentReasons = adjustmentReasons
+    }
+
+    public func appliedDimensions(for role: MultiCameraRole) -> MultiPhotoDimensions? {
+        appliedByRole[role]
+    }
+
+    public func adjustmentReason(for role: MultiCameraRole) -> String? {
+        adjustmentReasons[role]
+    }
+}
+
 public struct MultiPhotoCapturePlan: Codable, Equatable, Sendable {
     public let kind: MultiPhotoCapturePlanKind
     public let phases: [MultiPhotoCapturePhase]
     public let isExactSimultaneous: Bool
     public let reason: String?
     public let strategy: MultiPhotoCaptureStrategy?
+    public let resolution: MultiPhotoResolutionConfiguration?
 
     public init(
         kind: MultiPhotoCapturePlanKind,
         phases: [MultiPhotoCapturePhase] = [],
         isExactSimultaneous: Bool,
         reason: String? = nil,
-        strategy: MultiPhotoCaptureStrategy? = nil
+        strategy: MultiPhotoCaptureStrategy? = nil,
+        resolution: MultiPhotoResolutionConfiguration? = nil
     ) {
         self.kind = kind
         self.phases = phases
         self.isExactSimultaneous = isExactSimultaneous
         self.reason = reason
         self.strategy = strategy
+        self.resolution = resolution
     }
 }
 

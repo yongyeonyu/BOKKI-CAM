@@ -172,6 +172,56 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(copy.timestampDeltaNanoseconds, 90_000_000)
     }
 
+    func testMultiPhotoLUTConfigurationIsOneGlobalSnapshot() throws {
+        let configuration = MultiPhotoLUTConfiguration(
+            identifier: "warm",
+            intensity: 0.75,
+            version: "v2",
+            workingSpace: "sRGB"
+        )
+        let data = try JSONEncoder().encode(configuration)
+        let copy = try JSONDecoder().decode(MultiPhotoLUTConfiguration.self, from: data)
+
+        XCTAssertEqual(copy, configuration)
+        XCTAssertEqual(copy.identifier(for: .backUltraWide), "warm")
+        XCTAssertEqual(copy.identifier(for: .front), "warm")
+        XCTAssertEqual(copy.selection(for: .backWide)?.intensity, 0.75)
+        XCTAssertEqual(copy.selections.map(\.identifier), Array(repeating: Optional("warm"), count: 4))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("selections"))
+    }
+
+    func testMultiPhotoResolutionContractRoundTripsRequestedAndAppliedDimensions() throws {
+        let resolution = MultiPhotoResolutionConfiguration(
+            requested: MultiPhotoDimensions(width: 8_064, height: 6_048),
+            appliedByRole: [
+                .backUltraWide: MultiPhotoDimensions(width: 4_032, height: 3_024),
+                .front: MultiPhotoDimensions(width: 4_608, height: 3_456)
+            ],
+            adjustmentReasons: [
+                .backUltraWide: "requested_dimensions_not_supported_by_sensor"
+            ]
+        )
+        let plan = MultiPhotoCapturePlan(
+            kind: .sequential,
+            phases: [MultiPhotoCapturePhase(roles: [.backUltraWide, .front], deviceIDs: ["u", "f"])],
+            isExactSimultaneous: false,
+            strategy: .sequential,
+            resolution: resolution
+        )
+        let copy = try JSONDecoder().decode(
+            MultiPhotoCapturePlan.self,
+            from: JSONEncoder().encode(plan)
+        )
+
+        XCTAssertEqual(copy, plan)
+        XCTAssertEqual(copy.resolution?.requested?.pixelCount, 8_064 * 6_048)
+        XCTAssertEqual(copy.resolution?.appliedDimensions(for: .front), MultiPhotoDimensions(width: 4_608, height: 3_456))
+        XCTAssertEqual(
+            copy.resolution?.adjustmentReason(for: .backUltraWide),
+            "requested_dimensions_not_supported_by_sensor"
+        )
+    }
+
     func testAdaptivePlannerChoosesSupportedCaptureStrategiesInPriorityOrder() {
         let devices = MultiCameraRole.allCases.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
         let all = MultiCameraRole.allCases.map(\.rawValue)
