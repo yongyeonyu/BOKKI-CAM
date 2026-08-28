@@ -2162,7 +2162,7 @@ actor MultiCamCaptureService {
         return (frontURL, backURL, stemURLs.values.sorted { $0.lastPathComponent < $1.lastPathComponent }.first)
     }
 
-    func stopRecording() async throws -> DualCaptureTake {
+    func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
@@ -2186,6 +2186,22 @@ actor MultiCamCaptureService {
                 to: takeDirectory.appendingPathComponent("sync.json"),
                 options: .atomic
             )
+            let durableTake = DualCaptureTake(
+                frontVideoURL: manifest.frontVideoURL,
+                backVideoURL: manifest.backVideoURL,
+                audioURL: manifest.audioURL,
+                audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+                manifest: manifest,
+                readback: nil
+            )
+            guard validateReadback else {
+                CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [
+                    "delivered_frames": String(frameTotals.delivered),
+                    "dropped_frames": String(frameTotals.dropped),
+                    "reason": "durable_save_priority"
+                ])
+                return durableTake
+            }
             let hasSharedAudio = manifest.audioStems.contains { $0.role == .aggregate }
             let expectsFrontAudio = hasSharedAudio
                 || manifest.audioStems.contains { $0.role == .frontCamera }
@@ -2280,9 +2296,9 @@ actor MultiCamCaptureService {
                 readback: takeReadback
             )
         } catch {
-            try? FileManager.default.removeItem(at: takeDirectory)
-            CameraDiagnostics.shared.record("multicam_failed_staging_removed", fields: [
-                "exists_after": String(FileManager.default.fileExists(atPath: takeDirectory.path))
+            CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [
+                "exists_after": String(FileManager.default.fileExists(atPath: takeDirectory.path)),
+                "reason": "readback_or_manifest"
             ])
             throw error
         }
