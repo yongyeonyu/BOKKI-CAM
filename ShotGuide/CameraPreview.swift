@@ -1130,6 +1130,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     deinit {
+        watchdogTimer?.invalidate()
         removeLiveFrameHandler()
     }
 
