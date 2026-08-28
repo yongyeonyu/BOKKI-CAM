@@ -1071,6 +1071,8 @@ private struct CreatorTeleprompterSettingsView: View {
     @Binding var fontSize: Double
     @Binding var speed: Double
     @Binding var opacity: Double
+    @State private var importingPrompt = false
+    @State private var promptImportError: String?
 
     var body: some View {
         NavigationStack {
@@ -1090,9 +1092,86 @@ private struct CreatorTeleprompterSettingsView: View {
             }
             .navigationTitle(cameraUIString("camera.mode.creator"))
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(cameraUIString("camera.action.import")) {
+                        importingPrompt = true
+                    }
+                    .accessibilityIdentifier("shotguide.creator.prompt.import")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(cameraUIString("camera.action.done")) { dismiss() }
                 }
+            }
+        }
+        .fileImporter(
+            isPresented: $importingPrompt,
+            allowedContentTypes: [
+                .plainText,
+                UTType(filenameExtension: "md") ?? .plainText
+            ],
+            allowsMultipleSelection: false
+        ) { result in
+            importPrompt(result)
+        }
+        .alert(
+            cameraUIString("camera.creator.prompt"),
+            isPresented: Binding(
+                get: { promptImportError != nil },
+                set: { if !$0 { promptImportError = nil } }
+            )
+        ) {
+            Button(cameraUIString("camera.alert.ok"), role: .cancel) { promptImportError = nil }
+        } message: {
+            Text(promptImportError ?? "")
+        }
+    }
+
+    private func importPrompt(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result {
+                promptImportError = error.localizedDescription
+            }
+            return
+        }
+
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing { url.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            if let fileSize = values.fileSize, fileSize > 1_048_576 {
+                throw PromptImportError.tooLarge
+            }
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+            guard data.count <= 1_048_576 else { throw PromptImportError.tooLarge }
+            let text: String?
+            if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+                text = String(data: data, encoding: .utf16)
+            } else {
+                text = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .utf16)
+            }
+            guard let text else { throw PromptImportError.invalidEncoding }
+            script = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        } catch let error as PromptImportError {
+            promptImportError = error.localizedDescription
+        } catch {
+            promptImportError = error.localizedDescription
+        }
+    }
+
+    private enum PromptImportError: LocalizedError {
+        case tooLarge
+        case invalidEncoding
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "프롬프트 파일은 1MiB 이하만 가져올 수 있습니다."
+            case .invalidEncoding: return "UTF-8 또는 UTF-16 텍스트 파일만 가져올 수 있습니다."
             }
         }
     }
