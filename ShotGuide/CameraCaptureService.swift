@@ -615,7 +615,11 @@ actor CameraCaptureService {
 
         guard requested.saveToPhotos, let data = result.data else { return result }
         var savedResult = result
+        let hasProcessedDerivative = result.metadata["focusStackCaptureExecuted"] == "true"
+            || result.metadata["shotguideDepthBokehApplied"] == "true"
+            || result.metadata["shotguideAspectRatio"] != nil
         if requested.outputStoragePolicy == .originalAndProcessed,
+           hasProcessedDerivative,
            let nativeData = result.photoPayload?.imageData,
            nativeData != data {
             let nativeSaved = try await savePhotoToLibrary(
