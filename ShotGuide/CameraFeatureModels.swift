@@ -254,6 +254,7 @@ struct CaptureCapability: Equatable, Sendable {
     var formats: [CameraFormat] = []
     var activeVideoDeviceID: String?
     var activeVideoResolution: CaptureVideoResolution?
+    var activeVideoFrameRate: Double? = nil
     var hasFrontCamera = false
     var hasBackCamera = false
     var supportsDepth = false
@@ -567,6 +568,32 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         }
         return max(a, 1)
     }
+}
+
+/// Select a supported rate when a format exposes disjoint frame-rate ranges.
+/// Prefer the highest supported rate at or below the request, then the lowest
+/// available rate when the request is below every range.
+func nearestSupportedVideoFrameRate(
+    requested: Double,
+    ranges: [(minimum: Double, maximum: Double)]
+) -> Double? {
+    guard requested.isFinite, requested > 0 else { return nil }
+    let validRanges = ranges.filter {
+        $0.minimum.isFinite && $0.maximum.isFinite
+            && $0.minimum >= 0
+            && $0.maximum >= $0.minimum
+            && $0.maximum > 0
+    }
+    guard !validRanges.isEmpty else { return nil }
+    if validRanges.contains(where: {
+        $0.minimum <= requested && requested <= $0.maximum
+    }) {
+        return requested
+    }
+    let lowerRates = validRanges
+        .filter { $0.minimum <= requested }
+        .map { min(requested, $0.maximum) }
+    return lowerRates.max() ?? validRanges.map(\.minimum).min()
 }
 
 enum CaptureStabilization: String, CaseIterable, Hashable, Sendable {

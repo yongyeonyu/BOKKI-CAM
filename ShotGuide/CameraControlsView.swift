@@ -444,7 +444,7 @@ struct CameraControlsView: View {
                 Text(currentVideoResolutionTitle)
                 Text("·")
                     .foregroundStyle(.white.opacity(0.5))
-                Text("\(Int(settings.frameRate))")
+                Text(currentVideoFrameRateTitle)
                     .monospacedDigit()
             }
             .font(.caption.weight(.semibold))
@@ -454,7 +454,7 @@ struct CameraControlsView: View {
             .background(.white.opacity(0.22), in: Capsule())
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
-        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(Int(settings.frameRate)) FPS")
+        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -948,7 +948,7 @@ struct CameraControlsView: View {
                             .disabled(!supportsVideoResolution(resolution))
                         }
                     }
-                    settingMenu(title: cameraUIString("camera.menu.fps"), value: "\(Int(settings.frameRate))") {
+                    settingMenu(title: cameraUIString("camera.menu.fps"), value: currentVideoFrameRateTitle) {
                         ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                             Button("\(Int(frameRate)) fps") {
                                 settings.frameRate = frameRate
@@ -1964,6 +1964,17 @@ struct CameraControlsView: View {
               !settings.videoResolution.isAutomatic,
               applied != settings.videoResolution else { return requested }
         return "\(requested) → \(videoResolutionLabel(applied))"
+    }
+
+    private var currentVideoFrameRateTitle: String {
+        let requested = Int(settings.frameRate)
+        guard mode.requiresVideoRecording,
+              !mode.usesMultiCamSession,
+              let applied = capability.activeVideoFrameRate,
+              abs(applied - settings.frameRate) > 0.1 else {
+            return "\(requested)"
+        }
+        return "\(requested) → \(Int(applied.rounded()))"
     }
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {

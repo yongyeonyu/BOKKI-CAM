@@ -267,6 +267,7 @@ actor CameraCaptureService {
                 width: Int(activeDimensions.width),
                 height: Int(activeDimensions.height)
             )
+            result.activeVideoFrameRate = activeVideoFrameRate(for: activeDevice)
             result.zoomPresets = zoomPresets(for: activeDevice)
             result.minimumISO = activeDevice.activeFormat.minISO
             result.maximumISO = activeDevice.activeFormat.maxISO
@@ -444,6 +445,7 @@ actor CameraCaptureService {
                 width: Int(dimensions.width),
                 height: Int(dimensions.height)
             )
+            result.activeVideoFrameRate = activeVideoFrameRate(for: activeDevice)
             result.zoomPresets = zoomPresets(for: activeDevice)
             result.minimumISO = activeDevice.activeFormat.minISO
             result.maximumISO = activeDevice.activeFormat.maxISO
@@ -2211,13 +2213,23 @@ actor CameraCaptureService {
 
         if let preferredFormat {
             device.activeFormat = preferredFormat
+            if settings.mode == .video
+                || settings.mode == .timeLapse
+                || settings.mode == .dualAspect
+                || settings.mode == .creator,
+               let appliedFrameRate = nearestSupportedFrameRate(
+                   for: preferredFormat,
+                   requested: settings.frameRate
+               ) {
+                configuredCaptureFrameRate = appliedFrameRate
+            }
             if settings.mode.requiresVideoRecording {
                 let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
                 let appliedResolution = CaptureVideoResolution(
                     width: Int(dimensions.width),
                     height: Int(dimensions.height)
                 )
-                CameraDiagnostics.shared.record("video_format_applied", fields: [
+                var fields = [
                     "device": device.uniqueID,
                     "requested_resolution": settings.videoResolution.rawValue,
                     "applied_resolution": appliedResolution.rawValue,
@@ -2226,7 +2238,16 @@ actor CameraCaptureService {
                         || settings.videoResolution.isAutomatic
                         ? "none"
                         : "exact_format_unavailable"
-                ])
+                ]
+                if configuredCaptureFrameRate > 0 {
+                    fields["applied_frame_rate"] = String(configuredCaptureFrameRate)
+                    if abs(configuredCaptureFrameRate - settings.frameRate) > 0.1 {
+                        fields["fallback_reason"] = fields["fallback_reason"] == "none"
+                            ? "frame_rate_unavailable"
+                            : "exact_format_unavailable+frame_rate_unavailable"
+                    }
+                }
+                CameraDiagnostics.shared.record("video_format_applied", fields: fields)
             }
         }
 
@@ -2345,14 +2366,47 @@ actor CameraCaptureService {
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let candidates = device.formats.filter { format in
-            format.videoSupportedFrameRateRanges.contains { range in
-                range.minFrameRate <= settings.frameRate && range.maxFrameRate >= settings.frameRate
-            }
+            nearestSupportedFrameRate(for: format, requested: settings.frameRate) != nil
         }
         return candidates.min { lhs, rhs in
-            videoFormatScore(lhs, target: target, wantsHDR: settings.hdrEnabled)
-                < videoFormatScore(rhs, target: target, wantsHDR: settings.hdrEnabled)
+            let lhsResolutionScore = videoFormatScore(lhs, target: target, wantsHDR: settings.hdrEnabled)
+            let rhsResolutionScore = videoFormatScore(rhs, target: target, wantsHDR: settings.hdrEnabled)
+            if lhsResolutionScore != rhsResolutionScore {
+                return lhsResolutionScore < rhsResolutionScore
+            }
+            let lhsFrameRate = nearestSupportedFrameRate(
+                for: lhs,
+                requested: settings.frameRate
+            ) ?? 0
+            let rhsFrameRate = nearestSupportedFrameRate(
+                for: rhs,
+                requested: settings.frameRate
+            ) ?? 0
+            let lhsFrameRateDistance = abs(lhsFrameRate - settings.frameRate)
+            let rhsFrameRateDistance = abs(rhsFrameRate - settings.frameRate)
+            if lhsFrameRateDistance != rhsFrameRateDistance {
+                return lhsFrameRateDistance < rhsFrameRateDistance
+            }
+            return lhsFrameRate > rhsFrameRate
         }
+    }
+
+    private func nearestSupportedFrameRate(
+        for format: AVCaptureDevice.Format,
+        requested: Double
+    ) -> Double? {
+        nearestSupportedVideoFrameRate(
+            requested: requested,
+            ranges: format.videoSupportedFrameRateRanges.map {
+                (minimum: $0.minFrameRate, maximum: $0.maxFrameRate)
+            }
+        )
+    }
+
+    private func activeVideoFrameRate(for device: AVCaptureDevice) -> Double? {
+        let seconds = CMTimeGetSeconds(device.activeVideoMinFrameDuration)
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        return 1 / seconds
     }
 
     private func preferredCinematicFormat(

@@ -69,6 +69,18 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraMode.creator.requiresVideoRecording)
     }
 
+    func testNearestSupportedVideoFrameRateUsesSupportedLowerRange() {
+        let ranges: [(minimum: Double, maximum: Double)] = [
+            (24, 30),
+            (60, 60)
+        ]
+
+        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 30, ranges: ranges), 30)
+        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 45, ranges: ranges), 30)
+        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 20, ranges: ranges), 24)
+        XCTAssertNil(nearestSupportedVideoFrameRate(requested: 30, ranges: []))
+    }
+
     func testCapabilityGatesUnavailableModes() {
         var capability = CaptureCapability.unavailable
         XCTAssertEqual(capability.availableModes, [])
