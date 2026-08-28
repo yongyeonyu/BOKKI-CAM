@@ -244,10 +244,46 @@ struct CameraControlsView: View {
     @ViewBuilder
     private var topFormatControl: some View {
         if mode.requiresVideoRecording {
-            videoFormatControl
+            if mode.usesMultiCamSession {
+                dualVideoSummaryControl
+            } else {
+                videoFormatControl
+            }
         } else {
             photoFormatControl
         }
+    }
+
+    private var dualVideoSummaryControl: some View {
+        Button {
+            isExpanded = true
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(dualVideoSummaryLine(for: .front))
+                Text(dualVideoSummaryLine(for: .back))
+            }
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 38, alignment: .leading)
+            .background(.white.opacity(0.22), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("camera.dual.video.format.summary")
+        .accessibilityLabel(
+            "\(cameraUIString("camera.accessibility.videoFormat")), "
+                + "\(dualVideoSummaryLine(for: .front)), "
+                + "\(dualVideoSummaryLine(for: .back))"
+        )
+        .accessibilityHint("카메라별 영상 포맷 설정을 엽니다.")
+    }
+
+    private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
+        let title = cameraUIString(
+            side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
+        )
+        return "\(title): \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side)) FPS"
     }
 
     private var exposureStatus: some View {
