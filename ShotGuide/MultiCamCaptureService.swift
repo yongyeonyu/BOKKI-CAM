@@ -3138,8 +3138,7 @@ actor MultiCamCaptureService {
 
     func startRecording(
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        previewFrameDelivery: Bool = true,
-        audioOutputPolicy: DualCaptureAudioOutputPolicy = .moviesOnly
+        previewFrameDelivery: Bool = true
     ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
@@ -3148,19 +3147,14 @@ actor MultiCamCaptureService {
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
         let backURL = takeDirectory.appendingPathComponent("back.mov")
         let unusedRoutes = audioRoutes.filter { $0.descriptor.role == .unused }
-        let stemURLs: [String: URL]
-        if audioOutputPolicy == .moviesAndPCM24Bit {
-            stemURLs = Dictionary(uniqueKeysWithValues: unusedRoutes.enumerated().map { index, route in
-                (
-                    route.descriptor.routeID,
-                    takeDirectory.appendingPathComponent(
-                        "microphone-unused-\(String(format: "%02d", index + 1)).wav"
-                    )
+        let stemURLs = Dictionary(uniqueKeysWithValues: unusedRoutes.enumerated().map { index, route in
+            (
+                route.descriptor.routeID,
+                takeDirectory.appendingPathComponent(
+                    "microphone-unused-\(String(format: "%02d", index + 1)).wav"
                 )
-            })
-        } else {
-            stemURLs = [:]
-        }
+            )
+        })
         let writerCodec: AVVideoCodecType = appliedVideoConfiguration.applied.codec == .h264
             ? .h264
             : .hevc
@@ -3230,8 +3224,6 @@ actor MultiCamCaptureService {
             "codec": appliedVideoConfiguration.applied.codec.rawValue,
             "video_sink": "direct_append",
             "preview_frame_delivery": String(previewFrameDelivery),
-            "audio_output_policy": audioOutputPolicy.rawValue,
-            "audio_stem_count": String(stemURLs.count),
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
         CameraDiagnostics.shared.record("multicam_recording_started", fields: startedFields)

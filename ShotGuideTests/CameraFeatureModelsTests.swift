@@ -956,7 +956,6 @@ final class CameraFeatureModelsTests: XCTestCase {
             XCTAssertEqual(settings.videoPerformancePolicy, .resolutionAndFrameRatePriority)
             XCTAssertEqual(settings.dualEncoderTopology, .automatic)
             XCTAssertFalse(settings.hdrEnabled)
-            XCTAssertEqual(settings.dualCaptureAudioOutputPolicy, .moviesAndPCM24Bit)
         }
         XCTAssertEqual(
             CameraReliabilitySoakProfile.requested(arguments: [
@@ -967,10 +966,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(CameraReliabilitySoakProfile.requested(arguments: [
             "app", "-ShotGuideUITestSoak", "-ShotGuideUITestSoakProfile", "invalid"
         ]))
-    }
-
-    func testDualCaptureAudioOutputDefaultsToMoviesOnly() {
-        XCTAssertEqual(CaptureSettings.default.dualCaptureAudioOutputPolicy, .moviesOnly)
     }
 
     func testDualCaptureBitratePlannerKeepsFHD60BelowAggregateBudget() {

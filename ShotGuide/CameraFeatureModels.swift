@@ -709,11 +709,6 @@ enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-enum DualCaptureAudioOutputPolicy: String, CaseIterable, Equatable, Sendable {
-    case moviesOnly
-    case moviesAndPCM24Bit
-}
-
 struct CaptureSettings: Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
@@ -769,7 +764,6 @@ struct CaptureSettings: Equatable, Sendable {
     var vectorscopeEnabled: Bool
     var frontScreenLightEnabled: Bool
     var includeAudio: Bool
-    var dualCaptureAudioOutputPolicy: DualCaptureAudioOutputPolicy
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool
@@ -825,7 +819,6 @@ struct CaptureSettings: Equatable, Sendable {
         vectorscopeEnabled: false,
         frontScreenLightEnabled: false,
         includeAudio: true,
-        dualCaptureAudioOutputPolicy: .moviesOnly,
         mirrorFrontCamera: true,
         focusExposureLocked: false,
         autoMacroEnabled: true,
