@@ -354,7 +354,12 @@ actor CameraCaptureService {
             "mode": settings.mode.rawValue
         ])
         lifecycle = .ready
-        return refreshedActiveCapability()
+        // The first single-camera start is also the one-time physical-sensor
+        // bootstrap. Subsequent starts reuse the cached registry and only
+        // refresh active-device fields.
+        return capability == .unavailable
+            ? discoverCapabilities()
+            : refreshedActiveCapability()
     }
 
     /// Rebuilds the active single-camera graph in place. Authorization and
