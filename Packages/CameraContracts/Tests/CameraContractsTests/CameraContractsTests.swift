@@ -8,6 +8,33 @@ import Testing
     #expect(try JSONDecoder().decode(CameraMode.self, from: data) == value)
 }
 
+@Test func sensorOrientationSnapshotSeparatesSensorAndOutputCanvas() throws {
+    let sensor = SensorUprightSnapshot(
+        role: .front,
+        position: .front,
+        deviceType: "AVCaptureDeviceTypeBuiltInTrueDepthCamera",
+        previewAngle: -90,
+        captureAngle: 450,
+        sourceWidth: -1,
+        sourceHeight: 1920,
+        orientationEpoch: 4,
+        revision: 2
+    )
+    let resolution = CameraOrientationResolution(
+        sensor: sensor,
+        canvas: .landscape,
+        mirror: true
+    )
+
+    #expect(sensor.previewAngle == 270)
+    #expect(sensor.captureAngle == 90)
+    #expect(sensor.sourceWidth == 0)
+    #expect(resolution.canvas == .landscape)
+    #expect(resolution.orientationEpoch == 4)
+    let data = try JSONEncoder().encode(resolution)
+    #expect(try JSONDecoder().decode(CameraOrientationResolution.self, from: data) == resolution)
+}
+
 @Test func rollingMultiPhotoPreviewUsesCapabilityQualifiedWindowsInCanonicalOrder() {
     let roles = MultiCameraRole.allCases
     let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }

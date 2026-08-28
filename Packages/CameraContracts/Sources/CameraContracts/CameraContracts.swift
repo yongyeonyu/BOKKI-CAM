@@ -43,6 +43,91 @@ public enum CameraOutputOrientation: String, Codable, CaseIterable, Sendable {
     case landscapeRight
 }
 
+public enum CameraSensorOrientationSource: String, Codable, CaseIterable, Sendable {
+    case rotationCoordinator
+    case validatedLastSnapshot
+    case unavailable
+}
+
+/// The immutable orientation facts read from one physical camera at graph
+/// configuration time.  Sensor direction is kept separate from the mode's
+/// output canvas so a portrait UI cannot silently rotate a landscape result.
+public struct SensorUprightSnapshot: Codable, Equatable, Sendable {
+    public let role: MultiCameraRole?
+    public let position: CameraPosition
+    public let deviceType: String
+    public let previewAngle: Double
+    public let captureAngle: Double
+    public let supportsMirroring: Bool
+    public let mirrorsByDefault: Bool
+    public let sourceWidth: Int?
+    public let sourceHeight: Int?
+    public let orientationEpoch: UInt64
+    public let revision: UInt64
+    public let source: CameraSensorOrientationSource
+
+    public init(
+        role: MultiCameraRole? = nil,
+        position: CameraPosition,
+        deviceType: String,
+        previewAngle: Double,
+        captureAngle: Double,
+        supportsMirroring: Bool = false,
+        mirrorsByDefault: Bool = false,
+        sourceWidth: Int? = nil,
+        sourceHeight: Int? = nil,
+        orientationEpoch: UInt64 = 0,
+        revision: UInt64 = 0,
+        source: CameraSensorOrientationSource = .rotationCoordinator
+    ) {
+        self.role = role
+        self.position = position
+        self.deviceType = deviceType
+        self.previewAngle = Self.normalizedAngle(previewAngle)
+        self.captureAngle = Self.normalizedAngle(captureAngle)
+        self.supportsMirroring = supportsMirroring
+        self.mirrorsByDefault = mirrorsByDefault
+        self.sourceWidth = sourceWidth.map { max(0, $0) }
+        self.sourceHeight = sourceHeight.map { max(0, $0) }
+        self.orientationEpoch = orientationEpoch
+        self.revision = revision
+        self.source = source
+    }
+
+    private static func normalizedAngle(_ angle: Double) -> Double {
+        guard angle.isFinite else { return 0 }
+        let normalized = angle.truncatingRemainder(dividingBy: 360)
+        return normalized >= 0 ? normalized : normalized + 360
+    }
+}
+
+public enum CameraModeOutputCanvas: String, Codable, CaseIterable, Sendable {
+    case followDevice
+    case portrait
+    case landscape
+}
+
+/// Resolves a sensor snapshot for a mode without conflating the physical
+/// sensor's upright direction with the final portrait/landscape raster.
+public struct CameraOrientationResolution: Codable, Equatable, Sendable {
+    public let sensor: SensorUprightSnapshot
+    public let canvas: CameraModeOutputCanvas
+    public let mirror: Bool
+    public let orientationEpoch: UInt64
+
+    public init(
+        sensor: SensorUprightSnapshot,
+        canvas: CameraModeOutputCanvas,
+        mirror: Bool,
+        orientationEpoch: UInt64? = nil
+    ) {
+        self.sensor = sensor
+        self.canvas = canvas
+        self.mirror = mirror
+        self.orientationEpoch = orientationEpoch ?? sensor.orientationEpoch
+    }
+}
+
 public struct CameraResourceBudget: Codable, Equatable, Sendable {
     public let maximumResidentBytes: UInt64
     public let maximumBufferedFrames: Int

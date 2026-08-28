@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CameraCore
 import CoreImage
 import CoreMedia
 import Foundation
@@ -50,6 +51,8 @@ actor CameraCaptureService {
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
     private var videoRotationAngle: CGFloat = 90
+    private let sensorOrientationRegistry = SensorOrientationRegistry()
+    private var sensorOrientationSnapshot: SensorUprightSnapshot?
     private var sensorRegistrySnapshot: SensorRegistrySnapshot?
     private var sensorRegistryGeneration: UInt64 = 0
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
@@ -1869,6 +1872,21 @@ actor CameraCaptureService {
         configureAudioWaveformDelegate()
         try configureModeSpecificCapture(for: settings, device: device)
         try configureDevice(device, for: settings)
+        let orientation = sensorOrientationRegistry.register(
+            device: device,
+            orientationEpoch: sensorRegistryGeneration
+        )
+        sensorOrientationSnapshot = orientation
+        CameraDiagnostics.shared.record("sensor_orientation_registered", fields: [
+            "position": orientation.position.rawValue,
+            "device_type": orientation.deviceType,
+            "preview_angle": String(orientation.previewAngle),
+            "capture_angle": String(orientation.captureAngle),
+            "source_dimensions": "\(orientation.sourceWidth ?? 0)x\(orientation.sourceHeight ?? 0)",
+            "epoch": String(orientation.orientationEpoch),
+            "revision": String(orientation.revision),
+            "source": orientation.source.rawValue
+        ])
         photoOutput.maxPhotoDimensions = selectedPhotoDimensions(for: settings, device: device)
         if !graph.movieOutput {
             hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
@@ -2528,8 +2546,18 @@ actor CameraCaptureService {
     ) {
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
-            if connection.isVideoRotationAngleSupported(videoRotationAngle) {
-                connection.videoRotationAngle = videoRotationAngle
+            let rotationAngle: CGFloat
+            if output === videoDataOutput {
+                rotationAngle = CGFloat(
+                    sensorOrientationSnapshot?.previewAngle ?? Double(videoRotationAngle)
+                )
+            } else {
+                rotationAngle = CGFloat(
+                    sensorOrientationSnapshot?.captureAngle ?? Double(videoRotationAngle)
+                )
+            }
+            if connection.isVideoRotationAngleSupported(rotationAngle) {
+                connection.videoRotationAngle = rotationAngle
             }
             if connection.isVideoMirroringSupported { connection.isVideoMirrored = mirrorFrontCamera }
             guard output === videoDataOutput,

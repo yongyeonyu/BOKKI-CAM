@@ -266,6 +266,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewRequestedPhotoDimensions: MultiPhotoDimensions?
     private var previewMaximumPhotoPixelCount: Int?
     private var videoRotationAngle: CGFloat = 90
+    private let sensorOrientationRegistry = SensorOrientationRegistry()
+    private var sensorOrientationSnapshots: [MultiCameraRole: SensorUprightSnapshot] = [:]
     private var previewCycleTransitionActive = false
     private let operationLock = NSLock()
     private let eventLock = NSLock()
@@ -460,6 +462,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewFrameStatistics.removeAll(keepingCapacity: false)
                 self.previewLastEncodedUptime.removeAll(keepingCapacity: false)
                 self.previewFrameSourceGenerations.removeAll(keepingCapacity: false)
+                self.sensorOrientationSnapshots.removeAll(keepingCapacity: false)
                 self.previewLayers.removeAll(keepingCapacity: false)
                 self.pendingFocusRequests.removeAll(keepingCapacity: false)
                 self.focusRequestGenerations.removeAll(keepingCapacity: false)
@@ -521,7 +524,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
                 for (role, output) in self.previewDataOutputs {
                     if let connection = output.connection(with: .video) {
-                        self.applyPreviewVideoTransform(to: connection, role: role)
+                        self.applyPreviewVideoTransform(
+                            to: connection,
+                            role: role,
+                            rotationAngle: angle
+                        )
                     }
                 }
                 for configured in self.configuredOutputs {
@@ -1370,6 +1377,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         try setPreviewFormat(on: device, preferLowestCost: false)
         try configureContinuousPreviewFocus(on: device)
+        let orientation = sensorOrientationRegistry.register(
+            device: device,
+            role: role,
+            previewLayer: previewLayers[role]?.layer,
+            orientationEpoch: previewCycleGeneration
+        )
+        sensorOrientationSnapshots[role] = orientation
+        emit("sensor_orientation_registered", [
+            "role": role.rawValue,
+            "position": orientation.position.rawValue,
+            "device_type": orientation.deviceType,
+            "preview_angle": String(orientation.previewAngle),
+            "capture_angle": String(orientation.captureAngle),
+            "source_dimensions": "\(orientation.sourceWidth ?? 0)x\(orientation.sourceHeight ?? 0)",
+            "epoch": String(orientation.orientationEpoch),
+            "revision": String(orientation.revision),
+            "source": orientation.source.rawValue
+        ])
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else {
             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
@@ -1392,7 +1417,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             throw MultiPhotoCaptureError.videoPortUnavailable(deviceID)
         }
         let photoConnection = AVCaptureConnection(inputPorts: [port], output: output)
-        applyVideoRotation(to: photoConnection)
+        applyVideoRotation(to: photoConnection, angle: CGFloat(orientation.captureAngle))
         guard session.canAddConnection(photoConnection) else {
             throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
         }
@@ -1427,7 +1452,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             }
             session.addOutputWithNoConnections(dataOutput)
             let dataConnection = AVCaptureConnection(inputPorts: [port], output: dataOutput)
-            applyPreviewVideoTransform(to: dataConnection, role: role)
+            applyPreviewVideoTransform(
+                to: dataConnection,
+                role: role,
+                rotationAngle: CGFloat(orientation.previewAngle)
+            )
             guard session.canAddConnection(dataConnection) else {
                 throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
             }
@@ -1679,7 +1708,26 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             throw MultiPhotoCaptureError.videoPortUnavailable(configured.deviceID)
         }
         let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
-        applyPreviewVideoTransform(to: connection, role: configured.role)
+        let orientation = sensorOrientationRegistry.register(
+            device: configured.device,
+            role: configured.role,
+            previewLayer: layer,
+            orientationEpoch: previewCycleGeneration
+        )
+        sensorOrientationSnapshots[configured.role] = orientation
+        applyPreviewVideoTransform(
+            to: connection,
+            role: configured.role,
+            rotationAngle: CGFloat(orientation.previewAngle)
+        )
+        emit("sensor_orientation_snapshot", [
+            "role": configured.role.rawValue,
+            "preview_angle": String(orientation.previewAngle),
+            "capture_angle": String(orientation.captureAngle),
+            "epoch": String(orientation.orientationEpoch),
+            "revision": String(orientation.revision),
+            "source": orientation.source.rawValue
+        ])
         guard session.canAddConnection(connection) else {
             throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
         }
@@ -1687,17 +1735,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         previewConnections.append(connection)
     }
 
-    private func applyVideoRotation(to connection: AVCaptureConnection) {
-        if connection.isVideoRotationAngleSupported(videoRotationAngle) {
-            connection.videoRotationAngle = videoRotationAngle
+    private func applyVideoRotation(
+        to connection: AVCaptureConnection,
+        angle: CGFloat? = nil
+    ) {
+        let resolvedAngle = angle ?? videoRotationAngle
+        if connection.isVideoRotationAngleSupported(resolvedAngle) {
+            connection.videoRotationAngle = resolvedAngle
         }
     }
 
     private func applyPreviewVideoTransform(
         to connection: AVCaptureConnection,
-        role: MultiCameraRole
+        role: MultiCameraRole,
+        rotationAngle: CGFloat? = nil
     ) {
-        applyVideoRotation(to: connection)
+        let resolvedAngle = rotationAngle
+            ?? CGFloat(sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle))
+        applyVideoRotation(to: connection, angle: resolvedAngle)
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = role == .front
