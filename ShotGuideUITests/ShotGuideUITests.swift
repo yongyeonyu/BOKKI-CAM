@@ -296,6 +296,45 @@ final class ShotGuideUITests: XCTestCase {
         add(screenshot)
     }
 
+    func testDualFormatSummaryUsesPerCameraValues() throws {
+        try XCTSkipIf(isSimulator, "듀얼 카메라 포맷 표시는 실기기에서 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideControlsExpanded"
+        ]
+        launchAndAssertSurface()
+
+        let summary = app.buttons["camera.dual.video.format.summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 20))
+        let summaryLabel = summary.label.lowercased()
+        XCTAssertTrue(summaryLabel.contains("전면") || summaryLabel.contains("front"))
+        XCTAssertTrue(summaryLabel.contains("후면") || summaryLabel.contains("back"))
+
+        summary.tap()
+        let frontMenu = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "front")
+        ).firstMatch
+        let localizedFrontMenu = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "전면")
+        ).firstMatch
+        let backMenu = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "back")
+        ).firstMatch
+        let localizedBackMenu = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "후면")
+        ).firstMatch
+        XCTAssertTrue(
+            frontMenu.waitForExistence(timeout: 5) || localizedFrontMenu.waitForExistence(timeout: 5),
+            "전면 side별 포맷 메뉴가 노출되지 않았습니다."
+        )
+        XCTAssertTrue(
+            backMenu.waitForExistence(timeout: 5) || localizedBackMenu.waitForExistence(timeout: 5),
+            "후면 side별 포맷 메뉴가 노출되지 않았습니다."
+        )
+    }
+
     func testDualRecordingKeepsWaveformsLiveThroughFileFinalization() throws {
         try XCTSkipIf(isSimulator, "멀티캠 녹화 파일은 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait

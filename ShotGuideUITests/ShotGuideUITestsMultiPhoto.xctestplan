@@ -46,6 +46,7 @@
       "selectedTests" : [
         "ShotGuideUITests/testMultiPhotoCaptureReturnsToReadyOnRealDevice",
         "ShotGuideUITests/testMultiPhotoTileSelectionTogglesOnRealDevice",
+        "ShotGuideUITests/testDualFormatSummaryUsesPerCameraValues",
         "ShotGuideUITests/testMultiPhotoRollingPreviewKeepsFourTileIdentitiesOnRealDevice",
         "ShotGuideUITests/testMultiPhotoRollingReliabilityWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoFocusMatrixWhenExplicitlyRequested",

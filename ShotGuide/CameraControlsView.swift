@@ -496,6 +496,28 @@ struct CameraControlsView: View {
         return "\(requested) → \(Int(applied))"
     }
 
+    private var sharedDualFormatTitle: String {
+        guard dualResolution(for: .front) == dualResolution(for: .back),
+              abs(dualFrameRate(for: .front) - dualFrameRate(for: .back)) < 0.1 else {
+            return cameraUIString("camera.value.individual")
+        }
+        return "\(videoResolutionLabel(dualResolution(for: .front))) · \(Int(dualFrameRate(for: .front))) FPS"
+    }
+
+    private func dualVideoOptionTitle(_ option: DualCaptureVideoOption) -> String {
+        "\(videoResolutionLabel(option.resolution)) · \(Int(option.frameRate)) FPS"
+    }
+
+    private func setSharedDualVideoOption(_ option: DualCaptureVideoOption) {
+        var updated = settings
+        updated.dualFrontVideoResolution = option.resolution
+        updated.dualFrontFrameRate = option.frameRate
+        updated.dualBackVideoResolution = option.resolution
+        updated.dualBackFrameRate = option.frameRate
+        settings = updated
+        notifySettingsChanged()
+    }
+
     private func supportsDualResolution(
         _ resolution: CaptureVideoResolution,
         side: DualCaptureCameraSide
@@ -804,6 +826,18 @@ struct CameraControlsView: View {
                                 Button("\(Int(frameRate)) fps") {
                                     setDualFrameRate(frameRate, side: side)
                                 }
+                            }
+                        }
+                    }
+                }
+                if !dualVideoOptions.isEmpty {
+                    settingMenu(
+                        title: cameraUIString("camera.menu.dualSharedFormat"),
+                        value: sharedDualFormatTitle
+                    ) {
+                        ForEach(dualVideoOptions, id: \.self) { option in
+                            Button(dualVideoOptionTitle(option)) {
+                                setSharedDualVideoOption(option)
                             }
                         }
                     }
