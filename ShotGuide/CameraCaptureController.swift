@@ -23,6 +23,7 @@ import enum ImagePipeline.MultiPhotoOutputFormat
 import ImageIO
 import struct LUTKit.LUTLibrary
 import Photos
+import SensorEngine
 import SwiftUI
 import UIKit
 
@@ -410,7 +411,25 @@ final class CameraCaptureController: ObservableObject {
 
     var multiPhotoCaptureEnabled: Bool {
         settings.mode != .multiPhoto
-            || (multiPhotoPlan?.kind != .unavailable && hasActiveCaptureSession)
+            || (
+                multiPhotoPlan?.kind != .unavailable
+                    && hasActiveCaptureSession
+                    && resourceAllows(.multiPhotoCapture)
+            )
+    }
+
+    var resourceAllocationPlanReadbackValue: String {
+        CameraDiagnostics.shared.resourceAllocationPlan?.readbackValue ?? "state=unavailable"
+    }
+
+    private func resourceAllows(_ feature: ResourceFeature) -> Bool {
+        CameraDiagnostics.shared.resourceAllocationPlan?.allows(feature) ?? true
+    }
+
+    private func resourceBlockReason(_ feature: ResourceFeature) -> String {
+        let plan = CameraDiagnostics.shared.resourceAllocationPlan
+        let reasons = plan?.reasons.joined(separator: ",") ?? "runtime_probe_pending"
+        return "\(feature.rawValue):\(reasons)"
     }
 
     var multiPhotoCapabilityReadbackValue: String {
@@ -1624,6 +1643,10 @@ final class CameraCaptureController: ObservableObject {
     private func capture(source: String) {
         guard !isModeTransitioning else { return }
         if settings.mode == .multiPhoto {
+            guard resourceAllows(.multiPhotoCapture) else {
+                publishError(CaptureError.unsupported(resourceBlockReason(.multiPhotoCapture)))
+                return
+            }
             captureMultiPhoto()
             return
         }
@@ -1635,6 +1658,10 @@ final class CameraCaptureController: ObservableObject {
             publishError(CaptureError.unsupported(
                 dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
             ))
+            return
+        }
+        if settings.mode.usesMultiCamSession && !resourceAllows(.multiCameraCapture) {
+            publishError(CaptureError.unsupported(resourceBlockReason(.multiCameraCapture)))
             return
         }
         if isRecording {
@@ -2545,6 +2572,15 @@ final class CameraCaptureController: ObservableObject {
                 let requestedMode = settings.mode
                 let requestedDualCapture = requestedMode.usesMultiCamSession
                 let requestedMultiPhoto = requestedMode == .multiPhoto
+                let requiredResourceFeature: ResourceFeature? = requestedMultiPhoto
+                    ? .multiPhotoCapture
+                    : requestedDualCapture ? .multiCameraCapture : nil
+                if let requiredResourceFeature,
+                   !resourceAllows(requiredResourceFeature) {
+                    accessState = .unavailable
+                    publishError(CaptureError.unsupported(resourceBlockReason(requiredResourceFeature)))
+                    return
+                }
                 let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
                 let requestedIndependentDualAspect = requestedMode == .dualAspect
                     && lensConfiguration.usesIndependentLenses
@@ -2585,6 +2621,10 @@ final class CameraCaptureController: ObservableObject {
                     return
                 }
                 let dualReport = await multiCamService.capabilityReport()
+                CameraDiagnostics.shared.recordRuntimeCaptureMetrics(
+                    hardwareCost: dualReport.hardwareCost,
+                    systemPressureCost: dualReport.systemPressureCost
+                )
                 availableDualBackCameraIDs = Set(await multiCamService.supportedBackCameraIDs())
                 if let selectedLensID = settings.dualBackLensID,
                    !availableDualBackCameraIDs.contains(selectedLensID) {
@@ -3536,6 +3576,14 @@ final class CameraCaptureController: ObservableObject {
                 } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording(
                         validateReadback: requestedReliabilitySoakProfile != nil
+                    )
+                    CameraDiagnostics.shared.recordRuntimeCaptureMetrics(
+                        hardwareCost: nil,
+                        systemPressureCost: nil,
+                        droppedFrameCount: take.readback?.droppedFrames ?? 0,
+                        writerBackPressureCount: Int(
+                            ((take.readback?.encoderBackPressure ?? 0) * 1_000).rounded()
+                        )
                     )
                     let takeDirectory = take.frontVideoURL.deletingLastPathComponent()
                     stagingDirectories.insert(takeDirectory)

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "profiles": [
     {
       "machineIdentifiers": ["iPhone15,2"],
@@ -13,7 +13,9 @@
       "cameraRoles": ["backUltraWide", "backWide", "backTelephoto", "front"],
       "preferredBufferedFrames": 6,
       "cacheMemoryFraction": 0.12,
-      "runtimeProbeRequired": true
+      "runtimeProbeRequired": true,
+      "resourceClass": "flagship",
+      "estimatedPhysicalMemoryBytes": 6442450944
     },
     {
       "machineIdentifiers": ["iPad14,5", "iPad14,6"],
@@ -27,7 +29,9 @@
       "cameraRoles": ["backUltraWide", "backWide", "front"],
       "preferredBufferedFrames": 8,
       "cacheMemoryFraction": 0.15,
-      "runtimeProbeRequired": true
+      "runtimeProbeRequired": true,
+      "resourceClass": "pro_tablet",
+      "estimatedPhysicalMemoryBytes": 8589934592
     }
   ]
 }

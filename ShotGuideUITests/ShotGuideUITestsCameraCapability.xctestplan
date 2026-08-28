@@ -8,6 +8,10 @@
           {
             "key" : "SHOTGUIDE_RUN_CAMERA_CAPABILITY",
             "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_RUN_RESOURCE_CAPABILITY",
+            "value" : "1"
           }
         ]
       }
@@ -28,7 +32,8 @@
         "name" : "ShotGuideUITests"
       },
       "selectedTests" : [
-        "ShotGuideUITests/testCameraFormatCapabilityInventoryWhenExplicitlyRequested"
+        "ShotGuideUITests/testCameraFormatCapabilityInventoryWhenExplicitlyRequested",
+        "ShotGuideUITests/testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested"
       ]
     }
   ],

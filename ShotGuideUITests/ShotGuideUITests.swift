@@ -1233,6 +1233,44 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
     }
 
+    func testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_RESOURCE_CAPABILITY"] == "1",
+            "실기기 resource probe는 전용 test plan에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "실행 기기 resource capability는 Simulator에서 판정하지 않습니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestResourceCapability"
+        ]
+        launchAndAssertSurface()
+
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.resource.capabilityReadback")
+            .firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 20))
+        let deadline = Date().addingTimeInterval(30)
+        var value = readback.value as? String ?? "state=checking"
+        while value == "state=unavailable", Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            value = readback.value as? String ?? "state=checking"
+        }
+        XCTAssertTrue(value.contains("tier="), "resource allocation readback이 없습니다: \(value)")
+        XCTAssertTrue(value.contains("bufferedFrames="))
+        XCTAssertTrue(value.contains("cacheBytes="))
+        XCTAssertTrue(value.contains("encoders="))
+        XCTAssertTrue(value.contains("reason="))
+
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "Runtime resource capability readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private var isSimulator: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["SIMULATOR_DEVICE_NAME"] != nil

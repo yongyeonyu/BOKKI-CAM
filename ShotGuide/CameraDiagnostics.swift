@@ -1,8 +1,11 @@
 import Foundation
 import OSLog
+import AVFoundation
+import Metal
 import UIKit
 import Darwin
 import SensorEngine
+import VideoToolbox
 
 struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
     let timestamp: String
@@ -114,6 +117,132 @@ enum CameraPrivacySanitizer {
     }
 }
 
+private enum RuntimeResourceProbe {
+    static func capture(
+        machineIdentifier: String,
+        volumeURL: URL,
+        fileManager: FileManager
+    ) -> RuntimeResourceSnapshot {
+        let processInfo = ProcessInfo.processInfo
+        let physicalMemory = processInfo.physicalMemory
+        let residentMemory = CameraDiagnostics.residentMemoryBytesForProbe()
+        let availableMemory = UInt64(max(0, os_proc_available_memory()))
+        let storageAttributes = try? fileManager.attributesOfFileSystem(forPath: volumeURL.path)
+        let availableStorage = (storageAttributes?[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
+        let gpu = MTLCreateSystemDefaultDevice()
+        let throughput = measureStorageWrite(
+            in: volumeURL,
+            fileManager: fileManager
+        )
+
+        return RuntimeResourceSnapshot(
+            machineIdentifier: machineIdentifier,
+            processorCount: processInfo.processorCount,
+            activeProcessorCount: processInfo.activeProcessorCount,
+            physicalMemoryBytes: physicalMemory,
+            availableMemoryBytes: availableMemory,
+            residentMemoryBytes: residentMemory,
+            gpuName: gpu?.name ?? "unavailable",
+            gpuRecommendedWorkingSetBytes: gpu?.recommendedMaxWorkingSetSize ?? 0,
+            availableStorageBytes: availableStorage,
+            measuredStorageWriteBytesPerSecond: throughput,
+            thermalState: thermalStateName(processInfo.thermalState),
+            lowPowerMode: processInfo.isLowPowerModeEnabled,
+            memoryPressure: memoryPressure(
+                availableMemoryBytes: availableMemory,
+                physicalMemoryBytes: physicalMemory
+            ),
+            codecs: codecCapabilities()
+        )
+    }
+
+    private static func measureStorageWrite(
+        in directory: URL,
+        fileManager: FileManager,
+        byteCount: Int = 1 * 1_024 * 1_024
+    ) -> Double? {
+        let url = directory.appendingPathComponent(
+            ".shotguide-storage-probe-\(UUID().uuidString)",
+            isDirectory: false
+        )
+        let data = Data(repeating: 0, count: byteCount)
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer { try? fileManager.removeItem(at: url) }
+
+        guard fileManager.createFile(atPath: url.path, contents: nil) else { return nil }
+        do {
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+            guard elapsed > 0 else { return nil }
+            return Double(byteCount) / elapsed
+        } catch {
+            return nil
+        }
+    }
+
+    private static func codecCapabilities() -> [RuntimeCodecCapability] {
+        [
+            RuntimeCodecCapability(
+                codec: "h264",
+                hardwareEncode: hardwareEncodeSupported(kCMVideoCodecType_H264),
+                hardwareDecode: VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+            ),
+            RuntimeCodecCapability(
+                codec: "hevc",
+                hardwareEncode: hardwareEncodeSupported(kCMVideoCodecType_HEVC),
+                hardwareDecode: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+            ),
+            RuntimeCodecCapability(
+                codec: "prores",
+                hardwareEncode: hardwareEncodeSupported(kCMVideoCodecType_AppleProRes422),
+                hardwareDecode: VTIsHardwareDecodeSupported(kCMVideoCodecType_AppleProRes422)
+            )
+        ]
+    }
+
+    private static func hardwareEncodeSupported(_ codec: CMVideoCodecType) -> Bool {
+        var encoderList: CFArray?
+        guard VTCopyVideoEncoderList(nil, &encoderList) == noErr,
+              let encoderList,
+              let encoders = encoderList as? [[String: Any]] else {
+            return false
+        }
+        let codecKey = kVTVideoEncoderList_CodecType as String
+        let hardwareKey = kVTVideoEncoderList_IsHardwareAccelerated as String
+        return encoders.contains { encoder in
+            guard let listedCodec = (encoder[codecKey] as? NSNumber)?.uint32Value,
+                  listedCodec == codec else { return false }
+            return (encoder[hardwareKey] as? NSNumber)?.boolValue
+                ?? (encoder[hardwareKey] as? Bool)
+                ?? false
+        }
+    }
+
+    private static func memoryPressure(
+        availableMemoryBytes: UInt64,
+        physicalMemoryBytes: UInt64
+    ) -> String {
+        guard physicalMemoryBytes > 0 else { return "unknown" }
+        let ratio = Double(availableMemoryBytes) / Double(physicalMemoryBytes)
+        if ratio < 0.05 { return "critical" }
+        if ratio < 0.15 { return "warning" }
+        return "normal"
+    }
+
+    private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+}
+
 /// Privacy-safe, persistent camera diagnostics. It records device and capture
 /// graph metadata only. Captured media paths, user-selected filenames, photo,
 /// video, audio, and user content are never written to the log. App-generated
@@ -123,12 +252,15 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     let sessionIdentifier: String
     let logURL: URL
+    private(set) var runtimeResourceSnapshot: RuntimeResourceSnapshot?
+    private(set) var resourceAllocationPlan: ResourceAllocationPlan?
 
     private let fileManager: FileManager
     private let lock = NSLock()
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
     private var sequence = 0
+    private var runtimeResourceProfile: DeviceResourceProfile?
     private let reliabilityHeartbeatQueue = DispatchQueue(
         label: "com.taption.shotguide.reliability-heartbeat",
         qos: .utility
@@ -164,6 +296,19 @@ final class CameraDiagnostics: @unchecked Sendable {
 
         let hardwareModel = Self.hardwareModel()
         let resourceProfile = try? DeviceCapabilityCatalog.bundled().profile(machineIdentifier: hardwareModel)
+        let runtimeSnapshot = RuntimeResourceProbe.capture(
+            machineIdentifier: hardwareModel,
+            volumeURL: directory,
+            fileManager: fileManager
+        )
+        let effectiveProfile = resourceProfile ?? .unknown
+        let allocationPlan = ResourceFeatureGate.plan(
+            snapshot: runtimeSnapshot,
+            profile: effectiveProfile
+        )
+        runtimeResourceProfile = effectiveProfile
+        runtimeResourceSnapshot = runtimeSnapshot
+        resourceAllocationPlan = allocationPlan
         record("diagnostics_session_started", fields: [
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build_number": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
@@ -175,6 +320,14 @@ final class CameraDiagnostics: @unchecked Sendable {
             "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
             "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState)
         ])
+        var resourceFields = runtimeSnapshot.diagnosticFields
+        resourceFields.merge(allocationPlan.diagnosticFields) { _, new in new }
+        resourceFields["known_device_profile"] = String(resourceProfile != nil)
+        resourceFields["runtime_probe_required"] = String(
+            effectiveProfile.runtimeProbeRequired || resourceProfile == nil
+        )
+        resourceFields["resource_class"] = effectiveProfile.resourceClass
+        record("runtime_resource_snapshot", fields: resourceFields)
         if let pending = UserDefaults.standard.dictionary(
             forKey: Self.cinematicFocusBreadcrumbKey
         ) as? [String: String] {
@@ -231,6 +384,29 @@ final class CameraDiagnostics: @unchecked Sendable {
         details["error_type"] = String(reflecting: type(of: error))
         details["error_description"] = error.localizedDescription
         record(event, fields: details)
+    }
+
+    func recordRuntimeCaptureMetrics(
+        hardwareCost: Float?,
+        systemPressureCost: Float?,
+        droppedFrameCount: Int = 0,
+        writerBackPressureCount: Int = 0
+    ) {
+        guard let snapshot = runtimeResourceSnapshot else { return }
+        let updated = snapshot.withCaptureMetrics(
+            cameraHardwareCost: hardwareCost.map { Double($0) } ?? snapshot.cameraHardwareCost,
+            cameraSystemPressureCost: systemPressureCost.map { Double($0) }
+                ?? snapshot.cameraSystemPressureCost,
+            droppedFrameCount: UInt64(max(0, droppedFrameCount)),
+            writerBackPressureCount: UInt64(max(0, writerBackPressureCount))
+        )
+        let profile = runtimeResourceProfile ?? .unknown
+        let plan = ResourceFeatureGate.plan(snapshot: updated, profile: profile)
+        runtimeResourceSnapshot = updated
+        resourceAllocationPlan = plan
+        var fields = updated.diagnosticFields
+        fields.merge(plan.diagnosticFields) { _, new in new }
+        record("runtime_resource_capture_update", fields: fields)
     }
 
     /// Device-only heartbeat for the opt-in long-running UI test. Simulator
@@ -441,6 +617,10 @@ final class CameraDiagnostics: @unchecked Sendable {
         case .full: return "full"
         @unknown default: return "unknown"
         }
+    }
+
+    static func residentMemoryBytesForProbe() -> UInt64 {
+        residentMemoryBytes()
     }
 
     private static func residentMemoryBytes() -> UInt64 {

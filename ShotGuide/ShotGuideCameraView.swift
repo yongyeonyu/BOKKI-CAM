@@ -390,6 +390,16 @@ struct GuideEditorView: View {
                         .allowsHitTesting(false)
                 }
 
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestResourceCapability") {
+                    Text("resource capability readback")
+                        .accessibilityIdentifier("shotguide.resource.capabilityReadback")
+                        .accessibilityValue(camera.resourceAllocationPlanReadbackValue)
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                }
+
                 captureStatusOverlay
                 if camera.settings.mode == .dualAspect,
                    !camera.dualAspectLensCaptureEnabled,
