@@ -67,6 +67,7 @@ struct GuideEditorView: View {
                             isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
+                            gridPreset: camera.settings.gridPreset,
                             videoRotationAngle: camera.videoRotationAngle,
                             onToggleSelection: camera.toggleMultiPhotoRole,
                             onFocus: camera.focusMultiPhotoRole,
@@ -79,7 +80,7 @@ struct GuideEditorView: View {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
-                            gridEnabled: camera.settings.gridEnabled,
+                            gridPreset: camera.settings.gridPreset,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
@@ -104,7 +105,7 @@ struct GuideEditorView: View {
                             session: camera.dualPreviewSession,
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
-                            configuration: camera.dualPreviewConfiguration,
+                            configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
                             lutItem: camera.activeDualPreviewLUT,
@@ -167,10 +168,10 @@ struct GuideEditorView: View {
                 }
 
                 CameraLevelFramingOverlay(
-                    gridEnabled: camera.settings.mode.usesMultiCamSession
+                    gridPreset: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
-                        ? false : camera.settings.gridEnabled,
+                        ? .off : camera.settings.gridPreset,
                     levelEnabled: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
@@ -1178,13 +1179,13 @@ private struct CreatorTeleprompterSettingsView: View {
 }
 
 private struct CameraLevelFramingOverlay: View {
-    let gridEnabled: Bool
+    let gridPreset: CameraGridPreset
     let levelEnabled: Bool
     @ObservedObject var monitor: CameraLevelMonitor
 
     var body: some View {
         CameraFramingOverlay(
-            gridEnabled: gridEnabled,
+            gridPreset: gridPreset,
             levelEnabled: levelEnabled && monitor.isAvailable,
             levelAngle: monitor.angle
         )

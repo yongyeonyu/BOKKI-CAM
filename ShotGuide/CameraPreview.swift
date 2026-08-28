@@ -2054,10 +2054,26 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 struct DualAspectPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let secondarySensorDriver: CameraSensorDriver?
-    let gridEnabled: Bool
+    let gridPreset: CameraGridPreset
     let rotationAngle: CGFloat
     let configuration: DualAspectPreviewConfiguration
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
+
+    init(
+        sensorDriver: CameraSensorDriver,
+        secondarySensorDriver: CameraSensorDriver? = nil,
+        gridPreset: CameraGridPreset = .off,
+        rotationAngle: CGFloat = 90,
+        configuration: DualAspectPreviewConfiguration,
+        onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
+    ) {
+        self.sensorDriver = sensorDriver
+        self.secondarySensorDriver = secondarySensorDriver
+        self.gridPreset = gridPreset
+        self.rotationAngle = rotationAngle
+        self.configuration = configuration
+        self.onConfigurationChanged = onConfigurationChanged
+    }
 
     init(
         sensorDriver: CameraSensorDriver,
@@ -2067,12 +2083,14 @@ struct DualAspectPreview: UIViewRepresentable {
         configuration: DualAspectPreviewConfiguration,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
     ) {
-        self.sensorDriver = sensorDriver
-        self.secondarySensorDriver = secondarySensorDriver
-        self.gridEnabled = gridEnabled
-        self.rotationAngle = rotationAngle
-        self.configuration = configuration
-        self.onConfigurationChanged = onConfigurationChanged
+        self.init(
+            sensorDriver: sensorDriver,
+            secondarySensorDriver: secondarySensorDriver,
+            gridPreset: gridEnabled ? .thirds : .off,
+            rotationAngle: rotationAngle,
+            configuration: configuration,
+            onConfigurationChanged: onConfigurationChanged
+        )
     }
 
     func makeUIView(context: Context) -> DualAspectPreviewView {
@@ -2081,7 +2099,7 @@ struct DualAspectPreview: UIViewRepresentable {
         view.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
-            gridEnabled: gridEnabled,
+            gridPreset: gridPreset,
             rotationAngle: rotationAngle,
             configuration: configuration
         )
@@ -2093,7 +2111,7 @@ struct DualAspectPreview: UIViewRepresentable {
         uiView.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
-            gridEnabled: gridEnabled,
+            gridPreset: gridPreset,
             rotationAngle: rotationAngle,
             configuration: configuration
         )
@@ -2137,7 +2155,7 @@ final class DualAspectPreviewView: UIView {
     func configure(
         sensorDriver: CameraSensorDriver,
         secondarySensorDriver: CameraSensorDriver?,
-        gridEnabled: Bool,
+        gridPreset: CameraGridPreset,
         rotationAngle: CGFloat,
         configuration: DualAspectPreviewConfiguration
     ) {
@@ -2154,8 +2172,8 @@ final class DualAspectPreviewView: UIView {
                 self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
             }
         }
-        verticalPane.gridEnabled = gridEnabled
-        horizontalPane.gridEnabled = gridEnabled
+        verticalPane.gridPreset = gridPreset
+        horizontalPane.gridPreset = gridPreset
         self.rotationAngle = rotationAngle
         sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
@@ -2340,7 +2358,12 @@ final class DualAspectPreviewView: UIView {
                 metalView.setNeedsDisplay()
             }
         }
-        var gridEnabled = false { didSet { gridLayer.isHidden = !gridEnabled } }
+        var gridPreset = CameraGridPreset.off {
+            didSet {
+                gridLayer.isHidden = !gridPreset.isVisible
+                setNeedsLayout()
+            }
+        }
 
         init(title: String, ratio: CGFloat, renderer: DualAspectMetalRenderer) {
             self.ratio = ratio
@@ -2393,11 +2416,9 @@ final class DualAspectPreviewView: UIView {
             metalView.frame = contentView.bounds
             gridLayer.frame = contentView.bounds
             let path = UIBezierPath()
-            for fraction in [CGFloat(1) / 3, CGFloat(2) / 3] {
-                path.move(to: CGPoint(x: contentView.bounds.width * fraction, y: 0))
-                path.addLine(to: CGPoint(x: contentView.bounds.width * fraction, y: contentView.bounds.height))
-                path.move(to: CGPoint(x: 0, y: contentView.bounds.height * fraction))
-                path.addLine(to: CGPoint(x: contentView.bounds.width, y: contentView.bounds.height * fraction))
+            for (start, end) in gridPreset.segments(in: contentView.bounds.size) {
+                path.move(to: start)
+                path.addLine(to: end)
             }
             gridLayer.path = path.cgPath
             titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
@@ -2567,6 +2588,8 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
     var pipRect: MultiCamPreviewNormalizedRect
     var frontGridEnabled: Bool
     var backGridEnabled: Bool
+    var frontGridPreset: CameraGridPreset?
+    var backGridPreset: CameraGridPreset?
     var pipCornerRadius: CGFloat
     var paneSpacing: CGFloat
     var pipMask: MultiCamPreviewMask?
@@ -2593,6 +2616,8 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
         pipRect: MultiCamPreviewNormalizedRect = .defaultPiP,
         frontGridEnabled: Bool = true,
         backGridEnabled: Bool = true,
+        frontGridPreset: CameraGridPreset? = nil,
+        backGridPreset: CameraGridPreset? = nil,
         pipCornerRadius: CGFloat = 18,
         paneSpacing: CGFloat = 1,
         pipMask: MultiCamPreviewMask = .roundedRectangle
@@ -2602,6 +2627,8 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
         self.pipRect = pipRect.clamped()
         self.frontGridEnabled = frontGridEnabled
         self.backGridEnabled = backGridEnabled
+        self.frontGridPreset = frontGridPreset ?? (frontGridEnabled ? .thirds : .off)
+        self.backGridPreset = backGridPreset ?? (backGridEnabled ? .thirds : .off)
         self.pipCornerRadius = max(0, pipCornerRadius)
         self.paneSpacing = max(0, paneSpacing)
         self.pipMask = pipMask
@@ -2614,6 +2641,23 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
             frontGridEnabled: gridEnabled,
             backGridEnabled: gridEnabled
         )
+    }
+
+    var resolvedFrontGridPreset: CameraGridPreset {
+        frontGridPreset ?? (frontGridEnabled ? .thirds : .off)
+    }
+
+    var resolvedBackGridPreset: CameraGridPreset {
+        backGridPreset ?? (backGridEnabled ? .thirds : .off)
+    }
+
+    func applyingGridPreset(_ preset: CameraGridPreset) -> Self {
+        var copy = self
+        copy.frontGridEnabled = preset.isVisible
+        copy.backGridEnabled = preset.isVisible
+        copy.frontGridPreset = preset
+        copy.backGridPreset = preset
+        return copy
     }
 }
 
@@ -2816,8 +2860,8 @@ final class MultiCamPreviewView: UIView {
             activePane = configuration.mainPane
             lastConfiguredConfiguration = configuration
         }
-        frontLayerView.gridEnabled = self.configuration.frontGridEnabled
-        backLayerView.gridEnabled = self.configuration.backGridEnabled
+        frontLayerView.gridPreset = self.configuration.resolvedFrontGridPreset
+        backLayerView.gridPreset = self.configuration.resolvedBackGridPreset
         configureLUTPreview(
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
@@ -2879,6 +2923,8 @@ final class MultiCamPreviewView: UIView {
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
         let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        frontLayerView.gridPreset = effectiveGridPreset(for: .front, pipPane: pipPane)
+        backLayerView.gridPreset = effectiveGridPreset(for: .back, pipPane: pipPane)
         frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
         backLayer.videoGravity = pipPane == .back ? .resizeAspectFill : .resizeAspect
         let circleScale: CGFloat = configuration.pipMask == .circle ? 1.12 : 1
@@ -2922,6 +2968,19 @@ final class MultiCamPreviewView: UIView {
 
     private func container(for pane: MultiCamPreviewPane) -> PreviewLayerContainer {
         pane == .front ? frontLayerView : backLayerView
+    }
+
+    private func effectiveGridPreset(
+        for pane: MultiCamPreviewPane,
+        pipPane: MultiCamPreviewPane?
+    ) -> CameraGridPreset {
+        let preset = pane == .front
+            ? configuration.resolvedFrontGridPreset
+            : configuration.resolvedBackGridPreset
+        guard preset.isVisible,
+              pane == pipPane,
+              configuration.pipMask == .circle else { return preset }
+        return .centerCross
     }
 
     private func setupGestures() {
@@ -3228,8 +3287,11 @@ final class MultiCamPreviewView: UIView {
         private let gridLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
         private weak var contentOverlay: UIView?
-        var gridEnabled = false {
-            didSet { gridLayer.isHidden = !gridEnabled }
+        var gridPreset = CameraGridPreset.off {
+            didSet {
+                gridLayer.isHidden = !gridPreset.isVisible
+                setNeedsLayout()
+            }
         }
 
         init(layer: AVCaptureVideoPreviewLayer) {
@@ -3256,11 +3318,9 @@ final class MultiCamPreviewView: UIView {
             contentOverlay?.frame = bounds
             gridLayer.frame = bounds
             let path = UIBezierPath()
-            for fraction in [CGFloat(1) / 3, CGFloat(2) / 3] {
-                path.move(to: CGPoint(x: bounds.width * fraction, y: 0))
-                path.addLine(to: CGPoint(x: bounds.width * fraction, y: bounds.height))
-                path.move(to: CGPoint(x: 0, y: bounds.height * fraction))
-                path.addLine(to: CGPoint(x: bounds.width, y: bounds.height * fraction))
+            for (start, end) in gridPreset.segments(in: bounds.size) {
+                path.move(to: start)
+                path.addLine(to: end)
             }
             gridLayer.path = path.cgPath
         }

@@ -16,6 +16,19 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testGridPresetsProvideStablePreviewGeometry() {
+        XCTAssertEqual(CameraGridPreset.off.normalizedSegments.count, 0)
+        XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)
+        XCTAssertEqual(CameraGridPreset.fourByFour.normalizedSegments.count, 6)
+        XCTAssertEqual(CameraGridPreset.centerCross.normalizedSegments.count, 2)
+        XCTAssertEqual(CameraGridPreset.goldenRatio.normalizedSegments.count, 4)
+        XCTAssertEqual(CameraGridPreset.square.segments(in: CGSize(width: 400, height: 200)).count, 4)
+        XCTAssertEqual(
+            CameraGridPreset.square.segments(in: CGSize(width: 400, height: 200)).first?.0,
+            CGPoint(x: 100, y: 0)
+        )
+    }
+
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
         var coordinator = ModePickerInteractionCoordinator()
         let gestureID = UUID()

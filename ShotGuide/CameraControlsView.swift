@@ -633,11 +633,11 @@ struct CameraControlsView: View {
                 .accessibilityLabel(lightAccessibilityLabel)
             }
             if capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw {
-                Button {
-                    settings.livePhotoEnabled.toggle()
-                    notifySettingsChanged()
-                } label: {
-                    Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+            Button {
+                settings.livePhotoEnabled.toggle()
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             }
@@ -646,6 +646,20 @@ struct CameraControlsView: View {
             }
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
+            Menu {
+                ForEach(CameraGridPreset.allCases) { preset in
+                    Button {
+                        setGridPreset(preset)
+                    } label: {
+                        Label(gridPresetTitle(preset), systemImage: preset.symbolName)
+                    }
+                }
+            } label: {
+                Image(systemName: settings.gridPreset.symbolName)
+            }
+            .accessibilityLabel(cameraUIString("camera.grid.title"))
+            .accessibilityValue(gridPresetTitle(settings.gridPreset))
+            .accessibilityIdentifier("shotguide.camera.grid")
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
@@ -746,6 +760,18 @@ struct CameraControlsView: View {
                 }
                 if showsProControls {
                     proControls
+                }
+                settingMenu(
+                    title: cameraUIString("camera.grid.title"),
+                    value: gridPresetTitle(settings.gridPreset)
+                ) {
+                    ForEach(CameraGridPreset.allCases) { preset in
+                        Button {
+                            setGridPreset(preset)
+                        } label: {
+                            Label(gridPresetTitle(preset), systemImage: preset.symbolName)
+                        }
+                    }
                 }
                 Button(action: onAdvancedSettings) {
                     Label("고급 설정", systemImage: "gearshape")
@@ -2069,6 +2095,19 @@ struct CameraControlsView: View {
     private func notifySettingsChanged() {
         onSettingsChanged(settings)
     }
+
+    private func setGridPreset(_ preset: CameraGridPreset) {
+        settings.gridPreset = preset
+        CameraDiagnostics.shared.record("grid_preset_changed", fields: [
+            "preset": preset.rawValue,
+            "mode": mode.rawValue
+        ])
+        notifySettingsChanged()
+    }
+
+    private func gridPresetTitle(_ preset: CameraGridPreset) -> String {
+        cameraUIString(preset.localizationKey)
+    }
 }
 
 // MARK: - Optional overlays
@@ -2076,14 +2115,32 @@ struct CameraControlsView: View {
 /// Preview/grid/level overlays are kept outside of the capture surface so
 /// guides and framing aids never become part of a saved asset.
 struct CameraFramingOverlay: View {
-    let gridEnabled: Bool
+    let gridPreset: CameraGridPreset
     let levelEnabled: Bool
     var levelAngle: Angle = .zero
+
+    init(
+        gridPreset: CameraGridPreset = .off,
+        levelEnabled: Bool,
+        levelAngle: Angle = .zero
+    ) {
+        self.gridPreset = gridPreset
+        self.levelEnabled = levelEnabled
+        self.levelAngle = levelAngle
+    }
+
+    init(gridEnabled: Bool, levelEnabled: Bool, levelAngle: Angle = .zero) {
+        self.init(
+            gridPreset: gridEnabled ? .thirds : .off,
+            levelEnabled: levelEnabled,
+            levelAngle: levelAngle
+        )
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                if gridEnabled {
+                if gridPreset.isVisible {
                     grid(in: proxy.size)
                 }
                 if levelEnabled {
@@ -2099,22 +2156,16 @@ struct CameraFramingOverlay: View {
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(cameraUIString(gridEnabled || levelEnabled
+        .accessibilityLabel(cameraUIString(gridPreset.isVisible || levelEnabled
             ? "camera.accessibility.framingVisible"
             : "camera.accessibility.framingHidden"))
     }
 
     private func grid(in size: CGSize) -> some View {
         Path { path in
-            let thirdWidth = size.width / 3
-            let thirdHeight = size.height / 3
-            for index in 1...2 {
-                let x = thirdWidth * CGFloat(index)
-                path.move(to: CGPoint(x: x, y: 0))
-                path.addLine(to: CGPoint(x: x, y: size.height))
-                let y = thirdHeight * CGFloat(index)
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: size.width, y: y))
+            for (start, end) in gridPreset.segments(in: size) {
+                path.move(to: start)
+                path.addLine(to: end)
             }
         }
         .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))

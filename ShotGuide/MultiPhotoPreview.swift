@@ -29,6 +29,7 @@ struct MultiPhotoPreview: View {
     let isFrontPreviewRefreshing: Bool
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
+    let gridPreset: CameraGridPreset
     let videoRotationAngle: CGFloat
     let onToggleSelection: (MultiCameraRole) -> Void
     let onFocus: (MultiCameraRole, CGPoint) -> Void
@@ -47,6 +48,7 @@ struct MultiPhotoPreview: View {
         isFrontPreviewRefreshing: Bool = false,
         selectedRoles: Set<MultiCameraRole> = Set(MultiCameraRole.allCases),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
+        gridPreset: CameraGridPreset = .off,
         videoRotationAngle: CGFloat = 90,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
@@ -62,6 +64,7 @@ struct MultiPhotoPreview: View {
         self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
         self.selectedRoles = selectedRoles
         self.focusStates = focusStates
+        self.gridPreset = gridPreset
         self.videoRotationAngle = videoRotationAngle
         self.onToggleSelection = onToggleSelection
         self.onFocus = onFocus
@@ -202,6 +205,12 @@ struct MultiPhotoPreview: View {
             fallbackContent(for: role, availability: availability)
                 .opacity(hasSurface ? 0 : 1)
                 .allowsHitTesting(false)
+
+            CameraFramingOverlay(
+                gridPreset: gridPreset,
+                levelEnabled: false
+            )
+            .allowsHitTesting(false)
 
             MultiPhotoInteractionView(
                 sourceAspectRatio: sourceAspectRatio,

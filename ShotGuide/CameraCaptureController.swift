@@ -5374,7 +5374,12 @@ final class CameraCaptureController: ObservableObject {
         if let position = defaults.string(forKey: "camera.position").flatMap(CameraLensPosition.init(rawValue:)) {
             settings.position = position
         }
-        settings.gridEnabled = defaults.object(forKey: "camera.grid") as? Bool ?? settings.gridEnabled
+        if let preset = defaults.string(forKey: "camera.gridPreset")
+            .flatMap(CameraGridPreset.init(rawValue:)) {
+            settings.gridPreset = preset
+        } else {
+            settings.gridEnabled = defaults.object(forKey: "camera.grid") as? Bool ?? settings.gridEnabled
+        }
         settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
         settings.hdrEnabled = defaults.object(forKey: "camera.hdr") as? Bool ?? settings.hdrEnabled
         settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
@@ -5473,6 +5478,7 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
         defaults.set(settings.position.rawValue, forKey: "camera.position")
         defaults.set(settings.gridEnabled, forKey: "camera.grid")
+        defaults.set(settings.gridPreset.rawValue, forKey: "camera.gridPreset")
         defaults.set(settings.levelEnabled, forKey: "camera.level")
         defaults.set(settings.hdrEnabled, forKey: "camera.hdr")
         defaults.set(settings.livePhotoEnabled, forKey: "camera.livePhoto")
