@@ -1075,6 +1075,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(budget.state(for: 30_000_000), "unknown")
     }
 
+    func testDualCaptureStoragePressureEscalatesAndRecoversWithHysteresis() {
+        var controller = DualCaptureStoragePressureController()
+        let pressure = { (now: TimeInterval) in
+            controller.observe(
+                requiredBitsPerSecond: 80_000_000,
+                safeVideoBitsPerSecond: 20_000_000,
+                backPressureRate: 0,
+                now: now
+            )
+        }
+
+        XCTAssertEqual(pressure(0)?.to, .bandwidthWarning)
+        XCTAssertEqual(pressure(2)?.to, .bitrateReduce)
+        XCTAssertEqual(pressure(4)?.to, .resolutionFPSReduce)
+        XCTAssertEqual(pressure(6)?.to, .emergencyDrop)
+        XCTAssertEqual(controller.adaptationAction, .dropVideoFrames)
+
+        XCTAssertNil(controller.observe(
+            requiredBitsPerSecond: 10_000_000,
+            safeVideoBitsPerSecond: 20_000_000,
+            backPressureRate: 0,
+            now: 8
+        ))
+        XCTAssertEqual(controller.observe(
+            requiredBitsPerSecond: 10_000_000,
+            safeVideoBitsPerSecond: 20_000_000,
+            backPressureRate: 0,
+            now: 10
+        )?.to, .resolutionFPSReduce)
+        XCTAssertEqual(controller.state, .resolutionFPSReduce)
+    }
+
     func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDiagnosticsPrivacy-\(UUID().uuidString)", isDirectory: true)

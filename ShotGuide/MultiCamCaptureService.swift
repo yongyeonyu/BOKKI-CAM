@@ -495,6 +495,129 @@ struct DualCaptureStorageBudget: Equatable, Sendable {
     }
 }
 
+enum DualCaptureStoragePressureState: String, Codable, Equatable, Sendable {
+    case normal
+    case bandwidthWarning
+    case bitrateReduce
+    case resolutionFPSReduce
+    case emergencyDrop
+
+    var adaptationAction: DualCaptureStorageAdaptationAction {
+        switch self {
+        case .normal: return .keepProfile
+        case .bandwidthWarning: return .observe
+        case .bitrateReduce: return .lowerBitrateAtNextSegment
+        case .resolutionFPSReduce: return .lowerResolutionOrFPSAtNextSegment
+        case .emergencyDrop: return .dropVideoFrames
+        }
+    }
+
+    fileprivate var next: Self? {
+        switch self {
+        case .normal: return .bandwidthWarning
+        case .bandwidthWarning: return .bitrateReduce
+        case .bitrateReduce: return .resolutionFPSReduce
+        case .resolutionFPSReduce: return .emergencyDrop
+        case .emergencyDrop: return nil
+        }
+    }
+
+    fileprivate var previous: Self? {
+        switch self {
+        case .normal: return nil
+        case .bandwidthWarning: return .normal
+        case .bitrateReduce: return .bandwidthWarning
+        case .resolutionFPSReduce: return .bitrateReduce
+        case .emergencyDrop: return .resolutionFPSReduce
+        }
+    }
+}
+
+enum DualCaptureStorageAdaptationAction: String, Codable, Equatable, Sendable {
+    case keepProfile
+    case observe
+    case lowerBitrateAtNextSegment
+    case lowerResolutionOrFPSAtNextSegment
+    case dropVideoFrames
+}
+
+struct DualCaptureStoragePressureTransition: Equatable, Sendable {
+    let from: DualCaptureStoragePressureState
+    let to: DualCaptureStoragePressureState
+    let action: DualCaptureStorageAdaptationAction
+    let reason: String
+}
+
+struct DualCaptureStoragePressureController: Equatable, Sendable {
+    static let minimumStateDwellSeconds: TimeInterval = 2
+    static let healthySamplesToRecover = 2
+    static let backPressureWarningRate = 0.05
+
+    private(set) var state: DualCaptureStoragePressureState = .normal
+    private(set) var pressureSamples = 0
+    private(set) var healthySamples = 0
+    private(set) var stateEnteredAt: TimeInterval?
+
+    var adaptationAction: DualCaptureStorageAdaptationAction { state.adaptationAction }
+
+    mutating func observe(
+        requiredBitsPerSecond: Int,
+        safeVideoBitsPerSecond: Int?,
+        backPressureRate: Double,
+        now: TimeInterval
+    ) -> DualCaptureStoragePressureTransition? {
+        guard now.isFinite else { return nil }
+        let storageOverBudget = safeVideoBitsPerSecond.map {
+            requiredBitsPerSecond > max(0, $0)
+        } ?? false
+        let writerUnderPressure = backPressureRate.isFinite
+            && backPressureRate >= Self.backPressureWarningRate
+        let overloaded = storageOverBudget || writerUnderPressure
+        let enteredAt = stateEnteredAt ?? now
+        guard now - enteredAt >= Self.minimumStateDwellSeconds || stateEnteredAt == nil else {
+            if overloaded {
+                pressureSamples += 1
+                healthySamples = 0
+            } else {
+                healthySamples += 1
+                pressureSamples = 0
+            }
+            return nil
+        }
+
+        if overloaded {
+            pressureSamples += 1
+            healthySamples = 0
+            guard let next = state.next else { return nil }
+            let previous = state
+            state = next
+            stateEnteredAt = now
+            pressureSamples = 0
+            return DualCaptureStoragePressureTransition(
+                from: previous,
+                to: next,
+                action: next.adaptationAction,
+                reason: storageOverBudget ? "storage_over_budget" : "writer_back_pressure"
+            )
+        }
+
+        pressureSamples = 0
+        healthySamples += 1
+        guard healthySamples >= Self.healthySamplesToRecover,
+              let previous = state.previous else { return nil }
+        let oldState = state
+        state = previous
+        stateEnteredAt = now
+        healthySamples = 0
+        return DualCaptureStoragePressureTransition(
+            from: oldState,
+            to: previous,
+            action: previous.adaptationAction,
+            reason: "healthy_hysteresis"
+        )
+    }
+}
+
 enum DualCaptureBitratePlanner {
     static let minimumStreamBitsPerSecond = 5_000_000
     static let maximumAggregateBitsPerSecond = 30_000_000
@@ -642,6 +765,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var audioAppendAttempts = 0
     private var audioBackPressureDrops = 0
     private var videoAppendFailureReasons: [String: Int] = [:]
+    private var storagePressureController = DualCaptureStoragePressureController()
+    private var appliedVideoBitsPerSecond = 0
+    private var lastStoragePressureObservationUptime: TimeInterval = 0
 
     init(
         frontURL: URL,
@@ -997,6 +1123,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
             let appliedAggregateBitsPerSecond =
                 bitratePlan.appliedFrontBitsPerSecond + bitratePlan.appliedBackBitsPerSecond
+            appliedVideoBitsPerSecond = appliedAggregateBitsPerSecond
             let storageState = storageBudget.state(for: appliedAggregateBitsPerSecond)
             CameraDiagnostics.shared.record("multicam_storage_budget", fields: [
                 "measured_write_bytes_per_second": storageBudget.measuredWriteBytesPerSecond.map {
@@ -1017,6 +1144,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 ),
                 "applied_video_bits_per_second": String(appliedAggregateBitsPerSecond),
                 "state": storageState,
+                "adaptation_action": storagePressureController.adaptationAction.rawValue,
                 "safe_fraction": String(format: "%.2f", DualCaptureStorageBudget.safeWriteFraction)
             ])
             CameraDiagnostics.shared.record("multicam_encoding_bitrate_plan", fields: [
@@ -1297,11 +1425,31 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return false
         }
         writerLock.lock()
+        var pressureTransition: DualCaptureStoragePressureTransition?
         lock.lock()
         let canAppend = !didFinish && startupError == nil
+        let shouldDropForStoragePressure = canAppend
+            && storagePressureController.adaptationAction == .dropVideoFrames
+        if shouldDropForStoragePressure {
+            videoAppendAttempts += 1
+            videoBackPressureDrops += 1
+            videoAppendFailureReasons["storage_emergency_drop", default: 0] += 1
+            pressureTransition = observeStoragePressureLocked(
+                now: ProcessInfo.processInfo.systemUptime
+            )
+        }
         lock.unlock()
         guard canAppend else {
             writerLock.unlock()
+            return false
+        }
+        if shouldDropForStoragePressure {
+            writerLock.unlock()
+            CameraDiagnostics.shared.record("multicam_storage_emergency_drop", fields: [
+                "reason": "storage_pressure",
+                "applied_video_bits_per_second": String(appliedVideoBitsPerSecond)
+            ])
+            recordStoragePressureTransition(pressureTransition)
             return false
         }
         let result: VideoAppendResult
@@ -1312,16 +1460,61 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 ? .accepted
                 : .rejected("sample_buffer_append_failed")
         }
-        writerLock.unlock()
         lock.lock()
         videoAppendAttempts += 1
         if case let .rejected(reason) = result {
             videoBackPressureDrops += 1
             videoAppendFailureReasons[reason, default: 0] += 1
         }
+        pressureTransition = observeStoragePressureLocked(
+            now: ProcessInfo.processInfo.systemUptime
+        )
         lock.unlock()
+        writerLock.unlock()
+        recordStoragePressureTransition(pressureTransition)
         if case .accepted = result { return true }
         return false
+    }
+
+    private func recordStoragePressureTransition(
+        _ transition: DualCaptureStoragePressureTransition?
+    ) {
+        guard let transition else { return }
+        CameraDiagnostics.shared.record("multicam_storage_pressure_transition", fields: [
+            "from": transition.from.rawValue,
+            "to": transition.to.rawValue,
+            "action": transition.action.rawValue,
+            "reason": transition.reason,
+            "required_bits_per_second": String(
+                storageBudget.requiredBitsPerSecond(
+                    videoBitsPerSecond: appliedVideoBitsPerSecond
+                )
+            ),
+            "safe_video_bits_per_second": storageBudget.maximumVideoBitsPerSecond.map(String.init)
+                ?? "unknown",
+            "back_pressure_rate": String(format: "%.4f", backPressureRate())
+        ])
+    }
+
+    private func observeStoragePressureLocked(
+        now: TimeInterval
+    ) -> DualCaptureStoragePressureTransition? {
+        guard appliedVideoBitsPerSecond > 0,
+              now - lastStoragePressureObservationUptime >= 2 else {
+            return nil
+        }
+        lastStoragePressureObservationUptime = now
+        let rate = videoAppendAttempts > 0
+            ? Double(videoBackPressureDrops) / Double(videoAppendAttempts)
+            : 0
+        return storagePressureController.observe(
+            requiredBitsPerSecond: storageBudget.requiredBitsPerSecond(
+                videoBitsPerSecond: appliedVideoBitsPerSecond
+            ),
+            safeVideoBitsPerSecond: storageBudget.maximumVideoBitsPerSecond,
+            backPressureRate: rate,
+            now: now
+        )
     }
 
     private func waitForGroup(_ group: DispatchGroup, timeout: TimeInterval) async -> Bool {
