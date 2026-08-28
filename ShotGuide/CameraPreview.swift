@@ -1035,6 +1035,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var consecutiveRenderFailures = 0
     private var firstRenderFailureUptime: TimeInterval?
     private var lastInputTimestamp: CMTime?
+    private var lastInputUptime = ProcessInfo.processInfo.systemUptime
+    private var lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
+    private var watchdogTimer: Timer?
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
@@ -1088,6 +1091,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             rendererFailureReported = false
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
+            lastInputUptime = ProcessInfo.processInfo.systemUptime
+            lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
         }
         renderLock.unlock()
         if itemChanged {
@@ -1106,10 +1111,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 self?.receive(pixelBuffer, timestamp: timestamp)
             }
         }
+        startWatchdogIfNeeded()
         metalView.setNeedsDisplay()
     }
 
     func disconnect() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
         removeLiveFrameHandler()
         sensorDriver = nil
         renderLock.lock()
@@ -1135,6 +1143,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.lock()
         receivedFrameCount += 1
         lastInputTimestamp = timestamp
+        lastInputUptime = ProcessInfo.processInfo.systemUptime
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         if renderInFlight {
             droppedFrameCount += 1
@@ -1266,6 +1275,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderInFlight = false
         if let commandBuffer, commandBuffer.status == .completed {
             completedFrameCount += 1
+            lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
         } else if commandBuffer != nil {
@@ -1295,6 +1305,33 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         DispatchQueue.main.async { [weak self] in
             self?.metalView.setNeedsDisplay()
         }
+    }
+
+    private func startWatchdogIfNeeded() {
+        guard watchdogTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.checkRendererLiveness()
+        }
+        watchdogTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func checkRendererLiveness() {
+        renderLock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let hasReceivedFrame = receivedFrameCount > 0
+        let inputAge = now - lastInputUptime
+        let renderAge = now - lastRenderCompletionUptime
+        let inFlight = renderInFlight
+        renderLock.unlock()
+
+        guard hasReceivedFrame else { return }
+        if inputAge >= 1 {
+            noteRenderFailure(reason: "sensor_frame_stalled")
+        } else if inFlight && renderAge >= 0.75 {
+            noteRenderFailure(reason: "gpu_completion_timeout")
+        }
+        recordHeartbeatIfNeeded()
     }
 
     private func noteRenderFailure(reason: String) {
@@ -1344,6 +1381,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "drawable_nil_count": String(drawableNilCount),
             "command_buffer_error_count": String(commandBufferErrorCount),
             "consecutive_render_failures": String(consecutiveRenderFailures),
+            "input_age_ms": String(format: "%.1f", max(0, now - lastInputUptime) * 1_000),
+            "render_completion_age_ms": String(format: "%.1f", max(0, now - lastRenderCompletionUptime) * 1_000),
             "last_pts_seconds": lastInputTimestamp.map { String(CMTimeGetSeconds($0)) } ?? "unknown",
             "renderer_fallback_reported": String(rendererFailureReported)
         ]
