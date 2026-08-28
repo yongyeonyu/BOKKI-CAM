@@ -148,6 +148,46 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertEqual(survival.maxConcurrentWorkers, 1)
     }
 
+    func testFormatRecoveryOnlyRestoresAutomaticIdleResourceFallbacks() {
+        let policy = DualCaptureFormatRecoveryPolicy()
+
+        XCTAssertTrue(policy.shouldRestoreRequestedFormat(
+            performancePolicy: .automatic,
+            wasResourceLimited: true,
+            tier: .maximum,
+            isRecording: false,
+            memoryWarning: false
+        ))
+        XCTAssertFalse(policy.shouldRestoreRequestedFormat(
+            performancePolicy: .resolutionAndFrameRatePriority,
+            wasResourceLimited: true,
+            tier: .maximum,
+            isRecording: false,
+            memoryWarning: false
+        ))
+        XCTAssertFalse(policy.shouldRestoreRequestedFormat(
+            performancePolicy: .automatic,
+            wasResourceLimited: true,
+            tier: .maximum,
+            isRecording: true,
+            memoryWarning: false
+        ))
+        XCTAssertFalse(policy.shouldRestoreRequestedFormat(
+            performancePolicy: .automatic,
+            wasResourceLimited: true,
+            tier: .maximum,
+            isRecording: false,
+            memoryWarning: true
+        ))
+        XCTAssertFalse(policy.shouldRestoreRequestedFormat(
+            performancePolicy: .automatic,
+            wasResourceLimited: false,
+            tier: .maximum,
+            isRecording: false,
+            memoryWarning: false
+        ))
+    }
+
     func testResourceSnapshotAndDecisionRoundTripThroughCodable() throws {
         let snapshot = DualCaptureResourceSnapshot(
             activeProcessorCount: 6,

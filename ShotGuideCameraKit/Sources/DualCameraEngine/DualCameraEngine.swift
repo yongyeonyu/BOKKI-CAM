@@ -89,6 +89,27 @@ public struct DualCaptureResourceDecision: Codable, Equatable, Sendable {
     }
 }
 
+/// Decides whether a resource-limited format may be retried without changing
+/// the user's requested format.  Recovery is intentionally restricted to an
+/// idle automatic-policy graph after the device returns to the maximum tier.
+public struct DualCaptureFormatRecoveryPolicy: Sendable {
+    public init() {}
+
+    public func shouldRestoreRequestedFormat(
+        performancePolicy: VideoPerformancePolicy,
+        wasResourceLimited: Bool,
+        tier: DualCaptureQualityTier,
+        isRecording: Bool,
+        memoryWarning: Bool
+    ) -> Bool {
+        performancePolicy == .automatic
+            && wasResourceLimited
+            && tier == .maximum
+            && !isRecording
+            && !memoryWarning
+    }
+}
+
 /// Pure policy for selecting a sustainable quality level before the capture
 /// graph is changed. It has no AVFoundation or device side effects.
 public struct DualCaptureResourceGovernor: Sendable {

@@ -2573,6 +2573,7 @@ actor MultiCamCaptureService {
     private var recordingRotationAngle: CGFloat = 90
     private var receivedMemoryWarning = false
     private let resourceGovernor = DualCaptureResourceGovernor()
+    private let formatRecoveryPolicy = DualCaptureFormatRecoveryPolicy()
     private let frameTelemetry = DualCaptureFrameTelemetry()
 
     init() {
@@ -2771,7 +2772,78 @@ actor MultiCamCaptureService {
         if memoryWarning { receivedMemoryWarning = true }
         let decision = resourceDecision()
         recordResourceDecision(decision)
+        let wasResourceLimited = appliedVideoConfiguration?.fallbackReasons.contains {
+            $0.hasPrefix("resource_")
+        } ?? false
+        let shouldAttemptRestore = formatRecoveryPolicy.shouldRestoreRequestedFormat(
+            performancePolicy: requestedVideoConfiguration.performancePolicy,
+            wasResourceLimited: wasResourceLimited,
+            tier: decision.tier,
+            isRecording: isRecording,
+            memoryWarning: receivedMemoryWarning
+        )
+        if shouldAttemptRestore {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                await self?.attemptRequestedConfigurationRestore()
+            }
+        }
         return decision
+    }
+
+    private func attemptRequestedConfigurationRestore() async {
+        guard !isRecording else { return }
+        let recoveredDecision = resourceDecision()
+        let stillResourceLimited = appliedVideoConfiguration?.fallbackReasons.contains {
+            $0.hasPrefix("resource_")
+        } ?? false
+        guard formatRecoveryPolicy.shouldRestoreRequestedFormat(
+            performancePolicy: requestedVideoConfiguration.performancePolicy,
+            wasResourceLimited: stillResourceLimited,
+            tier: recoveredDecision.tier,
+            isRecording: false,
+            memoryWarning: receivedMemoryWarning
+        ) else { return }
+        await restoreRequestedVideoConfiguration()
+    }
+
+    private func restoreRequestedVideoConfiguration() async {
+        guard configured, !isRecording else { return }
+        do {
+            let restored = try applyVideoConfiguration(requestedVideoConfiguration)
+            appliedVideoConfiguration = DualCaptureAppliedVideoConfiguration(
+                requested: requestedVideoConfiguration,
+                applied: restored.applied,
+                frontWidth: restored.frontWidth,
+                frontHeight: restored.frontHeight,
+                backWidth: restored.backWidth,
+                backHeight: restored.backHeight,
+                didFallback: restored.didFallback,
+                frontFormatID: restored.frontFormatID,
+                backFormatID: restored.backFormatID,
+                frontFrameRate: restored.frontFrameRate,
+                backFrameRate: restored.backFrameRate,
+                fallbackReasons: restored.fallbackReasons
+            )
+            let requestedResolution = requestedVideoConfiguration.resolution.rawValue
+            let requestedFPS = String(requestedVideoConfiguration.frameRate)
+            let frontAppliedResolution = restored.applied.resolution(for: .front).rawValue
+            let backAppliedResolution = restored.applied.resolution(for: .back).rawValue
+            let frontAppliedFPS = restored.frontFrameRate.map { String($0) } ?? "unknown"
+            let backAppliedFPS = restored.backFrameRate.map { String($0) } ?? "unknown"
+            CameraDiagnostics.shared.record("multicam_video_configuration_restored", fields: [
+                "requested_resolution": requestedResolution,
+                "requested_fps": requestedFPS,
+                "front_applied_resolution": frontAppliedResolution,
+                "back_applied_resolution": backAppliedResolution,
+                "front_applied_fps": frontAppliedFPS,
+                "back_applied_fps": backAppliedFPS,
+                "fallback_reasons": restored.fallbackReasons.joined(separator: ",")
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "multicam_video_configuration_restore_failed")
+        }
     }
 
     func setRecordingRotationAngle(_ angle: CGFloat) {
