@@ -1107,6 +1107,39 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(controller.state, .resolutionFPSReduce)
     }
 
+    func testDualCaptureSegmentProfilePlannerChangesOnlyAtPressureLevel() {
+        let base = DualCaptureSegmentProfile(
+            width: 3_840,
+            height: 2_160,
+            frameRate: 60,
+            videoBitsPerSecond: 40_000_000
+        )
+
+        XCTAssertEqual(
+            DualCaptureSegmentProfilePlanner.profile(for: .normal, base: base),
+            base
+        )
+        let bitrate = DualCaptureSegmentProfilePlanner.profile(for: .bitrateReduce, base: base)
+        XCTAssertEqual(bitrate.width, 3_840)
+        XCTAssertEqual(bitrate.height, 2_160)
+        XCTAssertEqual(bitrate.frameRate, 60)
+        XCTAssertLessThan(bitrate.videoBitsPerSecond, base.videoBitsPerSecond)
+
+        let reduced = DualCaptureSegmentProfilePlanner.profile(
+            for: .resolutionFPSReduce,
+            base: base
+        )
+        XCTAssertEqual(reduced.width, 1_920)
+        XCTAssertEqual(reduced.height, 1_080)
+        XCTAssertEqual(reduced.frameRate, 30)
+        XCTAssertLessThan(reduced.videoBitsPerSecond, bitrate.videoBitsPerSecond)
+        XCTAssertEqual(
+            DualCaptureSegmentProfilePlanner.profile(for: .emergencyDrop, base: base),
+            reduced
+        )
+        XCTAssertEqual(DualCaptureSegmentProfilePlanner.segmentDurationSeconds, 3)
+    }
+
     func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDiagnosticsPrivacy-\(UUID().uuidString)", isDirectory: true)

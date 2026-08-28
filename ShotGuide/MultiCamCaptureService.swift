@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import CoreMedia
+import CoreImage
 import DualCameraEngine
 import Foundation
 import VideoToolbox
@@ -618,6 +619,61 @@ struct DualCaptureStoragePressureController: Equatable, Sendable {
     }
 }
 
+struct DualCaptureSegmentProfile: Equatable, Sendable {
+    let width: Int
+    let height: Int
+    let frameRate: Double
+    let videoBitsPerSecond: Int
+
+    var pixelCount: Int { max(1, width) * max(1, height) }
+}
+
+enum DualCaptureSegmentProfilePlanner {
+    static let segmentDurationSeconds: TimeInterval = 3
+
+    static func profile(
+        for state: DualCaptureStoragePressureState,
+        base: DualCaptureSegmentProfile
+    ) -> DualCaptureSegmentProfile {
+        let width = max(2, base.width) & ~1
+        let height = max(2, base.height) & ~1
+        switch state {
+        case .normal, .bandwidthWarning:
+            return base
+        case .bitrateReduce:
+            return DualCaptureSegmentProfile(
+                width: width,
+                height: height,
+                frameRate: max(1, base.frameRate),
+                videoBitsPerSecond: max(
+                    DualCaptureBitratePlanner.minimumStreamBitsPerSecond,
+                    Int(Double(base.videoBitsPerSecond) * 0.65)
+                )
+            )
+        case .resolutionFPSReduce, .emergencyDrop:
+            let scale = min(
+                1,
+                1_920 / Double(width),
+                1_080 / Double(height)
+            )
+            let reducedWidth = max(2, Int((Double(width) * scale).rounded(.down))) & ~1
+            let reducedHeight = max(2, Int((Double(height) * scale).rounded(.down))) & ~1
+            let reducedFrameRate = min(max(1, base.frameRate), 30)
+            let pixelRatio = Double(reducedWidth * reducedHeight) / Double(max(1, width * height))
+            let frameRatio = reducedFrameRate / max(base.frameRate, 1)
+            return DualCaptureSegmentProfile(
+                width: reducedWidth,
+                height: reducedHeight,
+                frameRate: reducedFrameRate,
+                videoBitsPerSecond: max(
+                    DualCaptureBitratePlanner.minimumStreamBitsPerSecond,
+                    Int(Double(base.videoBitsPerSecond) * pixelRatio * frameRatio * 0.85)
+                )
+            )
+        }
+    }
+}
+
 enum DualCaptureBitratePlanner {
     static let minimumStreamBitsPerSecond = 5_000_000
     static let maximumAggregateBitsPerSecond = 30_000_000
@@ -768,6 +824,30 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var storagePressureController = DualCaptureStoragePressureController()
     private var appliedVideoBitsPerSecond = 0
     private var lastStoragePressureObservationUptime: TimeInterval = 0
+    private var lastPressureObservationVideoAttempts = 0
+    private var lastPressureObservationVideoDrops = 0
+    private var latestStorageBackPressureRate = 0.0
+    private let segmentRenderContext = CIContext(options: [.cacheIntermediates: false])
+    private var frontPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var backPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var frontAudioFormatDescription: CMFormatDescription?
+    private var backAudioFormatDescription: CMFormatDescription?
+    private var baseFrontSegmentProfile: DualCaptureSegmentProfile?
+    private var baseBackSegmentProfile: DualCaptureSegmentProfile?
+    private var frontSegmentProfile: DualCaptureSegmentProfile?
+    private var backSegmentProfile: DualCaptureSegmentProfile?
+    private var frontSegmentStart: CMTime?
+    private var backSegmentStart: CMTime?
+    private var frontSegmentIndex = 0
+    private var backSegmentIndex = 0
+    private var frontSegmentURLs: [URL] = []
+    private var backSegmentURLs: [URL] = []
+    private var pendingSegmentState: DualCaptureStoragePressureState?
+    private var pendingSegmentSides: Set<DualCaptureCameraSide> = []
+    private var frontLastOutputPTS: CMTime?
+    private var backLastOutputPTS: CMTime?
+    private var segmentFrameRateDrops = 0
+    private var segmentTransitionCount = 0
 
     init(
         frontURL: URL,
@@ -824,7 +904,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             lock.unlock()
             return
         }
-        let input: AVAssetWriterInput?
         let writerLock: NSLock
         switch side {
         case .front:
@@ -841,7 +920,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     frontPending.removeFirst(frontPending.count - pendingVideoLimit)
                 }
             }
-            input = frontInput
             writerLock = frontWriterLock
             frontCount += 1
         case .back:
@@ -858,7 +936,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     backPending.removeFirst(backPending.count - pendingVideoLimit)
                 }
             }
-            input = backInput
             writerLock = backWriterLock
             backCount += 1
         }
@@ -872,7 +949,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         defer { videoAppendGroup.leave() }
         _ = appendVideoConcurrently(
             sampleBuffer,
-            to: input,
+            side: side,
             writerLock: writerLock
         )
     }
@@ -934,6 +1011,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 frontAudioInput: self.frontAudioInput,
                 backAudioInput: self.backAudioInput,
                 stemInputs: self.stemInputs,
+                frontSegmentURLs: self.frontSegmentURLs,
+                backSegmentURLs: self.backSegmentURLs,
                 writers: [self.frontWriter, self.backWriter].compactMap { $0 }
                     + Array(self.stemWriters.values)
             )
@@ -989,7 +1068,11 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 videoAppendFailureReasons: videoAppendFailureReasons,
                 videoAppendAttempts: videoAppendAttempts,
                 audioAppendAttempts: audioAppendAttempts,
-                audioBackPressureDrops: audioBackPressureDrops
+                audioBackPressureDrops: audioBackPressureDrops,
+                segmentTransitionCount: segmentTransitionCount,
+                segmentFrameRateDrops: segmentFrameRateDrops,
+                frontSegmentCount: frontSegmentURLs.count,
+                backSegmentCount: backSegmentURLs.count
             )
             frontWriter = nil
             backWriter = nil
@@ -1006,6 +1089,17 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             CameraDiagnostics.shared.record(error: error, event: "multicam_writer_finish_failed")
             throw error
         }
+
+        try await mergeVideoSegments(
+            finishContext.frontSegmentURLs,
+            to: frontURL,
+            side: "front"
+        )
+        try await mergeVideoSegments(
+            finishContext.backSegmentURLs,
+            to: backURL,
+            side: "back"
+        )
 
         let audioFirstSeconds = statistics.audioFirstByRoute.values.map(\.seconds)
         let audioFirstMinimum = audioFirstSeconds.min()
@@ -1033,6 +1127,10 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             "video_append_attempts": String(statistics.videoAppendAttempts),
             "audio_append_attempts": String(statistics.audioAppendAttempts),
             "audio_append_failures": String(statistics.audioBackPressureDrops),
+            "segment_transition_count": String(statistics.segmentTransitionCount),
+            "segment_frame_rate_drops": String(statistics.segmentFrameRateDrops),
+            "front_segment_count": String(statistics.frontSegmentCount),
+            "back_segment_count": String(statistics.backSegmentCount),
             "video_append_drain_ms": String(format: "%.3f", videoDrainMilliseconds),
             "video_append_failures": videoAppendFailures
         ])
@@ -1097,10 +1195,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
               let backSample = backPending.first,
               let frontFormat = CMSampleBufferGetFormatDescription(frontSample),
               let backFormat = CMSampleBufferGetFormatDescription(backSample) else { return }
+        let frontSegmentURL = segmentURL(for: .front, index: 0)
+        let backSegmentURL = segmentURL(for: .back, index: 0)
         var createdWriters: [AVAssetWriter] = []
         do {
-            let frontWriter = try AVAssetWriter(outputURL: frontURL, fileType: .mov)
-            let backWriter = try AVAssetWriter(outputURL: backURL, fileType: .mov)
+            let frontWriter = try AVAssetWriter(outputURL: frontSegmentURL, fileType: .mov)
+            let backWriter = try AVAssetWriter(outputURL: backSegmentURL, fileType: .mov)
             let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
             let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
             let minimumAggregateBitsPerSecond =
@@ -1124,6 +1224,22 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let appliedAggregateBitsPerSecond =
                 bitratePlan.appliedFrontBitsPerSecond + bitratePlan.appliedBackBitsPerSecond
             appliedVideoBitsPerSecond = appliedAggregateBitsPerSecond
+            let frontProfile = DualCaptureSegmentProfile(
+                width: Int(frontDimensions.width),
+                height: Int(frontDimensions.height),
+                frameRate: frontFrameRate,
+                videoBitsPerSecond: bitratePlan.appliedFrontBitsPerSecond
+            )
+            let backProfile = DualCaptureSegmentProfile(
+                width: Int(backDimensions.width),
+                height: Int(backDimensions.height),
+                frameRate: backFrameRate,
+                videoBitsPerSecond: bitratePlan.appliedBackBitsPerSecond
+            )
+            baseFrontSegmentProfile = frontProfile
+            baseBackSegmentProfile = backProfile
+            frontSegmentProfile = frontProfile
+            backSegmentProfile = backProfile
             let storageState = storageBudget.state(for: appliedAggregateBitsPerSecond)
             CameraDiagnostics.shared.record("multicam_storage_budget", fields: [
                 "measured_write_bytes_per_second": storageBudget.measuredWriteBytesPerSecond.map {
@@ -1208,6 +1324,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
             var frontAudioInput: AVAssetWriterInput?
             var backAudioInput: AVAssetWriterInput?
+            var frontAudioFormatDescription: CMFormatDescription?
+            var backAudioFormatDescription: CMFormatDescription?
             if let routeID = frontAudioRouteID,
                let sample = audioPendingByRoute[routeID]?.first,
                let format = CMSampleBufferGetFormatDescription(sample) {
@@ -1222,6 +1340,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 }
                 frontWriter.add(input)
                 frontAudioInput = input
+                frontAudioFormatDescription = format
             }
             if let routeID = backAudioRouteID,
                let sample = audioPendingByRoute[routeID]?.first,
@@ -1237,6 +1356,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 }
                 backWriter.add(input)
                 backAudioInput = input
+                backAudioFormatDescription = format
             }
 
             var stemWriters: [String: AVAssetWriter] = [:]
@@ -1283,6 +1403,22 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             self.backInput = backInput
             self.frontAudioInput = frontAudioInput
             self.backAudioInput = backAudioInput
+            self.frontAudioFormatDescription = frontAudioFormatDescription
+            self.backAudioFormatDescription = backAudioFormatDescription
+            self.frontPixelBufferAdaptor = nil
+            self.backPixelBufferAdaptor = nil
+            self.frontSegmentStart = epoch
+            self.backSegmentStart = epoch
+            self.frontSegmentIndex = 0
+            self.backSegmentIndex = 0
+            self.frontSegmentURLs = [frontSegmentURL]
+            self.backSegmentURLs = [backSegmentURL]
+            self.frontLastOutputPTS = nil
+            self.backLastOutputPTS = nil
+            self.pendingSegmentState = nil
+            self.pendingSegmentSides.removeAll()
+            self.segmentFrameRateDrops = 0
+            self.segmentTransitionCount = 0
             self.stemInputs = stemInputs
             commonStart = epoch
             didStart = true
@@ -1304,7 +1440,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         } catch {
             startupError = error
             createdWriters.forEach { $0.cancelWriting() }
-            ([frontURL, backURL] + Array(stemURLs.values)).forEach {
+            ([frontURL, backURL, frontSegmentURL, backSegmentURL] + Array(stemURLs.values)).forEach {
                 try? FileManager.default.removeItem(at: $0)
             }
             frontPending.removeAll(keepingCapacity: false)
@@ -1342,12 +1478,15 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     ) -> DualCaptureAudioAppendResult {
         var targetCount = 0
         var acceptedCount = 0
+        let frontStart = lock.withLock { frontSegmentStart }
+        let backStart = lock.withLock { backSegmentStart }
         if routeID == frontAudioRouteID, let frontAudioInput {
             targetCount += 1
             if appendConcurrently(
                 sampleBuffer,
                 to: frontAudioInput,
-                writerLock: frontWriterLock
+                writerLock: frontWriterLock,
+                minimumTimestamp: frontStart
             ) { acceptedCount += 1 }
         }
         if routeID == backAudioRouteID, let backAudioInput {
@@ -1355,7 +1494,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendConcurrently(
                 sampleBuffer,
                 to: backAudioInput,
-                writerLock: backWriterLock
+                writerLock: backWriterLock,
+                minimumTimestamp: backStart
             ) { acceptedCount += 1 }
         }
         if let stemInput = stemInputs[routeID], let writerLock = stemWriterLocks[routeID] {
@@ -1413,22 +1553,54 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     private func appendVideoConcurrently(
         _ sampleBuffer: CMSampleBuffer,
-        to input: AVAssetWriterInput?,
+        side: DualCaptureCameraSide,
         writerLock: NSLock
     ) -> Bool {
-        guard let input else {
-            lock.lock()
-            videoAppendAttempts += 1
-            videoBackPressureDrops += 1
-            videoAppendFailureReasons["missing_video_input", default: 0] += 1
-            lock.unlock()
-            return false
-        }
         writerLock.lock()
         var pressureTransition: DualCaptureStoragePressureTransition?
         lock.lock()
         let canAppend = !didFinish && startupError == nil
-        let shouldDropForStoragePressure = canAppend
+        let shouldRotate = canAppend && shouldRotateSegmentLocked(
+            side: side,
+            timestamp: sampleTimestamp(sampleBuffer)
+        )
+        lock.unlock()
+        guard canAppend else {
+            writerLock.unlock()
+            return false
+        }
+        if shouldRotate {
+            do {
+                try rotateSegmentIfNeeded(side: side, sampleBuffer: sampleBuffer)
+            } catch {
+                lock.lock()
+                startupError = error
+                lock.unlock()
+                writerLock.unlock()
+                CameraDiagnostics.shared.record(error: error, event: "multicam_segment_transition_failed")
+                return false
+            }
+        }
+
+        lock.lock()
+        let currentInput: AVAssetWriterInput?
+        let currentAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+        let currentProfile: DualCaptureSegmentProfile?
+        let lastOutputPTS: CMTime?
+        switch side {
+        case .front:
+            currentInput = frontInput
+            currentAdaptor = frontPixelBufferAdaptor
+            currentProfile = frontSegmentProfile
+            lastOutputPTS = frontLastOutputPTS
+        case .back:
+            currentInput = backInput
+            currentAdaptor = backPixelBufferAdaptor
+            currentProfile = backSegmentProfile
+            lastOutputPTS = backLastOutputPTS
+        }
+        let canAppendAfterRotation = !didFinish && startupError == nil
+        let shouldDropForStoragePressure = canAppendAfterRotation
             && storagePressureController.adaptationAction == .dropVideoFrames
         if shouldDropForStoragePressure {
             videoAppendAttempts += 1
@@ -1438,8 +1610,27 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 now: ProcessInfo.processInfo.systemUptime
             )
         }
+        let timestamp = sampleTimestamp(sampleBuffer)
+        let shouldDropForSegmentFrameRate: Bool
+        if let timestamp,
+           let currentProfile,
+           let lastOutputPTS,
+           currentProfile.frameRate > 0 {
+            shouldDropForSegmentFrameRate = timestamp.seconds - lastOutputPTS.seconds
+                < (1 / currentProfile.frameRate) - 0.001
+        } else {
+            shouldDropForSegmentFrameRate = false
+        }
+        if shouldDropForSegmentFrameRate {
+            videoAppendAttempts += 1
+            segmentFrameRateDrops += 1
+            videoAppendFailureReasons["segment_frame_rate_drop", default: 0] += 1
+            lock.unlock()
+            writerLock.unlock()
+            return false
+        }
         lock.unlock()
-        guard canAppend else {
+        if !canAppendAfterRotation {
             writerLock.unlock()
             return false
         }
@@ -1452,14 +1643,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             recordStoragePressureTransition(pressureTransition)
             return false
         }
-        let result: VideoAppendResult
-        if !input.isReadyForMoreMediaData {
-            result = .rejected("input_not_ready")
-        } else {
-            result = input.append(sampleBuffer)
-                ? .accepted
-                : .rejected("sample_buffer_append_failed")
-        }
+        let result = appendVideoSample(
+            sampleBuffer,
+            to: currentInput,
+            adaptor: currentAdaptor,
+            profile: currentProfile
+        )
         lock.lock()
         videoAppendAttempts += 1
         if case let .rejected(reason) = result {
@@ -1469,6 +1658,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         pressureTransition = observeStoragePressureLocked(
             now: ProcessInfo.processInfo.systemUptime
         )
+        if case .accepted = result, let timestamp {
+            switch side {
+            case .front: frontLastOutputPTS = timestamp
+            case .back: backLastOutputPTS = timestamp
+            }
+        }
         lock.unlock()
         writerLock.unlock()
         recordStoragePressureTransition(pressureTransition)
@@ -1476,10 +1671,326 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         return false
     }
 
+    private func appendVideoSample(
+        _ sampleBuffer: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor?,
+        profile: DualCaptureSegmentProfile?
+    ) -> VideoAppendResult {
+        guard let input else { return .rejected("missing_video_input") }
+        guard input.isReadyForMoreMediaData else { return .rejected("input_not_ready") }
+        if let adaptor {
+            guard let timestamp = sampleTimestamp(sampleBuffer),
+                  let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+                  let profile,
+                  let destinationBuffer = makeDownscaledPixelBuffer(
+                    from: sourceBuffer,
+                    width: profile.width,
+                    height: profile.height
+                  ) else {
+                return .rejected("segment_pixel_buffer_conversion_failed")
+            }
+            return adaptor.append(destinationBuffer, withPresentationTime: timestamp)
+                ? .accepted
+                : .rejected("sample_buffer_append_failed")
+        }
+        return input.append(sampleBuffer)
+            ? .accepted
+            : .rejected("sample_buffer_append_failed")
+    }
+
+    private func shouldRotateSegmentLocked(
+        side: DualCaptureCameraSide,
+        timestamp: CMTime?
+    ) -> Bool {
+        guard let timestamp,
+              let pendingSegmentState,
+              pendingSegmentSides.contains(side) else { return false }
+        let currentProfile: DualCaptureSegmentProfile?
+        let baseProfile: DualCaptureSegmentProfile?
+        let segmentStart: CMTime?
+        switch side {
+        case .front:
+            currentProfile = frontSegmentProfile
+            baseProfile = baseFrontSegmentProfile
+            segmentStart = frontSegmentStart
+        case .back:
+            currentProfile = backSegmentProfile
+            baseProfile = baseBackSegmentProfile
+            segmentStart = backSegmentStart
+        }
+        guard let currentProfile,
+              let baseProfile,
+              let segmentStart,
+              timestamp.seconds >= segmentStart.seconds
+                + DualCaptureSegmentProfilePlanner.segmentDurationSeconds else {
+            return false
+        }
+        return DualCaptureSegmentProfilePlanner.profile(
+            for: pendingSegmentState,
+            base: baseProfile
+        ) != currentProfile
+    }
+
+    private func rotateSegmentIfNeeded(
+        side: DualCaptureCameraSide,
+        sampleBuffer: CMSampleBuffer
+    ) throws {
+        guard let timestamp = sampleTimestamp(sampleBuffer),
+              let sampleFormat = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            throw CaptureError.captureFailed("세그먼트 전환 sample 형식을 확인할 수 없습니다.")
+        }
+        let currentWriter: AVAssetWriter
+        let currentVideoInput: AVAssetWriterInput
+        let currentAudioInput: AVAssetWriterInput?
+        let audioFormat: CMFormatDescription?
+        let nextProfile: DualCaptureSegmentProfile
+        let nextIndex: Int
+        let outputURL: URL
+        let pendingState: DualCaptureStoragePressureState
+        lock.lock()
+        guard let state = pendingSegmentState,
+              pendingSegmentSides.contains(side) else {
+            lock.unlock()
+            return
+        }
+        switch side {
+        case .front:
+            guard let writer = frontWriter,
+                  let input = frontInput,
+                  let base = baseFrontSegmentProfile,
+                  let current = frontSegmentProfile else {
+                lock.unlock()
+                throw CaptureError.captureFailed("전면 세그먼트 상태가 준비되지 않았습니다.")
+            }
+            currentWriter = writer
+            currentVideoInput = input
+            currentAudioInput = frontAudioInput
+            audioFormat = frontAudioFormatDescription
+            nextProfile = DualCaptureSegmentProfilePlanner.profile(for: state, base: base)
+            nextIndex = frontSegmentIndex + 1
+            outputURL = segmentURL(for: .front, index: nextIndex)
+            if nextProfile == current {
+                lock.unlock()
+                return
+            }
+        case .back:
+            guard let writer = backWriter,
+                  let input = backInput,
+                  let base = baseBackSegmentProfile,
+                  let current = backSegmentProfile else {
+                lock.unlock()
+                throw CaptureError.captureFailed("후면 세그먼트 상태가 준비되지 않았습니다.")
+            }
+            currentWriter = writer
+            currentVideoInput = input
+            currentAudioInput = backAudioInput
+            audioFormat = backAudioFormatDescription
+            nextProfile = DualCaptureSegmentProfilePlanner.profile(for: state, base: base)
+            nextIndex = backSegmentIndex + 1
+            outputURL = segmentURL(for: .back, index: nextIndex)
+            if nextProfile == current {
+                lock.unlock()
+                return
+            }
+        }
+        pendingState = state
+        lock.unlock()
+
+        currentVideoInput.markAsFinished()
+        currentAudioInput?.markAsFinished()
+        let finished = DispatchSemaphore(value: 0)
+        currentWriter.finishWriting { finished.signal() }
+        guard finished.wait(timeout: .now() + 5) == .success else {
+            throw CaptureError.captureFailed("멀티캠 세그먼트 writer 종료가 5초를 초과했습니다.")
+        }
+        guard currentWriter.status == .completed else {
+            throw currentWriter.error
+                ?? CaptureError.captureFailed("멀티캠 세그먼트 writer가 완료되지 않았습니다.")
+        }
+
+        let next = try makeVideoSegmentWriter(
+            side: side,
+            outputURL: outputURL,
+            format: sampleFormat,
+            profile: nextProfile,
+            audioFormat: audioFormat,
+            startTime: timestamp
+        )
+        lock.lock()
+        switch side {
+        case .front:
+            frontWriter = next.writer
+            frontInput = next.input
+            frontAudioInput = next.audioInput
+            frontPixelBufferAdaptor = next.adaptor
+            frontSegmentProfile = nextProfile
+            frontSegmentStart = timestamp
+            frontSegmentIndex = nextIndex
+            frontSegmentURLs.append(outputURL)
+            frontLastOutputPTS = nil
+        case .back:
+            backWriter = next.writer
+            backInput = next.input
+            backAudioInput = next.audioInput
+            backPixelBufferAdaptor = next.adaptor
+            backSegmentProfile = nextProfile
+            backSegmentStart = timestamp
+            backSegmentIndex = nextIndex
+            backSegmentURLs.append(outputURL)
+            backLastOutputPTS = nil
+        }
+        pendingSegmentSides.remove(side)
+        if pendingSegmentSides.isEmpty {
+            pendingSegmentState = nil
+            appliedVideoBitsPerSecond = (frontSegmentProfile?.videoBitsPerSecond ?? 0)
+                + (backSegmentProfile?.videoBitsPerSecond ?? 0)
+        }
+        segmentTransitionCount += 1
+        let aggregateBitsPerSecond = appliedVideoBitsPerSecond
+        lock.unlock()
+        CameraDiagnostics.shared.record("multicam_storage_segment_transition", fields: [
+            "side": side.rawValue,
+            "from_state": pendingState.rawValue,
+            "segment_index": String(nextIndex),
+            "width": String(nextProfile.width),
+            "height": String(nextProfile.height),
+            "frame_rate": String(nextProfile.frameRate),
+            "video_bits_per_second": String(nextProfile.videoBitsPerSecond),
+            "aggregate_video_bits_per_second": String(aggregateBitsPerSecond),
+            "segment_duration_target_seconds": String(
+                DualCaptureSegmentProfilePlanner.segmentDurationSeconds
+            )
+        ])
+    }
+
+    private func makeVideoSegmentWriter(
+        side: DualCaptureCameraSide,
+        outputURL: URL,
+        format: CMFormatDescription,
+        profile: DualCaptureSegmentProfile,
+        audioFormat: CMFormatDescription?,
+        startTime: CMTime
+    ) throws -> (
+        writer: AVAssetWriter,
+        input: AVAssetWriterInput,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor?,
+        audioInput: AVAssetWriterInput?
+    ) {
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let sourceDimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let needsResize = Int(sourceDimensions.width) != profile.width
+            || Int(sourceDimensions.height) != profile.height
+        let metadata = side == .front ? frontMetadataSnapshot : backMetadataSnapshot
+        writer.metadata = metadata?.addingMediaFields([
+            "width": String(profile.width),
+            "height": String(profile.height),
+            "frameRate": String(profile.frameRate),
+            "segment": "true"
+        ]).quickTimeMetadataItems ?? []
+        let input: AVAssetWriterInput
+        let adaptor: AVAssetWriterInputPixelBufferAdaptor?
+        if needsResize {
+            let scaledInput = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: videoSettings(
+                    for: format,
+                    frameRate: profile.frameRate,
+                    bitRate: profile.videoBitsPerSecond,
+                    prioritizeEncodingSpeed: true,
+                    outputWidth: profile.width,
+                    outputHeight: profile.height
+                )
+            )
+            adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: scaledInput,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: profile.width,
+                    kCVPixelBufferHeightKey as String: profile.height,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                ]
+            )
+            input = scaledInput
+        } else {
+            input = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: videoSettings(
+                    for: format,
+                    frameRate: profile.frameRate,
+                    bitRate: profile.videoBitsPerSecond,
+                    prioritizeEncodingSpeed: true
+                ),
+                sourceFormatHint: format
+            )
+            adaptor = nil
+        }
+        input.transform = Self.videoTransform(
+            angle: side == .front ? frontVideoRotationAngle : backVideoRotationAngle,
+            width: needsResize ? CGFloat(profile.width) : CGFloat(sourceDimensions.width),
+            height: needsResize ? CGFloat(profile.height) : CGFloat(sourceDimensions.height)
+        )
+        input.expectsMediaDataInRealTime = true
+        guard writer.canAdd(input) else {
+            throw CaptureError.captureFailed("멀티캠 세그먼트 영상 입력을 추가할 수 없습니다.")
+        }
+        writer.add(input)
+
+        var audioInput: AVAssetWriterInput?
+        if let audioFormat {
+            let candidate = AVAssetWriterInput(
+                mediaType: .audio,
+                outputSettings: Self.compressedAudioSettings(for: audioFormat),
+                sourceFormatHint: audioFormat
+            )
+            candidate.expectsMediaDataInRealTime = true
+            guard writer.canAdd(candidate) else {
+                throw CaptureError.captureFailed("멀티캠 세그먼트 오디오 입력을 추가할 수 없습니다.")
+            }
+            writer.add(candidate)
+            audioInput = candidate
+        }
+        guard writer.startWriting() else {
+            throw writer.error ?? CaptureError.captureFailed("멀티캠 세그먼트 writer를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: startTime)
+        return (writer, input, adaptor, audioInput)
+    }
+
+    private func makeDownscaledPixelBuffer(
+        from source: CVPixelBuffer,
+        width: Int,
+        height: Int
+    ) -> CVPixelBuffer? {
+        guard width > 0, height > 0 else { return nil }
+        var destination: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ] as CFDictionary,
+            &destination
+        )
+        guard status == kCVReturnSuccess, let destination else { return nil }
+        segmentRenderContext.render(CIImage(cvPixelBuffer: source), to: destination)
+        return destination
+    }
+
+    private func segmentURL(for side: DualCaptureCameraSide, index: Int) -> URL {
+        let name = side == .front ? "front" : "back"
+        return frontURL.deletingLastPathComponent()
+            .appendingPathComponent("\(name).segment-\(String(format: "%04d", index)).mov")
+    }
+
     private func recordStoragePressureTransition(
         _ transition: DualCaptureStoragePressureTransition?
     ) {
         guard let transition else { return }
+        let latestBackPressureRate = lock.withLock { latestStorageBackPressureRate }
         CameraDiagnostics.shared.record("multicam_storage_pressure_transition", fields: [
             "from": transition.from.rawValue,
             "to": transition.to.rawValue,
@@ -1492,7 +2003,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             ),
             "safe_video_bits_per_second": storageBudget.maximumVideoBitsPerSecond.map(String.init)
                 ?? "unknown",
-            "back_pressure_rate": String(format: "%.4f", backPressureRate())
+            "back_pressure_rate": String(format: "%.4f", latestBackPressureRate)
         ])
     }
 
@@ -1504,10 +2015,21 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return nil
         }
         lastStoragePressureObservationUptime = now
-        let rate = videoAppendAttempts > 0
-            ? Double(videoBackPressureDrops) / Double(videoAppendAttempts)
+        let attemptsSinceLastObservation = max(
+            0,
+            videoAppendAttempts - lastPressureObservationVideoAttempts
+        )
+        let dropsSinceLastObservation = max(
+            0,
+            videoBackPressureDrops - lastPressureObservationVideoDrops
+        )
+        lastPressureObservationVideoAttempts = videoAppendAttempts
+        lastPressureObservationVideoDrops = videoBackPressureDrops
+        let rate = attemptsSinceLastObservation > 0
+            ? Double(dropsSinceLastObservation) / Double(attemptsSinceLastObservation)
             : 0
-        return storagePressureController.observe(
+        latestStorageBackPressureRate = rate
+        let transition = storagePressureController.observe(
             requiredBitsPerSecond: storageBudget.requiredBitsPerSecond(
                 videoBitsPerSecond: appliedVideoBitsPerSecond
             ),
@@ -1515,6 +2037,35 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             backPressureRate: rate,
             now: now
         )
+        if let transition {
+            scheduleSegmentAdaptationLocked(for: transition.to)
+        }
+        return transition
+    }
+
+    private func scheduleSegmentAdaptationLocked(
+        for state: DualCaptureStoragePressureState
+    ) {
+        let frontTarget = baseFrontSegmentProfile.map {
+            DualCaptureSegmentProfilePlanner.profile(for: state, base: $0)
+        }
+        let backTarget = baseBackSegmentProfile.map {
+            DualCaptureSegmentProfilePlanner.profile(for: state, base: $0)
+        }
+        var sides = Set<DualCaptureCameraSide>()
+        if let frontTarget, frontTarget != frontSegmentProfile {
+            sides.insert(.front)
+        }
+        if let backTarget, backTarget != backSegmentProfile {
+            sides.insert(.back)
+        }
+        if sides.isEmpty {
+            pendingSegmentState = nil
+            pendingSegmentSides.removeAll()
+        } else {
+            pendingSegmentState = state
+            pendingSegmentSides = sides
+        }
     }
 
     private func waitForGroup(_ group: DispatchGroup, timeout: TimeInterval) async -> Bool {
@@ -1538,14 +2089,150 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
+    private func mergeVideoSegments(
+        _ segments: [URL],
+        to destination: URL,
+        side: String
+    ) async throws {
+        guard !segments.isEmpty else {
+            throw CaptureError.captureFailed("(side) 세그먼트가 없습니다.")
+        }
+        try? FileManager.default.removeItem(at: destination)
+        if segments.count == 1 {
+            try FileManager.default.moveItem(at: segments[0], to: destination)
+            CameraDiagnostics.shared.record("multicam_storage_segments_merged", fields: [
+                "side": side,
+                "segment_count": "1",
+                "merge_mode": "move"
+            ])
+            return
+        }
+
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw CaptureError.captureFailed("(side) 세그먼트 병합 영상 트랙을 만들 수 없습니다.")
+        }
+        var compositionAudio: AVMutableCompositionTrack?
+        var cursor = CMTime.zero
+        var videoRanges: [(CMTimeRange, CGSize, CGAffineTransform)] = []
+        for segment in segments {
+            let asset = AVURLAsset(url: segment)
+            guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                throw CaptureError.captureFailed("(side) 세그먼트 영상 트랙이 없습니다.")
+            }
+            let range = video.timeRange
+            guard range.duration.isNumeric, range.duration.seconds > 0 else {
+                throw CaptureError.captureFailed("(side) 세그먼트 시간이 올바르지 않습니다.")
+            }
+            try compositionVideo.insertTimeRange(range, of: video, at: cursor)
+            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+                if compositionAudio == nil {
+                    compositionAudio = composition.addMutableTrack(
+                        withMediaType: .audio,
+                        preferredTrackID: kCMPersistentTrackID_Invalid
+                    )
+                }
+                try compositionAudio?.insertTimeRange(range, of: audio, at: cursor)
+            }
+            let naturalSize = try await video.load(.naturalSize)
+            let preferredTransform = try await video.load(.preferredTransform)
+            let displayRect = CGRect(origin: .zero, size: naturalSize)
+                .applying(preferredTransform)
+                .standardized
+            guard displayRect.width > 0, displayRect.height > 0 else {
+                throw CaptureError.captureFailed("(side) 세그먼트 방향 정보가 올바르지 않습니다.")
+            }
+            videoRanges.append((
+                CMTimeRange(start: cursor, duration: range.duration),
+                displayRect.size,
+                preferredTransform
+            ))
+            cursor = cursor + range.duration
+        }
+
+        let renderWidth = max(
+            2,
+            videoRanges.map { $0.1.width }.max() ?? 2
+        )
+        let renderHeight = max(
+            2,
+            videoRanges.map { $0.1.height }.max() ?? 2
+        )
+        let renderSize = CGSize(
+            width: CGFloat(Int(renderWidth.rounded(.up)) & ~1),
+            height: CGFloat(Int(renderHeight.rounded(.up)) & ~1)
+        )
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(
+            assetTrack: compositionVideo
+        )
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        for (range, displaySize, preferredTransform) in videoRanges {
+            let scale = min(
+                renderSize.width / max(displaySize.width, 1),
+                renderSize.height / max(displaySize.height, 1)
+            )
+            let transform = preferredTransform.concatenating(
+                CGAffineTransform(scaleX: scale, y: scale)
+            ).concatenating(
+                CGAffineTransform(
+                    translationX: (renderSize.width - displaySize.width * scale) / 2,
+                    y: (renderSize.height - displaySize.height * scale) / 2
+                )
+            )
+            layerInstruction.setTransform(transform, at: range.start)
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = range
+            instruction.layerInstructions = [layerInstruction]
+            instructions.append(instruction)
+        }
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.instructions = instructions
+        videoComposition.renderSize = renderSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 60)
+        guard let exporter = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else {
+            throw CaptureError.captureFailed("(side) 세그먼트 병합 exporter를 만들 수 없습니다.")
+        }
+        exporter.videoComposition = videoComposition
+        let metadata = side == "front" ? frontMetadataSnapshot : backMetadataSnapshot
+        exporter.metadata = metadata?.quickTimeMetadataItems ?? []
+        try await exporter.export(to: destination, as: .mov)
+        guard exporter.status == .completed else {
+            throw exporter.error
+                ?? CaptureError.captureFailed("(side) 세그먼트 병합이 완료되지 않았습니다.")
+        }
+        for segment in segments {
+            try? FileManager.default.removeItem(at: segment)
+        }
+        CameraDiagnostics.shared.record("multicam_storage_segments_merged", fields: [
+            "side": side,
+            "segment_count": String(segments.count),
+            "merge_mode": "composition",
+            "duration_seconds": String(format: "%.3f", cursor.seconds),
+            "render_width": String(Int(renderSize.width)),
+            "render_height": String(Int(renderSize.height))
+        ])
+    }
+
     private func appendConcurrently(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
-        writerLock: NSLock
+        writerLock: NSLock,
+        minimumTimestamp: CMTime? = nil
     ) -> Bool {
         guard let input else { return false }
         writerLock.lock()
         defer { writerLock.unlock() }
+        if let minimumTimestamp = minimumTimestamp,
+           let timestamp = sampleTimestamp(sampleBuffer),
+           timestamp < minimumTimestamp {
+            return true
+        }
         lock.lock()
         let canAppend = !didFinish && startupError == nil
         lock.unlock()
@@ -1576,7 +2263,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         for format: CMFormatDescription,
         frameRate: Double,
         bitRate: Int,
-        prioritizeEncodingSpeed: Bool
+        prioritizeEncodingSpeed: Bool,
+        outputWidth: Int? = nil,
+        outputHeight: Int? = nil
     ) -> [String: Any] {
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
         var compressionProperties: [String: Any] = [
@@ -1593,8 +2282,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
         var settings: [String: Any] = [
             AVVideoCodecKey: videoCodec,
-            AVVideoWidthKey: Int(dimensions.width),
-            AVVideoHeightKey: Int(dimensions.height),
+            AVVideoWidthKey: outputWidth ?? Int(dimensions.width),
+            AVVideoHeightKey: outputHeight ?? Int(dimensions.height),
             AVVideoCompressionPropertiesKey: compressionProperties
         ]
         if hdrEnabled {
@@ -1612,8 +2301,18 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         format: CMFormatDescription
     ) -> CGAffineTransform {
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-        let width = CGFloat(dimensions.width)
-        let height = CGFloat(dimensions.height)
+        return videoTransform(
+            angle: angle,
+            width: CGFloat(dimensions.width),
+            height: CGFloat(dimensions.height)
+        )
+    }
+
+    private static func videoTransform(
+        angle: CGFloat,
+        width: CGFloat,
+        height: CGFloat
+    ) -> CGAffineTransform {
         switch Int(angle.rounded()).quotientAndRemainder(dividingBy: 360).remainder {
         case 90, -270:
             return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0)
