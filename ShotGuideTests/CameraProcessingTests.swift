@@ -7,6 +7,28 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testPreviewFrameCopyDoesNotRetainCameraOwnedBuffer() throws {
+        let source = try makePatternedPixelBuffer(width: 16, height: 12)
+        let destination = try makePixelBuffer(width: 16, height: 12)
+
+        XCTAssertTrue(CameraSensorDriver.copyPixelBuffer(source, to: destination))
+
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(destination, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(destination, .readOnly)
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        let sourceBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(source))
+        let destinationBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(destination))
+        let sourceData = Data(bytes: sourceBase, count: CVPixelBufferGetDataSize(source))
+        let destinationData = Data(
+            bytes: destinationBase,
+            count: CVPixelBufferGetDataSize(destination)
+        )
+        XCTAssertEqual(destinationData, sourceData)
+    }
+
     func testResourceHealthReflectsThermalAndCapturePressure() {
         let nominal = RuntimeResourceSnapshot(
             machineIdentifier: "test",

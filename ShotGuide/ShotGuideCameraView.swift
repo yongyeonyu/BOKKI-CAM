@@ -120,7 +120,8 @@ struct GuideEditorView: View {
                             LUTCameraPreview(
                                 sensorDriver: camera.sensorDriver,
                                 item: lut,
-                                intensity: camera.lutIntensity
+                                intensity: camera.lutIntensity,
+                                onRendererFailure: { camera.selectLUT("identity") }
                             )
                         } else {
                             CameraPreview(

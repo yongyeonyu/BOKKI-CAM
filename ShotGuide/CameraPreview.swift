@@ -580,12 +580,13 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var latestBuffer: CVPixelBuffer?
     private var latestPresentationTimestamp: CMTime?
     private var recentBuffers: [CVPixelBuffer] = []
-    private var liveFrameHandlers: [UUID: (CMSampleBuffer) -> Void] = [:]
+    private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
     private var frameSequence: UInt64 = 0
     private let recentBufferLimit: Int
     private var pixelBufferPool: CVPixelBufferPool?
     private var preallocatedPoolBuffers: [CVPixelBuffer] = []
     private var preparedPoolSignature: String?
+    private var preparedPixelFormatType: OSType?
 
     init(bufferLimit: Int = 6) {
         recentBufferLimit = max(1, min(bufferLimit, 12))
@@ -644,6 +645,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         pixelBufferPool = pool
         preparedPoolSignature = signature
+        preparedPixelFormatType = pixelFormatType
         lock.unlock()
     }
 
@@ -661,10 +663,19 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard let pixelBuffer = makeOwnedPixelBuffer(from: sourceBuffer) else {
+            CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
+                "width": String(CVPixelBufferGetWidth(sourceBuffer)),
+                "height": String(CVPixelBufferGetHeight(sourceBuffer)),
+                "pixel_format": String(CVPixelBufferGetPixelFormatType(sourceBuffer))
+            ])
+            return
+        }
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         lock.lock()
         latestBuffer = pixelBuffer
-        latestPresentationTimestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        latestPresentationTimestamp = timestamp
         frameSequence &+= 1
         recentBuffers.append(pixelBuffer)
         if recentBuffers.count > recentBufferLimit {
@@ -672,7 +683,93 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         let handlers = Array(liveFrameHandlers.values)
         lock.unlock()
-        handlers.forEach { $0(sampleBuffer) }
+        handlers.forEach { $0(pixelBuffer, timestamp) }
+    }
+
+    private func makeOwnedPixelBuffer(from source: CVPixelBuffer) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
+        let pixelFormatType = CVPixelBufferGetPixelFormatType(source)
+        lock.lock()
+        let pool = pixelBufferPool
+        let preparedFormat = self.preparedPixelFormatType
+        lock.unlock()
+
+        var destination: CVPixelBuffer?
+        if let pool, preparedFormat == pixelFormatType {
+            _ = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
+        }
+        if destination == nil {
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                pixelFormatType,
+                [
+                    kCVPixelBufferIOSurfacePropertiesKey: [:],
+                    kCVPixelBufferMetalCompatibilityKey: true
+                ] as CFDictionary,
+                &destination
+            )
+            guard status == kCVReturnSuccess else { return nil }
+        }
+        guard let destination, Self.copyPixelBuffer(source, to: destination) else { return nil }
+        return destination
+    }
+
+    static func copyPixelBuffer(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(destination, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+
+        let sourcePlaneCount = CVPixelBufferGetPlaneCount(source)
+        let destinationPlaneCount = CVPixelBufferGetPlaneCount(destination)
+        guard sourcePlaneCount == destinationPlaneCount else { return false }
+        if sourcePlaneCount > 0 {
+            for plane in 0..<sourcePlaneCount {
+                guard let sourceBase = CVPixelBufferGetBaseAddressOfPlane(source, plane),
+                      let destinationBase = CVPixelBufferGetBaseAddressOfPlane(destination, plane) else {
+                    return false
+                }
+                let rowBytes = min(
+                    CVPixelBufferGetBytesPerRowOfPlane(source, plane),
+                    CVPixelBufferGetBytesPerRowOfPlane(destination, plane)
+                )
+                let height = min(
+                    CVPixelBufferGetHeightOfPlane(source, plane),
+                    CVPixelBufferGetHeightOfPlane(destination, plane)
+                )
+                for row in 0..<height {
+                    destinationBase.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(destination, plane))
+                        .copyMemory(
+                            from: sourceBase.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(source, plane)),
+                            byteCount: rowBytes
+                        )
+                }
+            }
+        } else {
+            guard let sourceBase = CVPixelBufferGetBaseAddress(source),
+                  let destinationBase = CVPixelBufferGetBaseAddress(destination) else {
+                return false
+            }
+            let rowBytes = min(
+                CVPixelBufferGetBytesPerRow(source),
+                CVPixelBufferGetBytesPerRow(destination)
+            )
+            let height = min(CVPixelBufferGetHeight(source), CVPixelBufferGetHeight(destination))
+            for row in 0..<height {
+                destinationBase.advanced(by: row * CVPixelBufferGetBytesPerRow(destination))
+                    .copyMemory(
+                        from: sourceBase.advanced(by: row * CVPixelBufferGetBytesPerRow(source)),
+                        byteCount: rowBytes
+                    )
+            }
+        }
+        CVBufferPropagateAttachments(source, destination)
+        return true
     }
 
     func currentPixelBuffer() -> CVPixelBuffer? {
@@ -707,7 +804,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     @discardableResult
-    func addLiveFrameHandler(_ handler: @escaping (CMSampleBuffer) -> Void) -> UUID {
+    func addLiveFrameHandler(_ handler: @escaping (CVPixelBuffer, CMTime) -> Void) -> UUID {
         let id = UUID()
         lock.lock()
         liveFrameHandlers[id] = handler
@@ -735,6 +832,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         pixelBufferPool = nil
         preallocatedPoolBuffers.removeAll(keepingCapacity: false)
         preparedPoolSignature = nil
+        preparedPixelFormatType = nil
         lock.unlock()
     }
 }
@@ -869,13 +967,27 @@ struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let item: CameraLUTItem
     let intensity: Double
+    let onRendererFailure: (() -> Void)?
+
+    init(
+        sensorDriver: CameraSensorDriver,
+        item: CameraLUTItem,
+        intensity: Double,
+        onRendererFailure: (() -> Void)? = nil
+    ) {
+        self.sensorDriver = sensorDriver
+        self.item = item
+        self.intensity = intensity
+        self.onRendererFailure = onRendererFailure
+    }
 
     func makeUIView(context: Context) -> LUTCameraPreviewView {
         let view = LUTCameraPreviewView(frame: .zero)
         view.configure(
             sensorDriver: sensorDriver,
             item: item,
-            intensity: intensity
+            intensity: intensity,
+            onRendererFailure: onRendererFailure
         )
         return view
     }
@@ -884,7 +996,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         uiView.configure(
             sensorDriver: sensorDriver,
             item: item,
-            intensity: intensity
+            intensity: intensity,
+            onRendererFailure: onRendererFailure
         )
     }
 
@@ -911,6 +1024,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var renderInFlight = false
     private var redrawAfterFlight = false
     private var reportedFirstFrame = false
+    private var onRendererFailure: (() -> Void)?
+    private var rendererFailureReported = false
+    private var receivedFrameCount = 0
+    private var submittedFrameCount = 0
+    private var completedFrameCount = 0
+    private var droppedFrameCount = 0
+    private var drawableNilCount = 0
+    private var commandBufferErrorCount = 0
+    private var consecutiveRenderFailures = 0
+    private var firstRenderFailureUptime: TimeInterval?
+    private var lastInputTimestamp: CMTime?
+    private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
 
@@ -944,7 +1069,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         intensity: Double,
         rotationAngle: CGFloat = 0,
         mirrored: Bool = false,
-        fillsBounds: Bool = false
+        fillsBounds: Bool = false,
+        onRendererFailure: (() -> Void)? = nil
     ) {
         renderLock.lock()
         let itemChanged = self.item?.id != item.id || preparedCubeData == nil
@@ -957,6 +1083,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.rotationAngle = rotationAngle
         self.mirrored = mirrored
         self.fillsBounds = fillsBounds
+        self.onRendererFailure = onRendererFailure
+        if itemChanged {
+            rendererFailureReported = false
+            consecutiveRenderFailures = 0
+            firstRenderFailureUptime = nil
+        }
         renderLock.unlock()
         if itemChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
@@ -970,8 +1102,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
             reportedFirstFrame = false
-            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] sampleBuffer in
-                self?.receive(sampleBuffer)
+            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                self?.receive(pixelBuffer, timestamp: timestamp)
             }
         }
         metalView.setNeedsDisplay()
@@ -985,6 +1117,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         preparedCubeData = nil
         displayRequestPending = false
         redrawAfterFlight = false
+        onRendererFailure = nil
         renderLock.unlock()
     }
 
@@ -998,21 +1131,27 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.liveFrameHandlerID = nil
     }
 
-    private func receive(_ sampleBuffer: CMSampleBuffer) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
         renderLock.lock()
+        receivedFrameCount += 1
+        lastInputTimestamp = timestamp
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         if renderInFlight {
+            droppedFrameCount += 1
             redrawAfterFlight = true
             renderLock.unlock()
+            recordHeartbeatIfNeeded()
             return
         }
         guard !displayRequestPending else {
+            droppedFrameCount += 1
             renderLock.unlock()
+            recordHeartbeatIfNeeded()
             return
         }
         displayRequestPending = true
         renderLock.unlock()
+        recordHeartbeatIfNeeded()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.renderLock.lock()
@@ -1042,15 +1181,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let mirrored = mirrored
         let fillsBounds = fillsBounds
         renderLock.unlock()
+        let drawable = view.currentDrawable
+        let commandBuffer = commandQueue?.makeCommandBuffer()
         guard let source,
               let item,
               let context,
-              let commandQueue,
-              let commandBuffer = commandQueue.makeCommandBuffer(),
-              let drawable = view.currentDrawable,
+              let commandBuffer,
+              let drawable,
               view.drawableSize.width > 0,
               view.drawableSize.height > 0 else {
-            finishRender()
+            noteRenderFailure(reason: drawable == nil ? "drawable_nil" : "render_resources_unavailable")
+            finishRender(commandBuffer: nil)
             return
         }
         let oriented = orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
@@ -1081,18 +1222,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             colorSpace: colorSpace
         )
         commandBuffer.present(drawable)
-        commandBuffer.addCompletedHandler { [weak self] _ in
-            self?.finishRender()
+        renderLock.lock()
+        submittedFrameCount += 1
+        renderLock.unlock()
+        commandBuffer.addCompletedHandler { [weak self] commandBuffer in
+            self?.finishRender(commandBuffer: commandBuffer)
         }
         commandBuffer.commit()
-        guard !reportedFirstFrame else { return }
-        reportedFirstFrame = true
-        CameraDiagnostics.shared.record("lut_preview_first_frame", fields: [
-            "lut": item.id,
-            "intensity": String(intensity),
-            "width": String(Int(view.drawableSize.width)),
-            "height": String(Int(view.drawableSize.height))
-        ])
+        recordHeartbeatIfNeeded()
     }
 
     private func orientedImage(
@@ -1124,16 +1261,94 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         return output
     }
 
-    private func finishRender() {
+    private func finishRender(commandBuffer: MTLCommandBuffer?) {
         renderLock.lock()
         renderInFlight = false
+        if let commandBuffer, commandBuffer.status == .completed {
+            completedFrameCount += 1
+            consecutiveRenderFailures = 0
+            firstRenderFailureUptime = nil
+        } else if commandBuffer != nil {
+            commandBufferErrorCount += 1
+        }
+        let shouldReportFirstFrame = !reportedFirstFrame && commandBuffer?.status == .completed
+        if shouldReportFirstFrame { reportedFirstFrame = true }
         let shouldRedraw = redrawAfterFlight && latestImage != nil && item != nil
         redrawAfterFlight = false
+        let firstFrameFields = shouldReportFirstFrame
+            ? [
+                "lut": item?.id ?? "unknown",
+                "intensity": String(intensity),
+                "width": String(Int(metalView.drawableSize.width)),
+                "height": String(Int(metalView.drawableSize.height))
+            ]
+            : nil
         renderLock.unlock()
+        if let firstFrameFields {
+            CameraDiagnostics.shared.record("lut_preview_first_frame", fields: firstFrameFields)
+        }
+        if commandBuffer != nil, commandBuffer?.status != .completed {
+            noteRenderFailure(reason: "command_buffer_failed")
+        }
+        recordHeartbeatIfNeeded()
         guard shouldRedraw else { return }
         DispatchQueue.main.async { [weak self] in
             self?.metalView.setNeedsDisplay()
         }
+    }
+
+    private func noteRenderFailure(reason: String) {
+        renderLock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        consecutiveRenderFailures += 1
+        if firstRenderFailureUptime == nil { firstRenderFailureUptime = now }
+        let shouldFallback = !rendererFailureReported
+            && consecutiveRenderFailures >= 3
+            && now - (firstRenderFailureUptime ?? now) >= 0.5
+        if reason == "drawable_nil" { drawableNilCount += 1 }
+        let failureCount = consecutiveRenderFailures
+        let currentDrawableNilCount = drawableNilCount
+        let currentCommandBufferErrorCount = commandBufferErrorCount
+        let fallback = shouldFallback ? onRendererFailure : nil
+        if shouldFallback { rendererFailureReported = true }
+        renderLock.unlock()
+        CameraDiagnostics.shared.record("lut_preview_render_failure", fields: [
+            "reason": reason,
+            "consecutive_failures": String(failureCount),
+            "drawable_nil_count": String(currentDrawableNilCount),
+            "command_buffer_error_count": String(currentCommandBufferErrorCount)
+        ])
+        if let fallback {
+            CameraDiagnostics.shared.record("lut_preview_native_fallback_requested", fields: [
+                "reason": reason,
+                "failure_count": String(failureCount)
+            ])
+            DispatchQueue.main.async { fallback() }
+        }
+    }
+
+    private func recordHeartbeatIfNeeded() {
+        renderLock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastHeartbeatUptime >= 1 else {
+            renderLock.unlock()
+            return
+        }
+        lastHeartbeatUptime = now
+        let fields: [String: String] = [
+            "received_frames": String(receivedFrameCount),
+            "submitted_frames": String(submittedFrameCount),
+            "completed_frames": String(completedFrameCount),
+            "dropped_frames": String(droppedFrameCount),
+            "in_flight": String(renderInFlight),
+            "drawable_nil_count": String(drawableNilCount),
+            "command_buffer_error_count": String(commandBufferErrorCount),
+            "consecutive_render_failures": String(consecutiveRenderFailures),
+            "last_pts_seconds": lastInputTimestamp.map { String(CMTimeGetSeconds($0)) } ?? "unknown",
+            "renderer_fallback_reported": String(rendererFailureReported)
+        ]
+        renderLock.unlock()
+        CameraDiagnostics.shared.record("lut_preview_heartbeat", fields: fields)
     }
 }
 
@@ -1332,8 +1547,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         if self.sensorDriver !== sensorDriver {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
-            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] sampleBuffer in
-                self?.receive(sampleBuffer)
+            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                self?.receive(pixelBuffer, timestamp: timestamp)
             }
         }
         metalView.setNeedsDisplay()
@@ -1357,8 +1572,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         self.liveFrameHandlerID = nil
     }
 
-    private func receive(_ sampleBuffer: CMSampleBuffer) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
         stateLock.lock()
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         frameIndex += 1
@@ -1933,11 +2147,11 @@ final class DualAspectPreviewView: UIView {
             verticalSensorDriver = sensorDriver
             horizontalSensorDriver = horizontalDriver
             reportedFirstFrame = false
-            verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] sampleBuffer in
-                self?.display(sampleBuffer, in: .vertical)
+            verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
             }
-            horizontalFrameHandlerID = horizontalDriver.addLiveFrameHandler { [weak self] sampleBuffer in
-                self?.display(sampleBuffer, in: .horizontal)
+            horizontalFrameHandlerID = horizontalDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
             }
         }
         verticalPane.gridEnabled = gridEnabled
@@ -1989,13 +2203,11 @@ final class DualAspectPreviewView: UIView {
 
     private enum PreviewPane { case vertical, horizontal }
 
-    private func display(_ sampleBuffer: CMSampleBuffer, in pane: PreviewPane) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    private func display(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime, in pane: PreviewPane) {
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         let displayedImage = sourceFramesNeedOrientation
             ? Self.orientedImage(image, rotationAngle: rotationAngle)
             : image
-        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         switch pane {
         case .vertical:
             verticalPane.display(displayedImage, timestamp: timestamp)
