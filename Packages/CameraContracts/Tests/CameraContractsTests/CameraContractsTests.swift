@@ -259,6 +259,94 @@ import Testing
     }
 }
 
+@Test func unifiedOutputContractNormalizesDerivedOutputAndAudioRoutes() throws {
+    let audio = AudioMixProfile(
+        assignedRouteIDs: ["front", "front", "back", ""],
+        finalMixRouteIDs: ["back", "back"],
+        savePerRouteWAV: true
+    )
+    #expect(audio.assignedRouteIDs == ["front", "back"])
+    #expect(audio.finalMixRouteIDs == ["back"])
+
+    let request = CaptureDerivedOutputRequest(
+        sourceCaptureID: "take-1",
+        kind: .pip,
+        mainRole: .backWide,
+        subRole: .front,
+        frame: .init(x: -1, y: 0.2, width: 2, height: 2),
+        mask: .circle,
+        lutIdentifier: "film",
+        lutIntensity: 4
+    )
+    #expect(request.frame == .init(x: 0, y: 0.2, width: 1, height: 0.8))
+    #expect(request.lutIntensity == 1)
+
+    let data = try JSONEncoder().encode(
+        DualRecordingConfiguration(
+            front: .init(width: 1_920, height: 1_080, frameRate: 30, codec: "hevc"),
+            back: .init(width: 3_840, height: 2_160, frameRate: 60, codec: "hevc"),
+            audio: audio,
+            storagePolicy: .originalAndProcessed
+        )
+    )
+    let decoded = try JSONDecoder().decode(DualRecordingConfiguration.self, from: data)
+    #expect(decoded.storagePolicy == .originalAndProcessed)
+    #expect(decoded.audio == audio)
+}
+
+@Test func promptAndMetadataContractsNormalizeInputWithoutPrivateIdentifiers() {
+    let prompt = PromptDocument(fileName: "script.md", text: "one\r\ntwo\rthree")
+    #expect(prompt.text == "one\ntwo\nthree")
+    #expect(prompt.isWithinLimit)
+    #expect(prompt.byteCount == prompt.text.data(using: .utf8)!.count)
+
+    let metadata = CaptureMetadataSnapshot(
+        manufacturer: "Apple",
+        publicModel: "iPhone15,2",
+        operatingSystem: "iOS 26",
+        frameRate: .infinity,
+        locationAvailable: true,
+        locationAccuracyMeters: -10
+    )
+    #expect(metadata.frameRate == nil)
+    #expect(metadata.locationAccuracyMeters == nil)
+}
+
+@Test func hudActionOverlayPipAndLUTContractsClampRuntimeValues() {
+    let widget = HUDWidgetAsset(
+        id: "widget",
+        mediaKind: .loopingVideo,
+        assetReference: "photos:asset-1",
+        frameRate: -2,
+        opacity: 2
+    )
+    #expect(widget.frameRate == nil)
+    #expect(widget.opacity == 1)
+
+    let action = ActionCameraProfile(fieldOfViewCrop: 0)
+    #expect(action.fieldOfViewCrop == 0.1)
+
+    let pip = PIPTransitionProfile(
+        featherRadius: 2,
+        dissolveDurationSeconds: 20
+    )
+    #expect(pip.featherRadius == 1)
+    #expect(pip.dissolveDurationSeconds == 10)
+
+    let catalog = LUTCatalog(entries: [
+        .init(identifier: "film", name: "Film", source: "built-in"),
+        .init(identifier: "film", name: "Duplicate", source: "user")
+    ])
+    #expect(catalog.entries.count == 1)
+    #expect(catalog.entry(for: "film")?.name == "Film")
+
+    let overlay = OverlayVectorDocument(paths: [
+        .init(points: [.init(x: -1, y: 2)], lineWidth: 200)
+    ])
+    #expect(overlay.paths[0].points[0] == .init(x: 0, y: 1))
+    #expect(overlay.paths[0].lineWidth == 100)
+}
+
 @Test func lockedRoleRemainsInEveryEligibleRollingWindow() {
     let roles = MultiCameraRole.allCases
     let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
