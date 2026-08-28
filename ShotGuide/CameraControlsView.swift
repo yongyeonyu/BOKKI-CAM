@@ -510,6 +510,8 @@ struct CameraControlsView: View {
 
     private func setSharedDualVideoOption(_ option: DualCaptureVideoOption) {
         var updated = settings
+        updated.videoResolution = option.resolution
+        updated.frameRate = option.frameRate
         updated.dualFrontVideoResolution = option.resolution
         updated.dualFrontFrameRate = option.frameRate
         updated.dualBackVideoResolution = option.resolution
