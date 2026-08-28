@@ -490,6 +490,63 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue((tile.value as? String)?.contains("선택됨") == true)
     }
 
+    func testMultiPhotoRollingPreviewKeepsFourTileIdentitiesOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 멀티센서 롤링 미리보기는 실기기에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.preview")
+            .firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        try XCTSkipIf(
+            preview.value as? String != "rollingOverlap",
+            "이 기기의 capability가 rolling-overlap preview를 선택하지 않았습니다."
+        )
+
+        let roles = ["backUltraWide", "backWide", "backTelephoto", "front"]
+        let tiles = roles.map { role in
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.tile.\(role)")
+                .firstMatch
+        }
+        for tile in tiles {
+            XCTAssertTrue(tile.waitForExistence(timeout: 5))
+            XCTAssertFalse(tile.frame.isEmpty)
+        }
+
+        let deadline = Date().addingTimeInterval(8)
+        var sawThreeLiveTiles = false
+        var sawRefreshingTile = false
+        repeat {
+            let values = tiles.map { $0.value as? String ?? "" }
+            let liveCount = values.filter {
+                $0.contains("실시간 미리보기") || $0.contains("Live preview")
+            }.count
+            sawThreeLiveTiles = sawThreeLiveTiles || liveCount >= 3
+            sawRefreshingTile = sawRefreshingTile || values.contains {
+                $0.contains("갱신 중") || $0.contains("Refreshing now")
+            }
+            if sawThreeLiveTiles && sawRefreshingTile { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        } while Date() < deadline
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "MultiPhoto rolling preview"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(sawThreeLiveTiles, "동시에 세 타일이 live인 안정 window를 관찰하지 못했습니다.")
+        XCTAssertTrue(sawRefreshingTile, "교체 타일의 갱신 중 상태를 관찰하지 못했습니다.")
+        XCTAssertTrue(tiles.allSatisfy(\.exists), "롤링 중 고정된 네 타일 identity가 사라졌습니다.")
+    }
+
     func testDualRecordingSoakWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak"),

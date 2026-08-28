@@ -83,6 +83,7 @@ struct MultiPhotoPreview: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.preview")
+        .accessibilityValue(previewPlan?.policy.rawValue ?? "unavailable")
     }
 
     private var grid2x2: some View {
@@ -176,17 +177,18 @@ struct MultiPhotoPreview: View {
         let availability = previewAvailability(for: role)
 
         ZStack(alignment: .topLeading) {
-            if availability.usesPreviewLayer {
-                MultiPhotoPreviewLayerView(
-                    session: service.session,
-                    service: service,
-                    role: role,
-                    registry: registry
-                )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                fallbackContent(for: role, availability: availability)
-            }
+            MultiPhotoPreviewLayerView(
+                session: service.session,
+                service: service,
+                role: role,
+                registry: registry
+            )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(availability.usesPreviewLayer ? 1 : 0)
+
+            fallbackContent(for: role, availability: availability)
+                .opacity(availability.usesPreviewLayer ? 0 : 1)
+                .allowsHitTesting(false)
 
             Text(role.displayName)
                 .font(.caption.weight(.semibold))
@@ -233,6 +235,7 @@ struct MultiPhotoPreview: View {
                 + (appliedPhotoDimensions[role].map { ", \($0.width) × \($0.height)" } ?? "")
         )
         .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
+        .animation(.easeOut(duration: 0.12), value: availability)
     }
 
     @ViewBuilder
@@ -249,8 +252,10 @@ struct MultiPhotoPreview: View {
         }
 
         VStack(spacing: 7) {
-            Image(systemName: "camera.slash")
-                .font(.title2)
+            if thumbnails[role] == nil {
+                Image(systemName: "camera.slash")
+                    .font(.title2)
+            }
             Text(availability.localizedValue)
                 .font(.caption.weight(.medium))
                 .multilineTextAlignment(.center)
@@ -275,10 +280,16 @@ struct MultiPhotoPreview: View {
            previewPlan?.pinnedRoles.contains(role) == true {
             return .cached
         }
-        if feed.mode == .cached {
+        switch feed.mode {
+        case .live:
+            return .live
+        case .cached:
             return .cached
+        case .rotating:
+            return .rotating
+        case .refreshing:
+            return .refreshing
         }
-        return feed.mode == .live ? .live : .rotating
     }
 
     private static func orderedUnique(_ roles: [MultiCameraRole]) -> [MultiCameraRole] {
@@ -296,8 +307,8 @@ private enum PreviewAvailability: Equatable {
 
     var usesPreviewLayer: Bool {
         switch self {
-        case .live, .refreshing: true
-        case .rotating, .cached: false
+        case .live: true
+        case .rotating, .cached, .refreshing: false
         case .unavailable: false
         }
     }

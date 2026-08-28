@@ -132,6 +132,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let input: AVCaptureDeviceInput
     }
 
+    private struct PreviewTransitionResult: Sendable {
+        let preservedRoles: [MultiCameraRole]
+        let exitingRoles: [MultiCameraRole]
+        let enteringRoles: [MultiCameraRole]
+        let preservedConnectionCount: Int
+        let hardwareCost: Float
+        let systemPressureCost: Float
+    }
+
     private final class PreviewLayerReference {
         weak var layer: AVCaptureVideoPreviewLayer?
 
@@ -158,6 +167,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewFrameDelegates: [MultiCameraRole: PreviewFrameDelegate] = [:]
     private var previewFrameTimestamps: [MultiCameraRole: CaptureClock] = [:]
     private var previewLastEncodedUptime: [MultiCameraRole: UInt64] = [:]
+    private var previewFrameSourceGeneration: UInt64 = 0
+    private var previewFrameSourceGenerations: [MultiCameraRole: UInt64] = [:]
     private var previewLayers: [MultiCameraRole: PreviewLayerReference] = [:]
     private var previewCyclePhases: [MultiPhotoCapturePhase] = []
     private var previewCycleIndex = 0
@@ -166,6 +177,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewBasePhase: MultiPhotoCapturePhase?
     private var frontRefreshPhase: MultiPhotoCapturePhase?
     private var previewPolicy: MultiPhotoPreviewPolicy = .balanced
+    private var previewMasterPlan: MultiPhotoPreviewPlan?
+    private var previewFallbackPlan: MultiPhotoPreviewPlan?
+    private var previewCadence = MultiPhotoPreviewCadenceController()
     private var previewRequestedPhotoDimensions: MultiPhotoDimensions?
     private var previewMaximumPhotoPixelCount: Int?
     private var videoRotationAngle: CGFloat = 90
@@ -177,6 +191,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var activePhaseCoordinator: CapturePhaseCoordinator?
     private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
     private var storedPreviewFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock) -> Void)?
+    private var previewPlanSequence: UInt64 = 0
+    private var storedPreviewPlanHandler: (@Sendable (MultiPhotoPreviewPlan, UInt64) -> Void)?
     private let previewImageContext = CIContext(options: [.cacheIntermediates: false])
 
     public var eventHandler: (@Sendable (String, [String: String]) -> Void)? {
@@ -194,6 +210,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         set {
             eventLock.withLock { storedPreviewFrameHandler = newValue }
+        }
+    }
+
+    public var previewPlanHandler: (@Sendable (MultiPhotoPreviewPlan, UInt64) -> Void)? {
+        get {
+            eventLock.withLock { storedPreviewPlanHandler }
+        }
+        set {
+            eventLock.withLock { storedPreviewPlanHandler = newValue }
         }
     }
 
@@ -227,7 +252,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     public func previewPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
         MultiPhotoPreviewPlanner(capability: discoverAdaptiveCapability())
-            .plan(for: roles, policy: .rearPinned)
+            .plan(for: roles, policy: .rollingOverlap)
     }
 
     private func discoverAdaptiveCapability() -> MultiPhotoCaptureCapability {
@@ -285,8 +310,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try validate(operation)
         try await startSession()
         try validate(operation)
+        publishPreviewPlan(previewPlan)
         if previewCyclingEnabled {
-            await startPreviewCycling(phases: phases, policy: previewPlan.policy)
+            await startPreviewCycling(plan: previewPlan)
         }
         emit("preview_started", [
             "exact_all_live": String(previewPlan.isExactAllLive),
@@ -324,6 +350,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewFrameDelegates.removeAll(keepingCapacity: false)
                 self.previewFrameTimestamps.removeAll(keepingCapacity: false)
                 self.previewLastEncodedUptime.removeAll(keepingCapacity: false)
+                self.previewFrameSourceGenerations.removeAll(keepingCapacity: false)
                 self.previewLayers.removeAll(keepingCapacity: false)
                 self.activeDelegates.removeAll(keepingCapacity: false)
                 continuation.resume()
@@ -354,7 +381,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         continuation.resume()
                         return
                     }
-                    try self.connectRegisteredPreviewLayers(requireAllConfiguredRoles: true)
+                    try self.connectRegisteredPreviewLayers()
                     self.session.commitConfiguration()
                     configurationOpen = false
                     if self.session.hardwareCost > 1 {
@@ -420,8 +447,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func recordPreviewFrameOnQueue(
         role: MultiCameraRole,
+        sourceGeneration: UInt64,
         sampleBuffer: CMSampleBuffer
     ) {
+        guard previewFrameSourceGenerations[role] == sourceGeneration else { return }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard timestamp.isValid else { return }
         let seconds = timestamp.seconds
@@ -976,11 +1005,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func configurePreview(
         phase: MultiPhotoCapturePhase,
         maximumPhotoPixelCount: Int? = nil,
-        capturesPreviewFrames: Bool = false
+        capturesPreviewFrames: Bool = false,
+        expectedPreviewGeneration: UInt64? = nil
     ) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
+                    if let expectedPreviewGeneration,
+                       self.previewCycleGeneration != expectedPreviewGeneration {
+                        throw CancellationError()
+                    }
                     try self.configurePreviewOnQueue(
                         phase: phase,
                         maximumPhotoPixelCount: maximumPhotoPixelCount,
@@ -1013,87 +1047,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             previewDataOutputs.values.forEach { $0.setSampleBufferDelegate(nil, queue: nil) }
             previewDataOutputs.removeAll(keepingCapacity: false)
             previewFrameDelegates.removeAll(keepingCapacity: false)
+            previewFrameSourceGenerations.removeAll(keepingCapacity: false)
             session.outputs.forEach(session.removeOutput)
             session.inputs.forEach(session.removeInput)
             configuredOutputs.removeAll(keepingCapacity: false)
             configuredPreviewInputs.removeAll(keepingCapacity: true)
 
             for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
-                guard let device = device(withID: deviceID) else {
-                    throw MultiPhotoCaptureError.deviceNotFound(deviceID)
-                }
-                guard self.role(for: device) == role else {
-                    throw MultiPhotoCaptureError.roleDeviceMismatch(
-                        role: role.rawValue,
-                        deviceID: deviceID
-                    )
-                }
-                try setPreviewFormat(on: device, preferLowestCost: false)
-                let input = try AVCaptureDeviceInput(device: device)
-                guard session.canAddInput(input) else {
-                    throw MultiPhotoCaptureError.cannotAddInput(deviceID)
-                }
-                session.addInputWithNoConnections(input)
-                configuredPreviewInputs.append(ConfiguredPreviewInput(
+                try addPreviewRoleOnQueue(
                     role: role,
                     deviceID: deviceID,
-                    device: device,
-                    input: input
-                ))
-
-                let output = AVCapturePhotoOutput()
-                guard session.canAddOutput(output) else {
-                    throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
-                }
-                session.addOutputWithNoConnections(output)
-                guard let port = input.ports.first(where: { $0.mediaType == .video }) else {
-                    throw MultiPhotoCaptureError.videoPortUnavailable(deviceID)
-                }
-                let photoConnection = AVCaptureConnection(inputPorts: [port], output: output)
-                applyVideoRotation(to: photoConnection)
-                guard session.canAddConnection(photoConnection) else {
-                    throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
-                }
-                session.addConnection(photoConnection)
-                configureFastPhotoCapture(on: output)
-                if let dimensions = preferredPhotoDimensions(
-                    for: device,
-                    preferLowestCost: false,
-                    requested: previewRequestedPhotoDimensions,
-                    maximumPixelCount: maximumPhotoPixelCount
-                ) {
-                    output.maxPhotoDimensions = dimensions
-                }
-                let configuredOutput = ConfiguredPhotoOutput(
-                    role: role,
-                    deviceID: deviceID,
-                    device: device,
-                    input: input,
-                    output: output
+                    maximumPhotoPixelCount: maximumPhotoPixelCount,
+                    capturesPreviewFrames: capturesPreviewFrames
                 )
-                configuredOutputs.append(configuredOutput)
-                preparePhotoSettings(for: configuredOutput)
-
-                if capturesPreviewFrames {
-                    let dataOutput = AVCaptureVideoDataOutput()
-                    dataOutput.alwaysDiscardsLateVideoFrames = true
-                    guard session.canAddOutput(dataOutput) else {
-                        throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
-                    }
-                    session.addOutputWithNoConnections(dataOutput)
-                    let dataConnection = AVCaptureConnection(inputPorts: [port], output: dataOutput)
-                    applyVideoRotation(to: dataConnection)
-                    guard session.canAddConnection(dataConnection) else {
-                        throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
-                    }
-                    session.addConnection(dataConnection)
-                    let delegate = PreviewFrameDelegate(role: role) { [weak self] role, sampleBuffer in
-                        self?.recordPreviewFrameOnQueue(role: role, sampleBuffer: sampleBuffer)
-                    }
-                    dataOutput.setSampleBufferDelegate(delegate, queue: queue)
-                    previewDataOutputs[role] = dataOutput
-                    previewFrameDelegates[role] = delegate
-                }
             }
             try connectRegisteredPreviewLayers()
             session.commitConfiguration()
@@ -1117,32 +1083,316 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func connectRegisteredPreviewLayers(requireAllConfiguredRoles: Bool = false) throws {
-        previewLayers = previewLayers.filter { $0.value.layer != nil }
-        for configured in configuredPreviewInputs {
-            guard let layer = previewLayers[configured.role]?.layer else {
-                if requireAllConfiguredRoles {
-                    throw MultiPhotoCaptureError.previewLayerUnavailable(configured.role.rawValue)
-                }
-                continue
-            }
-            guard let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
-                throw MultiPhotoCaptureError.videoPortUnavailable(configured.deviceID)
-            }
-            let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
-            applyVideoRotation(to: connection)
-            guard session.canAddConnection(connection) else {
-                throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
-            }
-            session.addConnection(connection)
-            previewConnections.append(connection)
+    private func addPreviewRoleOnQueue(
+        role: MultiCameraRole,
+        deviceID: String,
+        maximumPhotoPixelCount: Int?,
+        capturesPreviewFrames: Bool
+    ) throws {
+        guard let device = device(withID: deviceID) else {
+            throw MultiPhotoCaptureError.deviceNotFound(deviceID)
         }
-        if requireAllConfiguredRoles,
-           previewConnections.count != configuredPreviewInputs.count {
-            throw MultiPhotoCaptureError.captureFailed(
-                "미리보기 연결 수가 카메라 입력 수와 일치하지 않습니다."
+        guard self.role(for: device) == role else {
+            throw MultiPhotoCaptureError.roleDeviceMismatch(
+                role: role.rawValue,
+                deviceID: deviceID
             )
         }
+        try setPreviewFormat(on: device, preferLowestCost: false)
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw MultiPhotoCaptureError.cannotAddInput(deviceID)
+        }
+        session.addInputWithNoConnections(input)
+        let configuredInput = ConfiguredPreviewInput(
+            role: role,
+            deviceID: deviceID,
+            device: device,
+            input: input
+        )
+        configuredPreviewInputs.append(configuredInput)
+
+        let output = AVCapturePhotoOutput()
+        guard session.canAddOutput(output) else {
+            throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+        }
+        session.addOutputWithNoConnections(output)
+        guard let port = input.ports.first(where: { $0.mediaType == .video }) else {
+            throw MultiPhotoCaptureError.videoPortUnavailable(deviceID)
+        }
+        let photoConnection = AVCaptureConnection(inputPorts: [port], output: output)
+        applyVideoRotation(to: photoConnection)
+        guard session.canAddConnection(photoConnection) else {
+            throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+        }
+        session.addConnection(photoConnection)
+        configureFastPhotoCapture(on: output)
+        if let dimensions = preferredPhotoDimensions(
+            for: device,
+            preferLowestCost: false,
+            requested: previewRequestedPhotoDimensions,
+            maximumPixelCount: maximumPhotoPixelCount
+        ) {
+            output.maxPhotoDimensions = dimensions
+        }
+        let configuredOutput = ConfiguredPhotoOutput(
+            role: role,
+            deviceID: deviceID,
+            device: device,
+            input: input,
+            output: output
+        )
+        configuredOutputs.append(configuredOutput)
+        preparePhotoSettings(for: configuredOutput)
+
+        if capturesPreviewFrames {
+            let dataOutput = AVCaptureVideoDataOutput()
+            dataOutput.alwaysDiscardsLateVideoFrames = true
+            guard session.canAddOutput(dataOutput) else {
+                throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+            }
+            session.addOutputWithNoConnections(dataOutput)
+            let dataConnection = AVCaptureConnection(inputPorts: [port], output: dataOutput)
+            applyVideoRotation(to: dataConnection)
+            guard session.canAddConnection(dataConnection) else {
+                throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
+            }
+            session.addConnection(dataConnection)
+            previewFrameSourceGeneration &+= 1
+            let sourceGeneration = previewFrameSourceGeneration
+            previewFrameSourceGenerations[role] = sourceGeneration
+            let delegate = PreviewFrameDelegate(role: role) { [weak self] role, sampleBuffer in
+                self?.recordPreviewFrameOnQueue(
+                    role: role,
+                    sourceGeneration: sourceGeneration,
+                    sampleBuffer: sampleBuffer
+                )
+            }
+            dataOutput.setSampleBufferDelegate(delegate, queue: queue)
+            previewDataOutputs[role] = dataOutput
+            previewFrameDelegates[role] = delegate
+        }
+    }
+
+    private func transitionPreview(
+        to phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int?,
+        expectedPreviewGeneration: UInt64
+    ) async throws -> PreviewTransitionResult {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    guard self.previewCycleGeneration == expectedPreviewGeneration,
+                          !self.captureOperationIsActive else {
+                        throw CancellationError()
+                    }
+                    continuation.resume(returning: try self.transitionPreviewOnQueue(
+                        to: phase,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    ))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func transitionPreviewOnQueue(
+        to phase: MultiPhotoCapturePhase,
+        maximumPhotoPixelCount: Int?
+    ) throws -> PreviewTransitionResult {
+        guard phase.roles.count == phase.deviceIDs.count,
+              Set(phase.roles).count == phase.roles.count else {
+            throw MultiPhotoCaptureError.noSupportedPlan
+        }
+        let targetDeviceIDByRole = Dictionary(uniqueKeysWithValues: zip(phase.roles, phase.deviceIDs))
+        let currentDeviceIDByRole = Dictionary(
+            uniqueKeysWithValues: configuredPreviewInputs.map { ($0.role, $0.deviceID) }
+        )
+        let preservedRoles = phase.roles.filter {
+            currentDeviceIDByRole[$0] == targetDeviceIDByRole[$0]
+        }
+        let exitingRoles = configuredPreviewInputs.map(\.role).filter {
+            !preservedRoles.contains($0)
+        }
+        let enteringRoles = phase.roles.filter { !preservedRoles.contains($0) }
+        let preservedInputByRole = Dictionary(
+            uniqueKeysWithValues: configuredPreviewInputs.compactMap { configured in
+                preservedRoles.contains(configured.role) ? (configured.role, configured.input) : nil
+            }
+        )
+        let preservedPhotoOutputByRole = Dictionary(
+            uniqueKeysWithValues: configuredOutputs.compactMap { configured in
+                preservedRoles.contains(configured.role) ? (configured.role, configured.output) : nil
+            }
+        )
+        let preservedDataOutputByRole = Dictionary(
+            uniqueKeysWithValues: previewDataOutputs.compactMap { role, output in
+                preservedRoles.contains(role) ? (role, output) : nil
+            }
+        )
+        let preservedPortIDs = Set(preservedInputByRole.values.flatMap(\.ports).map(ObjectIdentifier.init))
+        let preservedConnectionIDs = Set(session.connections.compactMap { connection in
+            connection.inputPorts.contains { preservedPortIDs.contains(ObjectIdentifier($0)) }
+                ? ObjectIdentifier(connection)
+                : nil
+        })
+
+        session.beginConfiguration()
+        var configurationOpen = true
+        do {
+            for role in exitingRoles {
+                removePreviewRoleOnQueue(role)
+            }
+            for role in enteringRoles {
+                guard let deviceID = targetDeviceIDByRole[role] else {
+                    throw MultiPhotoCaptureError.noSupportedPlan
+                }
+                try addPreviewRoleOnQueue(
+                    role: role,
+                    deviceID: deviceID,
+                    maximumPhotoPixelCount: maximumPhotoPixelCount,
+                    capturesPreviewFrames: true
+                )
+                if previewLayers[role]?.layer != nil,
+                   let configured = configuredPreviewInputs.first(where: { $0.role == role }) {
+                    try connectRegisteredPreviewLayer(for: configured)
+                }
+            }
+
+            let inputByRole = Dictionary(
+                uniqueKeysWithValues: configuredPreviewInputs.map { ($0.role, $0) }
+            )
+            let outputByRole = Dictionary(
+                uniqueKeysWithValues: configuredOutputs.map { ($0.role, $0) }
+            )
+            configuredPreviewInputs = phase.roles.compactMap { inputByRole[$0] }
+            configuredOutputs = phase.roles.compactMap { outputByRole[$0] }
+            guard configuredPreviewInputs.count == phase.roles.count,
+                  configuredOutputs.count == phase.roles.count else {
+                throw MultiPhotoCaptureError.captureFailed(
+                    "미리보기 delta 전환 뒤 역할 구성이 일치하지 않습니다."
+                )
+            }
+            let currentInputByRole = Dictionary(
+                uniqueKeysWithValues: configuredPreviewInputs.map { ($0.role, $0.input) }
+            )
+            let currentPhotoOutputByRole = Dictionary(
+                uniqueKeysWithValues: configuredOutputs.map { ($0.role, $0.output) }
+            )
+            let currentConnectionIDs = Set(session.connections.map(ObjectIdentifier.init))
+            guard preservedRoles.allSatisfy({ role in
+                currentInputByRole[role] === preservedInputByRole[role]
+                    && currentPhotoOutputByRole[role] === preservedPhotoOutputByRole[role]
+                    && previewDataOutputs[role] === preservedDataOutputByRole[role]
+            }), preservedConnectionIDs.isSubset(of: currentConnectionIDs) else {
+                throw MultiPhotoCaptureError.captureFailed(
+                    "미리보기 delta 전환이 공통 역할 객체를 보존하지 못했습니다."
+                )
+            }
+
+            session.commitConfiguration()
+            configurationOpen = false
+            if session.hardwareCost > 1 {
+                try reducePreviewHardwareCost()
+            }
+            guard session.hardwareCost <= 1, session.systemPressureCost <= 1 else {
+                throw MultiPhotoCaptureError.hardwareBudgetExceeded(session.hardwareCost)
+            }
+            let result = PreviewTransitionResult(
+                preservedRoles: preservedRoles,
+                exitingRoles: exitingRoles,
+                enteringRoles: enteringRoles,
+                preservedConnectionCount: preservedConnectionIDs.count,
+                hardwareCost: session.hardwareCost,
+                systemPressureCost: session.systemPressureCost
+            )
+            emit("preview_delta_configured", [
+                "preserved_roles": preservedRoles.map(\.rawValue).joined(separator: ","),
+                "exiting_roles": exitingRoles.map(\.rawValue).joined(separator: ","),
+                "entering_roles": enteringRoles.map(\.rawValue).joined(separator: ","),
+                "preserved_count": String(preservedRoles.count),
+                "preserved_connection_count": String(result.preservedConnectionCount),
+                "input_count": String(session.inputs.count),
+                "output_count": String(session.outputs.count),
+                "connection_count": String(session.connections.count),
+                "hardware_cost": String(result.hardwareCost),
+                "system_pressure_cost": String(result.systemPressureCost),
+                "generation": String(previewCycleGeneration)
+            ])
+            return result
+        } catch {
+            if configurationOpen { session.commitConfiguration() }
+            throw error
+        }
+    }
+
+    private func removePreviewRoleOnQueue(_ role: MultiCameraRole) {
+        guard let configuredInput = configuredPreviewInputs.first(where: { $0.role == role }) else {
+            return
+        }
+        let portIDs = Set(configuredInput.input.ports.map(ObjectIdentifier.init))
+        let connections = session.connections.filter { connection in
+            connection.inputPorts.contains { portIDs.contains(ObjectIdentifier($0)) }
+        }
+        for connection in connections where session.connections.contains(connection) {
+            session.removeConnection(connection)
+        }
+        previewConnections.removeAll { candidate in
+            connections.contains { $0 === candidate }
+        }
+
+        if let dataOutput = previewDataOutputs.removeValue(forKey: role) {
+            dataOutput.setSampleBufferDelegate(nil, queue: nil)
+            if session.outputs.contains(where: { $0 === dataOutput }) {
+                session.removeOutput(dataOutput)
+            }
+        }
+        previewFrameDelegates.removeValue(forKey: role)
+        previewFrameSourceGenerations.removeValue(forKey: role)
+
+        if let photoOutput = configuredOutputs.first(where: { $0.role == role })?.output,
+           session.outputs.contains(where: { $0 === photoOutput }) {
+            session.removeOutput(photoOutput)
+        }
+        if session.inputs.contains(where: { $0 === configuredInput.input }) {
+            session.removeInput(configuredInput.input)
+        }
+        configuredOutputs.removeAll { $0.role == role }
+        configuredPreviewInputs.removeAll { $0.role == role }
+    }
+
+    private func connectRegisteredPreviewLayers() throws {
+        previewLayers = previewLayers.filter { $0.value.layer != nil }
+        for configured in configuredPreviewInputs {
+            if previewLayers[configured.role]?.layer == nil { continue }
+            try connectRegisteredPreviewLayer(for: configured)
+        }
+    }
+
+    private func connectRegisteredPreviewLayer(
+        for configured: ConfiguredPreviewInput
+    ) throws {
+        guard let layer = previewLayers[configured.role]?.layer else {
+            throw MultiPhotoCaptureError.previewLayerUnavailable(configured.role.rawValue)
+        }
+        let portIDs = Set(configured.input.ports.map(ObjectIdentifier.init))
+        if previewConnections.contains(where: { connection in
+            connection.videoPreviewLayer === layer
+                && connection.inputPorts.contains { portIDs.contains(ObjectIdentifier($0)) }
+        }) {
+            return
+        }
+        guard let port = configured.input.ports.first(where: { $0.mediaType == .video }) else {
+            throw MultiPhotoCaptureError.videoPortUnavailable(configured.deviceID)
+        }
+        let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
+        applyVideoRotation(to: connection)
+        guard session.canAddConnection(connection) else {
+            throw MultiPhotoCaptureError.cannotAddOutput(configured.deviceID)
+        }
+        session.addConnection(connection)
+        previewConnections.append(connection)
     }
 
     private func applyVideoRotation(to connection: AVCaptureConnection) {
@@ -1174,40 +1424,346 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             previewBasePhase = nil
             frontRefreshPhase = nil
             previewPolicy = .balanced
+            previewMasterPlan = nil
+            previewFallbackPlan = nil
+            previewCadence = MultiPhotoPreviewCadenceController()
         }
     }
 
-    private func startPreviewCycling(
-        phases: [MultiPhotoCapturePhase],
-        policy: MultiPhotoPreviewPolicy
-    ) async {
+    private func startPreviewCycling(plan: MultiPhotoPreviewPlan) async {
+        let phases = previewPhases(from: plan)
+        let fallbackPlan: MultiPhotoPreviewPlan? = if plan.isRollingOverlap {
+            MultiPhotoPreviewPlanner(capability: discoverAdaptiveCapability())
+                .plan(for: plan.requestedRoles, policy: .rearPinned)
+        } else if plan.isRearPinned {
+            plan
+        } else {
+            nil
+        }
+        let fallbackPhases = fallbackPlan.map(previewPhases(from:)) ?? []
         await withCheckedContinuation { continuation in
             queue.async {
                 self.invalidatePreviewCycleOnQueue(clearPhases: false)
                 self.previewCyclePhases = phases
                 self.previewCycleIndex = 0
-                self.previewBasePhase = phases.first
-                self.frontRefreshPhase = phases.dropFirst().first { $0.roles == [.front] }
-                self.previewPolicy = policy
+                self.previewBasePhase = fallbackPhases.first ?? phases.first
+                self.frontRefreshPhase = fallbackPhases.dropFirst().first { $0.roles == [.front] }
+                    ?? phases.dropFirst().first { $0.roles == [.front] }
+                self.previewPolicy = plan.policy
+                self.previewMasterPlan = plan
+                self.previewFallbackPlan = fallbackPlan
+                self.previewCadence = MultiPhotoPreviewCadenceController()
                 let generation = self.previewCycleGeneration
                 guard phases.count > 1 else {
                     continuation.resume()
                     return
                 }
-                let timer = DispatchSource.makeTimerSource(queue: self.queue)
-                let interval = policy == .rearPinned ? 1.0 : 1.5
-                timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(120))
-                timer.setEventHandler { [weak self] in
-                    guard let self, self.previewCycleGeneration == generation else { return }
-                    if policy == .rearPinned {
-                        self.refreshFrontPreviewOnQueue(generation: generation)
-                    } else {
-                        self.advancePreviewCycleOnQueue(generation: generation)
-                    }
-                }
-                self.previewCycleTimer = timer
-                timer.resume()
+                self.scheduleNextPreviewCycleOnQueue(generation: generation)
                 continuation.resume()
+            }
+        }
+    }
+
+    private func scheduleNextPreviewCycleOnQueue(generation: UInt64) {
+        guard previewCycleGeneration == generation,
+              previewCyclePhases.count > 1,
+              previewCycleTimer == nil else { return }
+        let dwellMilliseconds: Int
+        switch previewPolicy {
+        case .rollingOverlap:
+            dwellMilliseconds = previewCadence.tier.dwellMilliseconds
+        case .rearPinned:
+            dwellMilliseconds = 1_000
+        case .balanced:
+            dwellMilliseconds = 1_500
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(
+            deadline: .now() + .milliseconds(dwellMilliseconds),
+            leeway: .milliseconds(min(120, max(20, dwellMilliseconds / 5)))
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.previewCycleTimer?.setEventHandler {}
+            self.previewCycleTimer?.cancel()
+            self.previewCycleTimer = nil
+            guard self.previewCycleGeneration == generation else { return }
+            if self.captureOperationIsActive {
+                self.scheduleNextPreviewCycleOnQueue(generation: generation)
+                return
+            }
+            if self.previewPolicy == .rearPinned
+                || (self.previewPolicy == .rollingOverlap
+                    && self.previewCadence.tier == .rearPinnedFrontRefresh) {
+                self.refreshFrontPreviewOnQueue(generation: generation)
+            } else if self.previewPolicy == .rollingOverlap {
+                self.beginRollingPreviewTransitionOnQueue(generation: generation)
+            } else {
+                self.advancePreviewCycleOnQueue(generation: generation)
+            }
+        }
+        previewCycleTimer = timer
+        timer.resume()
+    }
+
+    private func beginRollingPreviewTransitionOnQueue(generation: UInt64) {
+        guard previewCycleGeneration == generation,
+              previewCyclePhases.count > 1,
+              !captureOperationIsActive,
+              !previewCycleTransitionActive else { return }
+
+        let currentPhase = MultiPhotoCapturePhase(
+            roles: configuredPreviewInputs.map(\.role),
+            deviceIDs: configuredPreviewInputs.map(\.deviceID)
+        )
+        let matchingIndex = previewCyclePhases.firstIndex {
+            $0.roles == currentPhase.roles && $0.deviceIDs == currentPhase.deviceIDs
+        }
+        let nextIndex = matchingIndex.map { ($0 + 1) % previewCyclePhases.count } ?? 0
+        let nextPhase = previewCyclePhases[nextIndex]
+        let preservedRoles = nextPhase.roles.filter { role in
+            guard let currentIndex = currentPhase.roles.firstIndex(of: role),
+                  let nextRoleIndex = nextPhase.roles.firstIndex(of: role) else { return false }
+            return currentPhase.deviceIDs[currentIndex] == nextPhase.deviceIDs[nextRoleIndex]
+        }
+        let exitingRoles = currentPhase.roles.filter { !preservedRoles.contains($0) }
+        let enteringRoles = nextPhase.roles.filter { !preservedRoles.contains($0) }
+        if matchingIndex != nil,
+           (preservedRoles.count != 2 || exitingRoles.count != 1 || enteringRoles.count != 1) {
+            emit("preview_phase_failed", [
+                "error": "rolling_transition_contract_mismatch",
+                "preserved_count": String(preservedRoles.count),
+                "exiting_count": String(exitingRoles.count),
+                "entering_count": String(enteringRoles.count),
+                "generation": String(generation)
+            ])
+            invalidatePreviewCycleOnQueue(clearPhases: false)
+            return
+        }
+        guard let enteringRole = enteringRoles.first else {
+            emit("preview_phase_failed", [
+                "error": "rolling_transition_has_no_entering_role",
+                "generation": String(generation)
+            ])
+            invalidatePreviewCycleOnQueue(clearPhases: false)
+            return
+        }
+
+        previewCycleTransitionActive = true
+        let baseline = previewFrameTimestamps[enteringRole]
+        let cachedFrameTimestamp = exitingRoles.compactMap { previewFrameTimestamps[$0] }
+            .max(by: { $0.nanoseconds < $1.nanoseconds })
+        let startedAt = DispatchTime.now().uptimeNanoseconds
+        if let plan = previewMasterPlan {
+            publishPreviewPlan(plan.runtimePlan(
+                activeRoles: preservedRoles,
+                refreshingRole: enteringRole,
+                reason: "rolling_transition"
+            ))
+        }
+        emit("preview_transition_started", [
+            "phase": String(nextIndex),
+            "preserved_roles": preservedRoles.map(\.rawValue).joined(separator: ","),
+            "exiting_roles": exitingRoles.map(\.rawValue).joined(separator: ","),
+            "entering_roles": enteringRoles.map(\.rawValue).joined(separator: ","),
+            "requested_cadence_ms": "250",
+            "applied_cadence_ms": String(previewCadence.tier.dwellMilliseconds),
+            "actual_live_count": String(preservedRoles.count),
+            "generation": String(generation)
+        ])
+        let safeFallbackPhase = previewBasePhase
+        Task { [weak self] in
+            guard let self else { return }
+            await self.performRollingPreviewTransition(
+                generation: generation,
+                previousPhase: currentPhase,
+                nextPhase: nextPhase,
+                nextIndex: nextIndex,
+                enteringRole: enteringRole,
+                baseline: baseline,
+                cachedFrameTimestamp: cachedFrameTimestamp,
+                startedAt: startedAt,
+                safeFallbackPhase: safeFallbackPhase
+            )
+        }
+    }
+
+    private func performRollingPreviewTransition(
+        generation: UInt64,
+        previousPhase: MultiPhotoCapturePhase,
+        nextPhase: MultiPhotoCapturePhase,
+        nextIndex: Int,
+        enteringRole: MultiCameraRole,
+        baseline: CaptureClock?,
+        cachedFrameTimestamp: CaptureClock?,
+        startedAt: UInt64,
+        safeFallbackPhase: MultiPhotoCapturePhase?
+    ) async {
+        do {
+            let result = try await transitionPreview(
+                to: nextPhase,
+                maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
+                expectedPreviewGeneration: generation
+            )
+            try await startSession()
+            let frame = try await waitForAdvancingPreviewFrame(
+                for: enteringRole,
+                after: baseline
+            )
+            guard await isPreviewCycleGenerationValid(generation),
+                  !captureOperationIsActive else {
+                await setPreviewCycleTransitionActive(false)
+                return
+            }
+            let finishedAt = DispatchTime.now().uptimeNanoseconds
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard self.previewCycleGeneration == generation,
+                          !self.captureOperationIsActive else {
+                        self.previewCycleTransitionActive = false
+                        continuation.resume()
+                        return
+                    }
+                    self.previewCycleIndex = nextIndex
+                    let appliedCadence = self.previewCadence.tier
+                    let firstPTSLatencyMilliseconds = Int((finishedAt - startedAt) / 1_000_000)
+                    let thermalState = ProcessInfo.processInfo.thermalState
+                    let stable = result.hardwareCost <= 0.9
+                        && result.systemPressureCost <= 0.9
+                        && thermalState != .serious
+                        && thermalState != .critical
+                        && firstPTSLatencyMilliseconds <= appliedCadence.dwellMilliseconds * 2
+                    let nextCadence = stable
+                        ? self.previewCadence.recordStableTransition()
+                        : self.previewCadence.recordFailure()
+                    if let plan = self.previewMasterPlan {
+                        self.publishPreviewPlan(plan.runtimePlan(
+                            activeRoles: nextPhase.roles,
+                            reason: "rolling_live"
+                        ))
+                    }
+                    let cacheAgeMilliseconds = cachedFrameTimestamp.map {
+                        max(0, frame.nanoseconds - $0.nanoseconds) / 1_000_000
+                    }
+                    self.emit("preview_phase_advanced", [
+                        "phase": String(nextIndex),
+                        "roles": nextPhase.roles.map(\.rawValue).joined(separator: ","),
+                        "preserved_roles": result.preservedRoles.map(\.rawValue).joined(separator: ","),
+                        "exiting_roles": result.exitingRoles.map(\.rawValue).joined(separator: ","),
+                        "entering_roles": result.enteringRoles.map(\.rawValue).joined(separator: ","),
+                        "preserved_connection_count": String(result.preservedConnectionCount),
+                        "first_pts_latency_ms": String(firstPTSLatencyMilliseconds),
+                        "cache_age_ms": cacheAgeMilliseconds.map(String.init) ?? "unknown",
+                        "requested_cadence_ms": "250",
+                        "applied_cadence_ms": String(appliedCadence.dwellMilliseconds),
+                        "next_cadence": nextCadence.rawValue,
+                        "actual_live_count": String(nextPhase.roles.count),
+                        "hardware_cost": String(result.hardwareCost),
+                        "system_pressure_cost": String(result.systemPressureCost),
+                        "thermal": Self.thermalStateName(thermalState),
+                        "stable": String(stable),
+                        "generation": String(generation)
+                    ])
+                    self.previewCycleTransitionActive = false
+                    self.scheduleNextPreviewCycleOnQueue(generation: generation)
+                    continuation.resume()
+                }
+            }
+        } catch {
+            guard await isPreviewCycleGenerationValid(generation),
+                  !captureOperationIsActive else {
+                await setPreviewCycleTransitionActive(false)
+                return
+            }
+            var rollback = "failed"
+            do {
+                try await configurePreview(
+                    phase: previousPhase,
+                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
+                    capturesPreviewFrames: true,
+                    expectedPreviewGeneration: generation
+                )
+                try await startSession()
+                rollback = "restored"
+            } catch {
+                rollback = "failed"
+            }
+            if rollback == "failed",
+               let safeFallbackPhase,
+               safeFallbackPhase.roles != previousPhase.roles
+                || safeFallbackPhase.deviceIDs != previousPhase.deviceIDs {
+                do {
+                    try await configurePreview(
+                        phase: safeFallbackPhase,
+                        maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
+                        capturesPreviewFrames: true,
+                        expectedPreviewGeneration: generation
+                    )
+                    try await startSession()
+                    rollback = "safe_fallback"
+                } catch {
+                    rollback = "failed"
+                }
+            }
+            let rollbackResult = rollback
+            let failureDescription = error.localizedDescription
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard self.previewCycleGeneration == generation else {
+                        self.previewCycleTransitionActive = false
+                        continuation.resume()
+                        return
+                    }
+                    self.previewCycleTransitionActive = false
+                    if rollbackResult == "restored" || rollbackResult == "safe_fallback" {
+                        let activeRoles: [MultiCameraRole]
+                        let plan: MultiPhotoPreviewPlan?
+                        let nextCadence: MultiPhotoPreviewCadenceTier
+                        if rollbackResult == "safe_fallback", let safeFallbackPhase {
+                            self.previewCadence = MultiPhotoPreviewCadenceController(
+                                tier: .rearPinnedFrontRefresh
+                            )
+                            activeRoles = safeFallbackPhase.roles
+                            plan = self.previewFallbackPlan ?? self.previewMasterPlan
+                            nextCadence = .rearPinnedFrontRefresh
+                            if let fallbackIndex = self.previewCyclePhases.firstIndex(where: {
+                                $0.roles == safeFallbackPhase.roles
+                                    && $0.deviceIDs == safeFallbackPhase.deviceIDs
+                            }) {
+                                self.previewCycleIndex = fallbackIndex
+                            }
+                        } else {
+                            activeRoles = previousPhase.roles
+                            plan = self.previewMasterPlan
+                            nextCadence = self.previewCadence.recordFailure()
+                        }
+                        if let plan {
+                            self.publishPreviewPlan(plan.runtimePlan(
+                                activeRoles: activeRoles,
+                                reason: "rolling_rollback"
+                            ))
+                        }
+                        self.emit("preview_rolling_transition_failed", [
+                            "phase": String(nextIndex),
+                            "roles": nextPhase.roles.map(\.rawValue).joined(separator: ","),
+                            "error": failureDescription,
+                            "rollback": rollbackResult,
+                            "next_cadence": nextCadence.rawValue,
+                            "generation": String(generation)
+                        ])
+                        self.scheduleNextPreviewCycleOnQueue(generation: generation)
+                    } else {
+                        self.emit("preview_phase_failed", [
+                            "phase": String(nextIndex),
+                            "roles": nextPhase.roles.map(\.rawValue).joined(separator: ","),
+                            "error": failureDescription,
+                            "rollback": rollbackResult,
+                            "generation": String(generation)
+                        ])
+                        self.invalidatePreviewCycleOnQueue(clearPhases: false)
+                    }
+                    continuation.resume()
+                }
             }
         }
     }
@@ -1233,16 +1789,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         basePhase: MultiPhotoCapturePhase,
         frontPhase: MultiPhotoCapturePhase
     ) async {
+        let startedAt = DispatchTime.now().uptimeNanoseconds
         let baseline = await latestPreviewFrameTimestamp(for: .front)
         do {
             guard await isPreviewCycleGenerationValid(generation), !captureOperationIsActive else {
                 await setPreviewCycleTransitionActive(false)
                 return
             }
+            await publishFallbackRuntimePlan(
+                generation: generation,
+                activeRoles: [],
+                refreshingRole: .front,
+                reason: "front_refresh"
+            )
             try await configurePreview(
                 phase: frontPhase,
                 maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                capturesPreviewFrames: true
+                capturesPreviewFrames: true,
+                expectedPreviewGeneration: generation
             )
             try await startSession()
             let frame = try await waitForAdvancingPreviewFrame(
@@ -1256,17 +1820,77 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             try await configurePreview(
                 phase: basePhase,
                 maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                capturesPreviewFrames: true
+                capturesPreviewFrames: true,
+                expectedPreviewGeneration: generation
             )
             try await startSession()
-            emit("preview_front_refresh_restored", [
-                "refresh_frame_pts": String(frame.nanoseconds),
-                "refresh_duration_ms": "pts"
-            ])
-            await setPreviewCycleTransitionActive(false)
+            let finishedAt = DispatchTime.now().uptimeNanoseconds
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard self.previewCycleGeneration == generation else {
+                        self.previewCycleTransitionActive = false
+                        continuation.resume()
+                        return
+                    }
+                    if let plan = self.previewFallbackPlan ?? self.previewMasterPlan {
+                        self.publishPreviewPlan(plan.runtimePlan(
+                            activeRoles: basePhase.roles,
+                            reason: "front_refresh_restored"
+                        ))
+                    }
+                    let appliedCadence = self.previewCadence.tier
+                    let durationMilliseconds = Int((finishedAt - startedAt) / 1_000_000)
+                    let thermalState = ProcessInfo.processInfo.thermalState
+                    let stable = self.session.hardwareCost <= 0.9
+                        && self.session.systemPressureCost <= 0.9
+                        && thermalState != .serious
+                        && thermalState != .critical
+                        && durationMilliseconds <= 3_000
+                    let nextCadence = self.previewPolicy == .rollingOverlap
+                        ? (stable
+                            ? self.previewCadence.recordStableTransition()
+                            : self.previewCadence.recordFailure())
+                        : self.previewCadence.tier
+                    if let matchingIndex = self.previewCyclePhases.firstIndex(where: {
+                        $0.roles == basePhase.roles && $0.deviceIDs == basePhase.deviceIDs
+                    }) {
+                        self.previewCycleIndex = matchingIndex
+                    }
+                    self.emit("preview_front_refresh_restored", [
+                        "refresh_frame_pts": String(frame.nanoseconds),
+                        "refresh_duration_ms": String(durationMilliseconds),
+                        "next_cadence": nextCadence.rawValue,
+                        "hardware_cost": String(self.session.hardwareCost),
+                        "system_pressure_cost": String(self.session.systemPressureCost),
+                        "thermal": Self.thermalStateName(thermalState),
+                        "generation": String(generation)
+                    ])
+                    self.previewCycleTransitionActive = false
+                    self.scheduleNextPreviewCycleOnQueue(generation: generation)
+                    continuation.resume()
+                }
+            }
         } catch is CancellationError {
             await setPreviewCycleTransitionActive(false)
         } catch {
+            guard await isPreviewCycleGenerationValid(generation),
+                  !captureOperationIsActive else {
+                await setPreviewCycleTransitionActive(false)
+                return
+            }
+            var rollback = "failed"
+            do {
+                try await configurePreview(
+                    phase: basePhase,
+                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
+                    capturesPreviewFrames: true,
+                    expectedPreviewGeneration: generation
+                )
+                try await startSession()
+                rollback = "restored"
+            } catch {
+                rollback = "failed"
+            }
             await withCheckedContinuation { continuation in
                 queue.async {
                     guard self.previewCycleGeneration == generation else {
@@ -1275,10 +1899,57 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         return
                     }
                     self.previewCycleTransitionActive = false
-                    self.invalidatePreviewCycleOnQueue(clearPhases: false)
-                    self.emit("preview_front_refresh_failed", ["error": error.localizedDescription])
+                    if rollback == "restored" {
+                        if self.previewPolicy == .rollingOverlap {
+                            _ = self.previewCadence.recordFailure()
+                        }
+                        if let plan = self.previewFallbackPlan ?? self.previewMasterPlan {
+                            self.publishPreviewPlan(plan.runtimePlan(
+                                activeRoles: basePhase.roles,
+                                reason: "front_refresh_rollback"
+                            ))
+                        }
+                        self.emit("preview_front_refresh_retry", [
+                            "error": error.localizedDescription,
+                            "rollback": rollback,
+                            "next_cadence": self.previewCadence.tier.rawValue,
+                            "generation": String(generation)
+                        ])
+                        self.scheduleNextPreviewCycleOnQueue(generation: generation)
+                    } else {
+                        self.emit("preview_front_refresh_failed", [
+                            "error": error.localizedDescription,
+                            "rollback": rollback,
+                            "generation": String(generation)
+                        ])
+                        self.invalidatePreviewCycleOnQueue(clearPhases: false)
+                    }
                     continuation.resume()
                 }
+            }
+        }
+    }
+
+    private func publishFallbackRuntimePlan(
+        generation: UInt64,
+        activeRoles: [MultiCameraRole],
+        refreshingRole: MultiCameraRole?,
+        reason: String
+    ) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.previewCycleGeneration == generation else {
+                    continuation.resume()
+                    return
+                }
+                if let plan = self.previewFallbackPlan ?? self.previewMasterPlan {
+                    self.publishPreviewPlan(plan.runtimePlan(
+                        activeRoles: activeRoles,
+                        refreshingRole: refreshingRole,
+                        reason: reason
+                    ))
+                }
+                continuation.resume()
             }
         }
     }
@@ -1403,6 +2074,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 "phase": String(nextIndex),
                 "roles": phase.roles.map(\.rawValue).joined(separator: ",")
             ])
+            scheduleNextPreviewCycleOnQueue(generation: generation)
         } catch {
             let previousPhase = previewCyclePhases[previewCycleIndex]
             var rollback = "not_attempted"
@@ -1423,6 +2095,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 "error": error.localizedDescription,
                 "rollback": rollback
             ])
+        }
+    }
+
+    private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
         }
     }
 
@@ -1447,6 +2129,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         self.session.removeConnection(connection)
                     }
                     self.previewConnections.removeAll(keepingCapacity: false)
+                    self.previewDataOutputs.values.forEach {
+                        $0.setSampleBufferDelegate(nil, queue: nil)
+                    }
+                    self.previewDataOutputs.removeAll(keepingCapacity: false)
+                    self.previewFrameDelegates.removeAll(keepingCapacity: false)
+                    self.previewFrameSourceGenerations.removeAll(keepingCapacity: false)
                     self.session.outputs.forEach(self.session.removeOutput)
                     self.session.inputs.forEach(self.session.removeInput)
                     self.configuredOutputs.removeAll(keepingCapacity: true)
@@ -1792,6 +2480,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func emit(_ event: String, _ fields: [String: String] = [:]) {
         let handler = eventLock.withLock { storedEventHandler }
         handler?(event, fields)
+    }
+
+    private func publishPreviewPlan(_ plan: MultiPhotoPreviewPlan) {
+        let update = eventLock.withLock { () -> (
+            (@Sendable (MultiPhotoPreviewPlan, UInt64) -> Void)?,
+            UInt64
+        ) in
+            previewPlanSequence &+= 1
+            return (storedPreviewPlanHandler, previewPlanSequence)
+        }
+        update.0?(plan, update.1)
     }
 
     private func validate(_ token: OperationToken) throws {

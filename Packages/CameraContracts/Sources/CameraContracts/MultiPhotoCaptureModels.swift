@@ -74,6 +74,7 @@ public enum MultiPhotoCaptureStrategy: String, Codable, CaseIterable, Sendable {
 public enum MultiPhotoPreviewPolicy: String, Codable, CaseIterable, Sendable {
     case balanced
     case rearPinned
+    case rollingOverlap
 }
 
 /// Describes how a role is represented by the multi-camera preview.
@@ -81,6 +82,7 @@ public enum MultiPhotoPreviewFeedMode: String, Codable, CaseIterable, Sendable {
     case live
     case cached
     case rotating
+    case refreshing
 }
 
 /// A capability-qualified preview feed.  The device ID is kept alongside the
@@ -104,6 +106,110 @@ public struct MultiPhotoPreviewFeed: Codable, Equatable, Sendable {
     }
 }
 
+/// One capability-qualified three-camera preview window. Adjacent windows
+/// retain two roles and replace only the exiting role with the entering role.
+public struct MultiPhotoPreviewWindow: Codable, Equatable, Sendable {
+    public let index: Int
+    public let roles: [MultiCameraRole]
+    public let deviceIDs: [String]
+    public let preservedRoles: [MultiCameraRole]
+    public let exitingRoles: [MultiCameraRole]
+    public let enteringRoles: [MultiCameraRole]
+
+    public init(
+        index: Int,
+        roles: [MultiCameraRole],
+        deviceIDs: [String],
+        preservedRoles: [MultiCameraRole] = [],
+        exitingRoles: [MultiCameraRole] = [],
+        enteringRoles: [MultiCameraRole] = []
+    ) {
+        self.index = max(0, index)
+        self.roles = roles
+        self.deviceIDs = deviceIDs
+        self.preservedRoles = preservedRoles
+        self.exitingRoles = exitingRoles
+        self.enteringRoles = enteringRoles
+    }
+}
+
+public enum MultiPhotoPreviewCadenceTier: String, Codable, CaseIterable, Sendable {
+    case milliseconds250
+    case milliseconds500
+    case milliseconds1000
+    case rearPinnedFrontRefresh
+
+    public var dwellMilliseconds: Int {
+        switch self {
+        case .milliseconds250: 250
+        case .milliseconds500: 500
+        case .milliseconds1000, .rearPinnedFrontRefresh: 1_000
+        }
+    }
+
+    fileprivate var slower: Self {
+        switch self {
+        case .milliseconds250: .milliseconds500
+        case .milliseconds500: .milliseconds1000
+        case .milliseconds1000, .rearPinnedFrontRefresh: .rearPinnedFrontRefresh
+        }
+    }
+
+    fileprivate var faster: Self {
+        switch self {
+        case .milliseconds250, .milliseconds500: .milliseconds250
+        case .milliseconds1000: .milliseconds500
+        case .rearPinnedFrontRefresh: .milliseconds1000
+        }
+    }
+}
+
+/// Pure cadence hysteresis used by the AVFoundation coordinator. Repeated
+/// failures degrade quickly while recovery requires a longer stable window.
+public struct MultiPhotoPreviewCadenceController: Equatable, Sendable {
+    public private(set) var tier: MultiPhotoPreviewCadenceTier
+    public private(set) var consecutiveFailures: Int
+    public private(set) var consecutiveStableTransitions: Int
+    public let failuresBeforeDegrading: Int
+    public let stableTransitionsBeforeRecovering: Int
+
+    public init(
+        tier: MultiPhotoPreviewCadenceTier = .milliseconds250,
+        consecutiveFailures: Int = 0,
+        consecutiveStableTransitions: Int = 0,
+        failuresBeforeDegrading: Int = 2,
+        stableTransitionsBeforeRecovering: Int = 8
+    ) {
+        self.tier = tier
+        self.consecutiveFailures = max(0, consecutiveFailures)
+        self.consecutiveStableTransitions = max(0, consecutiveStableTransitions)
+        self.failuresBeforeDegrading = max(1, failuresBeforeDegrading)
+        self.stableTransitionsBeforeRecovering = max(1, stableTransitionsBeforeRecovering)
+    }
+
+    @discardableResult
+    public mutating func recordFailure() -> MultiPhotoPreviewCadenceTier {
+        consecutiveStableTransitions = 0
+        consecutiveFailures += 1
+        if consecutiveFailures >= failuresBeforeDegrading {
+            tier = tier.slower
+            consecutiveFailures = 0
+        }
+        return tier
+    }
+
+    @discardableResult
+    public mutating func recordStableTransition() -> MultiPhotoPreviewCadenceTier {
+        consecutiveFailures = 0
+        consecutiveStableTransitions += 1
+        if consecutiveStableTransitions >= stableTransitionsBeforeRecovering {
+            tier = tier.faster
+            consecutiveStableTransitions = 0
+        }
+        return tier
+    }
+}
+
 /// The honest preview contract for a requested set of physical cameras.
 /// `liveFeeds` are shown concurrently; `cachedFeeds` keep the last frame in a
 /// stable pane; `rotationPhases` are the remaining capability-qualified groups
@@ -115,6 +221,7 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     public let cachedFeeds: [MultiPhotoPreviewFeed]
     public let rotatingFeeds: [MultiPhotoPreviewFeed]
     public let rotationPhases: [[MultiCameraRole]]
+    public let rollingWindows: [MultiPhotoPreviewWindow]?
     public let unavailableRoles: [MultiCameraRole]
     public let isExactAllLive: Bool
     public let reason: String?
@@ -125,6 +232,7 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
         requestedRoles: [MultiCameraRole],
         feeds: [MultiPhotoPreviewFeed] = [],
         rotationPhases: [[MultiCameraRole]] = [],
+        rollingWindows: [MultiPhotoPreviewWindow]? = nil,
         unavailableRoles: [MultiCameraRole] = [],
         isExactAllLive: Bool,
         reason: String? = nil,
@@ -137,6 +245,7 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
         self.cachedFeeds = feeds.filter { $0.mode == .cached }
         self.rotatingFeeds = feeds.filter { $0.mode == .rotating }
         self.rotationPhases = rotationPhases
+        self.rollingWindows = rollingWindows
         self.unavailableRoles = unavailableRoles
         self.isExactAllLive = isExactAllLive
         self.reason = reason
@@ -147,7 +256,12 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     public var liveRoles: [MultiCameraRole] { liveFeeds.map(\.role) }
     public var cachedRoles: [MultiCameraRole] { cachedFeeds.map(\.role) }
     public var rotatingRoles: [MultiCameraRole] { rotatingFeeds.map(\.role) }
+    public var refreshingFeeds: [MultiPhotoPreviewFeed] {
+        feeds.filter { $0.mode == .refreshing }
+    }
+    public var refreshingRoles: [MultiCameraRole] { refreshingFeeds.map(\.role) }
     public var isRearPinned: Bool { policy == .rearPinned }
+    public var isRollingOverlap: Bool { policy == .rollingOverlap && !(rollingWindows ?? []).isEmpty }
     public var canRefreshFrontPreview: Bool {
         isRearPinned
             && rotatingRoles.contains(.front)
@@ -165,6 +279,43 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     }
     public var isExactFourWayLive: Bool {
         requestedRoles.count == 4 && isExactAllLive && liveFeeds.count == 4
+    }
+
+    public func runtimePlan(
+        activeRoles: [MultiCameraRole],
+        refreshingRole: MultiCameraRole? = nil,
+        reason runtimeReason: String? = nil
+    ) -> MultiPhotoPreviewPlan {
+        let active = Set(activeRoles)
+        let runtimeFeeds = feeds.map { feed in
+            let mode: MultiPhotoPreviewFeedMode
+            if feed.role == refreshingRole {
+                mode = .refreshing
+            } else if active.contains(feed.role) {
+                mode = .live
+            } else {
+                mode = .cached
+            }
+            return MultiPhotoPreviewFeed(
+                role: feed.role,
+                deviceID: feed.deviceID,
+                mode: mode,
+                rotationPhaseIndex: feed.rotationPhaseIndex
+            )
+        }
+        return MultiPhotoPreviewPlan(
+            requestedRoles: requestedRoles,
+            feeds: runtimeFeeds,
+            rotationPhases: rotationPhases,
+            rollingWindows: rollingWindows,
+            unavailableRoles: unavailableRoles,
+            isExactAllLive: isExactAllLive
+                && active.count == requestedRoles.count
+                && refreshingRole == nil,
+            reason: runtimeReason ?? reason,
+            policy: policy,
+            pinnedRoles: pinnedRoles
+        )
     }
 }
 
@@ -226,6 +377,10 @@ public struct MultiPhotoPreviewPlanner: Sendable {
                 policy: policy,
                 pinnedRoles: policy == .rearPinned ? rearRoles(in: roles) : []
             )
+        }
+
+        if policy == .rollingOverlap {
+            return rollingOverlapPlan(for: roles) ?? rearPinnedPlan(for: roles)
         }
 
         if policy == .rearPinned {
@@ -330,6 +485,82 @@ public struct MultiPhotoPreviewPlanner: Sendable {
             reason: hasFront ? "rear_pinned_front_refresh" : "rear_pinned_cached_roles",
             policy: .rearPinned,
             pinnedRoles: rearRoles
+        )
+    }
+
+    private func rollingOverlapPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan? {
+        let canonicalRoles = MultiCameraRole.allCases.filter { roles.contains($0) }
+        guard canonicalRoles.count == 4, Set(canonicalRoles) == Set(roles) else { return nil }
+
+        let requestedWindows = canonicalRoles.indices.map { start in
+            (0..<3).map { canonicalRoles[(start + $0) % canonicalRoles.count] }
+        }
+        let devicesByID = Dictionary(
+            uniqueKeysWithValues: capability.physicalDevices.map { ($0.id, $0) }
+        )
+        let phases = requestedWindows.compactMap { windowRoles -> PreviewPhase? in
+            guard let supported = capability.supportedSet(for: windowRoles) else { return nil }
+            let deviceIDs = windowRoles.compactMap { role in
+                supported.deviceIDs.first { devicesByID[$0]?.role == role }
+            }
+            guard deviceIDs.count == windowRoles.count else { return nil }
+            return PreviewPhase(roles: windowRoles, deviceIDs: deviceIDs)
+        }
+        guard phases.count >= 2,
+              Set(phases.flatMap(\.roles)) == Set(canonicalRoles) else { return nil }
+
+        var deviceIDByRole: [MultiCameraRole: String] = [:]
+        for phase in phases {
+            for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
+                if let existing = deviceIDByRole[role], existing != deviceID { return nil }
+                deviceIDByRole[role] = deviceID
+            }
+        }
+        guard deviceIDByRole.count == canonicalRoles.count else { return nil }
+
+        let windows = phases.indices.compactMap { index -> MultiPhotoPreviewWindow? in
+            let current = phases[index]
+            let previous = phases[(index + phases.count - 1) % phases.count]
+            let preserved = current.roles.filter { previous.roles.contains($0) }
+            let exiting = previous.roles.filter { !current.roles.contains($0) }
+            let entering = current.roles.filter { !previous.roles.contains($0) }
+            guard preserved.count == 2, exiting.count == 1, entering.count == 1 else {
+                return nil
+            }
+            return MultiPhotoPreviewWindow(
+                index: index,
+                roles: current.roles,
+                deviceIDs: current.deviceIDs,
+                preservedRoles: preserved,
+                exitingRoles: exiting,
+                enteringRoles: entering
+            )
+        }
+        guard windows.count == phases.count, let first = phases.first else { return nil }
+
+        let rotationPhases = Array(phases.dropFirst()).map(\.roles)
+        let feeds = canonicalRoles.compactMap { role -> MultiPhotoPreviewFeed? in
+            guard let deviceID = deviceIDByRole[role] else { return nil }
+            if first.roles.contains(role) {
+                return MultiPhotoPreviewFeed(role: role, deviceID: deviceID, mode: .live)
+            }
+            let phaseIndex = rotationPhases.firstIndex(where: { $0.contains(role) })
+            return MultiPhotoPreviewFeed(
+                role: role,
+                deviceID: deviceID,
+                mode: .rotating,
+                rotationPhaseIndex: phaseIndex
+            )
+        }
+        guard feeds.count == canonicalRoles.count else { return nil }
+        return MultiPhotoPreviewPlan(
+            requestedRoles: canonicalRoles,
+            feeds: feeds,
+            rotationPhases: rotationPhases,
+            rollingWindows: windows,
+            isExactAllLive: false,
+            reason: "rolling_overlap_3_role_windows",
+            policy: .rollingOverlap
         )
     }
 

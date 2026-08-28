@@ -348,6 +348,7 @@ final class CameraCaptureController: ObservableObject {
     }
     private var deferredCameraControl: DeferredCameraControl?
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
+    private var latestMultiPhotoPreviewPlanSequence: UInt64 = 0
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
 
     private struct CameraLUTSelectionSnapshot: Equatable, Sendable {
@@ -479,6 +480,16 @@ final class CameraCaptureController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, let image = UIImage(data: data) else { return }
                 self.multiPhotoThumbnails[role] = image
+            }
+        }
+        multiPhotoCaptureService.previewPlanHandler = { [weak self] plan, sequence in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isLifecycleActive,
+                      self.settings.mode == .multiPhoto,
+                      sequence > self.latestMultiPhotoPreviewPlanSequence else { return }
+                self.latestMultiPhotoPreviewPlanSequence = sequence
+                self.multiPhotoPreviewPlan = plan
             }
         }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
