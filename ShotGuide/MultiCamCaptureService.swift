@@ -3137,7 +3137,8 @@ actor MultiCamCaptureService {
     }
 
     func startRecording(
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        previewFrameDelivery: Bool = true
     ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
@@ -3181,13 +3182,13 @@ actor MultiCamCaptureService {
             side: .front,
             recorder: recorder,
             frameTelemetry: frameTelemetry,
-            previewDriver: frontSensorDriver
+            previewDriver: previewFrameDelivery ? frontSensorDriver : nil
         )
         let backDelegate = DualCaptureSampleBufferDelegate(
             side: .back,
             recorder: recorder,
             frameTelemetry: frameTelemetry,
-            previewDriver: backSensorDriver
+            previewDriver: previewFrameDelivery ? backSensorDriver : nil
         )
         let audioDelegates = audioRoutes.map { route in
             DualCaptureSampleBufferDelegate(
@@ -3222,6 +3223,7 @@ actor MultiCamCaptureService {
             "back_frame_rate": String(appliedVideoConfiguration.applied.frameRate(for: .back)),
             "codec": appliedVideoConfiguration.applied.codec.rawValue,
             "video_sink": "direct_append",
+            "preview_frame_delivery": String(previewFrameDelivery),
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
         CameraDiagnostics.shared.record("multicam_recording_started", fields: startedFields)

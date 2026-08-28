@@ -3519,7 +3519,8 @@ final class CameraCaptureController: ObservableObject {
                     )
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
-                        metadataSnapshot: metadataSnapshot
+                        metadataSnapshot: metadataSnapshot,
+                        previewFrameDelivery: activeDualPreviewLUT != nil
                     )
                 } else {
                     try await captureService.startRecording(
