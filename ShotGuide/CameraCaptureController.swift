@@ -420,6 +420,55 @@ final class CameraCaptureController: ObservableObject {
         ].joined(separator: ";")
     }
 
+    var cameraCapabilityReadbackValue: String {
+        guard capability.hasBackCamera || capability.hasFrontCamera else {
+            return "state=checking"
+        }
+
+        func formatList(_ formats: [CameraFormat]) -> String {
+            var seen = Set<String>()
+            return formats
+                .sorted {
+                    if $0.width == $1.width, $0.height == $1.height {
+                        return $0.maximumFrameRate < $1.maximumFrameRate
+                    }
+                    return $0.width * $0.height < $1.width * $1.height
+                }
+                .compactMap { format in
+                    let value = "\(format.width)x\(format.height)@\(Int(format.maximumFrameRate.rounded()))"
+                    return seen.insert(value).inserted ? value : nil
+                }
+                .joined(separator: "|")
+        }
+
+        func optionList(_ options: [DualCaptureVideoOption]) -> String {
+            options
+                .sorted {
+                    if $0.width == $1.width, $0.height == $1.height {
+                        return $0.frameRate < $1.frameRate
+                    }
+                    return $0.width * $0.height < $1.width * $1.height
+                }
+                .map { "\($0.width)x\($0.height)@\(Int($0.frameRate.rounded()))" }
+                .joined(separator: "|")
+        }
+
+        let allRear = capability.formats.filter { $0.position == .back }
+        let multiCamRear = allRear.filter(\.supportsMultiCam)
+        let allFront = capability.formats.filter { $0.position == .front }
+        let active = capability.activeVideoResolution?.rawValue ?? "none"
+        return [
+            "state=ready",
+            "mode=\(settings.mode.rawValue)",
+            "active=\(active)",
+            "rearAll=\(formatList(allRear))",
+            "rearMultiCam=\(formatList(multiCamRear))",
+            "frontAll=\(formatList(allFront))",
+            "dualBack=\(optionList(availableDualBackVideoOptions))",
+            "dualFront=\(optionList(availableDualFrontVideoOptions))"
+        ].joined(separator: ";")
+    }
+
     init() {
         let loadedSettings = Self.loadSettings()
         let launchArguments = ProcessInfo.processInfo.arguments

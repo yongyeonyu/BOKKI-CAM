@@ -1188,6 +1188,51 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     }
 
+    func testCameraFormatCapabilityInventoryWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_CAMERA_CAPABILITY"] == "1",
+            "실기기 capability probe는 전용 test plan에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "실제 센서 format capability는 Simulator에서 판정하지 않습니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestCameraCapabilityProbe"
+        ]
+        launchAndAssertSurface()
+
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capabilityReadback")
+            .firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 20))
+        let deadline = Date().addingTimeInterval(30)
+        var value = readback.value as? String ?? "state=checking"
+        while value.hasPrefix("state=checking"), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            value = readback.value as? String ?? "state=checking"
+        }
+        XCTAssertTrue(value.hasPrefix("state=ready;"), "카메라 capability readback이 준비되지 않았습니다: \(value)")
+        XCTAssertTrue(value.contains("rearAll="))
+        XCTAssertTrue(value.contains("rearMultiCam="))
+        XCTAssertTrue(value.contains("dualBack="))
+        XCTAssertTrue(value.contains("dualFront="))
+
+        let rearAll = multiPhotoField("rearAll", in: value) ?? ""
+        let rearMultiCam = multiPhotoField("rearMultiCam", in: value) ?? ""
+        let result = [
+            "single_rear_4k60=\(rearAll.split(separator: "|").contains("3840x2160@60"))",
+            "multicam_rear_4k60=\(rearMultiCam.split(separator: "|").contains("3840x2160@60"))",
+            value
+        ].joined(separator: "\n")
+        let attachment = XCTAttachment(string: result)
+        attachment.name = "Camera format capability inventory"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private var isSimulator: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["SIMULATOR_DEVICE_NAME"] != nil

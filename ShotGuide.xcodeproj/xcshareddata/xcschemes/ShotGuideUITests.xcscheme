@@ -59,6 +59,10 @@
             reference = "container:ShotGuideUITests/ShotGuideUITestsMultiPhoto.xctestplan"
             default = "NO">
          </TestPlanReference>
+         <TestPlanReference
+            reference = "container:ShotGuideUITests/ShotGuideUITestsCameraCapability.xctestplan"
+            default = "NO">
+         </TestPlanReference>
       </TestPlans>
    </TestAction>
    <LaunchAction
