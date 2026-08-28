@@ -4,6 +4,7 @@ import CoreMedia
 import Foundation
 import ImageIO
 import Photos
+import SensorEngine
 import TimeLapseCameraModeBridge
 import UniformTypeIdentifiers
 import VideoToolbox
@@ -49,6 +50,8 @@ actor CameraCaptureService {
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
     private var videoRotationAngle: CGFloat = 90
+    private var sensorRegistrySnapshot: SensorRegistrySnapshot?
+    private var sensorRegistryGeneration: UInt64 = 0
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
     init() {
@@ -95,8 +98,12 @@ actor CameraCaptureService {
         }
     }
 
-    func discoverCapabilities() -> CaptureCapability {
-        let devices = discoverDevices()
+    func discoverCapabilities(forceRefresh: Bool = false) -> CaptureCapability {
+        if !forceRefresh, sensorRegistrySnapshot != nil, capability != .unavailable {
+            return refreshedActiveCapability()
+        }
+        let discovery = makeDiscoverySession()
+        let devices = discovery.devices
         var result = CaptureCapability()
         var formatIDs = Set<String>()
 
@@ -277,7 +284,35 @@ actor CameraCaptureService {
         result.supportedVideoCodecs = [.h264, .hevc]
         if result.supportsProRes { result.supportedVideoCodecs.append(.proRes422) }
         capability = result
+        sensorRegistryGeneration &+= 1
+        let supportedSets = discovery.supportedMultiCamDeviceSets.map { deviceSet in
+            deviceSet.map(\.uniqueID)
+        }
+        sensorRegistrySnapshot = SensorRegistrySnapshot(
+            generation: sensorRegistryGeneration,
+            descriptors: devices.map(makeSensorRegistryDescriptor),
+            supportedMultiCameraSets: supportedSets
+        )
+        CameraDiagnostics.shared.record("sensor_registry_bootstrapped", fields: [
+            "generation": String(sensorRegistryGeneration),
+            "sensor_count": String(sensorRegistrySnapshot?.descriptors.count ?? 0),
+            "physical_sensor_count": String(sensorRegistrySnapshot?.physicalDescriptors.count ?? 0),
+            "multicam_set_count": String(supportedSets.count)
+        ])
         return result
+    }
+
+    func sensorRegistryReadback() -> String {
+        sensorRegistrySnapshot?.readbackValue ?? "state=uninitialized"
+    }
+
+    func invalidateSensorRegistry(reason: String) {
+        sensorRegistrySnapshot = nil
+        capability = .unavailable
+        CameraDiagnostics.shared.record("sensor_registry_invalidated", fields: [
+            "reason": reason,
+            "next_generation": String(sensorRegistryGeneration &+ 1)
+        ])
     }
 
     // MARK: Session lifecycle
@@ -319,7 +354,7 @@ actor CameraCaptureService {
             "mode": settings.mode.rawValue
         ])
         lifecycle = .ready
-        return discoverCapabilities()
+        return refreshedActiveCapability()
     }
 
     /// Rebuilds the active single-camera graph in place. Authorization and
@@ -389,6 +424,78 @@ actor CameraCaptureService {
         configuredCaptureFrameRate = 0
         isConfigured = false
         lifecycle = .idle
+    }
+
+    private func refreshedActiveCapability() -> CaptureCapability {
+        guard capability != .unavailable else { return capability }
+        var result = capability
+        if let activeDevice = currentVideoInput?.device {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
+            result.activeVideoDeviceID = activeDevice.uniqueID
+            result.activeVideoResolution = CaptureVideoResolution(
+                width: Int(dimensions.width),
+                height: Int(dimensions.height)
+            )
+            result.zoomPresets = zoomPresets(for: activeDevice)
+            result.minimumISO = activeDevice.activeFormat.minISO
+            result.maximumISO = activeDevice.activeFormat.maxISO
+            result.minimumExposureDurationSeconds = CMTimeGetSeconds(
+                activeDevice.activeFormat.minExposureDuration
+            )
+            result.maximumExposureDurationSeconds = CMTimeGetSeconds(
+                activeDevice.activeFormat.maxExposureDuration
+            )
+            result.maximumWhiteBalanceGain = activeDevice.maxWhiteBalanceGain
+            result.supportsManualExposure = activeDevice.isExposureModeSupported(.custom)
+            result.supportsManualFocus = activeDevice.isFocusModeSupported(.locked)
+            result.supportsManualWhiteBalance = activeDevice.isWhiteBalanceModeSupported(.locked)
+            result.supportedPhotoResolutions = supportedPhotoResolutions(for: activeDevice)
+        }
+        result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
+        capability = result
+        return result
+    }
+
+    private func makeDiscoverySession() -> AVCaptureDevice.DiscoverySession {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [
+                .builtInTrueDepthCamera,
+                .builtInWideAngleCamera,
+                .builtInUltraWideCamera,
+                .builtInTelephotoCamera,
+                .builtInDualCamera,
+                .builtInDualWideCamera,
+                .builtInTripleCamera
+            ],
+            mediaType: .video,
+            position: .unspecified
+        )
+    }
+
+    private func makeSensorRegistryDescriptor(
+        _ device: AVCaptureDevice
+    ) -> SensorRegistryDescriptor {
+        let ranges = device.formats.flatMap(\.videoSupportedFrameRateRanges)
+        let dimensions = device.formats.map {
+            CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+        }
+        let photoDimensions = device.formats.flatMap(\.supportedMaxPhotoDimensions)
+        return SensorRegistryDescriptor(
+            id: device.uniqueID,
+            position: device.position == .front ? "front" : "back",
+            sensorKind: lensKind(for: device.deviceType).rawValue,
+            deviceType: device.deviceType.rawValue,
+            isVirtualDevice: !device.constituentDevices.isEmpty,
+            minimumFrameRate: ranges.map(\.minFrameRate).min() ?? 0,
+            maximumFrameRate: ranges.map(\.maxFrameRate).max() ?? 0,
+            maximumWidth: dimensions.map { Int($0.width) }.max() ?? 0,
+            maximumHeight: dimensions.map { Int($0.height) }.max() ?? 0,
+            maximumPhotoWidth: photoDimensions.map { Int($0.width) }.max() ?? 0,
+            maximumPhotoHeight: photoDimensions.map { Int($0.height) }.max() ?? 0,
+            supportsHDR: device.formats.contains { $0.isVideoHDRSupported },
+            supportsDepth: device.formats.contains { !$0.supportedDepthDataFormats.isEmpty },
+            supportsMultiCam: device.formats.contains { $0.isMultiCamSupported }
+        )
     }
 
     func setVideoFrameSink(

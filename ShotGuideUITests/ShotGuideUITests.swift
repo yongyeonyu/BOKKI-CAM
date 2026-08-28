@@ -1271,6 +1271,51 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
     }
 
+    func testSensorBootstrapAndBufferPoolReadbackWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_SENSOR_BOOTSTRAP"] == "1",
+            "실기기 sensor bootstrap은 전용 test plan에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "실제 센서 bootstrap은 Simulator에서 판정하지 않습니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestSensorBootstrap"
+        ]
+        launchAndAssertSurface()
+
+        let registry = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.sensor.registryReadback")
+            .firstMatch
+        let pool = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.sensor.bufferPoolReadback")
+            .firstMatch
+        XCTAssertTrue(registry.waitForExistence(timeout: 20))
+        XCTAssertTrue(pool.waitForExistence(timeout: 20))
+
+        let deadline = Date().addingTimeInterval(30)
+        var registryValue = registry.value as? String ?? "state=uninitialized"
+        var poolValue = pool.value as? String ?? "state=unprepared"
+        while (registryValue == "state=uninitialized" || poolValue == "state=unprepared"),
+              Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            registryValue = registry.value as? String ?? "state=uninitialized"
+            poolValue = pool.value as? String ?? "state=unprepared"
+        }
+        XCTAssertTrue(registryValue.contains("generation="), "sensor registry readback이 없습니다: \(registryValue)")
+        XCTAssertTrue(registryValue.contains("physical="))
+        XCTAssertTrue(poolValue.hasPrefix("state=ready;"), "sensor buffer pool readback이 없습니다: \(poolValue)")
+        XCTAssertTrue(poolValue.contains("preallocated="))
+
+        let attachment = XCTAttachment(string: [registryValue, poolValue].joined(separator: "\n"))
+        attachment.name = "Sensor bootstrap and buffer pool readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private var isSimulator: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["SIMULATOR_DEVICE_NAME"] != nil

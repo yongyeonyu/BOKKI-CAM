@@ -400,6 +400,21 @@ struct GuideEditorView: View {
                         .allowsHitTesting(false)
                 }
 
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSensorBootstrap") {
+                    VStack(spacing: 0) {
+                        Text("sensor registry readback")
+                            .accessibilityIdentifier("shotguide.sensor.registryReadback")
+                            .accessibilityValue(camera.sensorRegistryReadbackValue)
+                        Text("sensor buffer pool readback")
+                            .accessibilityIdentifier("shotguide.sensor.bufferPoolReadback")
+                            .accessibilityValue(camera.sensorBufferPoolReadbackValue)
+                    }
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                }
+
                 captureStatusOverlay
                 if camera.settings.mode == .dualAspect,
                    !camera.dualAspectLensCaptureEnabled,

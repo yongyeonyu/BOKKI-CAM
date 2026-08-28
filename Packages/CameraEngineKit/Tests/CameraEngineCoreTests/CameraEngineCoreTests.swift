@@ -98,3 +98,49 @@ import Testing
     #expect(survival.maximumConcurrentEncoders == 1)
     #expect(survival.reasons.contains("thermal_critical"))
 }
+
+@Test func sensorRegistryKeepsPhysicalAndVirtualDevicesDistinct() {
+    let snapshot = SensorRegistrySnapshot(
+        generation: 3,
+        descriptors: [
+            SensorRegistryDescriptor(
+                id: "virtual",
+                position: "back",
+                sensorKind: "triple",
+                deviceType: "builtInTripleCamera",
+                isVirtualDevice: true,
+                minimumFrameRate: 24,
+                maximumFrameRate: 60,
+                maximumWidth: 3840,
+                maximumHeight: 2160,
+                maximumPhotoWidth: 4032,
+                maximumPhotoHeight: 3024,
+                supportsHDR: true,
+                supportsDepth: true,
+                supportsMultiCam: false
+            ),
+            SensorRegistryDescriptor(
+                id: "wide",
+                position: "back",
+                sensorKind: "wide",
+                deviceType: "builtInWideAngleCamera",
+                isVirtualDevice: false,
+                minimumFrameRate: 24,
+                maximumFrameRate: 60,
+                maximumWidth: 3840,
+                maximumHeight: 2160,
+                maximumPhotoWidth: 4032,
+                maximumPhotoHeight: 3024,
+                supportsHDR: true,
+                supportsDepth: false,
+                supportsMultiCam: true
+            )
+        ],
+        supportedMultiCameraSets: [["wide"]]
+    )
+
+    #expect(snapshot.generation == 3)
+    #expect(snapshot.physicalSensorIDs == ["wide"])
+    #expect(snapshot.descriptor(for: "virtual")?.isVirtualDevice == true)
+    #expect(snapshot.readbackValue.contains("physical=1"))
+}

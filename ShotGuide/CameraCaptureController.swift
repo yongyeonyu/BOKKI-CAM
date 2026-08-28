@@ -295,6 +295,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
     @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
+    @Published private(set) var sensorRegistryReadbackValue = "state=uninitialized"
+    @Published private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
@@ -2616,6 +2618,7 @@ final class CameraCaptureController: ObservableObject {
                         await reconcileSingleCaptureSettings()
                     }
                 }
+                sensorRegistryReadbackValue = await captureService.sensorRegistryReadback()
                 guard isLifecycleActive, lifecycleGeneration == generation else {
                     await resetAllCaptureResources(reason: "stale_startup")
                     return
@@ -2762,13 +2765,29 @@ final class CameraCaptureController: ObservableObject {
         let ready: Bool
         switch graph {
         case .single:
+            prepareSensorBufferPool(
+                for: sensorDriver,
+                resolution: capability.activeVideoResolution ?? settings.videoResolution
+            )
             ready = await waitForAdvancingFrames(from: [sensorDriver])
         case .multiCam:
+            prepareSensorBufferPool(for: dualFrontSensorDriver, resolution: settings.dualFrontVideoResolution)
+            prepareSensorBufferPool(for: dualBackSensorDriver, resolution: settings.dualBackVideoResolution)
             ready = await waitForAdvancingFrames(from: [dualFrontSensorDriver, dualBackSensorDriver])
         case .dualAspect:
             let drivers = dualAspectPreviewSecondarySensorDriver.map {
                 [dualAspectPreviewSensorDriver, $0]
             } ?? [dualAspectPreviewSensorDriver]
+            prepareSensorBufferPool(
+                for: dualAspectPreviewSensorDriver,
+                resolution: dualAspectPreviewConfiguration.verticalResolution
+            )
+            if let secondary = dualAspectPreviewSecondarySensorDriver {
+                prepareSensorBufferPool(
+                    for: secondary,
+                    resolution: dualAspectPreviewConfiguration.horizontalResolution
+                )
+            }
             ready = await waitForAdvancingFrames(from: drivers)
         case .multiPhoto:
             if let role = multiPhotoPreviewPlan?.liveRoles.first {
@@ -2835,6 +2854,29 @@ final class CameraCaptureController: ObservableObject {
             "final_sequences": lastSequences.map(String.init).joined(separator: ",")
         ])
         return false
+    }
+
+    private func prepareSensorBufferPool(
+        for driver: CameraSensorDriver,
+        resolution: CaptureVideoResolution
+    ) {
+        let preferredBuffers = CameraDiagnostics.shared.resourceAllocationPlan?.preferredBufferedFrames ?? 2
+        let maximumBuffers = min(2, max(1, preferredBuffers))
+        driver.prepareBufferPool(
+            width: resolution.width,
+            height: resolution.height,
+            pixelFormatType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            minimumBufferCount: 1,
+            maximumBufferCount: maximumBuffers
+        )
+        sensorBufferPoolReadbackValue = driver.bufferPoolReadbackValue
+        CameraDiagnostics.shared.record("sensor_buffer_pool_prepared", fields: [
+            "width": String(resolution.width),
+            "height": String(resolution.height),
+            "minimum_buffers": "1",
+            "maximum_buffers": String(maximumBuffers),
+            "driver": driver === sensorDriver ? "single" : "multi_or_dual_aspect"
+        ])
     }
 
     private func resetAllCaptureResources(
@@ -4855,6 +4897,7 @@ final class CameraCaptureController: ObservableObject {
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
                         self.publishError(error)
                     }
+                    Task { await self.captureService.invalidateSensorRegistry(reason: "runtime_error") }
                     self.recoverFromRuntimeError()
                 }
             },

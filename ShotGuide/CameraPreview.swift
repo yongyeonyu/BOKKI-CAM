@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import CoreImage
+import CoreVideo
 import MetalKit
 import SwiftUI
 import UIKit
@@ -582,11 +583,77 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var liveFrameHandlers: [UUID: (CMSampleBuffer) -> Void] = [:]
     private var frameSequence: UInt64 = 0
     private let recentBufferLimit: Int
+    private var pixelBufferPool: CVPixelBufferPool?
+    private var preallocatedPoolBuffers: [CVPixelBuffer] = []
+    private var preparedPoolSignature: String?
 
     init(bufferLimit: Int = 6) {
         recentBufferLimit = max(1, min(bufferLimit, 12))
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
+    }
+
+    /// Reserves the app-owned preview/capture buffers once per sensor format.
+    /// AVFoundation remains responsible for its own delivery buffers; this
+    /// pool is bounded and is discarded only when the driver is discarded.
+    func prepareBufferPool(
+        width: Int,
+        height: Int,
+        pixelFormatType: OSType,
+        minimumBufferCount: Int = 1,
+        maximumBufferCount: Int = 2
+    ) {
+        guard width > 0, height > 0 else { return }
+        let minimum = max(1, min(minimumBufferCount, 4))
+        let maximum = max(minimum, min(maximumBufferCount, 8))
+        let signature = "\(width)x\(height):\(pixelFormatType):\(minimum):\(maximum)"
+        lock.lock()
+        if preparedPoolSignature == signature {
+            lock.unlock()
+            return
+        }
+        pixelBufferPool = nil
+        preallocatedPoolBuffers.removeAll(keepingCapacity: false)
+        preparedPoolSignature = nil
+        var pool: CVPixelBufferPool?
+        let poolAttributes: [String: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey as String: minimum,
+            kCVPixelBufferPoolMaximumBufferAgeKey as String: 1
+        ]
+        let pixelBufferAttributes: [String: Any] = [
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormatType,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let status = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault,
+            poolAttributes as CFDictionary,
+            pixelBufferAttributes as CFDictionary,
+            &pool
+        )
+        guard status == kCVReturnSuccess, let pool else {
+            lock.unlock()
+            return
+        }
+        for _ in 0..<minimum {
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else { break }
+            preallocatedPoolBuffers.append(buffer)
+        }
+        pixelBufferPool = pool
+        preparedPoolSignature = signature
+        lock.unlock()
+    }
+
+    var bufferPoolReadbackValue: String {
+        lock.lock()
+        let value = preparedPoolSignature.map {
+            "state=ready;signature=\($0);preallocated=\(preallocatedPoolBuffers.count)"
+        } ?? "state=unprepared"
+        lock.unlock()
+        return value
     }
 
     func captureOutput(
@@ -660,6 +727,14 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         latestPresentationTimestamp = nil
         frameSequence = 0
         recentBuffers.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
+    func discardBufferPool() {
+        lock.lock()
+        pixelBufferPool = nil
+        preallocatedPoolBuffers.removeAll(keepingCapacity: false)
+        preparedPoolSignature = nil
         lock.unlock()
     }
 }

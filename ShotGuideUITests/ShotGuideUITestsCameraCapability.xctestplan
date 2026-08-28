@@ -12,6 +12,10 @@
           {
             "key" : "SHOTGUIDE_RUN_RESOURCE_CAPABILITY",
             "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_RUN_SENSOR_BOOTSTRAP",
+            "value" : "1"
           }
         ]
       }
@@ -33,7 +37,8 @@
       },
       "selectedTests" : [
         "ShotGuideUITests/testCameraFormatCapabilityInventoryWhenExplicitlyRequested",
-        "ShotGuideUITests/testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested"
+        "ShotGuideUITests/testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested",
+        "ShotGuideUITests/testSensorBootstrapAndBufferPoolReadbackWhenExplicitlyRequested"
       ]
     }
   ],
