@@ -2123,7 +2123,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             guard let video = try await asset.loadTracks(withMediaType: .video).first else {
                 throw CaptureError.captureFailed("(side) 세그먼트 영상 트랙이 없습니다.")
             }
-            let range = video.timeRange
+            let range = try await video.load(.timeRange)
             guard range.duration.isNumeric, range.duration.seconds > 0 else {
                 throw CaptureError.captureFailed("(side) 세그먼트 시간이 올바르지 않습니다.")
             }
@@ -2135,7 +2135,10 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                         preferredTrackID: kCMPersistentTrackID_Invalid
                     )
                 }
-                try compositionAudio?.insertTimeRange(range, of: audio, at: cursor)
+                let audioRange = try await audio.load(.timeRange)
+                if audioRange.duration.isNumeric, audioRange.duration.seconds > 0 {
+                    try compositionAudio?.insertTimeRange(audioRange, of: audio, at: cursor)
+                }
             }
             let naturalSize = try await video.load(.naturalSize)
             let preferredTransform = try await video.load(.preferredTransform)
