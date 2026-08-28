@@ -456,6 +456,45 @@ struct DualCaptureBitratePlan: Equatable, Sendable {
     }
 }
 
+struct DualCaptureStorageBudget: Equatable, Sendable {
+    static let safeWriteFraction = 0.70
+    static let defaultContainerOverheadBitsPerSecond = 256_000
+
+    let measuredWriteBytesPerSecond: Double?
+    let safeWriteBitsPerSecond: Int?
+    let reservedNonVideoBitsPerSecond: Int
+
+    init(
+        measuredWriteBytesPerSecond: Double?,
+        reservedNonVideoBitsPerSecond: Int = defaultContainerOverheadBitsPerSecond
+    ) {
+        let validMeasurement: Double?
+        if let value = measuredWriteBytesPerSecond, value.isFinite, value > 0 {
+            validMeasurement = value
+        } else {
+            validMeasurement = nil
+        }
+        self.measuredWriteBytesPerSecond = validMeasurement
+        safeWriteBitsPerSecond = validMeasurement.map { value in
+            Int(max(0, value * Self.safeWriteFraction * 8).rounded(.down))
+        }
+        self.reservedNonVideoBitsPerSecond = max(0, reservedNonVideoBitsPerSecond)
+    }
+
+    var maximumVideoBitsPerSecond: Int? {
+        safeWriteBitsPerSecond.map { max(0, $0 - reservedNonVideoBitsPerSecond) }
+    }
+
+    func requiredBitsPerSecond(videoBitsPerSecond: Int) -> Int {
+        max(0, videoBitsPerSecond) + reservedNonVideoBitsPerSecond
+    }
+
+    func state(for videoBitsPerSecond: Int) -> String {
+        guard let maximumVideoBitsPerSecond else { return "unknown" }
+        return videoBitsPerSecond <= maximumVideoBitsPerSecond ? "within" : "over"
+    }
+}
+
 enum DualCaptureBitratePlanner {
     static let minimumStreamBitsPerSecond = 5_000_000
     static let maximumAggregateBitsPerSecond = 30_000_000
@@ -568,6 +607,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let frontFrameRate: Double
     private let backFrameRate: Double
     private let bitrateMultiplier: Double
+    private let storageBudget: DualCaptureStorageBudget
     private let videoRotationAngle: CGFloat
     private let frontVideoRotationAngle: CGFloat
     private let backVideoRotationAngle: CGFloat
@@ -620,7 +660,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         backVideoRotationAngle: CGFloat? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         frontMetadataFields: [String: String] = [:],
-        backMetadataFields: [String: String] = [:]
+        backMetadataFields: [String: String] = [:],
+        storageBudget: DualCaptureStorageBudget? = nil
     ) {
         self.frontURL = frontURL
         self.backURL = backURL
@@ -636,6 +677,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         self.frontFrameRate = frontFrameRate
         self.backFrameRate = backFrameRate
         self.bitrateMultiplier = min(max(bitrateMultiplier, 0.35), 1)
+        self.storageBudget = storageBudget ?? DualCaptureStorageBudget(
+            measuredWriteBytesPerSecond: nil
+        )
         self.videoRotationAngle = videoRotationAngle
         self.frontVideoRotationAngle = frontVideoRotationAngle ?? videoRotationAngle
         self.backVideoRotationAngle = backVideoRotationAngle ?? videoRotationAngle
@@ -933,21 +977,56 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let backWriter = try AVAssetWriter(outputURL: backURL, fileType: .mov)
             let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
             let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
+            let minimumAggregateBitsPerSecond =
+                DualCaptureBitratePlanner.minimumStreamBitsPerSecond * 2
+            let storageAggregateLimit = storageBudget.maximumVideoBitsPerSecond.map {
+                max(minimumAggregateBitsPerSecond, $0)
+            }
+            let aggregateLimit = min(
+                DualCaptureBitratePlanner.maximumAggregateBitsPerSecond,
+                storageAggregateLimit ?? DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
+            )
             let bitratePlan = DualCaptureBitratePlanner.plan(
                 frontDimensions: frontDimensions,
                 frontFrameRate: frontFrameRate,
                 backDimensions: backDimensions,
                 backFrameRate: backFrameRate,
                 codec: videoCodec,
-                bitrateMultiplier: bitrateMultiplier
+                bitrateMultiplier: bitrateMultiplier,
+                maximumAggregateBitsPerSecond: aggregateLimit
             )
+            let appliedAggregateBitsPerSecond =
+                bitratePlan.appliedFrontBitsPerSecond + bitratePlan.appliedBackBitsPerSecond
+            let storageState = storageBudget.state(for: appliedAggregateBitsPerSecond)
+            CameraDiagnostics.shared.record("multicam_storage_budget", fields: [
+                "measured_write_bytes_per_second": storageBudget.measuredWriteBytesPerSecond.map {
+                    String(format: "%.1f", $0)
+                } ?? "unknown",
+                "safe_write_bits_per_second": storageBudget.safeWriteBitsPerSecond.map(String.init)
+                    ?? "unknown",
+                "reserved_non_video_bits_per_second": String(
+                    storageBudget.reservedNonVideoBitsPerSecond
+                ),
+                "maximum_video_bits_per_second": storageBudget.maximumVideoBitsPerSecond.map(
+                    String.init
+                ) ?? "unknown",
+                "required_bits_per_second": String(
+                    storageBudget.requiredBitsPerSecond(
+                        videoBitsPerSecond: appliedAggregateBitsPerSecond
+                    )
+                ),
+                "applied_video_bits_per_second": String(appliedAggregateBitsPerSecond),
+                "state": storageState,
+                "safe_fraction": String(format: "%.2f", DualCaptureStorageBudget.safeWriteFraction)
+            ])
             CameraDiagnostics.shared.record("multicam_encoding_bitrate_plan", fields: [
                 "front_requested_bps": String(bitratePlan.requestedFrontBitsPerSecond),
                 "back_requested_bps": String(bitratePlan.requestedBackBitsPerSecond),
                 "front_applied_bps": String(bitratePlan.appliedFrontBitsPerSecond),
                 "back_applied_bps": String(bitratePlan.appliedBackBitsPerSecond),
-                "aggregate_limit_bps": String(DualCaptureBitratePlanner.maximumAggregateBitsPerSecond),
+                "aggregate_limit_bps": String(aggregateLimit),
                 "constrained": String(bitratePlan.wasConstrained),
+                "storage_budget_state": storageState,
                 "video_sink": "direct_append",
                 "encoder_realtime": "true",
                 "prioritize_encoding_speed": String(bitratePlan.wasConstrained)
@@ -1896,6 +1975,25 @@ actor MultiCamCaptureService {
         ))
     }
 
+    private func currentStorageBudget() -> DualCaptureStorageBudget {
+        var reservedBitsPerSecond = DualCaptureStorageBudget.defaultContainerOverheadBitsPerSecond
+        if frontAudioRouteID != nil {
+            reservedBitsPerSecond += 192_000
+        }
+        if backAudioRouteID != nil {
+            reservedBitsPerSecond += 192_000
+        }
+        for route in audioRoutes where route.descriptor.role == .unused {
+            reservedBitsPerSecond += 1_536_000
+        }
+        return DualCaptureStorageBudget(
+            measuredWriteBytesPerSecond: CameraDiagnostics.shared
+                .runtimeResourceSnapshot?
+                .measuredStorageWriteBytesPerSecond,
+            reservedNonVideoBitsPerSecond: reservedBitsPerSecond
+        )
+    }
+
     private func constrainedConfiguration(
         _ configuration: DualCaptureVideoConfiguration,
         decision: DualCaptureResourceDecision
@@ -2107,7 +2205,8 @@ actor MultiCamCaptureService {
             videoRotationAngle: recordingRotationAngle,
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: frontInput?.device),
-            backMetadataFields: publicCameraMetadataFields(for: backInput?.device)
+            backMetadataFields: publicCameraMetadataFields(for: backInput?.device),
+            storageBudget: currentStorageBudget()
         )
         self.recorder = recorder
         frameTelemetry.reset()

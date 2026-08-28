@@ -1017,6 +1017,30 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(h264.appliedBackBitsPerSecond, 15_000_000)
     }
 
+    func testDualCaptureStorageBudgetUsesSeventyPercentWriteSafetyMargin() {
+        let budget = DualCaptureStorageBudget(
+            measuredWriteBytesPerSecond: 10_000_000,
+            reservedNonVideoBitsPerSecond: 1_000_000
+        )
+
+        XCTAssertEqual(budget.safeWriteBitsPerSecond, 56_000_000)
+        XCTAssertEqual(budget.maximumVideoBitsPerSecond, 55_000_000)
+        XCTAssertEqual(budget.requiredBitsPerSecond(videoBitsPerSecond: 54_000_000), 55_000_000)
+        XCTAssertEqual(budget.state(for: 55_000_000), "within")
+        XCTAssertEqual(budget.state(for: 55_000_001), "over")
+    }
+
+    func testDualCaptureStorageBudgetDoesNotPretendUnknownThroughputIsSafe() {
+        let budget = DualCaptureStorageBudget(
+            measuredWriteBytesPerSecond: nil,
+            reservedNonVideoBitsPerSecond: 1_000_000
+        )
+
+        XCTAssertNil(budget.safeWriteBitsPerSecond)
+        XCTAssertNil(budget.maximumVideoBitsPerSecond)
+        XCTAssertEqual(budget.state(for: 30_000_000), "unknown")
+    }
+
     func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDiagnosticsPrivacy-\(UUID().uuidString)", isDirectory: true)

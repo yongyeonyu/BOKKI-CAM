@@ -2,6 +2,7 @@
 import CoreImage
 import CoreVideo
 import ImageIO
+import SensorEngine
 import XCTest
 @testable import ShotGuide
 
