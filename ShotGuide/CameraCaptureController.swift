@@ -914,6 +914,7 @@ final class CameraCaptureController: ObservableObject {
         exposureTask = nil
         deferredControlTask?.cancel()
         deferredControlTask = nil
+        deferredCameraControl = nil
         cancelPanorama()
         levelMonitor.stop()
         audioWaveformMeter.reset()
@@ -967,6 +968,9 @@ final class CameraCaptureController: ObservableObject {
         captureTask = nil
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
+        deferredControlTask?.cancel()
+        deferredControlTask = nil
+        deferredCameraControl = nil
         cancelPanorama()
         levelMonitor.stop()
         audioWaveformMeter.reset()
@@ -1286,6 +1290,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func deferCameraControl(_ control: DeferredCameraControl) {
+        let replacedPendingControl = deferredCameraControl != nil
         deferredCameraControl = control
         deferredControlTask?.cancel()
         let controlKind = switch control {
@@ -1293,11 +1298,13 @@ final class CameraCaptureController: ObservableObject {
         case .settings: "settings"
         }
         CameraDiagnostics.shared.record("camera_control_deferred", fields: [
-            "kind": controlKind
+            "kind": controlKind,
+            "replaced_pending": String(replacedPendingControl)
         ])
         deferredControlTask = Task { [weak self] in
-            for _ in 0..<750 {
-                guard let self, !Task.isCancelled else { return }
+            var waitIntervals = 0
+            while !Task.isCancelled {
+                guard let self, isLifecycleActive else { return }
                 if !isBusy && !isModeTransitioning && !isRecording && !isPanoramaCapturing {
                     let pending = deferredCameraControl
                     deferredCameraControl = nil
@@ -1309,12 +1316,15 @@ final class CameraCaptureController: ObservableObject {
                     }
                     return
                 }
+                waitIntervals += 1
+                if waitIntervals.isMultiple(of: 750) {
+                    CameraDiagnostics.shared.record("camera_control_deferred_waiting", fields: [
+                        "kind": controlKind,
+                        "waited_seconds": String(format: "%.1f", Double(waitIntervals) * 0.02)
+                    ])
+                }
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            guard let self, !Task.isCancelled else { return }
-            deferredCameraControl = nil
-            deferredControlTask = nil
-            CameraDiagnostics.shared.record("camera_control_deferred_timeout")
         }
     }
 
