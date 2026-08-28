@@ -580,6 +580,12 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         stateLock.unlock()
         availableRoles.removeAll(keepingCapacity: false)
         sourceAspectRatios.removeAll(keepingCapacity: false)
+        lastDisplayTimestamp = nil
+        metricsStartedUptime = DispatchTime.now().uptimeNanoseconds
+        displayTickCount = 0
+        displayIntervalNanosecondsTotal = 0
+        renderLatencySamplesMilliseconds.removeAll(keepingCapacity: false)
+        renderFailureCount = 0
         metricWindowCount = 0
         cumulativeSwapCount = 0
         cumulativeRepeatedFrameCount = 0
