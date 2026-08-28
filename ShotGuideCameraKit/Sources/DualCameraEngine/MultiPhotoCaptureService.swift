@@ -440,7 +440,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     public func stop() async throws {
         invalidateActiveOperation()
         await pausePreviewCycling(clearPhases: true)
-        try await waitForDelegatesToDrain(timeout: .seconds(4))
+        var delegateDrainError: Error?
+        do {
+            try await waitForDelegatesToDrain(timeout: .seconds(4))
+        } catch {
+            delegateDrainError = error
+            emit("photo_delegate_drain_timeout", [
+                "timeout_ms": "4000"
+            ])
+        }
         await detachAllPreviewLayers()
         try await stopSession()
         try await withCheckedThrowingContinuation { continuation in
@@ -471,6 +479,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.activeDelegates.removeAll(keepingCapacity: false)
                 continuation.resume()
             }
+        }
+        if let delegateDrainError {
+            throw delegateDrainError
         }
     }
 
@@ -943,25 +954,37 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     completedPhases.append(phase)
                 }
                 break
-            } catch {
+            } catch let captureError {
                 try? await stopSession()
-                try? await waitForDelegatesToDrain(timeout: .seconds(4))
+                var delegatesDrained = true
+                do {
+                    try await waitForDelegatesToDrain(timeout: .seconds(4))
+                } catch let drainError {
+                    delegatesDrained = false
+                    emit("photo_delegate_drain_timeout", [
+                        "timeout_ms": "4000",
+                        "operation_id": operation.id.uuidString,
+                        "capture_error": captureError.localizedDescription,
+                        "drain_error": drainError.localizedDescription
+                    ])
+                }
                 let completedRoles = Set(capturedPhotos.map(\.role))
                 let remainingRoles = roles.filter { !completedRoles.contains($0) }
-                guard !didUseSequentialFallback,
-                      shouldFallBackToSequential(error),
+                guard delegatesDrained,
+                      !didUseSequentialFallback,
+                      shouldFallBackToSequential(captureError),
                       !remainingRoles.isEmpty else {
                     emit("capture_originals_failed", [
                         "operation_id": operation.id.uuidString,
-                        "error": error.localizedDescription
+                        "error": captureError.localizedDescription
                     ])
-                    throw error
+                    throw captureError
                 }
                 didUseSequentialFallback = true
                 previewMaximumPhotoPixelCount = maximumPhotoPixelCount
                 emit("capture_sequential_fallback", [
                     "operation_id": operation.id.uuidString,
-                    "error": error.localizedDescription,
+                    "error": captureError.localizedDescription,
                     "remaining_roles": remainingRoles.map(\.rawValue).joined(separator: ",")
                 ])
                 plan = remainingRoles.count == roles.count
@@ -3428,7 +3451,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
             }
             if isEmpty { return }
-            try await Task.sleep(for: .milliseconds(50))
+            // Cleanup must finish even when the caller's capture task was
+            // cancelled. A cancellable sleep would return immediately and
+            // allow the next graph to be configured while AVFoundation still
+            // owns a photo delegate from the previous capture.
+            await withCheckedContinuation { continuation in
+                queue.asyncAfter(deadline: .now() + .milliseconds(50)) {
+                    continuation.resume()
+                }
+            }
         }
         throw MultiPhotoCaptureError.captureTimedOut
     }
@@ -3745,6 +3776,7 @@ private final class CapturePhaseCoordinator: @unchecked Sendable {
 }
 
 private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private let lock = NSLock()
     private let role: MultiCameraRole
     private let deviceID: String
     private let appliedPhotoDimensions: MultiPhotoDimensions
@@ -3772,6 +3804,8 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        lock.lock()
+        defer { lock.unlock() }
         if let error {
             processingError = error
             return
@@ -3789,24 +3823,29 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
-        guard !didComplete else { return }
+        lock.lock()
+        guard !didComplete else {
+            lock.unlock()
+            return
+        }
         didComplete = true
+        let result: Result<CapturedPhoto, Error>
         if let error = error ?? processingError {
-            completion(.failure(MultiPhotoCaptureError.captureFailed(error.localizedDescription)))
-            return
+            result = .failure(MultiPhotoCaptureError.captureFailed(error.localizedDescription))
+        } else if let data {
+            result = .success(CapturedPhoto(
+                role: role,
+                deviceID: deviceID,
+                appliedPhotoDimensions: appliedPhotoDimensions,
+                data: data,
+                presentationTimestamp: timestamp ?? fallbackTimestamp,
+                hostTimestamp: hostTimestamp ?? fallbackTimestamp
+            ))
+        } else {
+            result = .failure(MultiPhotoCaptureError.captureFailed("사진 데이터가 없습니다."))
         }
-        guard let data else {
-            completion(.failure(MultiPhotoCaptureError.captureFailed("사진 데이터가 없습니다.")))
-            return
-        }
-        completion(.success(CapturedPhoto(
-            role: role,
-            deviceID: deviceID,
-            appliedPhotoDimensions: appliedPhotoDimensions,
-            data: data,
-            presentationTimestamp: timestamp ?? fallbackTimestamp,
-            hostTimestamp: hostTimestamp ?? fallbackTimestamp
-        )))
+        lock.unlock()
+        completion(result)
     }
 }
 
