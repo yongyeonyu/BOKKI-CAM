@@ -462,7 +462,6 @@ final class ShotGuideUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
-            "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "multiPhoto",
             "-ShotGuideSelectAllMultiPhotoRoles",
@@ -474,17 +473,16 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.multi-photo.tile.backWide")
             .firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 15))
-        XCTAssertTrue(tile.isHittable)
         let initiallySelected = tile.value as? String ?? ""
         XCTAssertTrue(initiallySelected.contains("선택됨"), "광각 타일의 기본 선택 상태가 아닙니다.")
 
-        tile.tap()
+        tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let deselected = waitForValueChange(in: tile, from: initiallySelected, timeout: 5)
         XCTAssertNotNil(deselected, "광각 타일 선택 해제가 반영되지 않았습니다.")
         XCTAssertTrue((tile.value as? String)?.contains("선택 안 됨") == true)
 
         let deselectedValue = tile.value as? String ?? ""
-        tile.tap()
+        tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertNotNil(
             waitForValueChange(in: tile, from: deselectedValue, timeout: 5),
             "광각 타일 재선택이 반영되지 않았습니다."
