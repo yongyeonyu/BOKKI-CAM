@@ -1,0 +1,60 @@
+{
+  "configurations" : [
+    {
+      "id" : "A0000000-0000-0000-0000-000000000004",
+      "name" : "Real Device MultiPhoto Acceptance (Opt-in)",
+      "options" : {
+        "environmentVariableEntries" : [
+          {
+            "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_ROLLING",
+            "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_FOCUS",
+            "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_CAPTURE_MATRIX",
+            "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_SOAK",
+            "value" : "1"
+          },
+          {
+            "key" : "SHOTGUIDE_MULTI_PHOTO_SAVE_TO_PHOTOS",
+            "value" : "1"
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:ShotGuide.xcodeproj",
+      "identifier" : "E10000000000000000000001",
+      "name" : "ShotGuide"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:ShotGuide.xcodeproj",
+        "identifier" : "E60000000000000000000001",
+        "name" : "ShotGuideUITests"
+      },
+      "selectedTests" : [
+        "ShotGuideUITests/testMultiPhotoCaptureReturnsToReadyOnRealDevice",
+        "ShotGuideUITests/testMultiPhotoTileSelectionTogglesOnRealDevice",
+        "ShotGuideUITests/testMultiPhotoRollingPreviewKeepsFourTileIdentitiesOnRealDevice",
+        "ShotGuideUITests/testMultiPhotoRollingReliabilityWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoFocusMatrixWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoCaptureSelectionMatrixWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoSoakOneMinuteWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoSoakFiveMinutesWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoSoakTwentyMinutesWhenExplicitlyRequested"
+      ]
+    }
+  ],
+  "version" : 1
+}

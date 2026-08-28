@@ -128,6 +128,7 @@
 		B60000000000000000000001 /* ShotGuideUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShotGuideUITests.swift; sourceTree = "<group>"; };
 		B60000000000000000000002 /* ShotGuideUITests.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text.xctestplan; path = ShotGuideUITests.xctestplan; sourceTree = "<group>"; };
 		B60000000000000000000003 /* ShotGuideUITestsSoak.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text.xctestplan; path = ShotGuideUITestsSoak.xctestplan; sourceTree = "<group>"; };
+		B60000000000000000000004 /* ShotGuideUITestsMultiPhoto.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text.xctestplan; path = ShotGuideUITestsMultiPhoto.xctestplan; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -147,7 +148,7 @@
 		D30000000000000000000001 /* ShotGuideCaptureExtension */ = {isa = PBXGroup; children = (B30000000000000000000001 /* ShotGuideCaptureExtension.swift */, B30000000000000000000002 /* LockedCameraViewFinder.swift */, B30000000000000000000003 /* Info.plist */); path = ShotGuideCaptureExtension; sourceTree = "<group>"; };
 		D40000000000000000000001 /* ShotGuideControls */ = {isa = PBXGroup; children = (B40000000000000000000001 /* ShotGuideControls.swift */, B40000000000000000000002 /* Info.plist */); path = ShotGuideControls; sourceTree = "<group>"; };
 		D50000000000000000000001 /* ShotGuideWatch */ = {isa = PBXGroup; children = (B50000000000000000000001 /* ShotGuideWatchApp.swift */, B50000000000000000000002 /* WatchCameraRemoteSession.swift */, B50000000000000000000003 /* WatchCameraRemoteView.swift */, B50000000000000000000004 /* Info.plist */); path = ShotGuideWatch; sourceTree = "<group>"; };
-		D70000000000000000000001 /* ShotGuideUITests */ = {isa = PBXGroup; children = (B60000000000000000000001 /* ShotGuideUITests.swift */, B60000000000000000000002 /* ShotGuideUITests.xctestplan */, B60000000000000000000003 /* ShotGuideUITestsSoak.xctestplan */); path = ShotGuideUITests; sourceTree = "<group>"; };
+		D70000000000000000000001 /* ShotGuideUITests */ = {isa = PBXGroup; children = (B60000000000000000000001 /* ShotGuideUITests.swift */, B60000000000000000000002 /* ShotGuideUITests.xctestplan */, B60000000000000000000003 /* ShotGuideUITestsSoak.xctestplan */, B60000000000000000000004 /* ShotGuideUITestsMultiPhoto.xctestplan */); path = ShotGuideUITests; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */

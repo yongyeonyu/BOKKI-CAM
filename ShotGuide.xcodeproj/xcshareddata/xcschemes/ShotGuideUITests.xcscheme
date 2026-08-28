@@ -55,6 +55,10 @@
             reference = "container:ShotGuideUITests/ShotGuideUITestsWorstCase.xctestplan"
             default = "NO">
          </TestPlanReference>
+         <TestPlanReference
+            reference = "container:ShotGuideUITests/ShotGuideUITestsMultiPhoto.xctestplan"
+            default = "NO">
+         </TestPlanReference>
       </TestPlans>
    </TestAction>
    <LaunchAction

@@ -65,10 +65,13 @@ struct GuideEditorView: View {
                             previewPlan: camera.multiPhotoPreviewPlan,
                             isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
                             selectedRoles: camera.selectedMultiPhotoRoles,
+                            focusStates: camera.multiPhotoFocusStates,
+                            videoRotationAngle: camera.videoRotationAngle,
                             onToggleSelection: camera.toggleMultiPhotoRole,
+                            onFocus: camera.focusMultiPhotoRole,
+                            onToggleFocusExposureLock: camera.toggleMultiPhotoFocusExposureLock,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
-                        .id(camera.multiPhotoPreviewGeneration)
                         .padding(.top, multiPhotoPreviewTop)
                         .padding(.bottom, multiPhotoPreviewBottom)
                     } else if camera.activeCaptureGraph == .dualAspect {
@@ -352,6 +355,24 @@ struct GuideEditorView: View {
                         Text("soak waveform")
                             .accessibilityIdentifier("shotguide.soak.waveform")
                             .accessibilityValue(camera.reliabilitySoakWaveformValue)
+                    }
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                }
+
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+                    VStack(spacing: 0) {
+                        Text("multi-photo capability readback")
+                            .accessibilityIdentifier("shotguide.multi-photo.capabilityReadback")
+                            .accessibilityValue(camera.multiPhotoCapabilityReadbackValue)
+                        Text("multi-photo transition readback")
+                            .accessibilityIdentifier("shotguide.multi-photo.transitionReadback")
+                            .accessibilityValue(camera.multiPhotoTransitionReadbackValue)
+                        Text("multi-photo capture readback")
+                            .accessibilityIdentifier("shotguide.multi-photo.captureReadback")
+                            .accessibilityValue(camera.multiPhotoCaptureReadbackValue)
                     }
                     .font(.system(size: 1))
                     .foregroundStyle(.clear)

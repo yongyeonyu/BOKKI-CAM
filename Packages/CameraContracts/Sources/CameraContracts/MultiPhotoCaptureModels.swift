@@ -210,6 +210,194 @@ public struct MultiPhotoPreviewCadenceController: Equatable, Sendable {
     }
 }
 
+/// Bounded commit-to-first-PTS history used to begin a graph delta before the
+/// next monotonic phase deadline. The scheduler never treats the requested
+/// cadence as time to sleep after a transition has already completed.
+public struct MultiPhotoPreviewLatencyEstimator: Equatable, Sendable {
+    public let capacity: Int
+    public let ewmaWeight: Double
+    public private(set) var samplesMilliseconds: [Double]
+    public private(set) var ewmaMilliseconds: Double
+
+    public init(
+        capacity: Int = 128,
+        ewmaWeight: Double = 0.2,
+        samplesMilliseconds: [Double] = [],
+        ewmaMilliseconds: Double = 0
+    ) {
+        self.capacity = max(4, capacity)
+        self.ewmaWeight = min(max(ewmaWeight, 0.01), 1)
+        self.samplesMilliseconds = Array(
+            samplesMilliseconds.filter { $0.isFinite && $0 >= 0 }.suffix(max(4, capacity))
+        )
+        self.ewmaMilliseconds = max(0, ewmaMilliseconds.isFinite ? ewmaMilliseconds : 0)
+    }
+
+    public var sampleCount: Int { samplesMilliseconds.count }
+    public var p50Milliseconds: Double { percentile(0.50) }
+    public var p95Milliseconds: Double { percentile(0.95) }
+    public var maximumMilliseconds: Double { samplesMilliseconds.max() ?? 0 }
+
+    public mutating func record(milliseconds: Double) {
+        guard milliseconds.isFinite, milliseconds >= 0 else { return }
+        ewmaMilliseconds = samplesMilliseconds.isEmpty
+            ? milliseconds
+            : ewmaMilliseconds * (1 - ewmaWeight) + milliseconds * ewmaWeight
+        samplesMilliseconds.append(milliseconds)
+        if samplesMilliseconds.count > capacity {
+            samplesMilliseconds.removeFirst(samplesMilliseconds.count - capacity)
+        }
+    }
+
+    /// Returns the monotonic uptime at which configuration should begin so the
+    /// first advancing PTS is expected no later than `phaseDeadlineUptime`.
+    public func transitionStartUptime(
+        phaseDeadlineUptime: UInt64,
+        dwellMilliseconds: Int
+    ) -> UInt64 {
+        let boundedLead = min(
+            max(ewmaMilliseconds, p95Milliseconds),
+            Double(max(1, dwellMilliseconds)) * 0.8
+        )
+        let leadNanoseconds = UInt64((boundedLead * 1_000_000).rounded())
+        return phaseDeadlineUptime > leadNanoseconds
+            ? phaseDeadlineUptime - leadNanoseconds
+            : 0
+    }
+
+    /// Advances from the previous phase deadline, skipping elapsed slots
+    /// without accumulating drift from configure or first-frame latency.
+    public func nextPhaseDeadlineUptime(
+        previousDeadlineUptime: UInt64?,
+        nowUptime: UInt64,
+        dwellMilliseconds: Int
+    ) -> UInt64 {
+        let interval = UInt64(max(1, dwellMilliseconds)) * 1_000_000
+        guard var candidate = previousDeadlineUptime else {
+            return nowUptime + interval
+        }
+        candidate += interval
+        if candidate <= nowUptime {
+            let missedIntervals = (nowUptime - candidate) / interval + 1
+            candidate += missedIntervals * interval
+        }
+        return candidate
+    }
+
+    private func percentile(_ value: Double) -> Double {
+        guard !samplesMilliseconds.isEmpty else { return 0 }
+        let sorted = samplesMilliseconds.sorted()
+        let rank = Int(ceil(Double(sorted.count) * min(max(value, 0), 1))) - 1
+        return sorted[min(max(rank, 0), sorted.count - 1)]
+    }
+}
+
+public struct MultiPhotoPreviewFrameIdentity: Equatable, Sendable {
+    public let generation: UInt64
+    public let presentationTimestampNanoseconds: Int64
+
+    public init(generation: UInt64, presentationTimestampNanoseconds: Int64) {
+        self.generation = generation
+        self.presentationTimestampNanoseconds = presentationTimestampNanoseconds
+    }
+}
+
+public enum MultiPhotoPreviewFrameDecision: Equatable, Sendable {
+    case accept
+    case repeatedFrame
+    case presentationTimestampRegressed
+    case previousGeneration
+}
+
+/// Pure atomic-swap gate shared by tests and the Metal preview coordinator.
+/// A new generation is still required to advance the role's PTS.
+public struct MultiPhotoPreviewFrameSwapGate: Equatable, Sendable {
+    public private(set) var displayed: MultiPhotoPreviewFrameIdentity?
+
+    public init(displayed: MultiPhotoPreviewFrameIdentity? = nil) {
+        self.displayed = displayed
+    }
+
+    public func decision(for candidate: MultiPhotoPreviewFrameIdentity) -> MultiPhotoPreviewFrameDecision {
+        guard let displayed else { return .accept }
+        guard candidate.generation >= displayed.generation else { return .previousGeneration }
+        if candidate.presentationTimestampNanoseconds == displayed.presentationTimestampNanoseconds {
+            return .repeatedFrame
+        }
+        guard candidate.presentationTimestampNanoseconds > displayed.presentationTimestampNanoseconds else {
+            return .presentationTimestampRegressed
+        }
+        return .accept
+    }
+
+    @discardableResult
+    public mutating func commit(_ candidate: MultiPhotoPreviewFrameIdentity) -> MultiPhotoPreviewFrameDecision {
+        let result = decision(for: candidate)
+        if result == .accept { displayed = candidate }
+        return result
+    }
+}
+
+/// Measures the largest consecutive PTS gap observed while an input is
+/// preserved across a rolling graph delta. The applied frame duration is kept
+/// with the sample so diagnostics can state the gap in frames instead of using
+/// a hard-coded 30 fps assumption.
+public struct MultiPhotoPTSContinuityTracker: Equatable, Sendable {
+    public let appliedFrameDurationNanoseconds: Int64
+    public private(set) var lastPresentationTimestampNanoseconds: Int64
+    public private(set) var maximumGapNanoseconds: Int64 = 0
+    public private(set) var advancingFrameCount: Int = 0
+
+    public init(
+        baselinePresentationTimestampNanoseconds: Int64,
+        appliedFrameDurationNanoseconds: Int64
+    ) {
+        lastPresentationTimestampNanoseconds = baselinePresentationTimestampNanoseconds
+        self.appliedFrameDurationNanoseconds = max(1, appliedFrameDurationNanoseconds)
+    }
+
+    public mutating func record(presentationTimestampNanoseconds: Int64) {
+        guard presentationTimestampNanoseconds > lastPresentationTimestampNanoseconds else {
+            return
+        }
+        maximumGapNanoseconds = max(
+            maximumGapNanoseconds,
+            presentationTimestampNanoseconds - lastPresentationTimestampNanoseconds
+        )
+        lastPresentationTimestampNanoseconds = presentationTimestampNanoseconds
+        advancingFrameCount += 1
+    }
+
+    public var maximumGapFrames: Double {
+        Double(maximumGapNanoseconds) / Double(appliedFrameDurationNanoseconds)
+    }
+
+    public var isWithinTwoFrameLimit: Bool {
+        advancingFrameCount > 0 && maximumGapFrames <= 2.0001
+    }
+}
+
+/// Converts a normalized, already-cropped preview coordinate back to the
+/// capture device's landscape-right point-of-interest coordinate system.
+public enum MultiPhotoFocusPointMapper {
+    public static func devicePoint(
+        fromDisplayPoint point: CGPoint,
+        videoRotationDegrees: Double,
+        isMirrored: Bool
+    ) -> CGPoint {
+        var x = min(max(point.x, 0), 1)
+        let y = min(max(point.y, 0), 1)
+        if isMirrored { x = 1 - x }
+        let quarterTurns = ((Int((videoRotationDegrees / 90).rounded()) % 4) + 4) % 4
+        switch quarterTurns {
+        case 1: return CGPoint(x: y, y: 1 - x)
+        case 2: return CGPoint(x: 1 - x, y: 1 - y)
+        case 3: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+}
+
 /// The honest preview contract for a requested set of physical cameras.
 /// `liveFeeds` are shown concurrently; `cachedFeeds` keep the last frame in a
 /// stable pane; `rotationPhases` are the remaining capability-qualified groups
@@ -268,6 +456,10 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
             && rotationPhases.contains([.front])
     }
     public var maximumConcurrentLiveRoles: Int { liveFeeds.count }
+    public func rollingWindows(pinning role: MultiCameraRole?) -> [MultiPhotoPreviewWindow] {
+        guard let role else { return rollingWindows ?? [] }
+        return (rollingWindows ?? []).filter { $0.roles.contains(role) }
+    }
     public var isAvailable: Bool {
         guard !requestedRoles.isEmpty, unavailableRoles.isEmpty else { return false }
         let requested = Set(requestedRoles)
@@ -506,7 +698,7 @@ public struct MultiPhotoPreviewPlanner: Sendable {
             guard deviceIDs.count == windowRoles.count else { return nil }
             return PreviewPhase(roles: windowRoles, deviceIDs: deviceIDs)
         }
-        guard phases.count >= 2,
+        guard phases.count == requestedWindows.count,
               Set(phases.flatMap(\.roles)) == Set(canonicalRoles) else { return nil }
 
         var deviceIDByRole: [MultiCameraRole: String] = [:]

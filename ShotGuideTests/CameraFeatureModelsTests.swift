@@ -4,9 +4,11 @@ import CoreGraphics
 import CoreLocation
 import ImageIO
 import struct CameraCore.CaptureClock
+import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration
+import struct CameraCore.MultiPhotoAsset
 import struct CameraCore.MultiPhotoTake
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
@@ -244,24 +246,40 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testMultiPhotoStagingJournalRoundTripsResumeAndSaveCheckpoint() throws {
+        let roles = MultiCameraRole.allCases
+        let assets = roles.enumerated().map { index, role in
+            MultiPhotoAsset(
+                id: "asset-\(index)",
+                role: role,
+                deviceID: "opaque-\(role.rawValue)-id",
+                url: URL(fileURLWithPath: "/staging/\(role.rawValue).photo"),
+                captureTimestamp: CaptureClock(nanoseconds: Int64(index + 2)),
+                commonStart: CaptureClock(nanoseconds: 1)
+            )
+        }
         let take = MultiPhotoTake(
             takeID: "resume-take",
             plan: MultiPhotoCapturePlan(
                 kind: .sequential,
-                phases: [MultiPhotoCapturePhase(
-                    roles: [.backWide],
-                    deviceIDs: ["opaque-wide-id"]
-                )],
+                phases: roles.map { role in
+                    MultiPhotoCapturePhase(
+                        roles: [role],
+                        deviceIDs: ["opaque-\(role.rawValue)-id"]
+                    )
+                },
                 isExactSimultaneous: false,
                 reason: "test",
                 strategy: .sequential
             ),
-            commonStart: CaptureClock(nanoseconds: 1)
+            commonStart: CaptureClock(nanoseconds: 1),
+            assets: assets
         )
         let journal = StoredMultiPhotoStagingManifest(
             take: take,
             phaseTimings: [],
-            assetFiles: ["asset": "backWide.photo"],
+            assetFiles: Dictionary(uniqueKeysWithValues: assets.map {
+                ($0.id, "\($0.role.rawValue).photo")
+            }),
             lutConfiguration: MultiPhotoLUTConfiguration(),
             outputFormat: .heif,
             saveToPhotos: true,
@@ -276,15 +294,46 @@ final class CameraFeatureModelsTests: XCTestCase {
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(StoredMultiPhotoStagingManifest.self, from: data)
         let checkpointed = decoded.updatingPhotoLibraryState(
-            identifiers: ["asset": "local-id"],
-            failures: [:]
+            identifiers: ["asset-0": "local-id"],
+            failures: ["asset-1": "photos-write-failed"]
+        )
+        let attemptedAt = Date(timeIntervalSince1970: 1234)
+        let attempted = checkpointed.recordingRecoveryAttempt(at: attemptedAt)
+        let thirdAttempt = attempted
+            .recordingRecoveryAttempt(at: attemptedAt.addingTimeInterval(1))
+            .recordingRecoveryAttempt(at: attemptedAt.addingTimeInterval(2))
+
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        legacyObject["schemaVersion"] = 3
+        legacyObject.removeValue(forKey: "recoveryAttemptCount")
+        legacyObject.removeValue(forKey: "lastRecoveryAttemptAt")
+        let legacy = try decoder.decode(
+            StoredMultiPhotoStagingManifest.self,
+            from: JSONSerialization.data(withJSONObject: legacyObject)
         )
 
-        XCTAssertEqual(decoded.schemaVersion, 3)
+        XCTAssertEqual(decoded.schemaVersion, 4)
         XCTAssertEqual(decoded.take.takeID, "resume-take")
+        XCTAssertEqual(decoded.take.assets.map(\.role), roles)
+        XCTAssertEqual(Set(decoded.assetFiles.keys), Set(assets.map(\.id)))
         XCTAssertEqual(decoded.outputFormat, .heif)
         XCTAssertTrue(decoded.saveToPhotos)
-        XCTAssertEqual(checkpointed.photoLibraryIdentifiers["asset"], "local-id")
+        XCTAssertEqual(checkpointed.photoLibraryIdentifiers["asset-0"], "local-id")
+        XCTAssertEqual(checkpointed.photoLibraryFailures["asset-1"], "photos-write-failed")
+        XCTAssertEqual(checkpointed.take.assets, decoded.take.assets)
+        XCTAssertEqual(checkpointed.assetFiles, decoded.assetFiles)
+        XCTAssertEqual(attempted.recoveryAttemptCount, 1)
+        XCTAssertEqual(attempted.lastRecoveryAttemptAt, attemptedAt)
+        XCTAssertEqual(attempted.photoLibraryIdentifiers["asset-0"], "local-id")
+        XCTAssertEqual(attempted.photoLibraryFailures["asset-1"], "photos-write-failed")
+        XCTAssertFalse(attempted.hasReachedRecoveryAttemptLimit)
+        XCTAssertEqual(thirdAttempt.recoveryAttemptCount, 3)
+        XCTAssertTrue(thirdAttempt.hasReachedRecoveryAttemptLimit)
+        XCTAssertEqual(legacy.schemaVersion, 3)
+        XCTAssertEqual(legacy.recoveryAttemptCount, 0)
+        XCTAssertNil(legacy.lastRecoveryAttemptAt)
     }
 
     func testCinematicCapabilityAndSubjectStateRemainDataDriven() {

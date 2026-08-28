@@ -1,6 +1,9 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CoreImage
 import DualCameraEngine
+import MetalKit
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -13,9 +16,9 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Sendable {
     case carousel
 }
 
-/// A preview-only multi-camera surface.  AVFoundation owns the live pixels;
-/// thumbnails are only a fallback for roles that do not have a live layer.
-/// No guide or analysis overlay is drawn into captured media by this view.
+/// A preview-only multi-camera surface. Each role keeps its last complete GPU
+/// surface while the AVFoundation graph rolls through three-sensor windows.
+/// JPEG thumbnails remain a final fallback and are never the normal swap path.
 struct MultiPhotoPreview: View {
     let service: MultiPhotoCaptureService
     let roles: [MultiCameraRole]
@@ -25,10 +28,14 @@ struct MultiPhotoPreview: View {
     let previewPlan: MultiPhotoPreviewPlan?
     let isFrontPreviewRefreshing: Bool
     let selectedRoles: Set<MultiCameraRole>
+    let focusStates: [MultiCameraRole: MultiPhotoFocusState]
+    let videoRotationAngle: CGFloat
     let onToggleSelection: (MultiCameraRole) -> Void
+    let onFocus: (MultiCameraRole, CGPoint) -> Void
+    let onToggleFocusExposureLock: (MultiCameraRole, CGPoint) -> Void
     let onPreviewError: ((Error) -> Void)?
 
-    @StateObject private var registry = MultiPhotoPreviewLayerRegistry()
+    @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
 
     init(
         service: MultiPhotoCaptureService,
@@ -39,7 +46,11 @@ struct MultiPhotoPreview: View {
         previewPlan: MultiPhotoPreviewPlan? = nil,
         isFrontPreviewRefreshing: Bool = false,
         selectedRoles: Set<MultiCameraRole> = Set(MultiCameraRole.allCases),
+        focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
+        videoRotationAngle: CGFloat = 90,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
+        onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
+        onToggleFocusExposureLock: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
         onPreviewError: ((Error) -> Void)? = nil
     ) {
         self.service = service
@@ -50,7 +61,11 @@ struct MultiPhotoPreview: View {
         self.previewPlan = previewPlan
         self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
         self.selectedRoles = selectedRoles
+        self.focusStates = focusStates
+        self.videoRotationAngle = videoRotationAngle
         self.onToggleSelection = onToggleSelection
+        self.onFocus = onFocus
+        self.onToggleFocusExposureLock = onToggleFocusExposureLock
         self.onPreviewError = onPreviewError
     }
 
@@ -70,20 +85,23 @@ struct MultiPhotoPreview: View {
             }
         }
         .background(Color.black)
-        .task(id: registry.revision) {
-            do {
-                try await Task.sleep(for: .milliseconds(40))
-                try Task.checkCancellation()
-                try await service.attachPreviewLayers(registry.layers)
-            } catch is CancellationError {
-                return
-            } catch {
-                onPreviewError?(error)
-            }
-        }
+        .onAppear { surfaces.connect(to: service) }
+        .onDisappear { surfaces.disconnect(from: service) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.preview")
-        .accessibilityValue(previewPlan?.policy.rawValue ?? "unavailable")
+        .accessibilityValue(previewAccessibilityValue)
+    }
+
+    private var previewAccessibilityValue: String {
+        let policy = previewPlan?.policy.rawValue ?? "unavailable"
+        let live = previewPlan?.liveRoles.map(\.rawValue).joined(separator: ",") ?? ""
+        let cached = previewPlan?.cachedRoles.map(\.rawValue).joined(separator: ",") ?? ""
+        let refreshing = previewPlan?.refreshingRoles.map(\.rawValue).joined(separator: ",") ?? ""
+        let persistent = MultiCameraRole.allCases
+            .filter(surfaces.availableRoles.contains)
+            .map(\.rawValue)
+            .joined(separator: ",")
+        return "\(policy);live=\(live);cached=\(cached);refreshing=\(refreshing);surfaces=\(persistent);\(surfaces.reliabilityValue)"
     }
 
     private var grid2x2: some View {
@@ -157,38 +175,47 @@ struct MultiPhotoPreview: View {
     }
 
     private var carousel: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 12) {
-                ForEach(Array(roles.prefix(4)), id: \.self) { role in
-                    tile(for: role)
-                        .containerRelativeFrame(.horizontal, count: 1, span: 1, spacing: 12)
-                        .aspectRatio(3 / 4, contentMode: .fit)
-                }
+        HStack(spacing: 2) {
+            ForEach(Array(roles.prefix(4)), id: \.self) { role in
+                tile(for: role)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .aspectRatio(3 / 4, contentMode: .fit)
             }
-            .scrollTargetLayout()
-            .padding(.horizontal, 12)
         }
-        .scrollTargetBehavior(.viewAligned)
-        .scrollIndicators(.hidden)
+        .padding(2)
     }
 
     @ViewBuilder
     private func tile(for role: MultiCameraRole) -> some View {
         let availability = previewAvailability(for: role)
+        let hasSurface = surfaces.availableRoles.contains(role)
+        let sourceAspectRatio = surfaces.sourceAspectRatios[role]
 
         ZStack(alignment: .topLeading) {
-            MultiPhotoPreviewLayerView(
-                session: service.session,
-                service: service,
+            MultiPhotoTextureView(
                 role: role,
-                registry: registry
+                coordinator: surfaces
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(availability.usesPreviewLayer ? 1 : 0)
+                .opacity(hasSurface ? 1 : 0)
 
             fallbackContent(for: role, availability: availability)
-                .opacity(availability.usesPreviewLayer ? 0 : 1)
+                .opacity(hasSurface ? 0 : 1)
                 .allowsHitTesting(false)
+
+            MultiPhotoInteractionView(
+                sourceAspectRatio: sourceAspectRatio,
+                onTap: { onFocus(role, $0) },
+                onLongPress: { onToggleFocusExposureLock(role, $0) }
+            )
+
+            if let focusState = focusStates[role], focusState.phase != .idle {
+                MultiPhotoFocusReticleOverlay(
+                    state: focusState,
+                    sourceAspectRatio: sourceAspectRatio
+                )
+                .allowsHitTesting(false)
+            }
 
             Text(role.displayName)
                 .font(.caption.weight(.semibold))
@@ -197,6 +224,22 @@ struct MultiPhotoPreview: View {
                 .padding(.vertical, 5)
                 .background(.black.opacity(0.62), in: Capsule())
                 .padding(8)
+
+            Button {
+                onToggleSelection(role)
+            } label: {
+                Image(systemName: selectedRoles.contains(role) ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(selectedRoles.contains(role) ? Color.yellow : Color.white)
+                    .frame(width: 36, height: 36)
+                    .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(6)
+            .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
+            .accessibilityLabel("\(role.displayName) 촬영 선택")
+            .accessibilityValue(selectedRoles.contains(role) ? "선택됨" : "선택 안 됨")
 
             if availability.showsStatus || appliedPhotoDimensions[role] != nil {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -221,21 +264,43 @@ struct MultiPhotoPreview: View {
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(
-                    selectedRoles.contains(role) ? Color.yellow : .white.opacity(0.12),
+                    selectedRoles.contains(role) ? Color.yellow : Color.white,
                     lineWidth: selectedRoles.contains(role) ? 3 : 1
                 )
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture { onToggleSelection(role) }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
         .accessibilityLabel(role.displayName)
         .accessibilityValue(
             "\(availability.localizedValue), \(selectedRoles.contains(role) ? "선택됨" : "선택 안 됨")"
                 + (appliedPhotoDimensions[role].map { ", \($0.width) × \($0.height)" } ?? "")
+                + focusAccessibilityDescription(for: role)
         )
         .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
+        .accessibilityAction(named: "초점") {
+            onFocus(role, CGPoint(x: 0.5, y: 0.5))
+        }
+        .accessibilityAction(named: "AE/AF LOCK") {
+            onToggleFocusExposureLock(role, CGPoint(x: 0.5, y: 0.5))
+        }
         .animation(.easeOut(duration: 0.12), value: availability)
+    }
+
+    private func focusAccessibilityDescription(for role: MultiCameraRole) -> String {
+        guard let state = focusStates[role] else { return "" }
+        var value = ", focus=\(state.phase.rawValue), hardwareLock=\(state.isHardwareLocked)"
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+            value += String(
+                format: ", displayPoint=%.4f:%.4f, devicePoint=%.4f:%.4f, rotation=%.0f",
+                state.displayPoint.x,
+                state.displayPoint.y,
+                state.devicePoint.x,
+                state.devicePoint.y,
+                videoRotationAngle
+            )
+        }
+        return value
     }
 
     @ViewBuilder
@@ -304,14 +369,6 @@ private enum PreviewAvailability: Equatable {
     case rotating
     case refreshing
     case unavailable
-
-    var usesPreviewLayer: Bool {
-        switch self {
-        case .live: true
-        case .rotating, .cached, .refreshing: false
-        case .unavailable: false
-        }
-    }
 
     var showsStatus: Bool {
         self != .live && self != .unavailable
@@ -392,89 +449,662 @@ struct MultiPhotoPreviewLayoutBar: View {
     }
 }
 
-@MainActor
-private final class MultiPhotoPreviewLayerRegistry: ObservableObject {
-    @Published private(set) var layers: [MultiCameraRole: AVCaptureVideoPreviewLayer] = [:]
-    @Published private(set) var revision = 0
+private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
+    MTKViewDelegate, @unchecked Sendable {
+    private final class SurfaceFrame {
+        let pixelBuffer: CVPixelBuffer
+        let metalTexture: CVMetalTexture
+        let texture: MTLTexture
+        let identity: MultiPhotoPreviewFrameIdentity
+        let receivedUptimeNanoseconds: UInt64
 
-    func register(_ layer: AVCaptureVideoPreviewLayer, for role: MultiCameraRole) {
-        guard layers[role] !== layer else { return }
-        layers[role] = layer
-        revision += 1
-    }
-
-    func unregister(_ layer: AVCaptureVideoPreviewLayer, for role: MultiCameraRole) {
-        guard layers[role] === layer else { return }
-        layers.removeValue(forKey: role)
-        revision += 1
-    }
-}
-
-private struct MultiPhotoPreviewLayerView: UIViewRepresentable {
-    let session: AVCaptureSession
-    let service: MultiPhotoCaptureService
-    let role: MultiCameraRole
-    let registry: MultiPhotoPreviewLayerRegistry
-
-    func makeUIView(context: Context) -> MultiPhotoPreviewContainer {
-        let view = MultiPhotoPreviewContainer()
-        // MultiCam graphs own every connection explicitly. Using the regular
-        // session initializer asks AVFoundation to create an implicit preview
-        // connection and raises an Objective-C exception when this session is
-        // already wired with no-connection inputs/outputs.
-        let layer = AVCaptureVideoPreviewLayer(sessionWithNoConnection: session)
-        view.videoLayer = layer
-        view.role = role
-        view.registry = registry
-        view.service = service
-        registry.register(layer, for: role)
-        return view
-    }
-
-    func updateUIView(_ view: MultiPhotoPreviewContainer, context: Context) {
-        if let layer = view.videoLayer {
-            registry.register(layer, for: role)
+        init(
+            pixelBuffer: CVPixelBuffer,
+            metalTexture: CVMetalTexture,
+            texture: MTLTexture,
+            identity: MultiPhotoPreviewFrameIdentity,
+            receivedUptimeNanoseconds: UInt64
+        ) {
+            self.pixelBuffer = pixelBuffer
+            self.metalTexture = metalTexture
+            self.texture = texture
+            self.identity = identity
+            self.receivedUptimeNanoseconds = receivedUptimeNanoseconds
         }
     }
 
-    static func dismantleUIView(_ view: MultiPhotoPreviewContainer, coordinator: ()) {
-        if let layer = view.videoLayer, let role = view.role {
-            view.registry?.unregister(layer, for: role)
-            Task {
-                await view.service?.detachPreviewLayers([layer])
-                await MainActor.run {
-                    view.releaseVideoLayer(layer)
-                }
+    private struct SurfaceSlot {
+        var front: SurfaceFrame?
+        var back: SurfaceFrame?
+        var swapGate = MultiPhotoPreviewFrameSwapGate()
+        var inputFrameCount = 0
+        var swappedFrameCount = 0
+        var repeatedFrameCount = 0
+        var regressedPTSCount = 0
+        var previousGenerationCount = 0
+        var emptyTextureCount = 0
+        var blackFrameCount = 0
+        var needsDraw = false
+    }
+
+    private final class WeakMetalView {
+        weak var view: MTKView?
+        let role: MultiCameraRole
+
+        init(view: MTKView, role: MultiCameraRole) {
+            self.view = view
+            self.role = role
+        }
+    }
+
+    @Published private(set) var availableRoles = Set<MultiCameraRole>()
+    @Published private(set) var sourceAspectRatios: [MultiCameraRole: CGFloat] = [:]
+    @Published private(set) var reliabilityValue =
+        "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;empty=0;black=0;missed=0;renderFailures=0"
+
+    private let stateLock = NSLock()
+    private let device: MTLDevice?
+    private let imageContext: CIContext?
+    private let commandQueue: MTLCommandQueue?
+    private var textureCache: CVMetalTextureCache?
+    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+        ?? CGColorSpaceCreateDeviceRGB()
+    private weak var service: MultiPhotoCaptureService?
+    private var displayLink: CADisplayLink?
+    private var slots: [MultiCameraRole: SurfaceSlot] = [:]
+    private var views: [ObjectIdentifier: WeakMetalView] = [:]
+    private var lastDisplayTimestamp: CFTimeInterval?
+    private var metricsStartedUptime = DispatchTime.now().uptimeNanoseconds
+    private var displayTickCount = 0
+    private var missedDisplayDeadlineCount = 0
+    private var displayIntervalNanosecondsTotal: UInt64 = 0
+    private var renderLatencySamplesMilliseconds: [Double] = []
+    private var renderFailureCount = 0
+    private var metricWindowCount = 0
+    private var cumulativeSwapCount = 0
+    private var cumulativeRepeatedFrameCount = 0
+    private var cumulativeRegressedPTSCount = 0
+    private var cumulativePreviousGenerationCount = 0
+    private var cumulativeEmptyTextureCount = 0
+    private var cumulativeBlackFrameCount = 0
+    private var cumulativeMissedDisplayDeadlineCount = 0
+    private var cumulativeRenderFailureCount = 0
+
+    override init() {
+        let device = MTLCreateSystemDefaultDevice()
+        self.device = device
+        imageContext = device.map {
+            CIContext(mtlDevice: $0, options: [.cacheIntermediates: false])
+        }
+        commandQueue = device?.makeCommandQueue()
+        if let device {
+            var cache: CVMetalTextureCache?
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+            textureCache = cache
+        }
+        super.init()
+    }
+
+    func connect(to service: MultiPhotoCaptureService) {
+        guard self.service !== service else { return }
+        disconnect(from: self.service)
+        self.service = service
+        service.previewPixelFrameHandler = { [weak self] role, frame in
+            self?.receive(frame, for: role)
+        }
+        guard device != nil, textureCache != nil else {
+            CameraDiagnostics.shared.record("multi_photo_gpu_surface_unavailable")
+            return
+        }
+        let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 30,
+            maximum: 120,
+            preferred: 120
+        )
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func disconnect(from service: MultiPhotoCaptureService?) {
+        guard self.service != nil else { return }
+        if service === self.service {
+            service?.previewPixelFrameHandler = nil
+        }
+        displayLink?.invalidate()
+        displayLink = nil
+        self.service = nil
+        stateLock.lock()
+        slots.removeAll(keepingCapacity: false)
+        views.removeAll(keepingCapacity: false)
+        stateLock.unlock()
+        availableRoles.removeAll(keepingCapacity: false)
+        sourceAspectRatios.removeAll(keepingCapacity: false)
+        metricWindowCount = 0
+        cumulativeSwapCount = 0
+        cumulativeRepeatedFrameCount = 0
+        cumulativeRegressedPTSCount = 0
+        cumulativePreviousGenerationCount = 0
+        cumulativeEmptyTextureCount = 0
+        cumulativeBlackFrameCount = 0
+        cumulativeMissedDisplayDeadlineCount = 0
+        cumulativeRenderFailureCount = 0
+        reliabilityValue =
+            "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;empty=0;black=0;missed=0;renderFailures=0"
+        if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
+    }
+
+    func register(_ view: MTKView, for role: MultiCameraRole) {
+        view.device = device
+        view.delegate = self
+        view.framebufferOnly = false
+        view.colorPixelFormat = .bgra8Unorm_srgb
+        view.enableSetNeedsDisplay = false
+        view.isPaused = true
+        view.autoResizeDrawable = true
+        view.backgroundColor = .black
+        stateLock.withLock {
+            views[ObjectIdentifier(view)] = WeakMetalView(view: view, role: role)
+            var slot = slots[role] ?? SurfaceSlot()
+            slot.needsDraw = slot.front != nil
+            slots[role] = slot
+        }
+    }
+
+    func unregister(_ view: MTKView) {
+        _ = stateLock.withLock {
+            views.removeValue(forKey: ObjectIdentifier(view))
+        }
+        view.delegate = nil
+    }
+
+    private func receive(_ frame: MultiPhotoPreviewPixelFrame, for role: MultiCameraRole) {
+        guard let textureCache else { return }
+        let pixelBuffer = frame.pixelBuffer
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            stateLock.withLock {
+                var slot = slots[role] ?? SurfaceSlot()
+                slot.emptyTextureCount += 1
+                slots[role] = slot
             }
             return
         }
-        view.videoLayer = nil
-    }
-}
-
-private final class MultiPhotoPreviewContainer: UIView {
-    weak var registry: MultiPhotoPreviewLayerRegistry?
-    weak var service: MultiPhotoCaptureService?
-    var role: MultiCameraRole?
-    var videoLayer: AVCaptureVideoPreviewLayer? {
-        didSet {
-            oldValue?.removeFromSuperlayer()
-            guard let videoLayer else { return }
-            videoLayer.videoGravity = .resizeAspect
-            layer.addSublayer(videoLayer)
-            setNeedsLayout()
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        if isZeroFilledFrame(pixelBuffer, width: width, height: height) {
+            stateLock.withLock {
+                var slot = slots[role] ?? SurfaceSlot()
+                slot.blackFrameCount += 1
+                slots[role] = slot
+            }
+            return
+        }
+        var cvTexture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            pixelBuffer,
+            nil,
+            .bgra8Unorm,
+            width,
+            height,
+            0,
+            &cvTexture
+        )
+        guard status == kCVReturnSuccess,
+              let cvTexture,
+              let texture = CVMetalTextureGetTexture(cvTexture) else {
+            stateLock.withLock {
+                var slot = slots[role] ?? SurfaceSlot()
+                slot.emptyTextureCount += 1
+                slots[role] = slot
+            }
+            return
+        }
+        let candidate = SurfaceFrame(
+            pixelBuffer: pixelBuffer,
+            metalTexture: cvTexture,
+            texture: texture,
+            identity: MultiPhotoPreviewFrameIdentity(
+                generation: frame.sourceGeneration,
+                presentationTimestampNanoseconds: frame.presentationTimestamp.nanoseconds
+            ),
+            receivedUptimeNanoseconds: frame.receivedUptimeNanoseconds
+        )
+        stateLock.withLock {
+            var slot = slots[role] ?? SurfaceSlot()
+            slot.inputFrameCount += 1
+            let reference = slot.back?.identity ?? slot.front?.identity
+            let decision = MultiPhotoPreviewFrameSwapGate(displayed: reference)
+                .decision(for: candidate.identity)
+            switch decision {
+            case .accept:
+                slot.back = candidate
+            case .repeatedFrame:
+                slot.repeatedFrameCount += 1
+            case .presentationTimestampRegressed:
+                slot.regressedPTSCount += 1
+            case .previousGeneration:
+                slot.previousGenerationCount += 1
+            }
+            slots[role] = slot
         }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        videoLayer?.frame = bounds
+    @objc private func displayTick(_ link: CADisplayLink) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        var viewsToDraw: [MTKView] = []
+        var rolesToDraw = Set<MultiCameraRole>()
+        var newAvailableRoles = Set<MultiCameraRole>()
+        var newAspectRatios: [MultiCameraRole: CGFloat] = [:]
+        var reportFields: [String: String]?
+        var newReliabilityValue: String?
+
+        stateLock.lock()
+        displayTickCount += 1
+        if let previous = lastDisplayTimestamp {
+            let interval = max(0, link.timestamp - previous)
+            let intervalNanoseconds = UInt64((interval * 1_000_000_000).rounded())
+            displayIntervalNanosecondsTotal += intervalNanoseconds
+            let expected = max(1 / 120, link.targetTimestamp - link.timestamp)
+            if interval > expected * 1.5 + 0.002 {
+                missedDisplayDeadlineCount += 1
+            }
+        }
+        lastDisplayTimestamp = link.timestamp
+
+        for role in MultiCameraRole.allCases {
+            var slot = slots[role] ?? SurfaceSlot()
+            if let back = slot.back {
+                switch slot.swapGate.commit(back.identity) {
+                case .accept:
+                    slot.front = back
+                    slot.back = nil
+                    slot.swappedFrameCount += 1
+                    slot.needsDraw = true
+                case .repeatedFrame:
+                    slot.repeatedFrameCount += 1
+                    slot.back = nil
+                case .presentationTimestampRegressed:
+                    slot.regressedPTSCount += 1
+                    slot.back = nil
+                case .previousGeneration:
+                    slot.previousGenerationCount += 1
+                    slot.back = nil
+                }
+            }
+            if let front = slot.front {
+                newAvailableRoles.insert(role)
+                newAspectRatios[role] = CGFloat(front.texture.width)
+                    / CGFloat(max(front.texture.height, 1))
+                if slot.needsDraw {
+                    rolesToDraw.insert(role)
+                    slot.needsDraw = false
+                }
+            }
+            slots[role] = slot
+        }
+        views = views.filter { $0.value.view != nil }
+        viewsToDraw = views.values.compactMap { reference in
+            rolesToDraw.contains(reference.role) ? reference.view : nil
+        }
+
+        if now - metricsStartedUptime >= 1_000_000_000 {
+            let elapsed = max(1, now - metricsStartedUptime)
+            let displayFPS = Double(displayTickCount) * 1_000_000_000 / Double(elapsed)
+            let averageDisplayInterval = displayTickCount > 1
+                ? Double(displayIntervalNanosecondsTotal) / Double(displayTickCount - 1) / 1_000_000
+                : 0
+            let renderSamples = renderLatencySamplesMilliseconds.sorted()
+            func percentile(_ value: Double) -> Double {
+                guard !renderSamples.isEmpty else { return 0 }
+                let index = min(
+                    max(Int(ceil(Double(renderSamples.count) * value)) - 1, 0),
+                    renderSamples.count - 1
+                )
+                return renderSamples[index]
+            }
+            let roleMetrics = MultiCameraRole.allCases.map { role -> String in
+                let slot = slots[role] ?? SurfaceSlot()
+                let cacheAge = slot.front.map {
+                    Double(now - $0.receivedUptimeNanoseconds) / 1_000_000
+                } ?? -1
+                return [
+                    role.rawValue,
+                    "in=\(slot.inputFrameCount)",
+                    "swap=\(slot.swappedFrameCount)",
+                    "repeat=\(slot.repeatedFrameCount)",
+                    "regress=\(slot.regressedPTSCount)",
+                    "oldgen=\(slot.previousGenerationCount)",
+                    "empty=\(slot.emptyTextureCount)",
+                    "black=\(slot.blackFrameCount)",
+                    String(format: "age=%.1f", cacheAge)
+                ].joined(separator: ":")
+            }.joined(separator: ";")
+            metricWindowCount += 1
+            cumulativeSwapCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.swappedFrameCount ?? 0)
+            }
+            cumulativeRepeatedFrameCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.repeatedFrameCount ?? 0)
+            }
+            cumulativeRegressedPTSCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.regressedPTSCount ?? 0)
+            }
+            cumulativePreviousGenerationCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.previousGenerationCount ?? 0)
+            }
+            cumulativeEmptyTextureCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.emptyTextureCount ?? 0)
+            }
+            cumulativeBlackFrameCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.blackFrameCount ?? 0)
+            }
+            cumulativeMissedDisplayDeadlineCount += missedDisplayDeadlineCount
+            cumulativeRenderFailureCount += renderFailureCount
+            newReliabilityValue = [
+                "windows=\(metricWindowCount)",
+                "swaps=\(cumulativeSwapCount)",
+                "repeat=\(cumulativeRepeatedFrameCount)",
+                "regress=\(cumulativeRegressedPTSCount)",
+                "oldgen=\(cumulativePreviousGenerationCount)",
+                "empty=\(cumulativeEmptyTextureCount)",
+                "black=\(cumulativeBlackFrameCount)",
+                "missed=\(cumulativeMissedDisplayDeadlineCount)",
+                "renderFailures=\(cumulativeRenderFailureCount)"
+            ].joined(separator: ";")
+            reportFields = [
+                "display_fps": String(format: "%.2f", displayFPS),
+                "actual_display_interval_ms": String(format: "%.3f", averageDisplayInterval),
+                "missed_display_deadlines": String(missedDisplayDeadlineCount),
+                "render_p50_ms": String(format: "%.2f", percentile(0.50)),
+                "render_p95_ms": String(format: "%.2f", percentile(0.95)),
+                "render_max_ms": String(format: "%.2f", renderSamples.last ?? 0),
+                "render_failures": String(renderFailureCount),
+                "roles": roleMetrics
+            ]
+            for role in MultiCameraRole.allCases {
+                var slot = slots[role] ?? SurfaceSlot()
+                slot.inputFrameCount = 0
+                slot.swappedFrameCount = 0
+                slot.repeatedFrameCount = 0
+                slot.regressedPTSCount = 0
+                slot.previousGenerationCount = 0
+                slot.emptyTextureCount = 0
+                slot.blackFrameCount = 0
+                slots[role] = slot
+            }
+            metricsStartedUptime = now
+            displayTickCount = 0
+            missedDisplayDeadlineCount = 0
+            displayIntervalNanosecondsTotal = 0
+            renderLatencySamplesMilliseconds.removeAll(keepingCapacity: true)
+            renderFailureCount = 0
+        }
+        stateLock.unlock()
+
+        if availableRoles != newAvailableRoles { availableRoles = newAvailableRoles }
+        if sourceAspectRatios != newAspectRatios { sourceAspectRatios = newAspectRatios }
+        if let newReliabilityValue { reliabilityValue = newReliabilityValue }
+        for view in viewsToDraw { view.draw() }
+        if let reportFields {
+            CameraDiagnostics.shared.record(
+                "multi_photo_display_metrics",
+                fields: reportFields
+            )
+        }
     }
 
-    func releaseVideoLayer(_ layer: AVCaptureVideoPreviewLayer) {
-        guard videoLayer === layer else { return }
-        videoLayer = nil
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    private func isZeroFilledFrame(
+        _ pixelBuffer: CVPixelBuffer,
+        width: Int,
+        height: Int
+    ) -> Bool {
+        guard width > 0, height > 0,
+              CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+            return false
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return false }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let sampleCount = 7
+        for rowIndex in 0..<sampleCount {
+            let y = min(height - 1, (rowIndex * height + height / 2) / sampleCount)
+            let row = bytes.advanced(by: y * bytesPerRow)
+            for columnIndex in 0..<sampleCount {
+                let x = min(width - 1, (columnIndex * width + width / 2) / sampleCount)
+                let pixel = row.advanced(by: x * 4)
+                if pixel[0] > 2 || pixel[1] > 2 || pixel[2] > 2 { return false }
+            }
+        }
+        return true
     }
+
+    func draw(in view: MTKView) {
+        let frame: SurfaceFrame? = stateLock.withLock {
+            guard let role = views[ObjectIdentifier(view)]?.role else { return nil }
+            return slots[role]?.front
+        }
+        guard let frame else { return }
+        guard let imageContext,
+              let commandQueue,
+              let commandBuffer = commandQueue.makeCommandBuffer(),
+              let drawable = view.currentDrawable,
+              view.drawableSize.width > 0,
+              view.drawableSize.height > 0,
+              let textureImage = CIImage(
+                  mtlTexture: frame.texture,
+                  options: [.colorSpace: colorSpace]
+              ) else {
+            stateLock.withLock { renderFailureCount += 1 }
+            return
+        }
+        // AVCaptureConnection already applies the requested video rotation and
+        // front-camera mirroring. This flip only reconciles Metal and Core Image
+        // texture coordinates, so every role keeps the same display transform.
+        let source = textureImage.oriented(.downMirrored)
+        let destination = CGRect(origin: .zero, size: view.drawableSize)
+        let normalized = source.transformed(by: CGAffineTransform(
+            translationX: -source.extent.minX,
+            y: -source.extent.minY
+        ))
+        let scale = min(
+            destination.width / max(normalized.extent.width, 1),
+            destination.height / max(normalized.extent.height, 1)
+        )
+        let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let centered = scaled.transformed(by: CGAffineTransform(
+            translationX: (destination.width - scaled.extent.width) / 2 - scaled.extent.minX,
+            y: (destination.height - scaled.extent.height) / 2 - scaled.extent.minY
+        ))
+        let composed = centered.composited(
+            over: CIImage(color: .black).cropped(to: destination)
+        )
+        imageContext.render(
+            composed,
+            to: drawable.texture,
+            commandBuffer: commandBuffer,
+            bounds: destination,
+            colorSpace: colorSpace
+        )
+        commandBuffer.present(drawable)
+        commandBuffer.addCompletedHandler { [weak self, frame] commandBuffer in
+            guard let self else { return }
+            let latency = Double(
+                DispatchTime.now().uptimeNanoseconds - frame.receivedUptimeNanoseconds
+            ) / 1_000_000
+            self.stateLock.withLock {
+                self.renderLatencySamplesMilliseconds.append(latency)
+                if self.renderLatencySamplesMilliseconds.count > 240 {
+                    self.renderLatencySamplesMilliseconds.removeFirst(
+                        self.renderLatencySamplesMilliseconds.count - 240
+                    )
+                }
+                if commandBuffer.status == .error { self.renderFailureCount += 1 }
+            }
+        }
+        commandBuffer.commit()
+    }
+}
+
+private final class MultiPhotoMetalView: MTKView {
+    weak var surfaceCoordinator: MultiPhotoPreviewSurfaceCoordinator?
+}
+
+private struct MultiPhotoTextureView: UIViewRepresentable {
+    let role: MultiCameraRole
+    let coordinator: MultiPhotoPreviewSurfaceCoordinator
+
+    func makeUIView(context: Context) -> MultiPhotoMetalView {
+        let view = MultiPhotoMetalView()
+        view.surfaceCoordinator = coordinator
+        coordinator.register(view, for: role)
+        return view
+    }
+
+    func updateUIView(_ view: MultiPhotoMetalView, context: Context) {
+        coordinator.register(view, for: role)
+    }
+
+    static func dismantleUIView(_ view: MultiPhotoMetalView, coordinator: ()) {
+        view.surfaceCoordinator?.unregister(view)
+        view.surfaceCoordinator = nil
+    }
+}
+
+private struct MultiPhotoInteractionView: UIViewRepresentable {
+    let sourceAspectRatio: CGFloat?
+    let onTap: (CGPoint) -> Void
+    let onLongPress: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTap(_:))
+        )
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.45
+        tap.require(toFail: longPress)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(longPress)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject {
+        var parent: MultiPhotoInteractionView
+
+        init(parent: MultiPhotoInteractionView) {
+            self.parent = parent
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            parent.onTap(normalizedPoint(gesture.location(in: view), in: view.bounds))
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let view = gesture.view else { return }
+            parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
+        }
+
+        private func normalizedPoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {
+            let content = multiPhotoAspectFitRect(
+                aspectRatio: parent.sourceAspectRatio,
+                in: bounds
+            )
+            return CGPoint(
+                x: min(max((point.x - content.minX) / max(content.width, 1), 0), 1),
+                y: min(max((point.y - content.minY) / max(content.height, 1), 0), 1)
+            )
+        }
+    }
+}
+
+private struct MultiPhotoFocusReticleOverlay: View {
+    let state: MultiPhotoFocusState
+    let sourceAspectRatio: CGFloat?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let content = multiPhotoAspectFitRect(
+                aspectRatio: sourceAspectRatio,
+                in: CGRect(origin: .zero, size: proxy.size)
+            )
+            VStack(spacing: 3) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(Color.yellow, lineWidth: 1.5)
+                        .frame(width: 38, height: 38)
+                    switch state.phase {
+                    case .adjusting, .queued:
+                        ProgressView().tint(.yellow).scaleEffect(0.65)
+                    case .locked:
+                        Image(systemName: "lock.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                    case .failed, .tooClose:
+                        Image(systemName: "exclamationmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                    case .idle, .converged:
+                        EmptyView()
+                    }
+                }
+                if state.phase == .tooClose {
+                    Text("너무 가까움")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.68), in: Capsule())
+                }
+            }
+            .position(
+                x: content.minX + state.displayPoint.x * content.width,
+                y: content.minY + state.displayPoint.y * content.height
+            )
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private func multiPhotoAspectFitRect(
+    aspectRatio: CGFloat?,
+    in bounds: CGRect
+) -> CGRect {
+    guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0,
+          bounds.width > 0, bounds.height > 0 else { return bounds }
+    let boundsRatio = bounds.width / bounds.height
+    if aspectRatio > boundsRatio {
+        let height = bounds.width / aspectRatio
+        return CGRect(
+            x: bounds.minX,
+            y: bounds.midY - height / 2,
+            width: bounds.width,
+            height: height
+        )
+    }
+    let width = bounds.height * aspectRatio
+    return CGRect(
+        x: bounds.midX - width / 2,
+        y: bounds.minY,
+        width: width,
+        height: bounds.height
+    )
 }
 
 private extension MultiCameraRole {
