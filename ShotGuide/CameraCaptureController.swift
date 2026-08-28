@@ -784,6 +784,7 @@ final class CameraCaptureController: ObservableObject {
             guard let self,
                   !isLifecycleActive,
                   lifecycleGeneration == suspendGeneration else { return }
+            await resetAllCaptureResources(reason: "background_suspend")
             CameraLaunchJournal.markClean()
             CameraDiagnostics.shared.record("camera_controller_background_suspension_settled", fields: [
                 "generation": String(suspendGeneration)
@@ -2770,6 +2771,7 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoPreviewPlan = nil
         multiPhotoTransitionReadbackValue = "state=idle"
         cinematicSubjects = []
+        audioWaveformMeter.reset()
         CameraDiagnostics.shared.record("camera_all_capture_resources_reset", fields: [
             "reason": reason,
             "generation": String(lifecycleGeneration)
