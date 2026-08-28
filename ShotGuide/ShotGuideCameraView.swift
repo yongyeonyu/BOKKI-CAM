@@ -24,6 +24,7 @@ struct GuideEditorView: View {
     @State private var focusPoint: CGPoint?
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
+    @State private var showingResourceStatus = false
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -344,6 +345,11 @@ struct GuideEditorView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .ignoresSafeArea(edges: .bottom)
 
+                CameraResourceStatusOverlay(
+                    health: camera.resourceHealth,
+                    onTap: { showingResourceStatus = true }
+                )
+
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
                     VStack(spacing: 0) {
                         Text("soak profile")
@@ -432,6 +438,20 @@ struct GuideEditorView: View {
                 cameraAccessOverlay
                 diagnosticsStatusOverlay
                 launchRecoveryOverlay
+                if showingResourceStatus {
+                    CameraResourceStatusPanel(
+                        health: camera.resourceHealth,
+                        history: camera.resourceHistory,
+                        onDismiss: { showingResourceStatus = false }
+                    )
+                    .frame(maxWidth: 620, maxHeight: 680)
+                    .background(.black, in: RoundedRectangle(cornerRadius: 24))
+                    .clipShape(RoundedRectangle(cornerRadius: 24))
+                    .shadow(color: .black.opacity(0.45), radius: 24)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(10)
+                }
             }
         }
         .background(.black)
@@ -1604,6 +1624,122 @@ private final class SceneOrientationReaderView: UIView {
               orientation != lastOrientation else { return }
         lastOrientation = orientation
         onChange?(orientation)
+    }
+}
+
+private struct CameraResourceStatusOverlay: View {
+    let health: CameraResourceHealth
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            Label(health.level.title, systemImage: health.level.symbolName)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(.black.opacity(0.72), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(statusColor.opacity(0.9), lineWidth: 1.5)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.resource.status")
+        .accessibilityLabel("기기 상태")
+        .accessibilityValue(health.accessibilityValue)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, 12)
+        .padding(.leading, 16)
+    }
+
+    private var statusColor: Color {
+        switch health.level {
+        case .stable: .green
+        case .attention: .yellow
+        case .highLoad: .orange
+        case .limiting, .critical: .red
+        }
+    }
+}
+
+private struct CameraResourceStatusPanel: View {
+    let health: CameraResourceHealth
+    let history: [CameraResourceHistorySample]
+    let onDismiss: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("현재 상태") {
+                    LabeledContent("상태", value: health.level.title)
+                    LabeledContent("열", value: health.thermalState)
+                    LabeledContent("메모리", value: health.memoryPressure)
+                    LabeledContent("적용 tier", value: health.tier)
+                    LabeledContent("프레임 drop", value: String(health.droppedFrameCount))
+                    LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
+                }
+
+                Section("최근 5분") {
+                    CameraResourceHistoryGraph(samples: history)
+                        .frame(height: 110)
+                        .accessibilityLabel("최근 5분 기기 상태 추세")
+                        .accessibilityValue(
+                            history.isEmpty ? "측정 대기" : "상태 샘플 (history.count)개"
+                        )
+                }
+            }
+            .navigationTitle("기기 상태")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기", action: onDismiss)
+                }
+            }
+        }
+    }
+}
+
+private struct CameraResourceHistoryGraph: View {
+    let samples: [CameraResourceHistorySample]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let points = samples.enumerated().map { index, sample in
+                CGPoint(
+                    x: samples.count <= 1
+                        ? proxy.size.width / 2
+                        : proxy.size.width * CGFloat(index) / CGFloat(samples.count - 1),
+                    y: proxy.size.height * (1 - CGFloat(levelValue(sample.health.level)) / 4)
+                )
+            }
+            ZStack {
+                VStack(spacing: 0) {
+                    ForEach(0..<5, id: \.self) { index in
+                        Rectangle()
+                            .fill(.secondary.opacity(0.18))
+                            .frame(height: 1)
+                        if index < 4 { Spacer() }
+                    }
+                }
+                Path { path in
+                    guard let first = points.first else { return }
+                    path.move(to: first)
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                }
+                .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            }
+        }
+    }
+
+    private func levelValue(_ level: CameraResourceHealthLevel) -> Int {
+        switch level {
+        case .stable: 0
+        case .attention: 1
+        case .highLoad: 2
+        case .limiting: 3
+        case .critical: 4
+        }
     }
 }
 

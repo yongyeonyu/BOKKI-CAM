@@ -6,6 +6,58 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testResourceHealthReflectsThermalAndCapturePressure() {
+        let nominal = RuntimeResourceSnapshot(
+            machineIdentifier: "test",
+            processorCount: 6,
+            activeProcessorCount: 6,
+            physicalMemoryBytes: 8_000_000_000,
+            availableMemoryBytes: 4_000_000_000,
+            residentMemoryBytes: 100_000_000,
+            availableStorageBytes: 10_000_000_000,
+            thermalState: "nominal",
+            memoryPressure: "normal"
+        )
+        let nominalPlan = ResourceFeatureGate.plan(snapshot: nominal, profile: .unknown)
+        XCTAssertEqual(
+            CameraResourceHealth.evaluate(snapshot: nominal, plan: nominalPlan).level,
+            .stable
+        )
+
+        let dropping = nominal.withCaptureMetrics(
+            cameraHardwareCost: nil,
+            cameraSystemPressureCost: nil,
+            droppedFrameCount: 1,
+            writerBackPressureCount: 0
+        )
+        XCTAssertEqual(
+            CameraResourceHealth.evaluate(
+                snapshot: dropping,
+                plan: ResourceFeatureGate.plan(snapshot: dropping, profile: .unknown)
+            ).level,
+            .highLoad
+        )
+
+        let critical = RuntimeResourceSnapshot(
+            machineIdentifier: "test",
+            processorCount: 6,
+            activeProcessorCount: 6,
+            physicalMemoryBytes: 8_000_000_000,
+            availableMemoryBytes: 4_000_000_000,
+            residentMemoryBytes: 100_000_000,
+            availableStorageBytes: 10_000_000_000,
+            thermalState: "critical",
+            memoryPressure: "normal"
+        )
+        XCTAssertEqual(
+            CameraResourceHealth.evaluate(
+                snapshot: critical,
+                plan: ResourceFeatureGate.plan(snapshot: critical, profile: .unknown)
+            ).level,
+            .critical
+        )
+    }
+
     func testDNGMetadataBuildsCalibrationProfile() throws {
         let properties: [CFString: Any] = [
             kCGImagePropertyPixelWidth: 4032,

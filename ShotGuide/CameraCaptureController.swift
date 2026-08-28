@@ -60,6 +60,90 @@ struct MultiPhotoWorkProgress: Equatable, Sendable {
     }
 }
 
+enum CameraResourceHealthLevel: String, CaseIterable, Sendable {
+    case stable
+    case attention
+    case highLoad
+    case limiting
+    case critical
+
+    var title: String {
+        switch self {
+        case .stable: "안정"
+        case .attention: "주의"
+        case .highLoad: "부하 높음"
+        case .limiting: "제한 중"
+        case .critical: "위험"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .stable: "checkmark.circle.fill"
+        case .attention: "exclamationmark.circle.fill"
+        case .highLoad: "gauge.with.dots.needle.67percent"
+        case .limiting: "arrow.down.right.circle.fill"
+        case .critical: "xmark.octagon.fill"
+        }
+    }
+}
+
+struct CameraResourceHealth: Equatable, Sendable {
+    let level: CameraResourceHealthLevel
+    let thermalState: String
+    let memoryPressure: String
+    let tier: String
+    let droppedFrameCount: UInt64
+    let writerBackPressureCount: UInt64
+
+    static let unavailable = CameraResourceHealth(
+        level: .attention,
+        thermalState: "unknown",
+        memoryPressure: "unknown",
+        tier: "unknown",
+        droppedFrameCount: 0,
+        writerBackPressureCount: 0
+    )
+
+    static func evaluate(
+        snapshot: RuntimeResourceSnapshot?,
+        plan: ResourceAllocationPlan?
+    ) -> Self {
+        guard let snapshot else { return .unavailable }
+        let thermal = snapshot.thermalState.lowercased()
+        let memory = snapshot.memoryPressure.lowercased()
+        let level: CameraResourceHealthLevel
+        if thermal == "critical" || memory == "critical" {
+            level = .critical
+        } else if thermal == "serious" || memory == "warning" || plan?.tier == .survival {
+            level = .limiting
+        } else if snapshot.droppedFrameCount > 0 || snapshot.writerBackPressureCount > 0 {
+            level = .highLoad
+        } else if thermal == "fair" || snapshot.lowPowerMode || plan?.tier == .balanced {
+            level = .attention
+        } else {
+            level = .stable
+        }
+        return Self(
+            level: level,
+            thermalState: snapshot.thermalState,
+            memoryPressure: snapshot.memoryPressure,
+            tier: plan?.tier.rawValue ?? "unknown",
+            droppedFrameCount: snapshot.droppedFrameCount,
+            writerBackPressureCount: snapshot.writerBackPressureCount
+        )
+    }
+
+    var accessibilityValue: String {
+        "상태 (level.title), 열 (thermalState), 메모리 (memoryPressure), 리소스 (tier)"
+    }
+}
+
+struct CameraResourceHistorySample: Equatable, Sendable {
+    let timestamp: Date
+    let health: CameraResourceHealth
+}
+
 struct CameraLaunchRecoveryState: Equatable {
     let settings: CaptureSettings
     let pendingSettings: CaptureSettings?
@@ -226,6 +310,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var recordingDuration: TimeInterval = 0
     @Published private(set) var isBusy = false
     @Published private(set) var countdown: Int?
+    @Published private(set) var resourceHealth = CameraResourceHealth.unavailable
+    @Published private(set) var resourceHistory: [CameraResourceHistorySample] = []
     @Published private(set) var recentThumbnail: UIImage?
     @Published private(set) var recentResult: CaptureResult?
     @Published var lastError: String?
@@ -608,6 +694,7 @@ final class CameraCaptureController: ObservableObject {
         }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         observeSessionNotifications()
+        refreshResourceHealth()
         remoteCoordinator = CameraRemoteCoordinator(camera: self)
         updateSystemCameraContext()
         photoLibrarySync.onThumbnail = { [weak self] thumbnail in
@@ -2628,6 +2715,7 @@ final class CameraCaptureController: ObservableObject {
                     hardwareCost: dualReport.hardwareCost,
                     systemPressureCost: dualReport.systemPressureCost
                 )
+                refreshResourceHealth()
                 availableDualBackCameraIDs = Set(await multiCamService.supportedBackCameraIDs())
                 if let selectedLensID = settings.dualBackLensID,
                    !availableDualBackCameraIDs.contains(selectedLensID) {
@@ -3627,6 +3715,7 @@ final class CameraCaptureController: ObservableObject {
                             ((take.readback?.encoderBackPressure ?? 0) * 1_000).rounded()
                         )
                     )
+                    refreshResourceHealth()
                     let takeDirectory = take.frontVideoURL.deletingLastPathComponent()
                     stagingDirectories.insert(takeDirectory)
                     let appliedConfiguration = await multiCamService.currentVideoConfiguration()
@@ -5013,7 +5102,23 @@ final class CameraCaptureController: ObservableObject {
         startCapture()
     }
 
+    private func refreshResourceHealth() {
+        let diagnostics = CameraDiagnostics.shared
+        let health = CameraResourceHealth.evaluate(
+            snapshot: diagnostics.runtimeResourceSnapshot,
+            plan: diagnostics.resourceAllocationPlan
+        )
+        resourceHealth = health
+        let now = Date()
+        if resourceHistory.last?.health != health {
+            resourceHistory.append(CameraResourceHistorySample(timestamp: now, health: health))
+        }
+        let cutoff = now.addingTimeInterval(-5 * 60)
+        resourceHistory.removeAll { $0.timestamp < cutoff }
+    }
+
     private func handleDualResourcePressure(memoryWarning: Bool) {
+        refreshResourceHealth()
         guard settings.mode.usesMultiCamSession else { return }
         Task { [weak self] in
             guard let self else { return }

@@ -18,6 +18,20 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testResourceStatusPanelShowsCurrentStateAndTrend() throws {
+        launchAndAssertSurface()
+
+        let status = app.buttons["shotguide.resource.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertFalse((status.value as? String ?? "").isEmpty)
+        status.tap()
+
+        let close = app.buttons["닫기"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["현재 상태"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["최근 5분"].waitForExistence(timeout: 5))
+    }
+
     func testModeNavigationSmoke() throws {
         launchAndAssertSurface()
 
