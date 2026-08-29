@@ -452,6 +452,7 @@ final class CameraCaptureController: ObservableObject {
     private var captureTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
+    private var zoomTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
     private var dualResourceMonitorTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
@@ -788,6 +789,7 @@ final class CameraCaptureController: ObservableObject {
         captureTask?.cancel()
         multiPhotoProcessingTask?.cancel()
         exposureTask?.cancel()
+        zoomTask?.cancel()
         cinematicSubjectTask?.cancel()
         dualResourceMonitorTask?.cancel()
         recordingStartTask?.cancel()
@@ -1345,8 +1347,10 @@ final class CameraCaptureController: ObservableObject {
         applySettings(updated, requiresReconfiguration: needsReconfiguration)
 
         if previous.zoomFactor != updated.zoomFactor, !needsReconfiguration {
-            Task { [weak self] in
+            zoomTask?.cancel()
+            zoomTask = Task { [weak self] in
                 guard let self else { return }
+                guard !Task.isCancelled else { return }
                 if updated.mode.usesMultiCamSession {
                     try? await multiCamService.setZoomFactor(updated.zoomFactor, side: .back)
                 } else {
