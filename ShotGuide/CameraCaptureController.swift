@@ -5393,7 +5393,13 @@ final class CameraCaptureController: ObservableObject {
         refreshResourceHealth()
         let thermalWarning = resourceHealth.isThrottlingWarning
         if settings.mode == .multiPhoto {
-            let shouldThrottlePreview = memoryWarning || resourceHealth.level != .stable
+            // Keep the persistent rear preview alive through the warning band.
+            // Disabling every preview delegate as soon as the health level leaves
+            // stable made the UI look frozen while no recording was active. Stop
+            // delivery only for an actual critical thermal/memory condition.
+            let shouldThrottlePreview = memoryWarning
+                || resourceHealth.thermalState == "critical"
+                || resourceHealth.memoryPressure.lowercased() == "critical"
             let reason = memoryWarning
                 ? "memory_warning"
                 : "\(resourceHealth.level.rawValue):\(resourceHealth.thermalState)"
