@@ -37,9 +37,6 @@ struct GuideEditorView: View {
     @AppStorage("camera.rideHUD.normalizedY") private var rideHUDNormalizedY = 0.40
     @AppStorage("camera.rideHUD.scale") private var rideHUDScale = 1.0
     @AppStorage("camera.rideHUD.opacity") private var rideHUDOpacity = 1.0
-    @AppStorage("camera.waveform.normalizedX") private var waveformNormalizedX = 0.5
-    @AppStorage("camera.waveform.normalizedY") private var waveformNormalizedY = 0.72
-    @AppStorage("camera.waveform.scale") private var waveformScale = 1.0
 
     init() {
         let store = UserDefaultsGuideStore()
@@ -315,27 +312,10 @@ struct GuideEditorView: View {
                 if camera.settings.mode.requiresVideoRecording,
                    camera.settings.mode != .timeLapse,
                    camera.settings.includeAudio {
-                    AudioWaveformPlacement(
-                        normalizedX: $waveformNormalizedX,
-                        normalizedY: $waveformNormalizedY,
-                        scale: $waveformScale,
-                        isEditing: isWaveformEditing
-                    ) {
-                        if camera.audioWaveforms.isEmpty {
-                            CameraAudioWaveformOverlay(snapshots: [])
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        } else if camera.activeCaptureGraph == .multiCam {
-                            MultiCamAudioWaveformOverlay(
-                                snapshots: camera.audioWaveforms,
-                                configuration: camera.dualPreviewConfiguration
-                            )
-                        } else if camera.activeCaptureGraph == .dualAspect {
-                            DualAspectAudioWaveformOverlay(snapshots: camera.audioWaveforms)
-                        } else {
-                            CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        }
-                    }
+                    AdjustableAudioWaveformOverlay(
+                        snapshots: camera.audioWaveforms,
+                        isGlobalEditing: isWaveformEditing
+                    )
                 }
 
                 if let focusPoint {
@@ -1762,117 +1742,6 @@ private struct RideTelemetryHUD: View {
         @unknown default:
             return "GPS 상태 확인 불가"
         }
-    }
-}
-
-private struct AudioWaveformPlacement<Content: View>: View {
-    @Binding var normalizedX: Double
-    @Binding var normalizedY: Double
-    @Binding var scale: Double
-    let isEditing: Bool
-    let content: () -> Content
-
-    @State private var dragOrigin: CGPoint?
-    @State private var scaleOrigin: Double?
-
-    init(
-        normalizedX: Binding<Double>,
-        normalizedY: Binding<Double>,
-        scale: Binding<Double>,
-        isEditing: Bool,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        _normalizedX = normalizedX
-        _normalizedY = normalizedY
-        _scale = scale
-        self.isEditing = isEditing
-        self.content = content
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let baseWidth = min(max(240, proxy.size.width - 36), 360)
-            let baseHeight = min(max(150, proxy.size.height * 0.30), 260)
-            let effectiveWidth = baseWidth * scale
-            let effectiveHeight = baseHeight * scale
-            let centerX = min(
-                max(normalizedX * proxy.size.width, effectiveWidth / 2 + 18),
-                proxy.size.width - effectiveWidth / 2 - 18
-            )
-            let centerY = min(
-                max(normalizedY * proxy.size.height, effectiveHeight / 2 + 18),
-                proxy.size.height - effectiveHeight / 2 - 18
-            )
-
-            ZStack {
-                content()
-                    .frame(width: baseWidth, height: baseHeight)
-                    .scaleEffect(scale)
-
-                if isEditing {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                        .frame(width: effectiveWidth, height: effectiveHeight)
-                        .overlay(alignment: .topLeading) {
-                            Label("웨이브폼 조정", systemImage: "waveform")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(.yellow, in: Capsule())
-                                .offset(y: -30)
-                        }
-                }
-            }
-            .position(x: centerX, y: centerY)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        guard proxy.size.width > 0, proxy.size.height > 0 else { return }
-                        if dragOrigin == nil {
-                            dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
-                        }
-                        guard let origin = dragOrigin else { return }
-                        normalizedX = min(
-                            max(origin.x + value.translation.width / proxy.size.width, 0.08),
-                            0.92
-                        )
-                        normalizedY = min(
-                            max(origin.y + value.translation.height / proxy.size.height, 0.08),
-                            0.92
-                        )
-                    }
-                    .onEnded { _ in
-                        dragOrigin = nil
-                        recordLayout()
-                    }
-            )
-            .simultaneousGesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        if scaleOrigin == nil {
-                            scaleOrigin = scale
-                        }
-                        guard let origin = scaleOrigin else { return }
-                        scale = min(max(origin * Double(value), 0.65), 1.6)
-                    }
-                    .onEnded { _ in
-                        scaleOrigin = nil
-                        recordLayout()
-                    }
-            )
-            .allowsHitTesting(true)
-        }
-        .ignoresSafeArea()
-    }
-
-    private func recordLayout() {
-        CameraDiagnostics.shared.record("audio_waveform_layout_changed", fields: [
-            "orientation": UIDevice.current.orientation.rawValue.description,
-            "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
-            "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
-            "scale": scale.formatted(.number.precision(.fractionLength(2)))
-        ])
     }
 }
 

@@ -480,7 +480,165 @@ struct DualAspectAudioWaveformOverlay: View {
     }
 }
 
-private struct AudioWaveformCard: View {
+struct AdjustableAudioWaveformOverlay: View {
+    let snapshots: [AudioWaveformSnapshot]
+    let isGlobalEditing: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            if snapshots.isEmpty {
+                CameraAudioWaveformOverlay(snapshots: [])
+                    .frame(width: min(max(240, proxy.size.width - 36), 360))
+                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
+            } else {
+                ForEach(Array(snapshots.prefix(3).enumerated()), id: \.element.id) { index, snapshot in
+                    AdjustableAudioWaveformCard(
+                        snapshot: snapshot,
+                        index: index,
+                        containerSize: proxy.size,
+                        isGlobalEditing: isGlobalEditing
+                    )
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.audio.waveform")
+    }
+}
+
+private struct AdjustableAudioWaveformCard: View {
+    let snapshot: AudioWaveformSnapshot
+    let index: Int
+    let containerSize: CGSize
+    let isGlobalEditing: Bool
+
+    @AppStorage private var normalizedX: Double
+    @AppStorage private var normalizedY: Double
+    @AppStorage private var scale: Double
+    @State private var isIndividuallyEditing = false
+    @State private var dragOrigin: CGPoint?
+    @State private var scaleOrigin: Double?
+
+    init(
+        snapshot: AudioWaveformSnapshot,
+        index: Int,
+        containerSize: CGSize,
+        isGlobalEditing: Bool
+    ) {
+        self.snapshot = snapshot
+        self.index = index
+        self.containerSize = containerSize
+        self.isGlobalEditing = isGlobalEditing
+        let key = Self.storageKey(for: snapshot.routeID)
+        _normalizedX = AppStorage(wrappedValue: 0.5, "camera.waveform.route.\(key).x")
+        _normalizedY = AppStorage(
+            wrappedValue: Self.defaultY(for: snapshot.routeID, index: index),
+            "camera.waveform.route.\(key).y"
+        )
+        _scale = AppStorage(wrappedValue: 1, "camera.waveform.route.\(key).scale")
+    }
+
+    private var isEditing: Bool { isGlobalEditing || isIndividuallyEditing }
+
+    var body: some View {
+        let baseWidth = min(max(200, containerSize.width - 36), 320)
+        let baseHeight: CGFloat = 50
+        let width = baseWidth * scale
+        let height = baseHeight * scale
+        let x = min(max(normalizedX * containerSize.width, width / 2 + 12), containerSize.width - width / 2 - 12)
+        let y = min(max(normalizedY * containerSize.height, height / 2 + 12), containerSize.height - height / 2 - 12)
+
+        AudioWaveformCard(snapshot: snapshot, compact: true)
+            .frame(width: baseWidth, height: baseHeight)
+            .scaleEffect(scale)
+            .overlay {
+                if isEditing {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                }
+            }
+            .position(x: x, y: y)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .onLongPressGesture(minimumDuration: 0.45) {
+                isIndividuallyEditing.toggle()
+                CameraDiagnostics.shared.record("audio_waveform_edit_toggled", fields: [
+                    "route_id": snapshot.routeID,
+                    "editing": String(isIndividuallyEditing)
+                ])
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        guard isEditing, containerSize.width > 0, containerSize.height > 0 else { return }
+                        if dragOrigin == nil {
+                            dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
+                        }
+                        guard let origin = dragOrigin else { return }
+                        normalizedX = min(max(origin.x + value.translation.width / containerSize.width, 0.05), 0.95)
+                        normalizedY = min(max(origin.y + value.translation.height / containerSize.height, 0.05), 0.95)
+                    }
+                    .onEnded { _ in
+                        guard isEditing else { return }
+                        dragOrigin = nil
+                        recordLayout()
+                    }
+            )
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        guard isEditing else { return }
+                        if scaleOrigin == nil { scaleOrigin = scale }
+                        guard let origin = scaleOrigin else { return }
+                        scale = min(max(origin * Double(value), 0.65), 1.8)
+                    }
+                    .onEnded { _ in
+                        guard isEditing else { return }
+                        scaleOrigin = nil
+                        recordLayout()
+                    }
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(routeAccessibilityIdentifier)
+            .accessibilityHint("길게 눌러 조정을 켠 뒤 드래그로 이동하고 두 손가락으로 크기를 조절합니다.")
+    }
+
+    private func recordLayout() {
+        CameraDiagnostics.shared.record("audio_waveform_layout_changed", fields: [
+            "route_id": snapshot.routeID,
+            "orientation": UIDevice.current.orientation.rawValue.description,
+            "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
+            "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
+            "scale": scale.formatted(.number.precision(.fractionLength(2)))
+        ])
+    }
+
+    private static func storageKey(for routeID: String) -> String {
+        routeID.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: "-")
+    }
+
+    private var routeAccessibilityIdentifier: String {
+        if snapshot.routeID.localizedCaseInsensitiveContains("front") {
+            return "shotguide.audio.waveform.front"
+        }
+        if snapshot.routeID.localizedCaseInsensitiveContains("back") {
+            return "shotguide.audio.waveform.back"
+        }
+        if snapshot.routeID.localizedCaseInsensitiveContains("unused") {
+            return "shotguide.audio.waveform.unused"
+        }
+        return "shotguide.audio.waveform.shared"
+    }
+
+    private static func defaultY(for routeID: String, index: Int) -> Double {
+        if routeID.localizedCaseInsensitiveContains("front") { return 0.62 }
+        if routeID.localizedCaseInsensitiveContains("back") { return 0.70 }
+        if routeID.localizedCaseInsensitiveContains("unused") { return 0.78 }
+        return min(0.82, 0.66 + Double(index) * 0.08)
+    }
+}
+
+struct AudioWaveformCard: View {
     let snapshot: AudioWaveformSnapshot
     var compact = false
 

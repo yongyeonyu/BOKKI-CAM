@@ -140,6 +140,14 @@ struct ModePickerInteractionCoordinator: Equatable {
     }
 }
 
+private struct ModePickerCenterPreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -153,6 +161,7 @@ struct CameraControlsView: View {
     @State private var modePickerDragging = false
     @State private var modePickerInteraction = ModePickerInteractionCoordinator()
     @State private var modePickerVisualID: String?
+    @State private var modePickerCenteredID: String?
     @State private var modePickerScrollPhase = "idle"
     @State private var modePickerCommitScheduled = false
     @State private var showingVideoFormatPicker = false
@@ -327,7 +336,7 @@ struct CameraControlsView: View {
 
     private var dualVideoSummaryControl: some View {
         Button {
-            isExpanded = true
+            showingVideoFormatPicker = true
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text(dualVideoSummaryLine(for: .front))
@@ -343,6 +352,9 @@ struct CameraControlsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("camera.dual.video.format.summary")
+        .popover(isPresented: $showingVideoFormatPicker) {
+            videoFormatPickerContent
+        }
         .accessibilityLabel(
             "\(cameraUIString("camera.accessibility.videoFormat")), "
                 + "\(dualVideoSummaryLine(for: .front)), "
@@ -455,62 +467,112 @@ struct CameraControlsView: View {
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showingVideoFormatPicker) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(cameraUIString("camera.menu.resolution"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                    ForEach(videoResolutionChoices, id: \.self) { resolution in
-                        Button {
-                            setVideoResolution(resolution)
-                            showingVideoFormatPicker = false
-                        } label: {
-                            HStack {
-                                Text(videoResolutionLabel(resolution))
-                                Spacer()
-                                if settings.videoResolution == resolution {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 40)
-                    }
-                    Divider()
-                        .padding(.vertical, 4)
-                    Text(cameraUIString("camera.menu.frameRate"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                    ForEach(videoFrameRateChoices, id: \.self) { frameRate in
-                        Button {
-                            settings.frameRate = frameRate
-                            notifySettingsChanged()
-                            showingVideoFormatPicker = false
-                        } label: {
-                            HStack {
-                                Text("\(Int(frameRate)) FPS")
-                                Spacer()
-                                if abs(settings.frameRate - frameRate) < 0.1 {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 40)
-                    }
-                }
-                .padding(12)
-            }
-            .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 360)
-            .foregroundStyle(.white)
-            .background(Color.black.opacity(0.94))
+            videoFormatPickerContent
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
+    }
+
+    private var videoFormatPickerContent: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 4) {
+                if mode.usesMultiCamSession {
+                    ForEach([DualCaptureCameraSide.front, .back], id: \.self) { side in
+                        videoFormatPickerSection(for: side)
+                        if side == .front { Divider().padding(.vertical, 4) }
+                    }
+                } else {
+                    singleVideoFormatPickerSection
+                }
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 420)
+        .foregroundStyle(.white)
+        .background(Color.black.opacity(0.94))
+        .accessibilityIdentifier("shotguide.camera.videoFormatPicker")
+    }
+
+    private var singleVideoFormatPickerSection: some View {
+        Group {
+            formatPickerHeader(cameraUIString("camera.menu.resolution"))
+            ForEach(videoResolutionChoices, id: \.self) { resolution in
+                formatPickerButton(
+                    videoResolutionLabel(resolution),
+                    selected: settings.videoResolution == resolution
+                ) {
+                    setVideoResolution(resolution)
+                    showingVideoFormatPicker = false
+                }
+            }
+            Divider().padding(.vertical, 4)
+            formatPickerHeader(cameraUIString("camera.menu.frameRate"))
+            ForEach(videoFrameRateChoices, id: \.self) { frameRate in
+                formatPickerButton(
+                    "\(Int(frameRate)) FPS",
+                    selected: abs(settings.frameRate - frameRate) < 0.1
+                ) {
+                    settings.frameRate = frameRate
+                    notifySettingsChanged()
+                    showingVideoFormatPicker = false
+                }
+            }
+        }
+    }
+
+    private func videoFormatPickerSection(for side: DualCaptureCameraSide) -> some View {
+        Group {
+            formatPickerHeader(cameraUIString(
+                side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
+            ))
+            ForEach(CaptureVideoResolution.sortedUnique(dualOptions(for: side).map(\.resolution)), id: \.self) { resolution in
+                formatPickerButton(
+                    videoResolutionLabel(resolution),
+                    selected: dualResolution(for: side) == resolution
+                ) {
+                    setDualResolution(resolution, side: side)
+                    showingVideoFormatPicker = false
+                }
+            }
+            formatPickerHeader(cameraUIString(
+                side == .front ? "camera.menu.frontFPS" : "camera.menu.backFPS"
+            ))
+            ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
+                formatPickerButton(
+                    "\(Int(frameRate)) FPS",
+                    selected: abs(dualFrameRate(for: side) - frameRate) < 0.1
+                ) {
+                    setDualFrameRate(frameRate, side: side)
+                    showingVideoFormatPicker = false
+                }
+            }
+        }
+    }
+
+    private func formatPickerHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.68))
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+    }
+
+    private func formatPickerButton(
+        _ title: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -1301,28 +1363,53 @@ struct CameraControlsView: View {
     }
 
     private var modePicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(visibleModes) { candidate in
-                    Button {
-                        handleModePickerTap(candidate)
-                    } label: {
-                        modePickerItem(candidate)
+        ZStack {
+            Capsule()
+                .fill(.white.opacity(0.2))
+                .overlay(Capsule().stroke(.white.opacity(0.28), lineWidth: 1))
+                .frame(width: 68, height: 42)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("shotguide.camera.mode.centerHighlight")
+                .accessibilityValue(modePickerCenteredID ?? "none")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(visibleModes) { candidate in
+                        Button {
+                            handleModePickerTap(candidate)
+                        } label: {
+                            modePickerItem(candidate)
+                                .background {
+                                    GeometryReader { itemProxy in
+                                        Color.clear.preference(
+                                            key: ModePickerCenterPreferenceKey.self,
+                                            value: [
+                                                candidate.rawValue: itemProxy.frame(in: .named("modePickerViewport")).midX
+                                            ]
+                                        )
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
+                        .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
+                        .accessibilityAddTraits(mode == candidate ? .isSelected : [])
                     }
-                    .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
-                    .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
-                    .accessibilityAddTraits(mode == candidate ? .isSelected : [])
                 }
+                .padding(.horizontal, 71)
+                .scrollTargetLayout()
             }
-            .padding(.horizontal, 71)
-            .scrollTargetLayout()
+            .scrollPosition(id: $modePickerVisualID, anchor: .center)
         }
         .frame(width: 210, height: 48)
+        .coordinateSpace(name: "modePickerViewport")
         .accessibilityIdentifier("shotguide.camera.modePicker")
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .accessibilityValue(mode.rawValue)
         .disabled(isRecording)
-        .scrollPosition(id: $modePickerVisualID)
+        .onPreferenceChange(ModePickerCenterPreferenceKey.self) { centers in
+            updateCenteredMode(from: centers)
+        }
         .onAppear {
             modePickerVisualID = mode.rawValue
         }
@@ -1363,26 +1450,31 @@ struct CameraControlsView: View {
     }
 
     private func modePickerItem(_ candidate: CameraMode) -> some View {
-        let isCurrent = mode == candidate
+        let isCentered = modePickerCenteredID == candidate.rawValue
         return Text(modeDisplayTitle(candidate))
-            .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+            .font(.system(size: 13, weight: isCentered ? .semibold : .medium))
             .lineLimit(2)
             .minimumScaleFactor(0.7)
             .allowsTightening(true)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(isCurrent ? Color.yellow : Color.white.opacity(0.9))
+            .foregroundStyle(isCentered ? Color.yellow : Color.white.opacity(0.9))
             .padding(.horizontal, 4)
             .frame(width: 68, height: 42)
-            .background(modePickerBackground(for: candidate))
     }
 
-    @ViewBuilder
-    private func modePickerBackground(for candidate: CameraMode) -> some View {
-        if mode == candidate {
-            Capsule()
-                .fill(.white.opacity(0.2))
-                .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
+    private func updateCenteredMode(from centers: [String: CGFloat]) {
+        let viewportCenter: CGFloat = 105
+        guard let nearest = centers.min(by: {
+            abs($0.value - viewportCenter) < abs($1.value - viewportCenter)
+        }) else {
+            modePickerCenteredID = nil
+            return
+        }
+        let centeredID = abs(nearest.value - viewportCenter) <= 8 ? nearest.key : nil
+        modePickerCenteredID = centeredID
+        if modePickerDragging, let centeredID {
+            modePickerInteraction.updatePendingMode(centeredID)
         }
     }
 
@@ -1429,7 +1521,7 @@ struct CameraControlsView: View {
 
     private func finishModePickerSnap(gestureID: UUID) {
         modePickerCommitScheduled = false
-        let finalModeID = modePickerVisualID ?? modePickerInteraction.pendingModeID
+        let finalModeID = modePickerCenteredID
         guard let finalModeID,
               let finalMode = visibleModes.first(where: { $0.rawValue == finalModeID }) else {
             modePickerInteraction.cancelDrag()
@@ -1437,7 +1529,7 @@ struct CameraControlsView: View {
             return
         }
         recordModePickerEvent(
-            "mode_gesture_snap",
+            "mode_gesture_centered",
             gestureID: gestureID,
             source: "drag",
             pendingMode: finalMode,
@@ -1458,7 +1550,6 @@ struct CameraControlsView: View {
                 commitCount: modePickerInteraction.commitCount
             )
         }
-        modePickerVisualID = finalMode.rawValue
         modePickerDragging = false
     }
 
@@ -1471,22 +1562,38 @@ struct CameraControlsView: View {
             source: "tap",
             pendingMode: candidate
         )
+        if modePickerCenteredID == candidate.rawValue {
+            commitCenteredMode(candidate, gestureID: gestureID, source: "tap")
+            return
+        }
+        modePickerDragging = true
+        modePickerInteraction.beginDrag(gestureID: gestureID)
+        withAnimation(.easeOut(duration: 0.25)) {
+            modePickerVisualID = candidate.rawValue
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+            guard modePickerDragging,
+                  modePickerInteraction.gestureID == gestureID,
+                  modePickerCenteredID == candidate.rawValue else { return }
+            finishModePickerSnap(gestureID: gestureID)
+        }
+    }
+
+    private func commitCenteredMode(_ candidate: CameraMode, gestureID: UUID, source: String) {
         let committedModeID = modePickerInteraction.commitTap(
             modeID: candidate.rawValue,
             currentModeID: mode.rawValue
         )
-        if let committedModeID,
-           let committedMode = CameraMode(rawValue: committedModeID) {
+        if let committedModeID, let committedMode = CameraMode(rawValue: committedModeID) {
             mode = committedMode
-            recordModePickerEvent(
-                "mode_gesture_commit",
-                gestureID: gestureID,
-                source: "tap",
-                finalMode: committedMode,
-                commitCount: modePickerInteraction.commitCount
-            )
         }
-        modePickerVisualID = candidate.rawValue
+        recordModePickerEvent(
+            "mode_gesture_commit",
+            gestureID: gestureID,
+            source: source,
+            finalMode: candidate,
+            commitCount: modePickerInteraction.commitCount
+        )
     }
 
     private func recordModePickerEvent(
