@@ -1828,7 +1828,7 @@ private struct AudioWaveformPlacement<Content: View>: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { value in
-                        guard isEditing, proxy.size.width > 0, proxy.size.height > 0 else { return }
+                        guard proxy.size.width > 0, proxy.size.height > 0 else { return }
                         if dragOrigin == nil {
                             dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
                         }
@@ -1850,7 +1850,6 @@ private struct AudioWaveformPlacement<Content: View>: View {
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
-                        guard isEditing else { return }
                         if scaleOrigin == nil {
                             scaleOrigin = scale
                         }
@@ -1862,7 +1861,7 @@ private struct AudioWaveformPlacement<Content: View>: View {
                         recordLayout()
                     }
             )
-            .allowsHitTesting(isEditing)
+            .allowsHitTesting(true)
         }
         .ignoresSafeArea()
     }
