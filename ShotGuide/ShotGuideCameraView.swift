@@ -45,6 +45,7 @@ struct GuideEditorView: View {
             let multiPhotoPreviewTop = proxy.safeAreaInsets.top + (portraitLayout ? 126 : 82)
             let multiPhotoPreviewBottom = proxy.safeAreaInsets.bottom + (portraitLayout ? 138 : 104)
             let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
+            let rideHUDTop = proxy.safeAreaInsets.top + (portraitLayout ? 190 : 168)
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -157,8 +158,8 @@ struct GuideEditorView: View {
                         }
                     }
 
-                if camera.settings.frontScreenLightEnabled,
-                   camera.settings.position == .front || camera.settings.mode.usesMultiCamSession {
+                if camera.settings.frontScreenLightEnabled
+                    && (camera.settings.position == .front || camera.settings.mode.usesMultiCamSession) {
                     Rectangle()
                         .strokeBorder(.white.opacity(0.94), lineWidth: 24)
                         .ignoresSafeArea()
@@ -240,7 +241,7 @@ struct GuideEditorView: View {
                         motionMonitor: camera.levelMonitor
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, proxy.safeAreaInsets.top + 190)
+                    .padding(.top, rideHUDTop)
                     .padding(.trailing, 18)
                     .allowsHitTesting(false)
                 }
