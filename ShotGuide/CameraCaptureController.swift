@@ -282,6 +282,12 @@ private struct PendingDualCapturePhotoSave: Codable, Sendable {
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
 final class CameraCaptureController: ObservableObject {
+    private static let rearMultiPhotoRoles: [MultiCameraRole] = [
+        .backUltraWide,
+        .backWide,
+        .backTelephoto
+    ]
+
     let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
@@ -378,7 +384,11 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
-    @Published private(set) var selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
+    @Published private(set) var selectedMultiPhotoRoles: Set<MultiCameraRole> = [
+        .backUltraWide,
+        .backWide,
+        .backTelephoto
+    ]
     @Published private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
     @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
@@ -481,7 +491,7 @@ final class CameraCaptureController: ObservableObject {
             && dualAspectLensSupport.isSupported
     }
 
-    var multiPhotoRoles: [MultiCameraRole] { MultiCameraRole.allCases }
+    var multiPhotoRoles: [MultiCameraRole] { Self.rearMultiPhotoRoles }
 
     var multiPhotoCaptureRoles: [MultiCameraRole] {
         multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
@@ -624,11 +634,11 @@ final class CameraCaptureController: ObservableObject {
         }
         let storedRoles = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.selectedRoles")?
             .compactMap(MultiCameraRole.init(rawValue:)) ?? []
-        if !storedRoles.isEmpty {
-            selectedMultiPhotoRoles = Set(storedRoles)
-        }
+        let rearRoles = Set(Self.rearMultiPhotoRoles)
+        let restoredRoles = Set(storedRoles).intersection(rearRoles)
+        selectedMultiPhotoRoles = restoredRoles.isEmpty ? rearRoles : restoredRoles
         if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
-            selectedMultiPhotoRoles = Set(MultiCameraRole.allCases)
+            selectedMultiPhotoRoles = rearRoles
         }
         selectedLUTIdentifier = soakProfile == nil
             ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
@@ -1387,6 +1397,7 @@ final class CameraCaptureController: ObservableObject {
 
     func toggleMultiPhotoRole(_ role: MultiCameraRole) {
         guard settings.mode == .multiPhoto, !isBusy else { return }
+        guard multiPhotoRoles.contains(role) else { return }
         let availableRoles = Set(
             multiPhotoCaptureService.discoverCapability().devices.map(\.role)
         )
@@ -1409,7 +1420,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func focusMultiPhotoRole(_ role: MultiCameraRole, at point: CGPoint) {
-        guard settings.mode == .multiPhoto, !isBusy else { return }
+        guard settings.mode == .multiPhoto, !isBusy, multiPhotoRoles.contains(role) else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1427,7 +1438,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func toggleMultiPhotoFocusExposureLock(_ role: MultiCameraRole, at point: CGPoint) {
-        guard settings.mode == .multiPhoto, !isBusy else { return }
+        guard settings.mode == .multiPhoto, !isBusy, multiPhotoRoles.contains(role) else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -2781,7 +2792,7 @@ final class CameraCaptureController: ObservableObject {
                         accessState = .unavailable
                         publishError(CaptureError.unsupported(
                             availableMultiPhotoPlan.reason
-                                ?? "이 기기에서 4카메라 촬영 조합을 구성할 수 없습니다."
+                                ?? "이 기기에서 후면 3개 카메라 촬영 조합을 구성할 수 없습니다."
                         ))
                         return
                     }

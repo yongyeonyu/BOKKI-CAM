@@ -436,7 +436,6 @@ struct CameraControlsView: View {
                         settings.frameRate = frameRate
                         notifySettingsChanged()
                     }
-                    .disabled(!supportsFrameRate(frameRate))
                 }
             }
         } label: {
@@ -492,26 +491,19 @@ struct CameraControlsView: View {
     }
 
     private var videoFrameRateChoices: [Double] {
-        mode.usesMultiCamSession ? [24, 25, 30, 60] : availableFrameRates
-    }
-
-    private func supportsFrameRate(_ frameRate: Double) -> Bool {
-        guard mode.usesMultiCamSession else { return availableFrameRates.contains(frameRate) }
-        return dualVideoOptions.contains {
-            $0.frameRate == frameRate
-                && $0.resolution == settings.videoResolution
-        }
+        guard mode.usesMultiCamSession else { return availableFrameRates }
+        let selectedResolution = settings.videoResolution
+        let supportedRates = dualVideoOptions
+            .filter { selectedResolution.isAutomatic || $0.resolution == selectedResolution }
+            .map(\.frameRate)
+        return Array(Set(supportedRates)).sorted()
     }
 
     private func setVideoResolution(_ resolution: CaptureVideoResolution) {
         settings.videoResolution = resolution
-        if mode.usesMultiCamSession {
-            let supportedRates = dualVideoOptions
-                .filter { $0.resolution == resolution }
-                .map(\.frameRate)
-            if !supportedRates.contains(settings.frameRate), let replacement = supportedRates.max() {
-                settings.frameRate = replacement
-            }
+        let supportedRates = videoFrameRateChoices
+        if !supportedRates.contains(settings.frameRate), let replacement = supportedRates.max() {
+            settings.frameRate = replacement
         }
         notifySettingsChanged()
     }
@@ -954,7 +946,6 @@ struct CameraControlsView: View {
                                 settings.frameRate = frameRate
                                 notifySettingsChanged()
                             }
-                            .disabled(!supportsFrameRate(frameRate))
                         }
                     }
                 }

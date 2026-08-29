@@ -570,8 +570,8 @@ final class ShotGuideUITests: XCTestCase {
         )
     }
 
-    func testMultiPhotoRollingPreviewKeepsFourTileIdentitiesOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "실제 멀티센서 롤링 미리보기는 실기기에서만 검증합니다.")
+    func testMultiPhotoRearPreviewKeepsThreeTileIdentitiesOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 멀티센서 후면 미리보기는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
@@ -588,12 +588,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.multi-photo.preview")
             .firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
-        try XCTSkipIf(
-            (preview.value as? String)?.hasPrefix("rollingOverlap;") != true,
-            "이 기기의 capability가 rolling-overlap preview를 선택하지 않았습니다."
-        )
-
-        let roles = ["backUltraWide", "backWide", "backTelephoto", "front"]
+        let roles = ["backUltraWide", "backWide", "backTelephoto"]
         let tiles = roles.map { role in
             app.descendants(matching: .any)
                 .matching(identifier: "shotguide.multi-photo.tile.\(role)")
@@ -603,38 +598,37 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(tile.waitForExistence(timeout: 5))
             XCTAssertFalse(tile.frame.isEmpty)
         }
+        XCTAssertFalse(
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.tile.front")
+                .firstMatch
+                .waitForExistence(timeout: 1),
+            "멀티사진에 전면 센서 타일이 노출됐습니다."
+        )
 
         let deadline = Date().addingTimeInterval(8)
-        var sawThreeLiveTiles = false
-        var sawRefreshingTile = false
+        var sawThreeRearSurfaces = false
         repeat {
-            let values = tiles.map { $0.value as? String ?? "" }
-            let liveCount = values.filter {
-                $0.contains("실시간 미리보기") || $0.contains("Live preview")
-            }.count
-            sawThreeLiveTiles = sawThreeLiveTiles || liveCount >= 3
-            sawRefreshingTile = sawRefreshingTile || values.contains {
-                $0.contains("갱신 중") || $0.contains("Refreshing now")
-            }
-            if sawThreeLiveTiles && sawRefreshingTile { break }
+            let surfaces = Set(multiPhotoCSVField("surfaces", in: preview.value as? String ?? ""))
+            sawThreeRearSurfaces = sawThreeRearSurfaces || surfaces == Set(roles)
+            if sawThreeRearSurfaces { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         } while Date() < deadline
 
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "MultiPhoto rolling preview"
+        screenshot.name = "MultiPhoto rear preview"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        XCTAssertTrue(sawThreeLiveTiles, "동시에 세 타일이 live인 안정 window를 관찰하지 못했습니다.")
-        XCTAssertTrue(sawRefreshingTile, "교체 타일의 갱신 중 상태를 관찰하지 못했습니다.")
-        XCTAssertTrue(tiles.allSatisfy(\.exists), "롤링 중 고정된 네 타일 identity가 사라졌습니다.")
+        XCTAssertTrue(sawThreeRearSurfaces, "후면 3개 persistent surface가 모두 준비되지 않았습니다.")
+        XCTAssertTrue(tiles.allSatisfy(\.exists), "후면 3개 타일 identity가 사라졌습니다.")
     }
 
-    func testMultiPhotoRollingReliabilityWhenExplicitlyRequested() throws {
+    func testMultiPhotoRearPreviewReliabilityWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_MULTI_PHOTO_ROLLING"] == "1",
             "SHOTGUIDE_RUN_MULTI_PHOTO_ROLLING=1인 실기기 실행에서만 수행합니다."
         )
-        try XCTSkipIf(isSimulator, "센서 롤링 합격 판정은 실기기에서만 수행합니다.")
+        try XCTSkipIf(isSimulator, "후면 멀티사진 합격 판정은 실기기에서만 수행합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
@@ -650,112 +644,65 @@ final class ShotGuideUITests: XCTestCase {
         let preview = app.descendants(matching: .any)
             .matching(identifier: "shotguide.multi-photo.preview")
             .firstMatch
-        let transitionReadback = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.multi-photo.transitionReadback")
-            .firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
-        XCTAssertTrue(transitionReadback.waitForExistence(timeout: 5))
-        try XCTSkipIf(
-            (preview.value as? String)?.hasPrefix("rollingOverlap;") != true,
-            "이 기기의 capability가 rolling-overlap preview를 선택하지 않았습니다."
-        )
-        let tiles = ["backUltraWide", "backWide", "backTelephoto", "front"].map { role in
+        let roleNames = ["backUltraWide", "backWide", "backTelephoto"]
+        let tiles = roleNames.map { role in
             app.descendants(matching: .any)
                 .matching(identifier: "shotguide.multi-photo.tile.\(role)")
                 .firstMatch
         }
         for tile in tiles { XCTAssertTrue(tile.waitForExistence(timeout: 5)) }
+        XCTAssertFalse(
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.tile.front")
+                .firstMatch
+                .waitForExistence(timeout: 1)
+        )
 
         let target = multiPhotoRollingIterationCount
         let deadline = Date().addingTimeInterval(max(30, Double(target) * 1.5))
-        var stableWindow: String?
-        var phaseAdvanceCount = 0
-        let canonicalWindows = [
-            "backUltraWide,backWide,backTelephoto",
-            "backWide,backTelephoto,front",
-            "backTelephoto,front,backUltraWide",
-            "front,backUltraWide,backWide"
-        ]
+        var sampleCount = 0
         let surfacesDeadline = Date().addingTimeInterval(20)
         while Date() < surfacesDeadline,
-              multiPhotoCSVField("surfaces", in: preview.value as? String ?? "").count < 4 {
+              Set(multiPhotoCSVField("surfaces", in: preview.value as? String ?? "")) != Set(roleNames) {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         XCTAssertEqual(
             Set(multiPhotoCSVField("surfaces", in: preview.value as? String ?? "")),
-            Set(["backUltraWide", "backWide", "backTelephoto", "front"]),
-            "네 role의 persistent surface가 준비되지 않았습니다."
+            Set(roleNames),
+            "후면 3 role의 persistent surface가 준비되지 않았습니다."
         )
-        while phaseAdvanceCount < target, Date() < deadline {
+        while sampleCount < target, Date() < deadline {
             guard let value = preview.value as? String else {
-                XCTFail("rolling preview accessibility readback이 사라졌습니다.")
+                XCTFail("후면 멀티사진 accessibility readback이 사라졌습니다.")
                 return
             }
-            XCTAssertTrue(value.hasPrefix("rollingOverlap;"), "rolling preview가 폴백됐습니다: \(value)")
+            XCTAssertFalse(value.contains("front"), "전면 role이 후면 멀티사진 readback에 포함됐습니다: \(value)")
             XCTAssertTrue(tiles.allSatisfy { $0.exists && !$0.frame.isEmpty })
             XCTAssertEqual(
                 Set(multiPhotoCSVField("surfaces", in: value)),
-                Set(["backUltraWide", "backWide", "backTelephoto", "front"]),
-                "rolling 중 persistent surface가 사라졌습니다: \(value)"
+                Set(roleNames),
+                "후면 3 role의 persistent surface가 사라졌습니다: \(value)"
             )
             for field in ["regress", "oldgen", "empty", "black", "renderFailures"] {
                 XCTAssertEqual(multiPhotoIntegerField(field, in: value), 0, "\(field) 오류가 발생했습니다: \(value)")
             }
             if let live = multiPhotoField("live", in: value),
-               live.split(separator: ",").count == 3,
-               live != stableWindow {
-                if let previous = stableWindow,
-                   let previousIndex = canonicalWindows.firstIndex(of: previous) {
-                    XCTAssertEqual(
-                        live,
-                        canonicalWindows[(previousIndex + 1) % canonicalWindows.count],
-                        "rolling window 순서가 ABC→BCD→CDA→DAB 계약과 다릅니다."
-                    )
-                    let transitionValue = waitForMultiPhotoTransitionReadback(
-                        in: transitionReadback,
-                        roles: live,
-                        timeout: 3
-                    )
-                    XCTAssertNotNil(
-                        transitionValue,
-                        "\(live) 전환의 PTS continuity readback이 없습니다."
-                    )
-                    if let transitionValue {
-                        XCTAssertEqual(
-                            multiPhotoField(
-                                "preserved_pts_within_two_frames",
-                                in: transitionValue
-                            ),
-                            "true",
-                            "보존 role의 PTS gap이 2 frame을 넘었습니다: \(transitionValue)"
-                        )
-                        let gaps = multiPhotoNamedDoubleValues(
-                            "preserved_pts_gap_frames",
-                            in: transitionValue
-                        )
-                        XCTAssertEqual(gaps.count, 2, "보존 role 2개의 PTS gap이 기록되지 않았습니다.")
-                        XCTAssertTrue(
-                            gaps.values.allSatisfy { $0 <= 2 },
-                            "보존 role의 PTS gap이 2 frame을 넘었습니다: \(transitionValue)"
-                        )
-                    }
-                    phaseAdvanceCount += 1
-                } else {
-                    XCTAssertTrue(canonicalWindows.contains(live), "알 수 없는 rolling window입니다: \(live)")
-                }
-                stableWindow = live
+               !Set(live.split(separator: ",").map(String.init)).isSubset(of: Set(roleNames)) {
+                XCTFail("후면 외 live role이 노출됐습니다: \(value)")
             }
+            sampleCount += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
 
         let finalValue = preview.value as? String ?? ""
         let attachment = XCTAttachment(
-            string: "phase_advances=\(phaseAdvanceCount) target=\(target) \(finalValue)"
+            string: "samples=\(sampleCount) target=\(target) \(finalValue)"
         )
-        attachment.name = "MultiPhoto rolling reliability readback"
+        attachment.name = "MultiPhoto rear reliability readback"
         attachment.lifetime = .keepAlways
         add(attachment)
-        XCTAssertEqual(phaseAdvanceCount, target, "요청한 rolling 횟수를 완료하지 못했습니다.")
+        XCTAssertEqual(sampleCount, target, "요청한 후면 멀티사진 readback 횟수를 완료하지 못했습니다.")
         XCTAssertGreaterThan(multiPhotoIntegerField("swaps", in: finalValue) ?? 0, 0)
     }
 
@@ -777,7 +724,7 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
         try skipUnsupportedMultiPhotoIfNeeded()
 
-        let roles = ["backUltraWide", "backWide", "backTelephoto", "front"]
+        let roles = ["backUltraWide", "backWide", "backTelephoto"]
         let iterationCount = multiPhotoFocusIterationCount
         for role in roles {
             var observedDisplayPoints = Set<String>()
@@ -812,7 +759,7 @@ final class ShotGuideUITests: XCTestCase {
                 let expected = expectedMultiPhotoDevicePoint(
                     displayPoint,
                     rotationDegrees: rotation,
-                    mirrored: role == "front"
+                    mirrored: false
                 )
                 XCTAssertEqual(devicePoint.x, expected.x, accuracy: 0.001)
                 XCTAssertEqual(devicePoint.y, expected.y, accuracy: 0.001)
@@ -872,7 +819,7 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
         try skipUnsupportedMultiPhotoIfNeeded()
 
-        let roleNames = ["backUltraWide", "backWide", "backTelephoto", "front"]
+        let roleNames = ["backUltraWide", "backWide", "backTelephoto"]
         let capture = app.buttons["shotguide.capture"]
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.multi-photo.captureReadback")
@@ -968,7 +915,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.multi-photo.preview")
             .firstMatch
         let capture = app.buttons["shotguide.capture"]
-        let roleNames = ["backUltraWide", "backWide", "backTelephoto", "front"]
+        let roleNames = ["backUltraWide", "backWide", "backTelephoto"]
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
         let startedAt = Date()
@@ -1201,7 +1148,7 @@ final class ShotGuideUITests: XCTestCase {
         }
         try XCTSkipIf(
             value.hasPrefix("state=unsupported"),
-            "이 기기는 요청한 4-role 멀티사진 graph를 지원하지 않습니다: \(value)"
+            "이 기기는 요청한 후면 3-role 멀티사진 graph를 지원하지 않습니다: \(value)"
         )
         XCTAssertTrue(
             value.hasPrefix("state=supported"),
@@ -1404,18 +1351,6 @@ final class ShotGuideUITests: XCTestCase {
         return Double(token)
     }
 
-    private func multiPhotoNamedDoubleValues(
-        _ name: String,
-        in value: String
-    ) -> [String: Double] {
-        guard let field = multiPhotoField(name, in: value) else { return [:] }
-        return field.split(separator: ",").reduce(into: [:]) { values, pair in
-            let components = pair.split(separator: "=", maxSplits: 1).map(String.init)
-            guard components.count == 2, let value = Double(components[1]) else { return }
-            values[components[0]] = value
-        }
-    }
-
     private func multiPhotoPointField(_ name: String, in value: String) -> CGPoint? {
         let marker = name + "="
         guard let range = value.range(of: marker) else { return nil }
@@ -1490,23 +1425,6 @@ final class ShotGuideUITests: XCTestCase {
                 return current
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        } while Date() < deadline
-        return nil
-    }
-
-    private func waitForMultiPhotoTransitionReadback(
-        in element: XCUIElement,
-        roles: String,
-        timeout: TimeInterval
-    ) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            if let current = element.value as? String,
-               current.hasPrefix("state=advanced"),
-               multiPhotoField("roles", in: current) == roles {
-                return current
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while Date() < deadline
         return nil
     }
