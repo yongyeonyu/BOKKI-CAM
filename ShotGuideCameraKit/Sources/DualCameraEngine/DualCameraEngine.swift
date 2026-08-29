@@ -188,8 +188,7 @@ public struct DualCaptureResourceGovernor: Sendable {
             usesMachineLearning: cap.rank >= DualCaptureQualityTier.balanced.rank + 1,
             shouldReduceFrameRate: cap.rank <= DualCaptureQualityTier.balanced.rank,
             shouldReduceResolution: cap == .survival,
-            shouldSafelyFinishRecording: snapshot.thermalState == .serious
-                || snapshot.thermalState == .critical
+            shouldSafelyFinishRecording: snapshot.thermalState == .critical
                 || snapshot.memoryWarning,
             reasons: reasons
         )

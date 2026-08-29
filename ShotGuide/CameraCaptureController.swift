@@ -4302,8 +4302,7 @@ final class CameraCaptureController: ObservableObject {
                 guard let self, !Task.isCancelled, isRecording else { return }
                 let decision = await multiCamService.handleResourcePressure()
                 dualHighCostPreviewEnabled = decision.usesHighCostPreview
-                let thermalWarning = decision.reasons.contains("thermal_serious")
-                    || decision.reasons.contains("thermal_critical")
+                let thermalWarning = decision.reasons.contains("thermal_critical")
                 guard decision.shouldSafelyFinishRecording, !isBusy else { continue }
                 CameraDiagnostics.shared.record(
                     thermalWarning
@@ -5372,7 +5371,7 @@ final class CameraCaptureController: ObservableObject {
             thermalStateOverride: Self.thermalStateName(ProcessInfo.processInfo.thermalState)
         )
         resourceHealth = health
-        let warningState = health.isThrottlingWarning ? health.thermalState : nil
+        let warningState = health.thermalState == "critical" ? health.thermalState : nil
         if warningState != lastThermalWarningState {
             lastThermalWarningState = warningState
             thermalWarningMessage = warningState.map { state in

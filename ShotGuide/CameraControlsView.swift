@@ -1606,8 +1606,8 @@ struct CameraControlsView: View {
             .disabled(isRecording)
         }
         .padding(.horizontal, 22)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.top, 0)
+        .padding(.bottom, 0)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
         .background(Color.black.opacity(0.68))
