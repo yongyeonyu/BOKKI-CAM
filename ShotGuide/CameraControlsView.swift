@@ -272,7 +272,6 @@ struct CameraControlsView: View {
             }
             lensStrip
             shutterBar
-            modePicker
             bottomBar
         }
         .foregroundStyle(.white)
@@ -1591,6 +1590,7 @@ struct CameraControlsView: View {
         HStack(spacing: 0) {
             recentButton
             Spacer(minLength: 0)
+            modePicker
             Spacer(minLength: 0)
             Button(action: onFlipCamera) {
                 Image(systemName: "arrow.triangle.2.circlepath.camera")
