@@ -112,10 +112,7 @@ struct MultiPhotoPreview: View {
     }
 
     private var displayedRoles: [MultiCameraRole] {
-        let requested = Array(roles.prefix(3))
-        guard let previewPlan else { return requested }
-        let unavailable = Set(previewPlan.unavailableRoles)
-        return requested.filter { !unavailable.contains($0) }
+        Array(roles.prefix(3))
     }
 
     private var grid2x2: some View {
