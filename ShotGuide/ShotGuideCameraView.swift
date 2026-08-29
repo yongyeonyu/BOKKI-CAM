@@ -366,6 +366,7 @@ struct GuideEditorView: View {
                         && !camera.dualAspectLensCaptureEnabled)
                         || (camera.settings.mode == .multiPhoto
                             && !camera.multiPhotoCaptureEnabled),
+                    isCaptureReady: camera.accessState == .ready,
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
                     onRecentCapture: openPhotoLibrary,

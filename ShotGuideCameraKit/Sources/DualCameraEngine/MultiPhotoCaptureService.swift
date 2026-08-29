@@ -248,6 +248,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewFrameStatistics: [MultiCameraRole: PreviewFrameStatistics] = [:]
     private var previewTransitionContinuity: [MultiCameraRole: MultiPhotoPTSContinuityTracker] = [:]
     private var previewLastEncodedUptime: [MultiCameraRole: UInt64] = [:]
+    private var previewJPEGFallbackRoles = Set<MultiCameraRole>()
     private var previewFrameSourceGeneration: UInt64 = 0
     private var previewFrameSourceGenerations: [MultiCameraRole: UInt64] = [:]
     private var previewLayers: [MultiCameraRole: PreviewLayerReference] = [:]
@@ -263,6 +264,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCadence = MultiPhotoPreviewCadenceController()
     private var previewLatencyEstimator = MultiPhotoPreviewLatencyEstimator()
     private var previewNextPhaseDeadlineUptime: UInt64?
+    private var previewResourceThrottled = false
     private var previewRequestedPhotoDimensions: MultiPhotoDimensions?
     private var previewMaximumPhotoPixelCount: Int?
     private var videoRotationAngle: CGFloat = 90
@@ -310,6 +312,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         set {
             eventLock.withLock { storedPreviewPixelFrameHandler = newValue }
+        }
+    }
+
+    public func requestPreviewJPEGFallback(for role: MultiCameraRole) {
+        queue.async {
+            self.previewJPEGFallbackRoles.insert(role)
+        }
+    }
+
+    public func clearPreviewJPEGFallback(for role: MultiCameraRole) {
+        queue.async {
+            self.previewJPEGFallbackRoles.remove(role)
         }
     }
 
@@ -437,6 +451,43 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         return MultiPhotoPreviewPreparation(capturePlan: capturePlan, previewPlan: previewPlan)
     }
 
+    public func setPreviewResourceThrottled(
+        _ throttled: Bool,
+        reason: String
+    ) async {
+        let alreadyApplied = await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.previewResourceThrottled == throttled)
+            }
+        }
+        guard !alreadyApplied else { return }
+
+        if throttled {
+            await pausePreviewCycling(clearPhases: false)
+        }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.previewResourceThrottled = throttled
+                for (role, output) in self.previewDataOutputs {
+                    if throttled {
+                        output.setSampleBufferDelegate(nil, queue: nil)
+                    } else if let delegate = self.previewFrameDelegates[role] {
+                        output.setSampleBufferDelegate(delegate, queue: self.queue)
+                    }
+                }
+                self.emit("preview_resource_policy_changed", [
+                    "throttled": String(throttled),
+                    "reason": reason,
+                    "roles": self.configuredPreviewInputs.map(\.role.rawValue).joined(separator: ",")
+                ])
+                continuation.resume()
+            }
+        }
+        if !throttled {
+            await resumePreviewCyclingAfterManualRefresh()
+        }
+    }
+
     public func stop() async throws {
         invalidateActiveOperation()
         await pausePreviewCycling(clearPhases: true)
@@ -469,7 +520,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewFrameTimestamps.removeAll(keepingCapacity: false)
                 self.previewFrameStatistics.removeAll(keepingCapacity: false)
                 self.previewLastEncodedUptime.removeAll(keepingCapacity: false)
+                self.previewJPEGFallbackRoles.removeAll(keepingCapacity: false)
                 self.previewFrameSourceGenerations.removeAll(keepingCapacity: false)
+                self.previewTransitionContinuity.removeAll(keepingCapacity: false)
+                self.previewResourceThrottled = false
                 self.sensorOrientationSnapshots.removeAll(keepingCapacity: false)
                 self.previewLayers.removeAll(keepingCapacity: false)
                 self.pendingFocusRequests.removeAll(keepingCapacity: false)
@@ -732,8 +786,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         previewFrameStatistics[role] = statistics
 
+        let previewHandlers = eventLock.withLock {
+            (storedPreviewFrameHandler, storedPreviewPixelFrameHandler)
+        }
+        let shouldUseJPEGFallback = previewHandlers.1 == nil
+            || previewJPEGFallbackRoles.contains(role)
         guard now - (previewLastEncodedUptime[role] ?? 0) >= 500_000_000,
-              eventLock.withLock({ storedPreviewFrameHandler != nil }) else { return }
+              let handler = previewHandlers.0,
+              shouldUseJPEGFallback else { return }
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         guard let data = previewImageContext.jpegRepresentation(
             of: image,
@@ -741,8 +801,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             options: [:]
         ) else { return }
         previewLastEncodedUptime[role] = now
-        let handler = eventLock.withLock { storedPreviewFrameHandler }
-        handler?(role, data, clock)
+        handler(role, data, clock)
     }
 
     private func recordDroppedPreviewFrameOnQueue(
@@ -1343,12 +1402,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 session.removeConnection(connection)
             }
             previewConnections.removeAll(keepingCapacity: false)
-            previewDataOutputs.values.forEach { $0.setSampleBufferDelegate(nil, queue: nil) }
-            previewDataOutputs.removeAll(keepingCapacity: false)
-            previewFrameDelegates.removeAll(keepingCapacity: false)
-            previewFrameSourceGenerations.removeAll(keepingCapacity: false)
-            session.outputs.forEach(session.removeOutput)
-            session.inputs.forEach(session.removeInput)
+                previewDataOutputs.values.forEach { $0.setSampleBufferDelegate(nil, queue: nil) }
+                previewDataOutputs.removeAll(keepingCapacity: false)
+                previewFrameDelegates.removeAll(keepingCapacity: false)
+                previewFrameTimestamps.removeAll(keepingCapacity: false)
+                previewFrameStatistics.removeAll(keepingCapacity: false)
+                previewTransitionContinuity.removeAll(keepingCapacity: false)
+                previewLastEncodedUptime.removeAll(keepingCapacity: false)
+                previewJPEGFallbackRoles.removeAll(keepingCapacity: false)
+                previewFrameSourceGenerations.removeAll(keepingCapacity: false)
+                session.outputs.forEach(session.removeOutput)
+                session.inputs.forEach(session.removeInput)
             configuredOutputs.removeAll(keepingCapacity: false)
             configuredPreviewInputs.removeAll(keepingCapacity: true)
 
@@ -1398,7 +1462,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 deviceID: deviceID
             )
         }
-        try setPreviewFormat(on: device, preferLowestCost: false)
+        try setPreviewFormat(on: device, preferLowestCost: true)
         try configureContinuousPreviewFocus(on: device)
         let orientation = sensorOrientationRegistry.register(
             device: device,
@@ -1448,7 +1512,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         configureFastPhotoCapture(on: output)
         if let dimensions = preferredPhotoDimensions(
             for: device,
-            preferLowestCost: false,
+            preferLowestCost: true,
             requested: previewRequestedPhotoDimensions,
             maximumPixelCount: maximumPhotoPixelCount
         ) {
@@ -1503,7 +1567,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     )
                 }
             )
-            dataOutput.setSampleBufferDelegate(delegate, queue: queue)
+            dataOutput.setSampleBufferDelegate(
+                previewResourceThrottled ? nil : delegate,
+                queue: previewResourceThrottled ? nil : queue
+            )
             previewDataOutputs[role] = dataOutput
             previewFrameDelegates[role] = delegate
         }
@@ -1693,6 +1760,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             }
         }
         previewFrameDelegates.removeValue(forKey: role)
+        previewFrameTimestamps.removeValue(forKey: role)
+        previewFrameStatistics.removeValue(forKey: role)
+        previewTransitionContinuity.removeValue(forKey: role)
+        previewLastEncodedUptime.removeValue(forKey: role)
+        previewJPEGFallbackRoles.remove(role)
         previewFrameSourceGenerations.removeValue(forKey: role)
 
         if let photoOutput = configuredOutputs.first(where: { $0.role == role })?.output,
@@ -2178,6 +2250,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func scheduleNextPreviewCycleOnQueue(generation: UInt64) {
         guard previewCycleGeneration == generation,
+              !previewResourceThrottled,
               previewCyclePhases.count > 1,
               previewCycleTimer == nil else { return }
         let dwellMilliseconds: Int
@@ -2234,9 +2307,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.scheduleNextPreviewCycleOnQueue(generation: generation)
                 return
             }
-            if self.previewPolicy == .rearPinned
-                || (self.previewPolicy == .rollingOverlap
-                    && self.previewCadence.tier == .rearPinnedFrontRefresh) {
+            if self.previewPolicy == .rearPinned {
+                if self.frontRefreshPhase != nil {
+                    self.refreshFrontPreviewOnQueue(generation: generation)
+                } else {
+                    self.beginRollingPreviewTransitionOnQueue(
+                        generation: generation,
+                        phaseDeadlineUptime: phaseDeadlineUptime,
+                        enforceRollingWindowContract: false
+                    )
+                }
+            } else if self.previewPolicy == .rollingOverlap
+                && self.previewCadence.tier == .rearPinnedFrontRefresh {
                 self.refreshFrontPreviewOnQueue(generation: generation)
             } else if self.previewPolicy == .rollingOverlap {
                 self.beginRollingPreviewTransitionOnQueue(
@@ -2253,7 +2335,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func beginRollingPreviewTransitionOnQueue(
         generation: UInt64,
-        phaseDeadlineUptime: UInt64
+        phaseDeadlineUptime: UInt64,
+        enforceRollingWindowContract: Bool = true
     ) {
         guard previewCycleGeneration == generation,
               previewCyclePhases.count > 1,
@@ -2304,6 +2387,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let exitingRoles = currentPhase.roles.filter { !preservedRoles.contains($0) }
         let enteringRoles = nextPhase.roles.filter { !preservedRoles.contains($0) }
         if matchingIndex != nil,
+           enforceRollingWindowContract,
            (preservedRoles.count != 2 || exitingRoles.count != 1 || enteringRoles.count != 1) {
             emit("preview_phase_failed", [
                 "error": "rolling_transition_contract_mismatch",
@@ -2315,7 +2399,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             invalidatePreviewCycleOnQueue(clearPhases: false)
             return
         }
-        guard let enteringRole = enteringRoles.first else {
+        guard !enteringRoles.isEmpty else {
             emit("preview_phase_failed", [
                 "error": "rolling_transition_has_no_entering_role",
                 "generation": String(generation)
@@ -2325,14 +2409,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
 
         previewCycleTransitionActive = true
-        let baseline = previewFrameTimestamps[enteringRole]
+        let baselines = Dictionary(uniqueKeysWithValues: enteringRoles.map {
+            ($0, previewFrameTimestamps[$0])
+        })
         let cachedFrameTimestamp = exitingRoles.compactMap { previewFrameTimestamps[$0] }
             .max(by: { $0.nanoseconds < $1.nanoseconds })
         let startedAt = DispatchTime.now().uptimeNanoseconds
         if let plan = previewMasterPlan {
             publishPreviewPlan(plan.runtimePlan(
                 activeRoles: preservedRoles,
-                refreshingRole: enteringRole,
+                refreshingRoles: enteringRoles,
                 reason: "rolling_transition"
             ))
         }
@@ -2374,8 +2460,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 previousPhase: currentPhase,
                 nextPhase: nextPhase,
                 nextIndex: nextIndex,
-                enteringRole: enteringRole,
-                baseline: baseline,
+                enteringRoles: enteringRoles,
+                baselines: baselines,
                 cachedFrameTimestamp: cachedFrameTimestamp,
                 startedAt: startedAt,
                 phaseDeadlineUptime: phaseDeadlineUptime,
@@ -2389,8 +2475,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         previousPhase: MultiPhotoCapturePhase,
         nextPhase: MultiPhotoCapturePhase,
         nextIndex: Int,
-        enteringRole: MultiCameraRole,
-        baseline: CaptureClock?,
+        enteringRoles: [MultiCameraRole],
+        baselines: [MultiCameraRole: CaptureClock?],
         cachedFrameTimestamp: CaptureClock?,
         startedAt: UInt64,
         phaseDeadlineUptime: UInt64,
@@ -2404,9 +2490,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             )
             try await startSession()
             let sessionStartedAt = DispatchTime.now().uptimeNanoseconds
-            let frame = try await waitForAdvancingPreviewFrame(
-                for: enteringRole,
-                after: baseline
+            let framesByRole = try await waitForAdvancingPreviewFrames(
+                for: enteringRoles,
+                after: baselines
             )
             guard await isPreviewCycleGenerationValid(generation),
                   !captureOperationIsActive else {
@@ -2465,8 +2551,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             reason: "rolling_live"
                         ))
                     }
-                    let cacheAgeMilliseconds = cachedFrameTimestamp.map {
-                        max(0, frame.nanoseconds - $0.nanoseconds) / 1_000_000
+                    let firstFrameTimestamp = framesByRole.values.min {
+                        $0.nanoseconds < $1.nanoseconds
+                    }
+                    let cacheAgeMilliseconds = cachedFrameTimestamp.flatMap { cached in
+                        firstFrameTimestamp.map {
+                            max(0, $0.nanoseconds - cached.nanoseconds) / 1_000_000
+                        }
                     }
                     let queueWaitMilliseconds = Double(
                         result.configurationStartedUptime - startedAt
@@ -2483,6 +2574,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     let firstPTSAfterSessionMilliseconds = Double(
                         finishedAt - sessionStartedAt
                     ) / 1_000_000
+                    let firstPTSByRole = enteringRoles.compactMap { role in
+                        framesByRole[role].map { "\(role.rawValue)=\($0.nanoseconds)" }
+                    }.joined(separator: ",")
                     let deadlineOffsetMilliseconds = Double(
                         Int64(finishedAt) - Int64(phaseDeadlineUptime)
                     ) / 1_000_000
@@ -2500,7 +2594,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "preserved_pts_within_two_frames": continuityIsComplete
                             ? String(continuityWithinTwoFrames)
                             : "unknown",
-                        "first_pts_ns": String(frame.nanoseconds),
+                        "first_pts_ns": String(firstFrameTimestamp?.nanoseconds ?? 0),
+                        "first_pts_ns_by_role": firstPTSByRole,
                         "queue_wait_ms": String(format: "%.2f", queueWaitMilliseconds),
                         "pre_commit_ms": String(format: "%.2f", preCommitMilliseconds),
                         "commit_ms": String(format: "%.2f", commitMilliseconds),
@@ -2660,6 +2755,28 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     continuation.resume()
                 }
             }
+        }
+    }
+
+    private func waitForAdvancingPreviewFrames(
+        for roles: [MultiCameraRole],
+        after baselines: [MultiCameraRole: CaptureClock?]
+    ) async throws -> [MultiCameraRole: CaptureClock] {
+        try await withThrowingTaskGroup(of: (MultiCameraRole, CaptureClock).self) { group in
+            for role in roles {
+                group.addTask {
+                    let frame = try await self.waitForAdvancingPreviewFrame(
+                        for: role,
+                        after: baselines[role] ?? nil
+                    )
+                    return (role, frame)
+                }
+            }
+            var frames: [MultiCameraRole: CaptureClock] = [:]
+            for try await (role, frame) in group {
+                frames[role] = frame
+            }
+            return frames
         }
     }
 
@@ -3581,7 +3698,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             for configured in configuredOutputs {
                 if let dimensions = preferredPhotoDimensions(
                     for: configured.device,
-                    preferLowestCost: false,
+                    preferLowestCost: true,
                     requested: previewRequestedPhotoDimensions,
                     maximumPixelCount: previewMaximumPhotoPixelCount
                 ) {

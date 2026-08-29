@@ -453,3 +453,26 @@ import Testing
     #expect(runtime.cachedRoles == [.backUltraWide])
     #expect(!runtime.isExactAllLive)
 }
+
+@Test func rollingRuntimePlanMarksAllEnteringRolesAsRefreshing() {
+    let roles = MultiCameraRole.allCases
+    let feeds = roles.map {
+        MultiPhotoPreviewFeed(role: $0, deviceID: $0.rawValue, mode: .rotating)
+    }
+    let plan = MultiPhotoPreviewPlan(
+        requestedRoles: roles,
+        feeds: feeds,
+        isExactAllLive: false,
+        policy: .rearPinned
+    )
+
+    let runtime = plan.runtimePlan(
+        activeRoles: [.backUltraWide],
+        refreshingRoles: [.backWide, .backTelephoto]
+    )
+
+    #expect(runtime.liveRoles == [.backUltraWide])
+    #expect(Set(runtime.refreshingRoles) == [.backWide, .backTelephoto])
+    #expect(runtime.cachedRoles == [.front])
+    #expect(!runtime.isExactAllLive)
+}

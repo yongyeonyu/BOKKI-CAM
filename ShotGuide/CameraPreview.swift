@@ -582,6 +582,8 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
     private var frameSequence: UInt64 = 0
+    private var frameDeliveryEnabled = true
+    private var frameDeliveryGeneration: UInt64 = 0
     private let recentBufferLimit: Int
     private var pixelBufferPool: CVPixelBufferPool?
     private var preallocatedPoolBuffers: [CVPixelBuffer] = []
@@ -592,6 +594,24 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         recentBufferLimit = max(1, min(bufferLimit, 12))
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
+    }
+
+    func setFrameDeliveryEnabled(_ enabled: Bool) {
+        lock.lock()
+        let changed = frameDeliveryEnabled != enabled
+        frameDeliveryEnabled = enabled
+        if changed { frameDeliveryGeneration &+= 1 }
+        if changed, !enabled {
+            latestBuffer = nil
+            latestPresentationTimestamp = nil
+            frameSequence = 0
+            recentBuffers.removeAll(keepingCapacity: false)
+            pixelBufferPool = nil
+            preallocatedPoolBuffers.removeAll(keepingCapacity: false)
+            preparedPoolSignature = nil
+            preparedPixelFormatType = nil
+        }
+        lock.unlock()
     }
 
     /// Reserves the app-owned preview/capture buffers once per sensor format.
@@ -663,6 +683,13 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        lock.lock()
+        guard frameDeliveryEnabled else {
+            lock.unlock()
+            return
+        }
+        let deliveryGeneration = frameDeliveryGeneration
+        lock.unlock()
         guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         guard let pixelBuffer = makeOwnedPixelBuffer(from: sourceBuffer) else {
             CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
@@ -674,6 +701,10 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         lock.lock()
+        guard frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
+            lock.unlock()
+            return
+        }
         latestBuffer = pixelBuffer
         latestPresentationTimestamp = timestamp
         frameSequence &+= 1
@@ -691,12 +722,31 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let height = CVPixelBufferGetHeight(source)
         let pixelFormatType = CVPixelBufferGetPixelFormatType(source)
         lock.lock()
-        let pool = pixelBufferPool
-        let preparedFormat = self.preparedPixelFormatType
+        var pool = pixelBufferPool
+        var preparedFormat = self.preparedPixelFormatType
+        var preparedSignature = self.preparedPoolSignature
         lock.unlock()
 
+        let expectedPrefix = "\(width)x\(height):\(pixelFormatType):"
+        let poolMatchesSource = preparedFormat == pixelFormatType
+            && preparedSignature?.hasPrefix(expectedPrefix) == true
+        if !poolMatchesSource {
+            prepareBufferPool(
+                width: width,
+                height: height,
+                pixelFormatType: pixelFormatType
+            )
+            lock.lock()
+            pool = pixelBufferPool
+            preparedFormat = self.preparedPixelFormatType
+            preparedSignature = self.preparedPoolSignature
+            lock.unlock()
+        }
+
         var destination: CVPixelBuffer?
-        if let pool, preparedFormat == pixelFormatType {
+        if let pool,
+           preparedFormat == pixelFormatType,
+           preparedSignature?.hasPrefix(expectedPrefix) == true {
             _ = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
         }
         if destination == nil {
@@ -839,10 +889,9 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
 
 /// Displays the live capture session with AVFoundation's hardware-backed preview.
 ///
-/// `CameraSensorDriver` remains attached to `AVCaptureVideoDataOutput` for the
-/// panorama and quality-processing paths, but the user-facing preview is kept
-/// on the session's native preview layer. That avoids a second render clock
-/// getting out of sync with the movie output when the graph changes modes.
+/// The user-facing preview stays on the session's native preview layer. The
+/// sensor driver is enabled only for paths that actually consume copied frames,
+/// such as panorama, quality processing, LUT, or analysis overlays.
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let mirrored: Bool

@@ -173,6 +173,7 @@ struct CameraControlsView: View {
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
+    let isCaptureReady: Bool
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -210,6 +211,7 @@ struct CameraControlsView: View {
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
+        isCaptureReady: Bool = false,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -242,6 +244,7 @@ struct CameraControlsView: View {
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
+        self.isCaptureReady = isCaptureReady
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -282,11 +285,20 @@ struct CameraControlsView: View {
 
     private var topBar: some View {
         VStack(spacing: 10) {
-            HStack {
-                exposureStatus
-                Spacer(minLength: 0)
-                if mode == .portrait {
-                    portraitDepthBadge
+            ZStack {
+                HStack {
+                    exposureStatus
+                    Spacer(minLength: 0)
+                    if mode == .portrait {
+                        portraitDepthBadge
+                    }
+                }
+                if isCaptureReady {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().stroke(.black.opacity(0.35), lineWidth: 1))
+                        .accessibilityLabel("카메라 사용 중")
                 }
             }
             HStack(alignment: .center, spacing: 12) {
@@ -326,7 +338,8 @@ struct CameraControlsView: View {
             .minimumScaleFactor(0.72)
             .padding(.horizontal, 12)
             .frame(minHeight: 38, alignment: .leading)
-            .background(.white.opacity(0.22), in: Capsule())
+            .background(.black.opacity(0.42), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("camera.dual.video.format.summary")
@@ -415,7 +428,8 @@ struct CameraControlsView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 38)
-                .background(.white.opacity(0.22), in: Capsule())
+                .background(.black.opacity(0.42), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .disabled(availablePhotoCodecs.isEmpty && availablePhotoResolutions.isEmpty)
         .accessibilityLabel("\(cameraUIString("camera.accessibility.photoFormat")), \(photoFormatTitle)")
@@ -436,7 +450,8 @@ struct CameraControlsView: View {
             .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(minHeight: 38)
-            .background(.white.opacity(0.22), in: Capsule())
+            .background(.black.opacity(0.42), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showingVideoFormatPicker) {
@@ -704,7 +719,8 @@ struct CameraControlsView: View {
         .foregroundStyle(.white)
         .frame(height: 38)
         .padding(.horizontal, 12)
-        .background(.white.opacity(0.22), in: Capsule())
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
     }
@@ -878,7 +894,8 @@ struct CameraControlsView: View {
     }
 
     private var lensStrip: some View {
-        HStack(spacing: 8) {
+        HStack {
+            HStack(spacing: 8) {
             if mode.usesMultiCamSession, !availableLenses.isEmpty {
                 ForEach(availableLenses) { lens in
                     Button {
@@ -891,7 +908,7 @@ struct CameraControlsView: View {
                             .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
                             .frame(width: 42, height: 42)
                             .background(
-                                settings.dualBackLensID == lens.id ? .black.opacity(0.58) : .clear,
+                                settings.dualBackLensID == lens.id ? .white.opacity(0.22) : .clear,
                                 in: Circle()
                             )
                     }
@@ -909,7 +926,7 @@ struct CameraControlsView: View {
                             .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
                             .frame(width: 42, height: 42)
                             .background(
-                                isSelectedZoom(preset.factor) ? .black.opacity(0.58) : .clear,
+                                isSelectedZoom(preset.factor) ? .white.opacity(0.22) : .clear,
                                 in: Circle()
                             )
                     }
@@ -919,7 +936,10 @@ struct CameraControlsView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.34), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
+        }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
@@ -1297,7 +1317,6 @@ struct CameraControlsView: View {
             .scrollTargetLayout()
         }
         .frame(width: 210, height: 48)
-        .background(.white.opacity(0.12), in: Capsule())
         .accessibilityIdentifier("shotguide.camera.modePicker")
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .accessibilityValue(mode.rawValue)
@@ -1362,8 +1381,8 @@ struct CameraControlsView: View {
     private func modePickerBackground(for candidate: CameraMode) -> some View {
         if mode == candidate {
             Capsule()
-                .fill(.white.opacity(0.07))
-                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                .fill(.white.opacity(0.2))
+                .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
         }
     }
 
@@ -1588,7 +1607,13 @@ struct CameraControlsView: View {
         .padding(.top, 8)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(Color.black)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.68))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(.white.opacity(0.1))
+                .frame(height: 1)
+        }
     }
 
     private var recentButton: some View {
@@ -1633,10 +1658,14 @@ struct CameraControlsView: View {
                 }
                 .animation(.easeInOut(duration: 0.18), value: isRecording)
         } else {
-            Circle()
-                .stroke(.white, lineWidth: 5)
-                .frame(width: 74, height: 74)
-                .overlay(Circle().fill(.white).padding(8))
+            ZStack {
+                Circle()
+                    .fill(Color(white: 0.42))
+                    .frame(width: 82, height: 82)
+                Circle()
+                    .fill(.white)
+                    .frame(width: 68, height: 68)
+            }
         }
     }
 

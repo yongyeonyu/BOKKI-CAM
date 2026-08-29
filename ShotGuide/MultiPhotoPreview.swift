@@ -10,6 +10,7 @@ import UIKit
 /// The supported arrangements for a multi-photo camera surface.
 enum MultiPhotoPreviewLayout: String, CaseIterable, Sendable {
     case grid2x2
+    case rearThree
     case heroPlusThree
     case verticalFilmstrip
     case horizontalFilmstrip
@@ -41,7 +42,7 @@ struct MultiPhotoPreview: View {
     init(
         service: MultiPhotoCaptureService,
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
-        layout: MultiPhotoPreviewLayout = .grid2x2,
+        layout: MultiPhotoPreviewLayout = .rearThree,
         thumbnails: [MultiCameraRole: UIImage] = [:],
         appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
@@ -77,6 +78,8 @@ struct MultiPhotoPreview: View {
             switch layout {
             case .grid2x2:
                 grid2x2
+            case .rearThree:
+                rearThree
             case .heroPlusThree:
                 heroPlusThree
             case .verticalFilmstrip:
@@ -99,12 +102,13 @@ struct MultiPhotoPreview: View {
         let policy = previewPlan?.policy.rawValue ?? "unavailable"
         let live = previewPlan?.liveRoles.map(\.rawValue).joined(separator: ",") ?? ""
         let cached = previewPlan?.cachedRoles.map(\.rawValue).joined(separator: ",") ?? ""
+        let rotating = previewPlan?.rotatingRoles.map(\.rawValue).joined(separator: ",") ?? ""
         let refreshing = previewPlan?.refreshingRoles.map(\.rawValue).joined(separator: ",") ?? ""
         let persistent = MultiCameraRole.allCases
             .filter(surfaces.availableRoles.contains)
             .map(\.rawValue)
             .joined(separator: ",")
-        return "\(policy);live=\(live);cached=\(cached);refreshing=\(refreshing);surfaces=\(persistent);\(surfaces.reliabilityValue)"
+        return "\(policy);live=\(live);cached=\(cached);rotating=\(rotating);refreshing=\(refreshing);surfaces=\(persistent);\(surfaces.reliabilityValue)"
     }
 
     private var grid2x2: some View {
@@ -118,6 +122,48 @@ struct MultiPhotoPreview: View {
             }
         }
         .padding(2)
+    }
+
+    private var rearThree: some View {
+        GeometryReader { proxy in
+            let visibleRoles = Array(roles.prefix(3))
+            let spacing: CGFloat = 5
+            let horizontalInset: CGFloat = 8
+            let tileWidth = max(1, (proxy.size.width - horizontalInset * 2 - spacing) / 2)
+            let tileHeight = max(1, (proxy.size.height - horizontalInset * 2 - spacing) / 2)
+            let isPortrait = proxy.size.height >= proxy.size.width
+
+            if isPortrait, visibleRoles.count == 3 {
+                VStack(spacing: spacing) {
+                    HStack(spacing: spacing) {
+                        tile(for: visibleRoles[0])
+                            .frame(width: tileWidth, height: tileHeight)
+                        tile(for: visibleRoles[1])
+                            .frame(width: tileWidth, height: tileHeight)
+                    }
+                    tile(for: visibleRoles[2])
+                        .frame(width: tileWidth, height: tileHeight)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                HStack(spacing: spacing) {
+                    ForEach(visibleRoles, id: \.self) { role in
+                        tile(for: role)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(8)
+        .background(
+            Color(white: 0.18),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(.white.opacity(0.08), lineWidth: 1)
+        }
     }
 
     private var heroPlusThree: some View {
@@ -193,6 +239,9 @@ struct MultiPhotoPreview: View {
         let availability = previewAvailability(for: role)
         let hasSurface = surfaces.availableRoles.contains(role)
         let sourceAspectRatio = surfaces.sourceAspectRatios[role]
+        let isSelected = selectedRoles.contains(role)
+        let selectionFill = isSelected ? Color.yellow : Color.black.opacity(0.62)
+        let selectionStroke = isSelected ? Color.yellow : Color.white.opacity(0.74)
 
         ZStack(alignment: .topLeading) {
             MultiPhotoTextureView(
@@ -226,22 +275,32 @@ struct MultiPhotoPreview: View {
                 .allowsHitTesting(false)
             }
 
-            Text(role.displayName)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(.black.opacity(0.62), in: Capsule())
-                .padding(8)
+            HStack(spacing: 5) {
+                Text(role.zoomTitle)
+                    .font(.caption.weight(.bold).monospacedDigit())
+                Text(role.displayName)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.62), in: Capsule())
+            .padding(8)
 
             Button {
                 onToggleSelection(role)
             } label: {
-                Image(systemName: selectedRoles.contains(role) ? "checkmark.square.fill" : "square")
+                Image(systemName: isSelected ? "checkmark" : "circle")
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(selectedRoles.contains(role) ? Color.yellow : Color.white)
+                    .foregroundStyle(isSelected ? Color.black : Color.white)
                     .frame(width: 36, height: 36)
-                    .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 9))
+                    .background(selectionFill, in: Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(selectionStroke, lineWidth: 1)
+                    }
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -269,15 +328,15 @@ struct MultiPhotoPreview: View {
             }
         }
         .background(Color(white: 0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(
-                    selectedRoles.contains(role) ? Color.yellow : Color.white,
+                    selectedRoles.contains(role) ? Color.yellow : Color.white.opacity(0.84),
                     lineWidth: selectedRoles.contains(role) ? 3 : 1
                 )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
         .accessibilityLabel(role.displayName)
@@ -486,6 +545,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         var front: SurfaceFrame?
         var back: SurfaceFrame?
         var swapGate = MultiPhotoPreviewFrameSwapGate()
+        var latestSourceGeneration: UInt64?
         var inputFrameCount = 0
         var swappedFrameCount = 0
         var repeatedFrameCount = 0
@@ -558,18 +618,18 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         guard self.service !== service else { return }
         disconnect(from: self.service)
         self.service = service
-        service.previewPixelFrameHandler = { [weak self] role, frame in
-            self?.receive(frame, for: role)
-        }
         guard device != nil, textureCache != nil else {
             CameraDiagnostics.shared.record("multi_photo_gpu_surface_unavailable")
             return
         }
+        service.previewPixelFrameHandler = { [weak self] role, frame in
+            self?.receive(frame, for: role)
+        }
         let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(
-            minimum: 30,
+            minimum: 15,
             maximum: 120,
-            preferred: 120
+            preferred: 30
         )
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -634,9 +694,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     }
 
     private func receive(_ frame: MultiPhotoPreviewPixelFrame, for role: MultiCameraRole) {
-        guard let textureCache else { return }
+        guard let textureCache else {
+            service?.requestPreviewJPEGFallback(for: role)
+            return
+        }
         let pixelBuffer = frame.pixelBuffer
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            service?.requestPreviewJPEGFallback(for: role)
             stateLock.withLock {
                 var slot = slots[role] ?? SurfaceSlot()
                 slot.emptyTextureCount += 1
@@ -647,6 +711,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         if isZeroFilledFrame(pixelBuffer, width: width, height: height) {
+            service?.requestPreviewJPEGFallback(for: role)
             stateLock.withLock {
                 var slot = slots[role] ?? SurfaceSlot()
                 slot.blackFrameCount += 1
@@ -669,6 +734,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         guard status == kCVReturnSuccess,
               let cvTexture,
               let texture = CVMetalTextureGetTexture(cvTexture) else {
+            service?.requestPreviewJPEGFallback(for: role)
             stateLock.withLock {
                 var slot = slots[role] ?? SurfaceSlot()
                 slot.emptyTextureCount += 1
@@ -686,8 +752,20 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             ),
             receivedUptimeNanoseconds: frame.receivedUptimeNanoseconds
         )
+        var accepted = false
         stateLock.withLock {
             var slot = slots[role] ?? SurfaceSlot()
+            if let latestSourceGeneration = slot.latestSourceGeneration,
+               candidate.identity.generation < latestSourceGeneration {
+                slot.previousGenerationCount += 1
+                slots[role] = slot
+                return
+            }
+            if slot.latestSourceGeneration != candidate.identity.generation {
+                slot.latestSourceGeneration = candidate.identity.generation
+                slot.swapGate = MultiPhotoPreviewFrameSwapGate()
+                slot.back = nil
+            }
             slot.inputFrameCount += 1
             let reference = slot.back?.identity ?? slot.front?.identity
             let decision = MultiPhotoPreviewFrameSwapGate(displayed: reference)
@@ -695,6 +773,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             switch decision {
             case .accept:
                 slot.back = candidate
+                accepted = true
             case .repeatedFrame:
                 slot.repeatedFrameCount += 1
             case .presentationTimestampRegressed:
@@ -703,6 +782,9 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 slot.previousGenerationCount += 1
             }
             slots[role] = slot
+        }
+        if accepted {
+            service?.clearPreviewJPEGFallback(for: role)
         }
     }
 
@@ -1123,6 +1205,15 @@ private func multiPhotoAspectFitRect(
 }
 
 private extension MultiCameraRole {
+    var zoomTitle: String {
+        switch self {
+        case .backUltraWide: "0.5×"
+        case .backWide: "1×"
+        case .backTelephoto: "3×"
+        case .front: "전면"
+        }
+    }
+
     var displayName: String {
         switch self {
         case .backUltraWide: cameraUIString("camera.multiPhoto.role.ultraWide")
@@ -1137,6 +1228,7 @@ private extension MultiPhotoPreviewLayout {
     var symbol: String {
         switch self {
         case .grid2x2: "square.grid.2x2"
+        case .rearThree: "rectangle.3.group"
         case .heroPlusThree: "rectangle.3.group"
         case .verticalFilmstrip: "rectangle.split.2x1"
         case .horizontalFilmstrip: "rectangle.split.1x2"
@@ -1147,6 +1239,7 @@ private extension MultiPhotoPreviewLayout {
     var localizedTitle: String {
         switch self {
         case .grid2x2: cameraUIString("camera.multiPhoto.layout.grid")
+        case .rearThree: cameraUIString("camera.multiPhoto.layout.rearThree")
         case .heroPlusThree: cameraUIString("camera.multiPhoto.layout.hero")
         case .verticalFilmstrip: cameraUIString("camera.multiPhoto.layout.vertical")
         case .horizontalFilmstrip: cameraUIString("camera.multiPhoto.layout.horizontal")

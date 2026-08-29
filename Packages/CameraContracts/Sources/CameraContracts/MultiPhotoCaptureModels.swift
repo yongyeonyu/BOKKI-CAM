@@ -476,12 +476,16 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
     public func runtimePlan(
         activeRoles: [MultiCameraRole],
         refreshingRole: MultiCameraRole? = nil,
+        refreshingRoles: [MultiCameraRole] = [],
         reason runtimeReason: String? = nil
     ) -> MultiPhotoPreviewPlan {
         let active = Set(activeRoles)
+        let refreshing = Set(refreshingRoles).union(
+            refreshingRole.map { [$0] } ?? []
+        )
         let runtimeFeeds = feeds.map { feed in
             let mode: MultiPhotoPreviewFeedMode
-            if feed.role == refreshingRole {
+            if refreshing.contains(feed.role) {
                 mode = .refreshing
             } else if active.contains(feed.role) {
                 mode = .live
@@ -503,7 +507,7 @@ public struct MultiPhotoPreviewPlan: Codable, Equatable, Sendable {
             unavailableRoles: unavailableRoles,
             isExactAllLive: isExactAllLive
                 && active.count == requestedRoles.count
-                && refreshingRole == nil,
+                && refreshing.isEmpty,
             reason: runtimeReason ?? reason,
             policy: policy,
             pinnedRoles: pinnedRoles
@@ -653,12 +657,54 @@ public struct MultiPhotoPreviewPlanner: Sendable {
         )
         let baseDeviceIDByRole = Dictionary(uniqueKeysWithValues: zip(base.roles, base.deviceIDs))
         let hasFront = roles.contains(.front)
+        var rearRotationPhases: [PreviewPhase] = []
+        if !hasFront {
+            var uncovered = Set(rearRoles).subtracting(base.roles)
+            var remaining = rearPhases.filter { phase in
+                phase.roles != base.roles
+                    && phase.roles.contains { !base.roles.contains($0) }
+            }
+            while !uncovered.isEmpty,
+                  let bestIndex = remaining.indices.max(by: { lhs, rhs in
+                      let leftNewRoles = uncovered.intersection(remaining[lhs].roles).count
+                      let rightNewRoles = uncovered.intersection(remaining[rhs].roles).count
+                      if leftNewRoles != rightNewRoles {
+                          return leftNewRoles < rightNewRoles
+                      }
+                      return firstRoleIndex(in: remaining[lhs].roles, roles: rearRoles)
+                          > firstRoleIndex(in: remaining[rhs].roles, roles: rearRoles)
+                  }) {
+                let phase = remaining.remove(at: bestIndex)
+                let newlyCovered = uncovered.intersection(phase.roles)
+                guard !newlyCovered.isEmpty else { break }
+                rearRotationPhases.append(phase)
+                uncovered.subtract(newlyCovered)
+            }
+            for role in rearRoles where uncovered.contains(role) {
+                guard let deviceID = capability.deviceID(for: role) else { continue }
+                rearRotationPhases.append(
+                    PreviewPhase(roles: [role], deviceIDs: [deviceID])
+                )
+                uncovered.remove(role)
+            }
+        }
         let feeds = roles.compactMap { role -> MultiPhotoPreviewFeed? in
             guard let deviceID = capability.deviceID(for: role) else { return nil }
             if let baseDeviceID = baseDeviceIDByRole[role] {
                 return MultiPhotoPreviewFeed(role: role, deviceID: baseDeviceID, mode: .live)
             }
             if role != .front {
+                if !hasFront,
+                   let phaseIndex = rearRotationPhases.firstIndex(where: {
+                       $0.roles.contains(role)
+                   }) {
+                    return MultiPhotoPreviewFeed(
+                        role: role,
+                        deviceID: deviceID,
+                        mode: .rotating,
+                        rotationPhaseIndex: phaseIndex
+                    )
+                }
                 return MultiPhotoPreviewFeed(role: role, deviceID: deviceID, mode: .cached)
             }
             return MultiPhotoPreviewFeed(
@@ -668,13 +714,22 @@ public struct MultiPhotoPreviewPlanner: Sendable {
                 rotationPhaseIndex: hasFront ? 0 : nil
             )
         }
-        let rotationPhases = hasFront ? [[MultiCameraRole.front]] : []
+        let rotationPhases = rearRotationPhases.map(\.roles)
+            + (hasFront ? [[MultiCameraRole.front]] : [])
+        let reason: String
+        if hasFront {
+            reason = "rear_pinned_front_refresh"
+        } else if rearRotationPhases.isEmpty {
+            reason = "rear_pinned_rear_live"
+        } else {
+            reason = "rear_pinned_rear_refresh"
+        }
         return MultiPhotoPreviewPlan(
             requestedRoles: roles,
             feeds: feeds,
             rotationPhases: rotationPhases,
             isExactAllLive: false,
-            reason: hasFront ? "rear_pinned_front_refresh" : "rear_pinned_cached_roles",
+            reason: reason,
             policy: .rearPinned,
             pinnedRoles: rearRoles
         )

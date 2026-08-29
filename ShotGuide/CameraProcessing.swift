@@ -63,7 +63,7 @@ struct MovieTrackReadback: Equatable, Sendable {
 
 enum MediaTrackReadback {
     private static let startToleranceSeconds = 0.12
-    private static let durationToleranceSeconds = 0.35
+    static let durationToleranceSeconds = 0.35
     private static let audioRegressionToleranceSeconds = 0.001
     private static let videoRegressionToleranceSeconds = 0.25
 
@@ -88,7 +88,6 @@ enum MediaTrackReadback {
         let video = try await timeline(asset: asset, track: videoTrack, label: "\(label) 영상")
         try validate(
             video,
-            assetDurationSeconds: duration.seconds,
             label: "\(label) 영상",
             regressionToleranceSeconds: videoRegressionToleranceSeconds
         )
@@ -101,7 +100,6 @@ enum MediaTrackReadback {
             )
             try validate(
                 summary,
-                assetDurationSeconds: duration.seconds,
                 label: "\(label) 오디오 \(index + 1)",
                 regressionToleranceSeconds: audioRegressionToleranceSeconds
             )
@@ -143,7 +141,6 @@ enum MediaTrackReadback {
         let summary = try await timeline(asset: asset, track: track, label: label)
         try validate(
             summary,
-            assetDurationSeconds: duration.seconds,
             label: label,
             regressionToleranceSeconds: audioRegressionToleranceSeconds
         )
@@ -231,7 +228,6 @@ enum MediaTrackReadback {
 
     private static func validate(
         _ timeline: MediaSampleTimeline,
-        assetDurationSeconds: Double,
         label: String,
         regressionToleranceSeconds: Double
     ) throws {
@@ -240,9 +236,6 @@ enum MediaTrackReadback {
         }
         guard timeline.maximumRegressionSeconds <= regressionToleranceSeconds else {
             throw CaptureError.captureFailed("\(label) sample PTS가 역행했습니다.")
-        }
-        guard abs(timeline.maximumEndSeconds - assetDurationSeconds) <= durationToleranceSeconds else {
-            throw CaptureError.captureFailed("\(label) sample 길이와 파일 길이가 일치하지 않습니다.")
         }
     }
 }

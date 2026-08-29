@@ -357,10 +357,16 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var qualityLabEnabled = false
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
     @Published var selectedLUTIdentifier: String = "identity" {
-        didSet { UserDefaults.standard.set(selectedLUTIdentifier, forKey: "camera.lut.identifier") }
+        didSet {
+            UserDefaults.standard.set(selectedLUTIdentifier, forKey: "camera.lut.identifier")
+            refreshPreviewFrameDeliveryAfterControlChange()
+        }
     }
     @Published var lutIntensity: Double = 1 {
-        didSet { UserDefaults.standard.set(lutIntensity, forKey: "camera.lut.intensity") }
+        didSet {
+            UserDefaults.standard.set(lutIntensity, forKey: "camera.lut.intensity")
+            refreshPreviewFrameDeliveryAfterControlChange()
+        }
     }
     @Published var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
         didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
@@ -394,7 +400,7 @@ final class CameraCaptureController: ObservableObject {
         }
     }
     @Published private(set) var cinematicSubjects: [CinematicSubject] = []
-    @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .grid2x2 {
+    @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
             UserDefaults.standard.set(
                 multiPhotoPreviewLayout.rawValue,
@@ -756,6 +762,7 @@ final class CameraCaptureController: ObservableObject {
                     self.selectedLUTIdentifier = "identity"
                 }
                 self.reconcileGlobalLUTSelection()
+                self.refreshPreviewFrameDeliveryAfterControlChange()
                 await self.resumePendingMultiPhotoProcessingIfNeeded()
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "lut_library_load_failed")
@@ -817,6 +824,73 @@ final class CameraCaptureController: ObservableObject {
 
     var activeDualPreviewLUT: CameraLUTItem? {
         dualHighCostPreviewEnabled ? activePreviewLUT : nil
+    }
+
+    private func singlePreviewFrameDeliveryRequired(for configuration: CaptureSettings) -> Bool {
+        guard !configuration.mode.usesMultiCamSession,
+              configuration.mode != .multiPhoto else { return false }
+        if configuration.mode == .dualAspect {
+            return !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+        }
+        let analysisEnabled = configuration.histogramEnabled
+            || configuration.zebraEnabled
+            || configuration.focusPeakingEnabled
+            || configuration.waveformEnabled
+            || configuration.rgbParadeEnabled
+            || configuration.vectorscopeEnabled
+        return configuration.mode == .pano
+            || activePreviewLUT != nil
+            || qualityLabEnabled
+            || analysisEnabled
+    }
+
+    private func multiCamPreviewFrameDeliveryRequired(for configuration: CaptureSettings) -> Bool {
+        configuration.mode.usesMultiCamSession && activeDualPreviewLUT != nil
+    }
+
+    private func applyPreviewFrameDeliveryPolicy(for configuration: CaptureSettings) {
+        let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
+        let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
+        sensorDriver.setFrameDeliveryEnabled(singleEnabled)
+        dualFrontSensorDriver.setFrameDeliveryEnabled(multiCamEnabled)
+        dualBackSensorDriver.setFrameDeliveryEnabled(multiCamEnabled)
+        if singleEnabled, hasActiveCaptureSession {
+            prepareSensorBufferPool(
+                for: sensorDriver,
+                resolution: capability.activeVideoResolution ?? configuration.videoResolution
+            )
+        }
+        if multiCamEnabled, hasActiveCaptureSession {
+            prepareSensorBufferPool(
+                for: dualFrontSensorDriver,
+                resolution: configuration.dualFrontVideoResolution
+            )
+            prepareSensorBufferPool(
+                for: dualBackSensorDriver,
+                resolution: configuration.dualBackVideoResolution
+            )
+        }
+        sensorBufferPoolReadbackValue = sensorDriver.bufferPoolReadbackValue
+        CameraDiagnostics.shared.record("preview_frame_delivery_policy", fields: [
+            "mode": configuration.mode.rawValue,
+            "single_enabled": String(singleEnabled),
+            "multicam_enabled": String(multiCamEnabled),
+            "reason": singleEnabled || multiCamEnabled
+                ? "frame_consumer"
+                : "native_preview_only"
+        ])
+    }
+
+    private func refreshPreviewFrameDeliveryAfterControlChange() {
+        guard isLifecycleActive else { return }
+        let configuration = settings
+        applyPreviewFrameDeliveryPolicy(for: configuration)
+        guard hasActiveCaptureSession else { return }
+        let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
+        Task { [weak self] in
+            guard let self else { return }
+            await captureService.setVideoFrameSink(singleEnabled ? sensorDriver : nil)
+        }
     }
 
     private func updateLocationService(active: Bool) {
@@ -2639,6 +2713,7 @@ final class CameraCaptureController: ObservableObject {
     func setQualityLabEnabled(_ enabled: Bool) {
         qualityLab.setOptIn(enabled)
         qualityLabEnabled = enabled
+        refreshPreviewFrameDeliveryAfterControlChange()
     }
 
     func qualityLabExportURL() -> URL? {
@@ -2735,9 +2810,12 @@ final class CameraCaptureController: ObservableObject {
                 )
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                await captureService.setVideoFrameSink(sensorDriver)
-
                 let requestedMode = settings.mode
+                applyPreviewFrameDeliveryPolicy(for: settings)
+                let singlePreviewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
+                await captureService.setVideoFrameSink(
+                    singlePreviewFramesRequired ? sensorDriver : nil
+                )
                 let requestedDualCapture = requestedMode.usesMultiCamSession
                 let requestedMultiPhoto = requestedMode == .multiPhoto
                 let requiredResourceFeature: ResourceFeature? = requestedMultiPhoto
@@ -2932,15 +3010,23 @@ final class CameraCaptureController: ObservableObject {
         let ready: Bool
         switch graph {
         case .single:
-            prepareSensorBufferPool(
-                for: sensorDriver,
-                resolution: capability.activeVideoResolution ?? settings.videoResolution
-            )
-            ready = await waitForAdvancingFrames(from: [sensorDriver])
+            if singlePreviewFrameDeliveryRequired(for: settings) {
+                prepareSensorBufferPool(
+                    for: sensorDriver,
+                    resolution: capability.activeVideoResolution ?? settings.videoResolution
+                )
+                ready = await waitForAdvancingFrames(from: [sensorDriver])
+            } else {
+                ready = previewSession.isRunning
+            }
         case .multiCam:
-            prepareSensorBufferPool(for: dualFrontSensorDriver, resolution: settings.dualFrontVideoResolution)
-            prepareSensorBufferPool(for: dualBackSensorDriver, resolution: settings.dualBackVideoResolution)
-            ready = await waitForAdvancingFrames(from: [dualFrontSensorDriver, dualBackSensorDriver])
+            if multiCamPreviewFrameDeliveryRequired(for: settings) {
+                prepareSensorBufferPool(for: dualFrontSensorDriver, resolution: settings.dualFrontVideoResolution)
+                prepareSensorBufferPool(for: dualBackSensorDriver, resolution: settings.dualBackVideoResolution)
+                ready = await waitForAdvancingFrames(from: [dualFrontSensorDriver, dualBackSensorDriver])
+            } else {
+                ready = dualPreviewSession.isRunning
+            }
         case .dualAspect:
             let drivers = dualAspectPreviewSecondarySensorDriver.map {
                 [dualAspectPreviewSensorDriver, $0]
@@ -3052,6 +3138,9 @@ final class CameraCaptureController: ObservableObject {
     ) async {
         if !preservePresentationGraph { activeCaptureGraph = .none }
         hasActiveCaptureSession = false
+        sensorDriver.setFrameDeliveryEnabled(false)
+        dualFrontSensorDriver.setFrameDeliveryEnabled(false)
+        dualBackSensorDriver.setFrameDeliveryEnabled(false)
         levelMonitor.stop()
         try? await multiPhotoCaptureService.stop()
         try? await dualAspectLensService.stop()
@@ -3095,7 +3184,11 @@ final class CameraCaptureController: ObservableObject {
         fallback.livePhotoEnabled = false
         do {
             await resetAllCaptureResources(reason: "startup_fallback")
-            await captureService.setVideoFrameSink(sensorDriver)
+            applyPreviewFrameDeliveryPolicy(for: fallback)
+            let singlePreviewFramesRequired = singlePreviewFrameDeliveryRequired(for: fallback)
+            await captureService.setVideoFrameSink(
+                singlePreviewFramesRequired ? sensorDriver : nil
+            )
             let discovered = try await captureService.start(settings: fallback)
             guard isLifecycleActive, lifecycleGeneration == generation else {
                 await captureService.reset()
@@ -3168,6 +3261,7 @@ final class CameraCaptureController: ObservableObject {
         }
         settings = updated
         Self.saveSettings(updated)
+        refreshPreviewFrameDeliveryAfterControlChange()
         if previousSettings.mode != updated.mode
             || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled
             || previousSettings.rideHUDEnabled != updated.rideHUDEnabled {
@@ -3231,6 +3325,11 @@ final class CameraCaptureController: ObservableObject {
                     isBusy = false
                 }
             }
+            let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: updated)
+            applyPreviewFrameDeliveryPolicy(for: updated)
+            await captureService.setVideoFrameSink(
+                previewFramesRequired ? sensorDriver : nil
+            )
             do {
                 var discovered = try await captureService.reconfigure(settings: updated)
                 try Task.checkCancellation()
@@ -3240,7 +3339,16 @@ final class CameraCaptureController: ObservableObject {
                 discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                 capability = discovered
                 await reconcileSingleCaptureSettings()
-                let ready = await waitForAdvancingFrames(from: [sensorDriver])
+                let ready: Bool
+                if previewFramesRequired {
+                    prepareSensorBufferPool(
+                        for: sensorDriver,
+                        resolution: capability.activeVideoResolution ?? updated.videoResolution
+                    )
+                    ready = await waitForAdvancingFrames(from: [sensorDriver])
+                } else {
+                    ready = previewSession.isRunning
+                }
                 try Task.checkCancellation()
                 guard ready else {
                     throw CaptureError.cameraUnavailable
@@ -3268,7 +3376,10 @@ final class CameraCaptureController: ObservableObject {
                 guard !Task.isCancelled,
                       isLifecycleActive,
                       lifecycleGeneration == generation else { return }
-                await captureService.setVideoFrameSink(sensorDriver)
+                applyPreviewFrameDeliveryPolicy(for: updated)
+                await captureService.setVideoFrameSink(
+                    previewFramesRequired ? sensorDriver : nil
+                )
                 do {
                     var discovered = try await captureService.start(settings: updated)
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -3277,7 +3388,16 @@ final class CameraCaptureController: ObservableObject {
                     discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                     capability = discovered
                     await reconcileSingleCaptureSettings()
-                    let ready = await waitForAdvancingFrames(from: [sensorDriver])
+                    let ready: Bool
+                    if previewFramesRequired {
+                        prepareSensorBufferPool(
+                            for: sensorDriver,
+                            resolution: capability.activeVideoResolution ?? updated.videoResolution
+                        )
+                        ready = await waitForAdvancingFrames(from: [sensorDriver])
+                    } else {
+                        ready = previewSession.isRunning
+                    }
                     try Task.checkCancellation()
                     guard ready else {
                         throw CaptureError.cameraUnavailable
@@ -3555,6 +3675,8 @@ final class CameraCaptureController: ObservableObject {
         let usesIndependentDualAspect = captureSettings.mode == .dualAspect
             && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
+        let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: captureSettings)
+        applyPreviewFrameDeliveryPolicy(for: captureSettings)
         let orientationState = cameraOrientationState
         recordingOrientationState = orientationState
         let metadataSnapshot = captureMetadataSnapshot(
@@ -3593,6 +3715,9 @@ final class CameraCaptureController: ObservableObject {
                         previewFrameDelivery: activeDualPreviewLUT != nil
                     )
                 } else {
+                    await captureService.setVideoFrameSink(
+                        previewFramesRequired ? sensorDriver : nil
+                    )
                     try await captureService.startRecording(
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot
@@ -5263,6 +5388,24 @@ final class CameraCaptureController: ObservableObject {
     private func handleDualResourcePressure(memoryWarning: Bool) {
         refreshResourceHealth()
         let thermalWarning = resourceHealth.isThrottlingWarning
+        if settings.mode == .multiPhoto {
+            let shouldThrottlePreview = memoryWarning || resourceHealth.level != .stable
+            let reason = memoryWarning
+                ? "memory_warning"
+                : "\(resourceHealth.level.rawValue):\(resourceHealth.thermalState)"
+            CameraDiagnostics.shared.record("multi_photo_preview_resource_policy_requested", fields: [
+                "throttled": String(shouldThrottlePreview),
+                "reason": reason,
+                "health": resourceHealth.accessibilityValue
+            ])
+            Task { [weak self] in
+                guard let self else { return }
+                await multiPhotoCaptureService.setPreviewResourceThrottled(
+                    shouldThrottlePreview,
+                    reason: reason
+                )
+            }
+        }
         guard settings.mode.usesMultiCamSession else {
             if thermalWarning, isRecording, !isBusy {
                 CameraDiagnostics.shared.record("recording_thermal_warning_finalize_requested", fields: [
@@ -5278,6 +5421,7 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             let decision = await multiCamService.handleResourcePressure(memoryWarning: memoryWarning)
             dualHighCostPreviewEnabled = decision.usesHighCostPreview
+            applyPreviewFrameDeliveryPolicy(for: settings)
             let decisionThermalWarning = decision.reasons.contains("thermal_serious")
                 || decision.reasons.contains("thermal_critical")
             if isRecording,

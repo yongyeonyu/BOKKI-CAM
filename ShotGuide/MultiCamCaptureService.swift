@@ -1100,6 +1100,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             to: backURL,
             side: "back"
         )
+        try await alignMovieAudioToVideo(at: frontURL, side: "front")
+        try await alignMovieAudioToVideo(at: backURL, side: "back")
 
         let audioFirstSeconds = statistics.audioFirstByRoute.values.map(\.seconds)
         let audioFirstMinimum = audioFirstSeconds.min()
@@ -2136,8 +2138,36 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     )
                 }
                 let audioRange = try await audio.load(.timeRange)
-                if audioRange.duration.isNumeric, audioRange.duration.seconds > 0 {
-                    try compositionAudio?.insertTimeRange(audioRange, of: audio, at: cursor)
+                let videoStartSeconds = range.start.seconds
+                let videoEndSeconds = CMTimeRangeGetEnd(range).seconds
+                let audioStartSeconds = audioRange.start.seconds
+                let audioEndSeconds = CMTimeRangeGetEnd(audioRange).seconds
+                guard videoStartSeconds.isFinite,
+                      videoEndSeconds.isFinite,
+                      audioStartSeconds.isFinite,
+                      audioEndSeconds.isFinite,
+                      audioEndSeconds > audioStartSeconds else {
+                    continue
+                }
+                let sourceStartSeconds = max(videoStartSeconds, audioStartSeconds)
+                let sourceEndSeconds = min(videoEndSeconds, audioEndSeconds)
+                if sourceEndSeconds > sourceStartSeconds {
+                    let clippedAudioRange = CMTimeRange(
+                        start: CMTime(seconds: sourceStartSeconds, preferredTimescale: 600),
+                        duration: CMTime(
+                            seconds: sourceEndSeconds - sourceStartSeconds,
+                            preferredTimescale: 600
+                        )
+                    )
+                    let insertionOffset = CMTime(
+                        seconds: max(0, audioStartSeconds - videoStartSeconds),
+                        preferredTimescale: 600
+                    )
+                    try compositionAudio?.insertTimeRange(
+                        clippedAudioRange,
+                        of: audio,
+                        at: cursor + insertionOffset
+                    )
                 }
             }
             let naturalSize = try await video.load(.naturalSize)
@@ -2219,6 +2249,116 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             "duration_seconds": String(format: "%.3f", cursor.seconds),
             "render_width": String(Int(renderSize.width)),
             "render_height": String(Int(renderSize.height))
+        ])
+    }
+
+    private func alignMovieAudioToVideo(at url: URL, side: String) async throws {
+        let asset = AVURLAsset(url: url)
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("\(side) 영상 트랙이 없습니다.")
+        }
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !audioTracks.isEmpty else { return }
+        let videoRange = try await video.load(.timeRange)
+        let videoStartSeconds = videoRange.start.seconds
+        let videoEndSeconds = CMTimeRangeGetEnd(videoRange).seconds
+        guard videoRange.start.isNumeric,
+              videoRange.duration.isNumeric,
+              videoRange.duration.seconds > 0,
+              videoStartSeconds.isFinite,
+              videoEndSeconds.isFinite else {
+            throw CaptureError.captureFailed("\(side) 영상 트랙 시간이 올바르지 않습니다.")
+        }
+
+        var audioRanges: [(AVAssetTrack, CMTimeRange)] = []
+        var longestAudioEndSeconds = -Double.greatestFiniteMagnitude
+        for audio in audioTracks {
+            let range = try await audio.load(.timeRange)
+            let audioStartSeconds = range.start.seconds
+            let audioEndSeconds = CMTimeRangeGetEnd(range).seconds
+            guard range.start.isNumeric,
+                  range.duration.isNumeric,
+                  range.duration.seconds > 0,
+                  audioStartSeconds.isFinite,
+                  audioEndSeconds.isFinite,
+                  audioEndSeconds > audioStartSeconds else {
+                throw CaptureError.captureFailed("\(side) 오디오 트랙 시간이 올바르지 않습니다.")
+            }
+            audioRanges.append((audio, range))
+            longestAudioEndSeconds = max(longestAudioEndSeconds, audioEndSeconds)
+        }
+        let audioTailSeconds = longestAudioEndSeconds - videoEndSeconds
+        guard audioTailSeconds > MediaTrackReadback.durationToleranceSeconds else { return }
+
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw CaptureError.captureFailed("\(side) 오디오 정렬 영상 트랙을 만들 수 없습니다.")
+        }
+        try compositionVideo.insertTimeRange(videoRange, of: video, at: .zero)
+        compositionVideo.preferredTransform = try await video.load(.preferredTransform)
+
+        var trimmedAudioTrackCount = 0
+        for (audio, range) in audioRanges {
+            let audioStartSeconds = range.start.seconds
+            let audioEndSeconds = CMTimeRangeGetEnd(range).seconds
+            let sourceStartSeconds = max(videoStartSeconds, audioStartSeconds)
+            let sourceEndSeconds = min(videoEndSeconds, audioEndSeconds)
+            guard sourceEndSeconds > sourceStartSeconds else { continue }
+            guard let compositionAudio = composition.addMutableTrack(
+                withMediaType: .audio,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else {
+                throw CaptureError.captureFailed("\(side) 오디오 정렬 트랙을 만들 수 없습니다.")
+            }
+            let clippedRange = CMTimeRange(
+                start: CMTime(seconds: sourceStartSeconds, preferredTimescale: 600),
+                duration: CMTime(
+                    seconds: sourceEndSeconds - sourceStartSeconds,
+                    preferredTimescale: 600
+                )
+            )
+            let insertionTime = CMTime(
+                seconds: max(0, audioStartSeconds - videoStartSeconds),
+                preferredTimescale: 600
+            )
+            try compositionAudio.insertTimeRange(
+                clippedRange,
+                of: audio,
+                at: insertionTime
+            )
+            trimmedAudioTrackCount += 1
+        }
+        guard trimmedAudioTrackCount > 0 else {
+            throw CaptureError.captureFailed("\(side) 오디오 정렬 결과가 비어 있습니다.")
+        }
+
+        let temporaryURL = url.deletingLastPathComponent().appendingPathComponent(
+            ".\(url.deletingPathExtension().lastPathComponent)-aligned-\(UUID().uuidString).mov"
+        )
+        defer { try? FileManager.default.removeItem(at: temporaryURL) }
+        guard let exporter = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ) else {
+            throw CaptureError.captureFailed("\(side) 오디오 정렬 exporter를 만들 수 없습니다.")
+        }
+        exporter.metadata = try await asset.load(.metadata)
+        try await exporter.export(to: temporaryURL, as: .mov)
+        guard exporter.status == .completed else {
+            throw exporter.error
+                ?? CaptureError.captureFailed("\(side) 오디오 정렬 export가 완료되지 않았습니다.")
+        }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
+        CameraDiagnostics.shared.record("multicam_recording_audio_aligned", fields: [
+            "side": side,
+            "video_end_seconds": String(format: "%.6f", videoEndSeconds),
+            "audio_end_seconds": String(format: "%.6f", longestAudioEndSeconds),
+            "trimmed_tail_seconds": String(format: "%.6f", audioTailSeconds),
+            "trimmed_audio_track_count": String(trimmedAudioTrackCount),
+            "export_preset": AVAssetExportPresetPassthrough
         ])
     }
 
@@ -3464,13 +3604,67 @@ actor MultiCamCaptureService {
                 videoEndSeconds: readback.video.maximumEndSeconds
             )
         } catch {
+            var fields = await Self.trackReadbackFailureFields(at: url)
+            fields["side"] = side
+            fields["file_extension"] = url.pathExtension.lowercased()
             CameraDiagnostics.shared.record(
                 error: error,
                 event: "multicam_recording_track_readback_failed",
-                fields: ["side": side, "file_extension": url.pathExtension.lowercased()]
+                fields: fields
             )
             throw error
         }
+    }
+
+    private static func trackReadbackFailureFields(at url: URL) async -> [String: String] {
+        var fields: [String: String] = [
+            "file_exists": String(FileManager.default.fileExists(atPath: url.path))
+        ]
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fileSize = attributes[.size] as? NSNumber {
+            fields["file_bytes"] = String(fileSize.int64Value)
+        }
+        let asset = AVURLAsset(url: url)
+        if let duration = try? await asset.load(.duration), duration.isNumeric,
+           duration.seconds.isFinite {
+            fields["file_duration_seconds"] = String(format: "%.6f", duration.seconds)
+        }
+        guard let videoTracks = try? await asset.loadTracks(withMediaType: .video),
+              let video = videoTracks.first,
+              let videoRange = try? await video.load(.timeRange),
+              videoRange.start.isNumeric,
+              videoRange.duration.isNumeric else {
+            return fields
+        }
+        let videoEndSeconds = CMTimeRangeGetEnd(videoRange).seconds
+        fields["video_track_start_seconds"] = String(
+            format: "%.6f",
+            videoRange.start.seconds
+        )
+        fields["video_track_end_seconds"] = String(format: "%.6f", videoEndSeconds)
+        guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio) else {
+            return fields
+        }
+        var longestAudioEndSeconds: Double?
+        for audio in audioTracks {
+            guard let range = try? await audio.load(.timeRange),
+                  range.start.isNumeric,
+                  range.duration.isNumeric else { continue }
+            let endSeconds = CMTimeRangeGetEnd(range).seconds
+            guard endSeconds.isFinite else { continue }
+            longestAudioEndSeconds = max(longestAudioEndSeconds ?? endSeconds, endSeconds)
+        }
+        if let longestAudioEndSeconds {
+            fields["audio_track_end_seconds"] = String(
+                format: "%.6f",
+                longestAudioEndSeconds
+            )
+            fields["audio_video_end_skew_ms"] = String(
+                format: "%.3f",
+                abs(longestAudioEndSeconds - videoEndSeconds) * 1_000
+            )
+        }
+        return fields
     }
 
     private func requestAuthorization() async throws {

@@ -515,8 +515,7 @@ actor CameraCaptureService {
         videoFrameSink = sink
         videoFrameQueue = queue
         videoDataMultiplexer.setSink(sink)
-        guard isConfigured else { return }
-        videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: queue ?? frameQueue)
+        updateVideoDataDelegate()
     }
 
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
@@ -1203,6 +1202,7 @@ actor CameraCaptureService {
             )
             timeLapseRecorder = recorder
             videoDataMultiplexer.attach(recorder)
+            updateVideoDataDelegate()
             recordingSettings = requested
             recordingURL = url
             lifecycle = .recording
@@ -1874,7 +1874,11 @@ actor CameraCaptureService {
         videoDataOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
-        videoDataOutput.setSampleBufferDelegate(videoDataMultiplexer, queue: videoFrameQueue ?? frameQueue)
+        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
+        videoDataOutput.setSampleBufferDelegate(
+            hasVideoDataConsumer ? videoDataMultiplexer : nil,
+            queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
+        )
         configureAudioWaveformDelegate()
         try configureModeSpecificCapture(for: settings, device: device)
         try configureDevice(device, for: settings)
@@ -1925,6 +1929,15 @@ actor CameraCaptureService {
         } else if attached {
             session.removeOutput(output)
         }
+    }
+
+    private func updateVideoDataDelegate() {
+        guard isConfigured else { return }
+        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
+        videoDataOutput.setSampleBufferDelegate(
+            hasVideoDataConsumer ? videoDataMultiplexer : nil,
+            queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
+        )
     }
 
     /// Enables only public photo-pipeline features that the current output,
