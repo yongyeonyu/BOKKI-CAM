@@ -18,6 +18,121 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testTimeLapseCameraLayoutPreviewOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "타임랩스 UI 미리보기는 실제 iPhone 화면에서 확인합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "timeLapse",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+
+        XCTAssertTrue(app.buttons["shotguide.resource.status"].waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.topActions")
+                .firstMatch
+                .waitForExistence(timeout: 10)
+        )
+        XCTAssertTrue(app.buttons["shotguide.camera.videoFormatControl"].waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.lensStrip")
+                .firstMatch
+                .waitForExistence(timeout: 10)
+        )
+        XCTAssertTrue(app.buttons["shotguide.camera.mode.timeLapse"].waitForExistence(timeout: 10))
+        keepScreenshot("CAMUI829A1 time-lapse portrait preview")
+    }
+
+    func testPhotoCameraModeLabelIsCenteredInCaptureButtonOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Photo UI 미리보기는 실제 iPhone 화면에서 확인합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+
+        let capture = app.buttons["shotguide.capture"]
+        let modeLabel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capture.modeLabel")
+            .firstMatch
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        XCTAssertTrue(modeLabel.waitForExistence(timeout: 10))
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["shotguide.camera.mode.photo"].waitForExistence(timeout: 10))
+        XCTAssertEqual(modePicker.value as? String, "photo")
+        XCTAssertEqual(modeLabel.value as? String, "photo")
+        XCTAssertEqual(modeLabel.label, "사진")
+        XCTAssertLessThan(abs(modeLabel.frame.midX - capture.frame.midX), 4)
+        XCTAssertLessThan(abs(modeLabel.frame.midY - capture.frame.midY), 4)
+        keepScreenshot("CAMUI829C3 photo portrait mode label in shutter")
+
+        let previousMode = modePicker.value as? String ?? ""
+        modePicker.swipeLeft()
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
+        XCTAssertEqual(modeLabel.value as? String, "portrait")
+        XCTAssertEqual(modeLabel.label, "인물 사진")
+
+        XCTAssertTrue(capture.isEnabled && capture.isHittable)
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+    }
+
+    func testPhotoModePickerSwipeAndLowerShutterLayoutOnSimulatorPreview() throws {
+        try XCTSkipUnless(isSimulator, "Photo UI preview layout check is simulator-only.")
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        let capture = app.buttons["shotguide.capture"]
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let modeLabel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capture.modeLabel")
+            .firstMatch
+        let lensStrip = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.lensStrip")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertTrue(modeLabel.waitForExistence(timeout: 10))
+        XCTAssertTrue(lensStrip.waitForExistence(timeout: 10))
+        XCTAssertEqual(modePicker.value as? String, "photo")
+        XCTAssertLessThan(lensStrip.frame.midY, modePicker.frame.midY)
+        XCTAssertLessThan(abs(lensStrip.frame.midX - modePicker.frame.midX), 30)
+        XCTAssertLessThan(abs(capture.frame.midY - modePicker.frame.midY), 60)
+        XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
+        XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
+
+        let previousMode = modePicker.value as? String ?? ""
+        modePicker.swipeLeft()
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
+        XCTAssertEqual(modeLabel.value as? String, "portrait")
+    }
+
     func testVisualAuditScreensOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "실기기 화면 감사는 iPhone에서만 수행합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }

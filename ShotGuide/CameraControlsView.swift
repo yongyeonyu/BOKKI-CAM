@@ -305,13 +305,10 @@ struct CameraControlsView: View {
                 expandedPanel
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            lensStrip
-            shutterBar
-            bottomBar
+            bottomControls
         }
         .foregroundStyle(.white)
-        .safeAreaPadding(.top, 6)
-        .safeAreaPadding(.bottom, 10)
+        .safeAreaPadding(.top, 0)
         .dynamicTypeSize(.xSmall ... .xxxLarge)
         .animation(.snappy(duration: 0.24), value: isExpanded)
         .accessibilityElement(children: .contain)
@@ -319,32 +316,37 @@ struct CameraControlsView: View {
     }
 
     private var topBar: some View {
-        VStack(spacing: 10) {
-            ZStack {
-                HStack {
-                    exposureStatus
-                    Spacer(minLength: 0)
-                    if mode == .portrait {
-                        portraitDepthBadge
-                    }
-                }
-                if isCaptureReady {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 8, height: 8)
-                        .overlay(Circle().stroke(.black.opacity(0.35), lineWidth: 1))
-                        .accessibilityLabel("카메라 사용 중")
-                }
-            }
-            HStack(alignment: .center, spacing: 12) {
-                topFormatControl
+        VStack(spacing: 2) {
+            HStack(alignment: .center, spacing: 2) {
                 Spacer(minLength: 0)
+                topFormatControl
                 topActionCapsule
             }
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
+            HStack(alignment: .center, spacing: 12) {
+                exposureStatus
+                if isCaptureReady {
+                    captureReadyIndicator
+                }
+                if mode == .portrait {
+                    portraitDepthBadge
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
         }
-        .padding(.horizontal, 18)
         .padding(.top, 12)
         .padding(.bottom, 18)
+        .offset(y: -21)
+    }
+
+    private var captureReadyIndicator: some View {
+        Circle()
+            .fill(Color.green)
+            .frame(width: 8, height: 8)
+            .overlay(Circle().stroke(.black.opacity(0.35), lineWidth: 1))
+            .accessibilityLabel("카메라 사용 중")
     }
 
     @ViewBuilder
@@ -399,7 +401,7 @@ struct CameraControlsView: View {
 
     private var exposureStatus: some View {
         Text("\(cameraUIString("camera.status.ev")) \(exposureText)")
-            .font(.caption.weight(.semibold).monospacedDigit())
+            .font(.system(size: 16, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.88))
             .lineLimit(1)
             .accessibilityLabel("\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)")
@@ -427,10 +429,10 @@ struct CameraControlsView: View {
             cameraUIString(key),
             systemImage: symbol
         )
-        .font(.caption.weight(.semibold))
+        .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(isWarning ? .orange : .white.opacity(0.88))
         .padding(.horizontal, 9)
-        .frame(minHeight: 28)
+        .frame(height: 38)
         .background(.black.opacity(0.4), in: Capsule())
         .accessibilityLabel(cameraUIString(key))
     }
@@ -457,16 +459,17 @@ struct CameraControlsView: View {
                 }
             }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            (
                 Text(photoCodecTitle)
-                    .font(.subheadline.weight(.semibold))
-                Text(photoResolutionTitle)
-                    .font(.caption2.weight(.medium).monospacedDigit())
+                + Text(" \(photoResolutionTitle)")
                     .foregroundStyle(.white.opacity(0.76))
-            }
+            )
+                .font(.system(size: 16, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .allowsTightening(true)
                 .padding(.horizontal, 14)
-                .frame(minHeight: 38)
+                .frame(width: 171, height: 38)
                 .background(.black.opacity(0.42), in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
@@ -478,17 +481,13 @@ struct CameraControlsView: View {
         Button {
             showingVideoFormatPicker = true
         } label: {
-            HStack(spacing: 5) {
-                Text(currentVideoResolutionTitle)
-                Text("·")
-                    .foregroundStyle(.white.opacity(0.5))
-                Text(currentVideoFrameRateTitle)
-                    .monospacedDigit()
-            }
-            .font(.caption.weight(.semibold))
+            Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
+            .font(.system(size: 16, weight: .semibold).monospacedDigit())
             .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .allowsTightening(true)
             .padding(.horizontal, 12)
-            .frame(minHeight: 38)
+            .frame(width: 171, height: 38)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
@@ -497,6 +496,7 @@ struct CameraControlsView: View {
             videoFormatPickerContent
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
+        .accessibilityIdentifier("shotguide.camera.videoFormatControl")
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
     }
 
@@ -808,12 +808,12 @@ struct CameraControlsView: View {
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
-        .frame(height: 38)
-        .padding(.horizontal, 12)
+        .frame(width: 136, height: 38)
         .background(.black.opacity(0.42), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
+        .accessibilityIdentifier("shotguide.camera.topActions")
     }
 
     private var statusPill: some View {
@@ -1034,6 +1034,7 @@ struct CameraControlsView: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
+        .accessibilityIdentifier("shotguide.camera.lensStrip")
         .disabled(isRecording)
     }
 
@@ -1414,6 +1415,7 @@ struct CameraControlsView: View {
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("shotguide.camera.mode.centerHighlight")
                 .accessibilityValue(modePickerCenteredID ?? "none")
+                .opacity(modePickerDragging ? 1 : 0)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
@@ -1434,6 +1436,7 @@ struct CameraControlsView: View {
                                 }
                         }
                         .buttonStyle(.plain)
+                        .id(candidate.rawValue)
                         .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
                         .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
                         .accessibilityAddTraits(mode == candidate ? .isSelected : [])
@@ -1443,6 +1446,12 @@ struct CameraControlsView: View {
                 .scrollTargetLayout()
             }
             .scrollPosition(id: $modePickerVisualID, anchor: .center)
+            .scrollTargetBehavior(.viewAligned)
+            .opacity(modePickerDragging ? 1 : 0)
+
+            if !modePickerDragging {
+                modePickerAdjacentLabels
+            }
         }
         .frame(width: 210, height: 48)
         .coordinateSpace(name: "modePickerViewport")
@@ -1455,6 +1464,9 @@ struct CameraControlsView: View {
         }
         .onAppear {
             modePickerVisualID = mode.rawValue
+            DispatchQueue.main.async {
+                modePickerVisualID = mode.rawValue
+            }
         }
         .onChange(of: mode) { _, newMode in
             guard !modePickerDragging,
@@ -1494,8 +1506,51 @@ struct CameraControlsView: View {
         )
     }
 
+    private var modePickerAdjacentLabels: some View {
+        HStack(spacing: 2) {
+            modePickerAdjacentLabel(previousMode)
+            Color.clear
+                .frame(width: 68, height: 42)
+            modePickerAdjacentLabel(nextMode)
+        }
+        .frame(width: 210, height: 48)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func modePickerAdjacentLabel(_ candidate: CameraMode?) -> some View {
+        if let candidate {
+            Text(modeDisplayTitle(candidate))
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Color.white.opacity(0.9))
+                .padding(.horizontal, 4)
+                .frame(width: 68, height: 42)
+        } else {
+            Color.clear
+                .frame(width: 68, height: 42)
+        }
+    }
+
+    private var previousMode: CameraMode? {
+        guard let index = visibleModes.firstIndex(of: mode), index > visibleModes.startIndex else { return nil }
+        return visibleModes[visibleModes.index(before: index)]
+    }
+
+    private var nextMode: CameraMode? {
+        guard let index = visibleModes.firstIndex(of: mode) else { return nil }
+        let nextIndex = visibleModes.index(after: index)
+        guard nextIndex < visibleModes.endIndex else { return nil }
+        return visibleModes[nextIndex]
+    }
+
     private func modePickerItem(_ candidate: CameraMode) -> some View {
         let isCentered = modePickerCenteredID == candidate.rawValue
+        let hidesSelectedModeLabel = !modePickerDragging && mode == candidate
         return Text(modeDisplayTitle(candidate))
             .font(.system(size: 13, weight: isCentered ? .semibold : .medium))
             .lineLimit(2)
@@ -1506,6 +1561,7 @@ struct CameraControlsView: View {
             .foregroundStyle(isCentered ? Color.yellow : Color.white.opacity(0.9))
             .padding(.horizontal, 4)
             .frame(width: 68, height: 42)
+            .opacity(hidesSelectedModeLabel ? 0 : 1)
     }
 
     private func updateCenteredMode(from centers: [String: CGFloat]) {
@@ -1751,7 +1807,18 @@ struct CameraControlsView: View {
                             onCapture()
                         } else if case .second(true, _) = value {
                             quickTakeGestureStarted = false
-                        }
+                    }
+                }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        guard !isRecording,
+                              abs(value.translation.width) > abs(value.translation.height),
+                              let currentIndex = visibleModes.firstIndex(of: mode) else { return }
+                        let targetIndex = currentIndex + (value.translation.width < 0 ? 1 : -1)
+                        guard visibleModes.indices.contains(targetIndex) else { return }
+                        handleModePickerTap(visibleModes[targetIndex])
                     }
             )
             .disabled(isCaptureDisabled)
@@ -1761,9 +1828,29 @@ struct CameraControlsView: View {
             .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
             .accessibilityIdentifier("shotguide.capture")
 
+            shutterModeTitle
+
         }
         .padding(.horizontal, 28)
         .frame(height: 96)
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 16) {
+            lensStrip
+
+            ZStack(alignment: .bottom) {
+                bottomBar
+                    .frame(height: 72)
+
+                shutterBar
+                    .offset(y: 12)
+            }
+            .frame(height: 108)
+        }
+        .frame(height: 176)
+        .offset(y: 40)
+        .ignoresSafeArea(edges: .bottom)
     }
 
     private var bottomBar: some View {
@@ -1787,6 +1874,7 @@ struct CameraControlsView: View {
         .padding(.top, 0)
         .padding(.bottom, 0)
         .frame(maxWidth: .infinity)
+        .frame(height: 72)
         .background(.ultraThinMaterial)
         .background(Color.black.opacity(0.68))
         .overlay(alignment: .top) {
@@ -1846,6 +1934,31 @@ struct CameraControlsView: View {
                     .fill(.white)
                     .frame(width: 68, height: 68)
             }
+        }
+    }
+
+    private var shutterModeTitle: some View {
+        Text(mode.title)
+            .font(.system(size: shutterModeTitleFontSize, weight: .semibold))
+            .foregroundStyle(mode.usesVideoShutter || isRecording ? .white : .black.opacity(0.78))
+            .lineLimit(2)
+            .minimumScaleFactor(0.65)
+            .allowsTightening(true)
+            .multilineTextAlignment(.center)
+            .frame(width: 58)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("shotguide.camera.capture.modeLabel")
+            .accessibilityValue(mode.rawValue)
+    }
+
+    private var shutterModeTitleFontSize: CGFloat {
+        switch mode {
+        case .dualCapture, .creator, .dualAspect:
+            10
+        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo, .multiPhoto:
+            11
+        default:
+            13
         }
     }
 

@@ -1986,10 +1986,11 @@ private struct CameraResourceStatusOverlay: View {
     var body: some View {
         Button(action: onTap) {
             Label(health.statusTitle, systemImage: health.statusSymbolName)
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(width: 68, height: 38)
                 .background(.black.opacity(0.72), in: Capsule())
                 .overlay {
                     Capsule()
@@ -2000,9 +2001,10 @@ private struct CameraResourceStatusOverlay: View {
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("기기 상태")
         .accessibilityValue(health.accessibilityValue)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 12)
-        .padding(.trailing, 16)
+        .padding(.leading, 7)
+        .offset(y: -18.5)
     }
 
     private var statusColor: Color {
