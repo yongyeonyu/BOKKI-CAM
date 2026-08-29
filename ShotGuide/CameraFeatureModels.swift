@@ -625,6 +625,25 @@ enum CaptureWhiteBalanceControlMode: String, CaseIterable, Hashable, Sendable {
     case manual
 }
 
+enum MultiCamProcessingMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case hardwareOnly
+    case softwareAndHardware
+
+    var title: String {
+        switch self {
+        case .hardwareOnly: "HW only"
+        case .softwareAndHardware: "SW + HW"
+        }
+    }
+
+    var accessibilityTitle: String {
+        switch self {
+        case .hardwareOnly: "하드웨어 전용"
+        case .softwareAndHardware: "소프트웨어 + 하드웨어"
+        }
+    }
+}
+
 struct CinematicSubject: Identifiable, Equatable, Sendable {
     let objectID: Int
     let groupID: Int
@@ -773,6 +792,7 @@ struct CaptureSettings: Equatable, Sendable {
     var videoPerformancePolicy: VideoPerformancePolicy
     var videoEncodingQuality: VideoEncodingQualityFloor
     var dualEncoderTopology: DualEncoderTopology
+    var multiCamProcessingMode: MultiCamProcessingMode
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
     var cinematicFocusBehavior: CaptureCinematicFocusBehavior
@@ -830,6 +850,7 @@ struct CaptureSettings: Equatable, Sendable {
         videoPerformancePolicy: .automatic,
         videoEncodingQuality: .high,
         dualEncoderTopology: .automatic,
+        multiCamProcessingMode: .hardwareOnly,
         stabilization: .auto,
         simulatedAperture: 4.5,
         cinematicFocusBehavior: .automatic,

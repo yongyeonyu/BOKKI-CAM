@@ -29,6 +29,7 @@ struct GuideEditorView: View {
     @State private var rideHUDDragOrigin: CGPoint?
     @State private var rideHUDScaleOrigin: Double?
     @State private var isWaveformEditing = false
+    @State private var uiScreenInstanceID = UUID()
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -113,6 +114,7 @@ struct GuideEditorView: View {
                             session: camera.dualPreviewSession,
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
+                            processingMode: camera.settings.multiCamProcessingMode,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
@@ -475,11 +477,66 @@ struct GuideEditorView: View {
                     .zIndex(10)
                 }
             }
+            .onAppear {
+                recordCameraViewport(proxy, reason: "appear")
+            }
+            .onChange(of: proxy.size) { _, _ in
+                recordCameraViewport(proxy, reason: "size_changed")
+            }
+            .onChange(of: camera.videoRotationAngle) { _, _ in
+                recordCameraViewport(proxy, reason: "rotation_changed")
+            }
         }
         .background(.black)
-        .onAppear(perform: camera.start)
-        .onDisappear(perform: camera.stop)
+        .onAppear {
+            uiScreenInstanceID = UUID()
+            recordCameraScreenEvent("camera_ui_screen_appeared")
+            camera.start()
+        }
+        .onDisappear {
+            recordCameraScreenEvent("camera_ui_screen_disappeared")
+            camera.stop()
+        }
+        .onChange(of: camera.settings.mode) { oldMode, newMode in
+            recordCameraScreenEvent("camera_ui_mode_changed", fields: [
+                "old_mode": oldMode.rawValue,
+                "new_mode": newMode.rawValue
+            ])
+        }
+        .onChange(of: camera.activeCaptureGraph) { oldGraph, newGraph in
+            recordCameraScreenEvent("camera_ui_graph_changed", fields: [
+                "old_graph": oldGraph.rawValue,
+                "new_graph": newGraph.rawValue
+            ])
+        }
+        .onChange(of: controlsExpanded) { _, isPresented in
+            recordCameraPresentation("controls", isPresented: isPresented)
+        }
+        .onChange(of: showingAdvancedSettings) { _, isPresented in
+            recordCameraPresentation("advanced_settings", isPresented: isPresented)
+        }
+        .onChange(of: showingLUTPicker) { _, isPresented in
+            recordCameraPresentation("lut_picker", isPresented: isPresented)
+        }
+        .onChange(of: showingCreatorSettings) { _, isPresented in
+            recordCameraPresentation("creator_settings", isPresented: isPresented)
+        }
+        .onChange(of: showingRecentCapture) { _, isPresented in
+            recordCameraPresentation("recent_capture", isPresented: isPresented)
+        }
+        .onChange(of: showingResourceStatus) { _, isPresented in
+            recordCameraPresentation("resource_status", isPresented: isPresented)
+        }
+        .onChange(of: camera.lastError) { _, error in
+            guard let error else { return }
+            recordCameraScreenEvent("camera_ui_error_presented", fields: [
+                "error": error
+            ])
+        }
         .onChange(of: scenePhase) { _, phase in
+            recordCameraScreenEvent("camera_ui_scene_phase_changed", fields: [
+                "phase": String(describing: phase)
+            ])
             switch phase {
             case .active:
                 camera.resumePreview()
@@ -532,6 +589,51 @@ struct GuideEditorView: View {
         } message: {
             Text(camera.thermalWarningMessage ?? "")
         }
+    }
+
+    private func recordCameraViewport(_ proxy: GeometryProxy, reason: String) {
+        recordCameraScreenEvent("camera_ui_viewport_snapshot", fields: [
+            "reason": reason,
+            "width": String(format: "%.1f", proxy.size.width),
+            "height": String(format: "%.1f", proxy.size.height),
+            "safe_top": String(format: "%.1f", proxy.safeAreaInsets.top),
+            "safe_leading": String(format: "%.1f", proxy.safeAreaInsets.leading),
+            "safe_bottom": String(format: "%.1f", proxy.safeAreaInsets.bottom),
+            "safe_trailing": String(format: "%.1f", proxy.safeAreaInsets.trailing),
+            "layout": proxy.size.height >= proxy.size.width ? "portrait" : "landscape",
+            "video_rotation": String(format: "%.1f", camera.videoRotationAngle),
+            "interface_orientation": String(camera.cameraOrientationState.interfaceOrientation.rawValue)
+        ])
+    }
+
+    private func recordCameraPresentation(_ surface: String, isPresented: Bool) {
+        recordCameraScreenEvent("camera_ui_presentation_changed", fields: [
+            "surface": surface,
+            "presented": String(isPresented)
+        ])
+    }
+
+    private func recordCameraScreenEvent(
+        _ event: String,
+        fields: [String: String] = [:]
+    ) {
+        var details = fields
+        details["screen_instance_id"] = uiScreenInstanceID.uuidString
+        details["audit_step"] = Self.visualAuditStep
+        details["mode"] = camera.settings.mode.rawValue
+        details["graph"] = camera.activeCaptureGraph.rawValue
+        details["access_state"] = String(describing: camera.accessState)
+        details["recording"] = String(camera.isRecording)
+        details["busy"] = String(camera.isBusy)
+        details["controls_expanded"] = String(controlsExpanded)
+        CameraDiagnostics.shared.record(event, fields: details)
+    }
+
+    private static var visualAuditStep: String {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ShotGuideUITestVisualAuditStep"),
+              arguments.indices.contains(index + 1) else { return "manual" }
+        return arguments[index + 1]
     }
 
     private var modeBinding: Binding<CameraMode> {

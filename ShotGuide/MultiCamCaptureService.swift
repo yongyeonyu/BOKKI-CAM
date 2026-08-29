@@ -4,6 +4,7 @@ import CoreMedia
 import CoreImage
 import DualCameraEngine
 import Foundation
+import Metal
 import VideoToolbox
 
 struct DualCaptureStreamCapability: Codable, Equatable, Sendable {
@@ -209,6 +210,22 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
     let performancePolicy: VideoPerformancePolicy
     let encodingQuality: VideoEncodingQualityFloor
     let encoderTopology: DualEncoderTopology
+    let processingMode: MultiCamProcessingMode
+
+    private enum CodingKeys: String, CodingKey {
+        case resolution
+        case frameRate
+        case frontResolution
+        case frontFrameRate
+        case backResolution
+        case backFrameRate
+        case codec
+        case hdrEnabled
+        case performancePolicy
+        case encodingQuality
+        case encoderTopology
+        case processingMode
+    }
 
     init(
         resolution: CaptureVideoResolution,
@@ -221,7 +238,8 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
         hdrEnabled: Bool = false,
         performancePolicy: VideoPerformancePolicy = .automatic,
         encodingQuality: VideoEncodingQualityFloor = .high,
-        encoderTopology: DualEncoderTopology = .automatic
+        encoderTopology: DualEncoderTopology = .automatic,
+        processingMode: MultiCamProcessingMode = .hardwareOnly
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
@@ -234,6 +252,26 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
         self.performancePolicy = performancePolicy
         self.encodingQuality = encodingQuality
         self.encoderTopology = encoderTopology
+        self.processingMode = processingMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            resolution: try values.decode(CaptureVideoResolution.self, forKey: .resolution),
+            frameRate: try values.decode(Double.self, forKey: .frameRate),
+            frontResolution: try values.decodeIfPresent(CaptureVideoResolution.self, forKey: .frontResolution),
+            frontFrameRate: try values.decodeIfPresent(Double.self, forKey: .frontFrameRate),
+            backResolution: try values.decodeIfPresent(CaptureVideoResolution.self, forKey: .backResolution),
+            backFrameRate: try values.decodeIfPresent(Double.self, forKey: .backFrameRate),
+            codec: try values.decode(CaptureVideoCodec.self, forKey: .codec),
+            hdrEnabled: try values.decode(Bool.self, forKey: .hdrEnabled),
+            performancePolicy: try values.decode(VideoPerformancePolicy.self, forKey: .performancePolicy),
+            encodingQuality: try values.decode(VideoEncodingQualityFloor.self, forKey: .encodingQuality),
+            encoderTopology: try values.decode(DualEncoderTopology.self, forKey: .encoderTopology),
+            processingMode: try values.decodeIfPresent(MultiCamProcessingMode.self, forKey: .processingMode)
+                ?? .hardwareOnly
+        )
     }
 
     func resolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
@@ -257,7 +295,8 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
         hdrEnabled: false,
         performancePolicy: .automatic,
         encodingQuality: .high,
-        encoderTopology: .automatic
+        encoderTopology: .automatic,
+        processingMode: .hardwareOnly
     )
 }
 
@@ -2797,10 +2836,22 @@ actor MultiCamCaptureService {
             "requested_back_camera": backDeviceID ?? "default",
             "performance_policy": configuration.performancePolicy.rawValue,
             "encoding_quality": configuration.encodingQuality.rawValue,
-            "encoder_topology": configuration.encoderTopology.rawValue
+            "encoder_topology": configuration.encoderTopology.rawValue,
+            "processing_mode": configuration.processingMode.rawValue
         ])
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw CaptureError.unsupported("이 기기는 멀티캠을 지원하지 않습니다.")
+        }
+        guard configuration.processingMode == .hardwareOnly
+            || MTLCreateSystemDefaultDevice() != nil else {
+            let error = CaptureError.unsupported(
+                "이 기기에서는 SW + HW 멀티카메라 표시를 사용할 수 없습니다. HW only를 선택하세요."
+            )
+            CameraDiagnostics.shared.record(error: error, event: "multicam_processing_mode_unavailable", fields: [
+                "processing_mode": configuration.processingMode.rawValue,
+                "reason": "metal_device_unavailable"
+            ])
+            throw error
         }
         guard configuration.encoderTopology != .hardwareSoftware,
               configuration.encoderTopology != .softwareHardware else {
@@ -2877,6 +2928,7 @@ actor MultiCamCaptureService {
             "audio_enabled": String(!audioRoutes.isEmpty),
             "audio_routes": audioRoutes.map { "\($0.descriptor.routeID):\($0.descriptor.role.rawValue)" }
                 .joined(separator: ","),
+            "processing_mode": requestedVideoConfiguration.processingMode.rawValue,
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
@@ -3167,7 +3219,8 @@ actor MultiCamCaptureService {
             hdrEnabled: configuration.hdrEnabled,
             performancePolicy: configuration.performancePolicy,
             encodingQuality: quality,
-            encoderTopology: configuration.encoderTopology
+            encoderTopology: configuration.encoderTopology,
+            processingMode: configuration.processingMode
         )
     }
 
@@ -4590,7 +4643,8 @@ actor MultiCamCaptureService {
             hdrEnabled: selected.hdrApplied,
             performancePolicy: requested.performancePolicy,
             encodingQuality: requested.encodingQuality,
-            encoderTopology: requested.encoderTopology
+            encoderTopology: requested.encoderTopology,
+            processingMode: requested.processingMode
         )
         let frontDimensions = CMVideoFormatDescriptionGetDimensions(selected.frontFormat.formatDescription)
         let backDimensions = CMVideoFormatDescriptionGetDimensions(selected.backFormat.formatDescription)
@@ -4641,6 +4695,7 @@ actor MultiCamCaptureService {
             "encoding_quality_requested": requested.encodingQuality.rawValue,
             "encoding_quality_applied": applied.encodingQuality.rawValue,
             "encoder_topology": applied.encoderTopology.rawValue,
+            "processing_mode": applied.processingMode.rawValue,
             "hdr_requested": String(requested.hdrEnabled),
             "hdr_applied": String(selected.hdrApplied),
             "front_dimensions": "\(frontDimensions.width)x\(frontDimensions.height)",

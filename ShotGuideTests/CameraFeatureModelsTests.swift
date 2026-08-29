@@ -57,6 +57,37 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(coordinator.commitCount, 0)
     }
 
+    func testModePickerCenterResolverChoosesNearestMode() {
+        XCTAssertEqual(
+            ModePickerCenterResolver.nearestID(
+                centers: ["video": 72, "photo": 118],
+                viewportCenter: 105,
+                horizontalDrag: 12
+            ),
+            "photo"
+        )
+    }
+
+    func testModePickerCenterResolverBreaksTieInDragDirection() {
+        let centers = ["left": CGFloat(71), "right": CGFloat(139)]
+        XCTAssertEqual(
+            ModePickerCenterResolver.nearestID(
+                centers: centers,
+                viewportCenter: 105,
+                horizontalDrag: -20
+            ),
+            "right"
+        )
+        XCTAssertEqual(
+            ModePickerCenterResolver.nearestID(
+                centers: centers,
+                viewportCenter: 105,
+                horizontalDrag: 20
+            ),
+            "left"
+        )
+    }
+
     func testModeClassification() {
         XCTAssertTrue(CameraMode.photo.isPhotoMode)
         XCTAssertTrue(CameraMode.multiPhoto.isPhotoMode)
@@ -166,9 +197,36 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.videoPerformancePolicy, .automatic)
         XCTAssertEqual(settings.videoEncodingQuality, .high)
         XCTAssertEqual(settings.dualEncoderTopology, .automatic)
+        XCTAssertEqual(settings.multiCamProcessingMode, .hardwareOnly)
         XCTAssertEqual(settings.videoResolution, .hd1080)
         XCTAssertEqual(settings.dualFrontVideoResolution, .hd1080)
         XCTAssertEqual(settings.dualBackVideoResolution, .hd1080)
+    }
+
+    func testMultiCamProcessingModeRoundTripsAndKeepsExplicitSelection() throws {
+        let configuration = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            codec: .hevc,
+            processingMode: .softwareAndHardware
+        )
+
+        let encoded = try JSONEncoder().encode(configuration)
+        let decoded = try JSONDecoder().decode(DualCaptureVideoConfiguration.self, from: encoded)
+
+        XCTAssertEqual(decoded.processingMode, .softwareAndHardware)
+
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "processingMode")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let legacyDecoded = try JSONDecoder().decode(
+            DualCaptureVideoConfiguration.self,
+            from: legacyData
+        )
+
+        XCTAssertEqual(legacyDecoded.processingMode, .hardwareOnly)
     }
 
     func testVideoCodecCapabilityDoesNotAdvertiseUngatedAV1() {

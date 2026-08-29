@@ -3,6 +3,28 @@ import CameraCore
 @testable import DualCameraEngine
 
 final class DualCameraEngineTests: XCTestCase {
+#if os(iOS) || os(tvOS) || os(visionOS) || targetEnvironment(macCatalyst)
+    func testMultiPhotoStartupInitializesRearThreeBeforeFront() {
+        XCTAssertEqual(
+            MultiPhotoCaptureService.startupInitializationOrder(
+                rearRoles: [.backTelephoto, .backUltraWide, .backWide],
+                frontAvailable: true
+            ),
+            [.backUltraWide, .backWide, .backTelephoto, .front]
+        )
+    }
+
+    func testMultiPhotoStartupDoesNotInventUnavailableFrontCamera() {
+        XCTAssertEqual(
+            MultiPhotoCaptureService.startupInitializationOrder(
+                rearRoles: [.backUltraWide, .front, .backWide],
+                frontAvailable: false
+            ),
+            [.backUltraWide, .backWide]
+        )
+    }
+#endif
+
     func testDirectionalAudioPairsAndLeavesUnusedPorts() {
         let decision = AudioRoutingPlanner().plan(ports: [
             AudioInputPort(id: "front-mic", label: "Front", position: .front),

@@ -558,7 +558,6 @@ private struct AdjustableAudioWaveformCard: View {
                         .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
                 }
             }
-            .position(x: x, y: y)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onLongPressGesture(minimumDuration: 0.45) {
                 isIndividuallyEditing.toggle()
@@ -601,6 +600,7 @@ private struct AdjustableAudioWaveformCard: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(routeAccessibilityIdentifier)
             .accessibilityHint("길게 눌러 조정을 켠 뒤 드래그로 이동하고 두 손가락으로 크기를 조절합니다.")
+            .position(x: x, y: y)
     }
 
     private func recordLayout() {
@@ -1275,7 +1275,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     func configure(
         sensorDriver: CameraSensorDriver,
-        item: CameraLUTItem,
+        item: CameraLUTItem?,
         intensity: Double,
         rotationAngle: CGFloat = 0,
         mirrored: Bool = false,
@@ -1283,10 +1283,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         onRendererFailure: (() -> Void)? = nil
     ) {
         renderLock.lock()
-        let itemChanged = self.item?.id != item.id || preparedCubeData == nil
+        let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
         self.item = item
         if itemChanged {
-            preparedCubeData = CameraLUTRenderer.prepareCubeData(for: item)
+            preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
         }
         let cubeByteCount = preparedCubeData?.count ?? 0
         self.intensity = min(max(intensity, 0), 1)
@@ -1304,7 +1304,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.unlock()
         if itemChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
-                "lut": item.id,
+                "lut": item?.id ?? "none",
                 "cube_bytes": String(cubeByteCount),
                 "renderer_rotation_angle": String(describing: rotationAngle),
                 "renderer_mirrored": String(mirrored)
@@ -1401,7 +1401,6 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let drawable = view.currentDrawable
         let commandBuffer = commandQueue?.makeCommandBuffer()
         guard let source,
-              let item,
               let context,
               let commandBuffer,
               let drawable,
@@ -1412,13 +1411,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         let oriented = orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
-        let filtered = CameraLUTRenderer.filteredImage(
-            oriented,
-            item: item,
-            intensity: intensity,
-            colorSpace: colorSpace,
-            preparedCubeData: preparedCubeData
-        ) ?? oriented
+        let filtered: CIImage
+        if let item {
+            filtered = CameraLUTRenderer.filteredImage(
+                oriented,
+                item: item,
+                intensity: intensity,
+                colorSpace: colorSpace,
+                preparedCubeData: preparedCubeData
+            ) ?? oriented
+        } else {
+            filtered = oriented
+        }
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let scaleX = destination.width / max(filtered.extent.width, 1)
         let scaleY = destination.height / max(filtered.extent.height, 1)
@@ -1491,11 +1495,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         let shouldReportFirstFrame = !reportedFirstFrame && commandBuffer?.status == .completed
         if shouldReportFirstFrame { reportedFirstFrame = true }
-        let shouldRedraw = redrawAfterFlight && latestImage != nil && item != nil
+        let shouldRedraw = redrawAfterFlight && latestImage != nil
         redrawAfterFlight = false
         let firstFrameFields = shouldReportFirstFrame
             ? [
-                "lut": item?.id ?? "unknown",
+                "lut": item?.id ?? "none",
                 "intensity": String(intensity),
                 "width": String(Int(metalView.drawableSize.width)),
                 "height": String(Int(metalView.drawableSize.height))
@@ -2916,6 +2920,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let session: AVCaptureMultiCamSession
     let graphGeneration: Int
     let rotationAngle: CGFloat
+    let processingMode: MultiCamProcessingMode
     let layout: DualCapturePreviewLayout
     let gridEnabled: Bool
     let configuration: MultiCamPreviewConfiguration
@@ -2935,6 +2940,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.session = session
         self.graphGeneration = 0
         self.rotationAngle = 90
+        self.processingMode = .hardwareOnly
         self.layout = layout
         self.gridEnabled = gridEnabled
         self.configuration = MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
@@ -2951,6 +2957,7 @@ struct MultiCamPreview: UIViewRepresentable {
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
+        processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
@@ -2963,6 +2970,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.session = session
         self.graphGeneration = graphGeneration
         self.rotationAngle = rotationAngle
+        self.processingMode = processingMode
         self.layout = configuration.mainPane == .front ? .frontMain : .backMain
         self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
         self.configuration = configuration
@@ -2984,6 +2992,7 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
+            processingMode: processingMode,
             configuration: configuration,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
@@ -3001,6 +3010,7 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
+            processingMode: processingMode,
             configuration: configuration,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
@@ -3025,6 +3035,7 @@ final class MultiCamPreviewView: UIView {
     private let backLayer: AVCaptureVideoPreviewLayer
     private weak var session: AVCaptureMultiCamSession?
     private var rotationAngle: CGFloat = 90
+    private var processingMode: MultiCamProcessingMode = .hardwareOnly
     private var configuration = MultiCamPreviewConfiguration.backMain
     private var lastConfiguredConfiguration: MultiCamPreviewConfiguration?
     private(set) var activePane: MultiCamPreviewPane = .back
@@ -3074,13 +3085,22 @@ final class MultiCamPreviewView: UIView {
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
+        processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
         lutItem: CameraLUTItem? = nil,
         lutIntensity: Double = 1
     ) {
+        if self.processingMode != processingMode {
+            CameraDiagnostics.shared.record("multicam_preview_processing_mode_changed", fields: [
+                "from": self.processingMode.rawValue,
+                "to": processingMode.rawValue,
+                "graph_generation": String(graphGeneration)
+            ])
+        }
         self.rotationAngle = rotationAngle
+        self.processingMode = processingMode
         if self.session !== session {
             disconnectPreviewLayers()
             self.session = session
@@ -3109,22 +3129,26 @@ final class MultiCamPreviewView: UIView {
         }
         frontLayerView.gridPreset = self.configuration.resolvedFrontGridPreset
         backLayerView.gridPreset = self.configuration.resolvedBackGridPreset
-        configureLUTPreview(
+        configureSoftwarePreview(
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
             item: lutItem,
-            intensity: lutIntensity
+            intensity: lutIntensity,
+            processingMode: processingMode
         )
         setNeedsLayout()
     }
 
-    private func configureLUTPreview(
+    private func configureSoftwarePreview(
         frontSensorDriver: CameraSensorDriver?,
         backSensorDriver: CameraSensorDriver?,
         item: CameraLUTItem?,
-        intensity: Double
+        intensity: Double,
+        processingMode: MultiCamProcessingMode
     ) {
-        guard let item, let frontSensorDriver, let backSensorDriver else {
+        guard processingMode == .softwareAndHardware,
+              let frontSensorDriver,
+              let backSensorDriver else {
             frontLUTView?.disconnect()
             backLUTView?.disconnect()
             frontLUTView?.removeFromSuperview()

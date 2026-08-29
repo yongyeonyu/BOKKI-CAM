@@ -847,7 +847,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func multiCamPreviewFrameDeliveryRequired(for configuration: CaptureSettings) -> Bool {
-        configuration.mode.usesMultiCamSession && activeDualPreviewLUT != nil
+        configuration.mode.usesMultiCamSession
+            && (activeDualPreviewLUT != nil || configuration.multiCamProcessingMode == .softwareAndHardware)
     }
 
     private func applyPreviewFrameDeliveryPolicy(for configuration: CaptureSettings) {
@@ -1331,6 +1332,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.videoPerformancePolicy != updated.videoPerformancePolicy
             || previous.videoEncodingQuality != updated.videoEncodingQuality
             || previous.dualEncoderTopology != updated.dualEncoderTopology
+            || previous.multiCamProcessingMode != updated.multiCamProcessingMode
             || previous.livePhotoEnabled != updated.livePhotoEnabled
             || previous.photoResolution != updated.photoResolution
             || previous.photoCodec != updated.photoCodec
@@ -2912,6 +2914,19 @@ final class CameraCaptureController: ObservableObject {
                     )
                     multiPhotoPlan = preparation.capturePlan
                     multiPhotoPreviewPlan = preparation.previewPlan
+                    do {
+                        try await multiPhotoCaptureService
+                            .prewarmFrontPreviewAfterRearInitialization(
+                                rearRoles: multiPhotoRoles
+                            )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "multi_photo_startup_front_prewarm_failed"
+                        )
+                    }
                     multiPhotoPreviewGeneration &+= 1
                     try await finishStartup(graph: .multiPhoto, generation: generation)
                     CameraDiagnostics.shared.record("multi_photo_preview_started", fields: [
@@ -3444,7 +3459,8 @@ final class CameraCaptureController: ObservableObject {
             hdrEnabled: captureSettings.hdrEnabled,
             performancePolicy: captureSettings.videoPerformancePolicy,
             encodingQuality: captureSettings.videoEncodingQuality,
-            encoderTopology: captureSettings.dualEncoderTopology
+            encoderTopology: captureSettings.dualEncoderTopology,
+            processingMode: captureSettings.multiCamProcessingMode
         )
     }
 
@@ -5757,6 +5773,10 @@ final class CameraCaptureController: ObservableObject {
             .flatMap(DualEncoderTopology.init(rawValue:)) {
             settings.dualEncoderTopology = topology
         }
+        if let processingMode = defaults.string(forKey: "camera.video.multiCamProcessingMode")
+            .flatMap(MultiCamProcessingMode.init(rawValue:)) {
+            settings.multiCamProcessingMode = processingMode
+        }
         if let resolution = defaults.string(forKey: "camera.video.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
             settings.videoResolution = resolution.isAutomatic ? .hd1080 : resolution
@@ -5828,6 +5848,7 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
+        defaults.set(settings.multiCamProcessingMode.rawValue, forKey: "camera.video.multiCamProcessingMode")
         defaults.set(settings.videoResolution.rawValue, forKey: "camera.video.resolution")
         defaults.set(settings.frameRate, forKey: "camera.video.frameRate")
         defaults.set(settings.dualFrontVideoResolution.rawValue, forKey: "camera.video.dual.front.resolution")

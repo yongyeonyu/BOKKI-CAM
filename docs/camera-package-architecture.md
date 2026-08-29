@@ -1,5 +1,7 @@
 # ShotGuide camera package architecture
 
+Reviewed: 2026-08-29 (`MCOPT82901`)
+
 ## Production dependency graph
 
 The iOS app target currently links six compatibility products from `ShotGuideCameraKit`:
@@ -47,6 +49,17 @@ Four physical cameras are not assumed to be live simultaneously. If AVFoundation
 
 The resource governor may reduce analysis, preview complexity, bitrate, frame rate, or resolution according to the selected policy. iOS does not permit CPU-core pinning, forced memory reservation beyond process limits, or termination of other apps.
 
+## MultiCam processing mode contract
+
+`MultiCamProcessingMode` is an app-level preview-processing choice and is intentionally separate from `DualEncoderTopology`. It has two explicit values:
+
+- `HW only` keeps the existing `AVCaptureMultiCamSession` hardware inputs and `AVCaptureVideoPreviewLayer` path. No software frame compositor is attached solely because MultiCam is active.
+- `SW + HW` keeps the same hardware camera inputs and adds the bounded `CameraSensorDriver` to Metal preview surface path. The software surface consumes the newest available frame for each hardware input and may apply the selected LUT; it does not replace the capture graph or claim that the encoders are software-assigned.
+
+The selected value is stored with the camera UI settings under `camera.video.multiCamProcessingMode`, included in the requested/applied configuration and diagnostic events, and causes the existing MultiCam graph reconfiguration path to run when changed while idle. If the device cannot create a Metal device for `SW + HW`, the service reports an explicit unsupported error and leaves the selection unchanged; it does not silently fall back to another processing mode. Older persisted video configurations without this field decode as `HW only`.
+
+The processing choice is a preview-composition contract only. Encoder topology remains governed by the existing public-API capability policy, so a `SW + HW` preview selection must not be reported as a mixed hardware/software encoder result.
+
 ## Privacy and diagnostics
 
 Diagnostics may contain device model, public camera role, applied format, timestamps, resource pressure, state transitions, error text, and app-generated diagnostic export names. Captured media bytes, media paths, user-selected filenames, location coordinates, and user content are excluded.
@@ -56,3 +69,5 @@ Diagnostic export is user initiated. Exporting a package to iCloud Drive is a se
 ## Verification boundary
 
 Simulator and package tests prove contracts, state, and policy only. Sensor availability, focus, depth, microphone routing, orientation, sustained frame rate, power, thermal behavior, and saved media require physical-device validation. App Store Connect processing and internal-group linkage do not prove installation, launch, or touch behavior.
+
+For `MCOPT82901`, source/build/package evidence is complete, while selection touch, both preview paths, Metal surface stability, and device-specific thermal/performance behavior remain physical-device gates. The connected iPhone 14 Pro is the required target for those results; iPad or Simulator output must not be substituted.

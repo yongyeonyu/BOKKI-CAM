@@ -1,66 +1,67 @@
 # ShotGuide development validation
 
-Updated: 2026-08-27
-Review request: `REVIEW8271`
+Updated: 2026-08-29
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`
 
 ## Current release evidence
 
-- Current source: `7a61a37`
-- App version uploaded: `1.0.0 (27)`
-- App Store Connect processing: `VALID`, not expired
-- Internal beta group: build 27 is linked to and visible in `ShotGuide Internal`
-- iPhone direct install/readback: `1.0.0 (27)` installed successfully; launch was denied because the device was locked
-- Live sensor, microphone, rotation, long-recording, and touch validation: pending
+- Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
+- App version used for direct device validation: `ShotGuide 1.0.0 (34)`.
+- Signed Debug build output: `/private/tmp/REL29NEXT1-signed/Build/Products/Debug-iphoneos/ShotGuide.app`.
+- iPhone 14 Pro direct install/readback: successful for bundle `com.taption.shotguide`; `devicectl device info apps` reported version `1.0.0`, bundle version `34`.
+- Launch readback: successful; `devicectl` reported PID `6658` for `ShotGuide`.
+- Signing readback: Apple Development identity, team `4FWG8XXYM7`, bundle identifier `com.taption.shotguide`.
 
-TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction are separate gates.
+TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction remain separate gates.
 
-## REVIEW8271 corrections
+## MCOPT82901 result
 
-- Recording startup is now owned by a tracked lifecycle task. Backgrounding or stopping during asynchronous writer startup cancels and awaits that task, then stops a backend that completed after cancellation.
-- Multi-photo preview attachment now rejects missing configured layers and video ports instead of silently succeeding with a black tile.
-- Multi-photo preview and photo connections now receive the controller rotation angle.
-- The explicit 20-minute dual-recording UI test now verifies entry into `recording`, keeps asserting that state for the full window, stops the writer, and waits for `idle`; foreground presence alone is no longer a pass.
-- Media paths and captured-media filenames were removed from diagnostics readback and derivative failure events.
+- Added `MultiCamProcessingMode` with `HW only` as the default and `SW + HW` as an explicit choice in the MultiCam settings menu.
+- Persisted the selection at `camera.video.multiCamProcessingMode` and carried it through requested/applied video configuration and diagnostics.
+- `HW only` retains the hardware preview path. `SW + HW` retains the hardware MultiCam graph and adds the bounded Metal latest-frame preview surface; it does not imply a mixed hardware/software encoder topology.
+- Metal unavailability produces an explicit unsupported error and diagnostic event; the service does not silently change the selected mode.
+- Legacy `DualCaptureVideoConfiguration` data without `processingMode` decodes as `HW only`.
 
-## Automated validation commands
+## Automated validation result
+
+Passed:
+
+- `swift test --package-path ShotGuideCameraKit`: 59 tests, 0 failures.
+- Generic iOS Debug app build with `CODE_SIGNING_ALLOWED=NO`.
+- Generic iOS Debug UI `build-for-testing` with `CODE_SIGNING_ALLOWED=NO`.
+- Signed Debug device build for the iPhone destination.
+- `git diff --check`.
+
+Separate target note:
+
+- Direct `xcodebuild -target ShotGuideTests` was attempted. It failed before compiling the app tests because the default workspace package build path could not resolve `CameraContracts`; this is an existing target/package build-layout issue and is not evidence of a failure in the MCOPT change. The app and UI targets compiled successfully with isolated derived-data paths.
+
+Unavailable or not run:
+
+- `xcrun simctl list devices available` reports no available iOS Simulator device, so no Simulator execution result is claimed.
+- The new `HW only`/`SW + HW` menu selection, both preview paths, Metal surface stability, thermal/performance behavior, and actual sensor output were not touched/read back on the iPhone in this pass.
+- Existing physical-device MultiPhoto, AF/rotation, Photos persistence, long-recording, and thermal gates remain independent.
+
+## Required commands
 
 ```sh
 swift test --package-path ShotGuideCameraKit
 
-for package in Packages/*; do
-  swift test --package-path "$package"
-done
-
 xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
-  -sdk iphonesimulator -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' \
+  -destination 'generic/platform=iOS' -configuration Debug \
+  -derivedDataPath /private/tmp/MCOPT82901-dd \
   CODE_SIGNING_ALLOWED=NO build
 
-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
-  -sdk iphoneos -configuration Release \
-  -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
+  -destination 'generic/platform=iOS' -configuration Debug \
+  -derivedDataPath /private/tmp/MCOPT82901-tests \
+  CODE_SIGNING_ALLOWED=NO build-for-testing
 
-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
-  -sdk iphoneos -configuration Debug \
-  -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO analyze
+xcrun devicectl device install app --device C44AF739-127D-572D-AD83-417C7E879045 \
+  /private/tmp/REL29NEXT1-signed/Build/Products/Debug-iphoneos/ShotGuide.app
+xcrun devicectl device process launch --device C44AF739-127D-572D-AD83-417C7E879045 \
+  com.taption.shotguide
 ```
-
-The explicit real-device reliability test additionally requires `-ShotGuideUITestSoak`. It is intentionally skipped on Simulator.
-
-## REVIEW8271 validation result
-
-- `ShotGuideCameraKit`: 53 tests passed.
-- Independent local packages: all 19 package suites passed, covering 41 tests.
-- App unit-test scheme: 43 tests passed.
-- Generic iOS Simulator Debug build: passed.
-- Generic arm64 iOS Release build: passed.
-- Generic arm64 iOS static analysis: passed.
-- UI-test source compiled. Mode navigation, relaunch, and smoke cases passed; the 20-minute soak was correctly skipped without `-ShotGuideUITestSoak`.
-- The album UI case could not be rerun to a product result because CoreSimulator's automation server terminated and the retry was rejected during test-runner preflight with `Busy`. This is an unresolved Simulator infrastructure gate, not evidence that the album flow passed or failed.
-
-The Release build reports three iOS 26 deprecation warnings in `CameraProcessing.swift` for the mutable video-composition instruction APIs. They are recorded below as toolchain debt because replacing that path safely requires output-orientation and saved-raster readback.
 
 ## Remaining engineering gates
 
@@ -68,13 +69,17 @@ The Release build reports three iOS 26 deprecation warnings in `CameraProcessing
 
 The shared packages are active through compatibility products, but the 13 mode packages are policy/state modules and are not direct app-target imports. Moving AVFoundation graph ownership into those packages remains a structural migration, not a review-only patch. Duplicate app and `CameraContracts` models must be removed through explicit adapters before the compatibility products can be retired.
 
+### Multi-camera physical validation
+
+The iPhone 14 Pro must be used to select each processing mode, confirm the visible setting and diagnostic readback, verify the two preview paths, and measure frame delivery, Metal surface age, dropped frames, pressure, thermal state, and memory. A connected iPad or Simulator cannot substitute for the iPhone result.
+
 ### Multi-photo preview truthfulness
 
 An exact four-camera live view is available only when the physical device exposes a sustainable four-device MultiCam set. Other devices need an explicit cached-frame renderer for non-live roles. The current rotating plan reconfigures supported phases and must not be presented as four continuously live sensors.
 
 ### Reliability and synchronization
 
-The automated soak now detects early recording termination, but final acceptance still requires physical-device inspection of both MOV files, all required audio stems, `sync.json`, first and last PTS drift, dropped-frame ratio, peak memory, power, and thermal state. A 750 ms missing-audio fallback and encoder-drop pass/fail thresholds require device-specific policy validation.
+The automated soak detects early recording termination, but final acceptance still requires physical-device inspection of both MOV files, all required audio stems, `sync.json`, first and last PTS drift, dropped-frame ratio, peak memory, power, and thermal state. A 750 ms missing-audio fallback and encoder-drop pass/fail thresholds require device-specific policy validation.
 
 ### Toolchain debt
 

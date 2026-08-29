@@ -18,6 +18,60 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testVisualAuditScreensOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실기기 화면 감사는 iPhone에서만 수행합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        func relaunch(mode: String, step: String, extra: [String] = []) {
+            app.terminate()
+            app = XCUIApplication()
+            app.launchArguments = [
+                "-ShotGuideUITestSkipPhotoSave",
+                "-ShotGuideInitialMode", mode,
+                "-ShotGuideUITestVisualAuditStep", step
+            ] + extra
+            launchAndAssertSurface()
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        relaunch(mode: "photo", step: "photo_portrait")
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        keepScreenshot("01 Photo portrait")
+
+        let status = app.buttons["shotguide.resource.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        status.tap()
+        XCTAssertTrue(app.staticTexts["현재 상태"].waitForExistence(timeout: 5))
+        keepScreenshot("02 Resource status")
+
+        relaunch(mode: "dualCapture", step: "dual_capture_portrait")
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        keepScreenshot("03 Dual capture portrait")
+        let format = app.buttons["camera.dual.video.format.summary"]
+        XCTAssertTrue(format.waitForExistence(timeout: 10))
+        format.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        keepScreenshot("04 Format picker")
+
+        relaunch(
+            mode: "multiPhoto",
+            step: "multi_photo_portrait",
+            extra: ["-ShotGuideSelectAllMultiPhotoRoles", "-ShotGuideUITestMultiPhotoReliability"]
+        )
+        try skipUnsupportedMultiPhotoIfNeeded()
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.preview")
+            .firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        keepScreenshot("05 MultiPhoto portrait")
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        keepScreenshot("06 MultiPhoto landscape")
+    }
+
     func testResourceStatusPanelShowsCurrentStateAndTrend() throws {
         launchAndAssertSurface()
 
@@ -1130,6 +1184,13 @@ final class ShotGuideUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
+    }
+
+    private func keepScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func skipUnsupportedMultiPhotoIfNeeded() throws {

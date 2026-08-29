@@ -38,6 +38,7 @@ struct MultiPhotoPreview: View {
     let onPreviewError: ((Error) -> Void)?
 
     @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
+    @State private var previewInstanceID = UUID()
 
     init(
         service: MultiPhotoCaptureService,
@@ -91,8 +92,40 @@ struct MultiPhotoPreview: View {
             }
         }
         .background(Color.black)
-        .onAppear { surfaces.connect(to: service) }
-        .onDisappear { surfaces.disconnect(from: service) }
+        .onAppear {
+            previewInstanceID = UUID()
+            recordPreviewEvent("multi_photo_ui_preview_appeared")
+            surfaces.connect(to: service)
+        }
+        .onDisappear {
+            recordPreviewEvent("multi_photo_ui_preview_disappeared")
+            surfaces.disconnect(from: service)
+        }
+        .onChange(of: layout) { oldLayout, newLayout in
+            recordPreviewEvent("multi_photo_ui_layout_changed", fields: [
+                "old_layout": oldLayout.rawValue,
+                "new_layout": newLayout.rawValue
+            ])
+        }
+        .onChange(of: videoRotationAngle) { oldAngle, newAngle in
+            recordPreviewEvent("multi_photo_ui_rotation_changed", fields: [
+                "old_rotation": String(format: "%.1f", oldAngle),
+                "new_rotation": String(format: "%.1f", newAngle)
+            ])
+        }
+        .onChange(of: selectedRoles) { oldRoles, newRoles in
+            recordPreviewEvent("multi_photo_ui_selection_changed", fields: [
+                "old_roles": roleList(oldRoles),
+                "new_roles": roleList(newRoles)
+            ])
+        }
+        .onChange(of: surfaces.availableRoles) { oldRoles, newRoles in
+            recordPreviewEvent("multi_photo_ui_surfaces_changed", fields: [
+                "old_surfaces": roleList(oldRoles),
+                "new_surfaces": roleList(newRoles),
+                "reliability": surfaces.reliabilityValue
+            ])
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.preview")
         .accessibilityValue(previewAccessibilityValue)
@@ -267,8 +300,14 @@ struct MultiPhotoPreview: View {
 
             MultiPhotoInteractionView(
                 sourceAspectRatio: sourceAspectRatio,
-                onTap: { onFocus(role, $0) },
-                onLongPress: { onToggleFocusExposureLock(role, $0) }
+                onTap: { point in
+                    recordRoleInteraction("focus_tap", role: role, point: point)
+                    onFocus(role, point)
+                },
+                onLongPress: { point in
+                    recordRoleInteraction("focus_lock_long_press", role: role, point: point)
+                    onToggleFocusExposureLock(role, point)
+                }
             )
 
             if let focusState = focusStates[role], focusState.phase != .idle {
@@ -294,6 +333,7 @@ struct MultiPhotoPreview: View {
             .padding(8)
 
             Button {
+                recordRoleInteraction("selection_toggle", role: role)
                 onToggleSelection(role)
             } label: {
                 Image(systemName: isSelected ? "checkmark" : "circle")
@@ -373,6 +413,41 @@ struct MultiPhotoPreview: View {
             )
         }
         return value
+    }
+
+    private func recordRoleInteraction(
+        _ action: String,
+        role: MultiCameraRole,
+        point: CGPoint? = nil
+    ) {
+        var fields: [String: String] = [
+            "action": action,
+            "role": role.rawValue,
+            "interaction_id": UUID().uuidString,
+            "selected": String(selectedRoles.contains(role)),
+            "has_surface": String(surfaces.availableRoles.contains(role))
+        ]
+        if let point {
+            fields["normalized_x"] = String(format: "%.4f", point.x)
+            fields["normalized_y"] = String(format: "%.4f", point.y)
+        }
+        recordPreviewEvent("multi_photo_ui_interaction", fields: fields)
+    }
+
+    private func recordPreviewEvent(_ event: String, fields: [String: String] = [:]) {
+        var details = fields
+        details["preview_instance_id"] = previewInstanceID.uuidString
+        details["layout"] = layout.rawValue
+        details["roles"] = roles.map(\.rawValue).joined(separator: ",")
+        details["selected_roles"] = roleList(selectedRoles)
+        details["available_surfaces"] = roleList(surfaces.availableRoles)
+        details["rotation"] = String(format: "%.1f", videoRotationAngle)
+        details["policy"] = previewPlan?.policy.rawValue ?? "unavailable"
+        CameraDiagnostics.shared.record(event, fields: details)
+    }
+
+    private func roleList(_ roles: Set<MultiCameraRole>) -> String {
+        MultiCameraRole.allCases.filter(roles.contains).map(\.rawValue).joined(separator: ",")
     }
 
     @ViewBuilder

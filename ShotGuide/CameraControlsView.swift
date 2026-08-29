@@ -148,6 +148,30 @@ private struct ModePickerCenterPreferenceKey: PreferenceKey {
     }
 }
 
+struct ModePickerCenterResolver {
+    static func nearestID(
+        centers: [String: CGFloat],
+        viewportCenter: CGFloat,
+        horizontalDrag: CGFloat
+    ) -> String? {
+        let ordered = centers.sorted {
+            let leftDistance = abs($0.value - viewportCenter)
+            let rightDistance = abs($1.value - viewportCenter)
+            if abs(leftDistance - rightDistance) > 0.5 {
+                return leftDistance < rightDistance
+            }
+            if horizontalDrag < 0 {
+                return $0.value > $1.value
+            }
+            if horizontalDrag > 0 {
+                return $0.value < $1.value
+            }
+            return $0.key < $1.key
+        }
+        return ordered.first?.key
+    }
+}
+
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -162,6 +186,8 @@ struct CameraControlsView: View {
     @State private var modePickerInteraction = ModePickerInteractionCoordinator()
     @State private var modePickerVisualID: String?
     @State private var modePickerCenteredID: String?
+    @State private var modePickerItemCenters: [String: CGFloat] = [:]
+    @State private var modePickerHorizontalDrag: CGFloat = 0
     @State private var modePickerScrollPhase = "idle"
     @State private var modePickerCommitScheduled = false
     @State private var showingVideoFormatPicker = false
@@ -336,6 +362,7 @@ struct CameraControlsView: View {
 
     private var dualVideoSummaryControl: some View {
         Button {
+            recordControlAction("open_format_picker", surface: "dual_video_summary")
             showingVideoFormatPicker = true
         } label: {
             VStack(alignment: .leading, spacing: 1) {
@@ -1099,40 +1126,56 @@ struct CameraControlsView: View {
                 }
             }
             if mode.usesMultiCamSession {
-                HStack(spacing: 10) {
-                    settingMenu(
-                        title: cameraUIString("camera.menu.performancePolicy"),
-                        value: videoPerformancePolicyTitle(settings.videoPerformancePolicy)
-                    ) {
-                        ForEach(VideoPerformancePolicy.allCases, id: \.self) { policy in
-                            Button(videoPerformancePolicyTitle(policy)) {
-                                settings.videoPerformancePolicy = policy
-                                notifySettingsChanged()
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        settingMenu(
+                            title: cameraUIString("camera.menu.performancePolicy"),
+                            value: videoPerformancePolicyTitle(settings.videoPerformancePolicy)
+                        ) {
+                            ForEach(VideoPerformancePolicy.allCases, id: \.self) { policy in
+                                Button(videoPerformancePolicyTitle(policy)) {
+                                    settings.videoPerformancePolicy = policy
+                                    notifySettingsChanged()
+                                }
+                            }
+                        }
+                        settingMenu(
+                            title: cameraUIString("camera.menu.encodingQuality"),
+                            value: videoEncodingQualityTitle(settings.videoEncodingQuality)
+                        ) {
+                            ForEach(VideoEncodingQualityFloor.allCases, id: \.self) { quality in
+                                Button(videoEncodingQualityTitle(quality)) {
+                                    settings.videoEncodingQuality = quality
+                                    notifySettingsChanged()
+                                }
+                            }
+                        }
+                        settingMenu(
+                            title: cameraUIString("camera.menu.encoderTopology"),
+                            value: encoderTopologyTitle(settings.dualEncoderTopology)
+                        ) {
+                            ForEach(DualEncoderTopology.allCases, id: \.self) { topology in
+                                Button(encoderTopologyTitle(topology)) {
+                                    settings.dualEncoderTopology = topology
+                                    notifySettingsChanged()
+                                }
+                                .disabled(topology == .hardwareSoftware || topology == .softwareHardware)
                             }
                         }
                     }
-                    settingMenu(
-                        title: cameraUIString("camera.menu.encodingQuality"),
-                        value: videoEncodingQualityTitle(settings.videoEncodingQuality)
-                    ) {
-                        ForEach(VideoEncodingQualityFloor.allCases, id: \.self) { quality in
-                            Button(videoEncodingQualityTitle(quality)) {
-                                settings.videoEncodingQuality = quality
-                                notifySettingsChanged()
+                    HStack(spacing: 10) {
+                        settingMenu(
+                            title: cameraUIString("camera.menu.multiCamProcessing"),
+                            value: multiCamProcessingModeTitle(settings.multiCamProcessingMode)
+                        ) {
+                            ForEach(MultiCamProcessingMode.allCases, id: \.self) { processingMode in
+                                Button(multiCamProcessingModeTitle(processingMode)) {
+                                    settings.multiCamProcessingMode = processingMode
+                                    notifySettingsChanged()
+                                }
                             }
                         }
-                    }
-                    settingMenu(
-                        title: cameraUIString("camera.menu.encoderTopology"),
-                        value: encoderTopologyTitle(settings.dualEncoderTopology)
-                    ) {
-                        ForEach(DualEncoderTopology.allCases, id: \.self) { topology in
-                            Button(encoderTopologyTitle(topology)) {
-                                settings.dualEncoderTopology = topology
-                                notifySettingsChanged()
-                            }
-                            .disabled(topology == .hardwareSoftware || topology == .softwareHardware)
-                        }
+                        .accessibilityIdentifier("shotguide.camera.multiCamProcessingMode")
                     }
                 }
             }
@@ -1432,6 +1475,8 @@ struct CameraControlsView: View {
                 }
                 .onChanged { value in
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    let projected = value.predictedEndTranslation.width
+                    modePickerHorizontalDrag = abs(projected) > 0.5 ? projected : value.translation.width
                     beginModePickerDragIfNeeded(value)
                 }
                 .onEnded { value in
@@ -1465,15 +1510,17 @@ struct CameraControlsView: View {
 
     private func updateCenteredMode(from centers: [String: CGFloat]) {
         let viewportCenter: CGFloat = 105
-        guard let nearest = centers.min(by: {
-            abs($0.value - viewportCenter) < abs($1.value - viewportCenter)
-        }) else {
+        modePickerItemCenters = centers
+        guard let centeredID = ModePickerCenterResolver.nearestID(
+            centers: centers,
+            viewportCenter: viewportCenter,
+            horizontalDrag: modePickerHorizontalDrag
+        ) else {
             modePickerCenteredID = nil
             return
         }
-        let centeredID = abs(nearest.value - viewportCenter) <= 8 ? nearest.key : nil
         modePickerCenteredID = centeredID
-        if modePickerDragging, let centeredID {
+        if modePickerDragging {
             modePickerInteraction.updatePendingMode(centeredID)
         }
     }
@@ -1520,14 +1567,33 @@ struct CameraControlsView: View {
     }
 
     private func finishModePickerSnap(gestureID: UUID) {
-        modePickerCommitScheduled = false
-        let finalModeID = modePickerCenteredID
+        let finalModeID = ModePickerCenterResolver.nearestID(
+            centers: modePickerItemCenters,
+            viewportCenter: 105,
+            horizontalDrag: modePickerHorizontalDrag
+        )
         guard let finalModeID,
               let finalMode = visibleModes.first(where: { $0.rawValue == finalModeID }) else {
             modePickerInteraction.cancelDrag()
             modePickerDragging = false
+            modePickerCommitScheduled = false
+            modePickerHorizontalDrag = 0
             return
         }
+        withAnimation(.easeOut(duration: 0.18)) {
+            modePickerVisualID = finalModeID
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard self.modePickerDragging,
+                  self.modePickerInteraction.gestureID == gestureID else {
+                self.modePickerCommitScheduled = false
+                return
+            }
+            self.commitModePickerSnap(finalMode, gestureID: gestureID)
+        }
+    }
+
+    private func commitModePickerSnap(_ finalMode: CameraMode, gestureID: UUID) {
         recordModePickerEvent(
             "mode_gesture_centered",
             gestureID: gestureID,
@@ -1551,6 +1617,8 @@ struct CameraControlsView: View {
             )
         }
         modePickerDragging = false
+        modePickerCommitScheduled = false
+        modePickerHorizontalDrag = 0
     }
 
     private func handleModePickerTap(_ candidate: CameraMode) {
@@ -1658,6 +1726,11 @@ struct CameraControlsView: View {
             }
 
             Button {
+                recordControlAction(
+                    "capture_pressed",
+                    surface: "shutter",
+                    fields: ["capture_state": isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle")]
+                )
                 onCapture()
             } label: {
                 shutterShape
@@ -2231,6 +2304,13 @@ struct CameraControlsView: View {
         }
     }
 
+    private func multiCamProcessingModeTitle(_ mode: MultiCamProcessingMode) -> String {
+        switch mode {
+        case .hardwareOnly: cameraUIString("camera.multiCamProcessing.hardwareOnly")
+        case .softwareAndHardware: cameraUIString("camera.multiCamProcessing.softwareAndHardware")
+        }
+    }
+
     private var availableFrameRates: [Double] {
         let formats = activeCameraFormats.filter { format in
             let selectedResolution = settings.videoResolution
@@ -2343,7 +2423,39 @@ struct CameraControlsView: View {
     }
 
     private func notifySettingsChanged() {
+        CameraDiagnostics.shared.record("camera_ui_settings_applied", fields: [
+            "mode": settings.mode.rawValue,
+            "position": settings.position.rawValue,
+            "lens_id": settings.lensID ?? "automatic",
+            "zoom": String(format: "%.3f", settings.zoomFactor),
+            "exposure_bias": String(format: "%.3f", settings.exposureBias),
+            "photo_codec": settings.photoCodec.rawValue,
+            "photo_resolution": settings.photoResolution.rawValue,
+            "video_resolution": settings.videoResolution.rawValue,
+            "frame_rate": String(format: "%.3f", settings.frameRate),
+            "video_codec": settings.videoCodec.rawValue,
+            "hdr": String(settings.hdrEnabled),
+            "multicam_processing_mode": settings.multiCamProcessingMode.rawValue,
+            "stabilization": settings.stabilization.rawValue,
+            "include_audio": String(settings.includeAudio)
+        ])
         onSettingsChanged(settings)
+    }
+
+    private func recordControlAction(
+        _ action: String,
+        surface: String,
+        fields: [String: String] = [:]
+    ) {
+        var details = fields
+        details["action"] = action
+        details["surface"] = surface
+        details["interaction_id"] = UUID().uuidString
+        details["mode"] = mode.rawValue
+        details["expanded"] = String(isExpanded)
+        details["recording"] = String(isRecording)
+        details["capture_ready"] = String(isCaptureReady)
+        CameraDiagnostics.shared.record("camera_ui_control_action", fields: details)
     }
 
     private func setGridPreset(_ preset: CameraGridPreset) {
