@@ -1550,6 +1550,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             session.addConnection(dataConnection)
             previewFrameSourceGeneration &+= 1
             let sourceGeneration = previewFrameSourceGeneration
+            previewFrameTimestamps.removeValue(forKey: role)
+            previewFrameStatistics.removeValue(forKey: role)
+            previewTransitionContinuity.removeValue(forKey: role)
             previewFrameSourceGenerations[role] = sourceGeneration
             let delegate = PreviewFrameDelegate(
                 role: role,
