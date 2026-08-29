@@ -1000,7 +1000,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                   mtlTexture: frame.texture,
                   options: [.colorSpace: colorSpace]
               ) else {
-            stateLock.withLock { renderFailureCount += 1 }
+            stateLock.withLock {
+                guard let role = views[ObjectIdentifier(view)]?.role else { return }
+                var slot = slots[role] ?? SurfaceSlot()
+                slot.needsDraw = true
+                slots[role] = slot
+                renderFailureCount += 1
+            }
             return
         }
         // AVCaptureConnection already applies the requested video rotation and
