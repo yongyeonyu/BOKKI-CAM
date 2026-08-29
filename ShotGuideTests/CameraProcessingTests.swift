@@ -79,6 +79,51 @@ final class CameraProcessingTests: XCTestCase {
             ).level,
             .critical
         )
+
+        let balancedPressure = nominal.withCaptureMetrics(
+            cameraHardwareCost: 0.85,
+            cameraSystemPressureCost: nil,
+            droppedFrameCount: 0,
+            writerBackPressureCount: 0
+        )
+        XCTAssertEqual(
+            CameraResourceHealth.evaluate(
+                snapshot: balancedPressure,
+                plan: ResourceFeatureGate.plan(snapshot: balancedPressure, profile: .unknown)
+            ).level,
+            .stable
+        )
+
+        let nearThermalLimit = nominal.withCaptureMetrics(
+            cameraHardwareCost: 0.90,
+            cameraSystemPressureCost: nil,
+            droppedFrameCount: 0,
+            writerBackPressureCount: 0
+        )
+        XCTAssertEqual(
+            CameraResourceHealth.evaluate(
+                snapshot: nearThermalLimit,
+                plan: ResourceFeatureGate.plan(snapshot: nearThermalLimit, profile: .unknown)
+            ).level,
+            .attention
+        )
+
+        let fair = CameraResourceHealth.evaluate(
+            snapshot: nominal,
+            plan: nominalPlan,
+            thermalStateOverride: "fair"
+        )
+        XCTAssertEqual(fair.level, .attention)
+        XCTAssertFalse(fair.isThrottlingWarning)
+
+        let serious = CameraResourceHealth.evaluate(
+            snapshot: nominal,
+            plan: nominalPlan,
+            thermalStateOverride: "serious"
+        )
+        XCTAssertEqual(serious.level, .limiting)
+        XCTAssertTrue(serious.isThrottlingWarning)
+        XCTAssertEqual(serious.statusTitle, "스로틀링 경고")
     }
 
     func testDNGMetadataBuildsCalibrationProfile() throws {

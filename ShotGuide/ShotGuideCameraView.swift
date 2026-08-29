@@ -546,6 +546,11 @@ struct GuideEditorView: View {
         } message: {
             Text(camera.lastError ?? "")
         }
+        .alert("스로틀링 경고", isPresented: thermalWarningPresented) {
+            Button("확인", role: .cancel) { camera.dismissThermalWarning() }
+        } message: {
+            Text(camera.thermalWarningMessage ?? "")
+        }
     }
 
     private var modeBinding: Binding<CameraMode> {
@@ -662,6 +667,13 @@ struct GuideEditorView: View {
         Binding(
             get: { camera.lastError != nil },
             set: { if !$0 { camera.lastError = nil } }
+        )
+    }
+
+    private var thermalWarningPresented: Binding<Bool> {
+        Binding(
+            get: { camera.thermalWarningMessage != nil },
+            set: { if !$0 { camera.dismissThermalWarning() } }
         )
     }
 
@@ -2002,7 +2014,7 @@ private struct CameraResourceStatusOverlay: View {
 
     var body: some View {
         Button(action: onTap) {
-            Label(health.level.title, systemImage: health.level.symbolName)
+            Label(health.statusTitle, systemImage: health.statusSymbolName)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 11)
@@ -2041,7 +2053,7 @@ private struct CameraResourceStatusPanel: View {
         NavigationStack {
             List {
                 Section("현재 상태") {
-                    LabeledContent("상태", value: health.level.title)
+                    LabeledContent("상태", value: health.statusTitle)
                     LabeledContent("열", value: health.thermalState)
                     LabeledContent("메모리", value: health.memoryPressure)
                     LabeledContent("적용 tier", value: health.tier)

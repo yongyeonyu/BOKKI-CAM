@@ -69,6 +69,7 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertFalse(serious.usesMachineLearning)
         XCTAssertTrue(serious.shouldReduceFrameRate)
         XCTAssertFalse(serious.shouldReduceResolution)
+        XCTAssertTrue(serious.shouldSafelyFinishRecording)
 
         let critical = DualCaptureResourceGovernor().decide(
             snapshot: DualCaptureResourceSnapshot(

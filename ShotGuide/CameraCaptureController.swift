@@ -90,6 +90,8 @@ enum CameraResourceHealthLevel: String, CaseIterable, Sendable {
 }
 
 struct CameraResourceHealth: Equatable, Sendable {
+    private static let nearThermalLimitCameraCost = 0.90
+
     let level: CameraResourceHealthLevel
     let thermalState: String
     let memoryPressure: String
@@ -108,11 +110,19 @@ struct CameraResourceHealth: Equatable, Sendable {
 
     static func evaluate(
         snapshot: RuntimeResourceSnapshot?,
-        plan: ResourceAllocationPlan?
+        plan: ResourceAllocationPlan?,
+        thermalStateOverride: String? = nil
     ) -> Self {
         guard let snapshot else { return .unavailable }
-        let thermal = snapshot.thermalState.lowercased()
+        let thermal = (thermalStateOverride ?? snapshot.thermalState).lowercased()
         let memory = snapshot.memoryPressure.lowercased()
+        let cameraLoadNearThermalLimit = [
+            snapshot.cameraHardwareCost,
+            snapshot.cameraSystemPressureCost
+        ].contains { cost in
+            guard let cost else { return false }
+            return cost.isFinite && cost >= Self.nearThermalLimitCameraCost
+        }
         let level: CameraResourceHealthLevel
         if thermal == "critical" || memory == "critical" {
             level = .critical
@@ -120,14 +130,14 @@ struct CameraResourceHealth: Equatable, Sendable {
             level = .limiting
         } else if snapshot.droppedFrameCount > 0 || snapshot.writerBackPressureCount > 0 {
             level = .highLoad
-        } else if thermal == "fair" || snapshot.lowPowerMode || plan?.tier == .balanced {
+        } else if thermal == "fair" || cameraLoadNearThermalLimit {
             level = .attention
         } else {
             level = .stable
         }
         return Self(
             level: level,
-            thermalState: snapshot.thermalState,
+            thermalState: thermal,
             memoryPressure: snapshot.memoryPressure,
             tier: plan?.tier.rawValue ?? "unknown",
             droppedFrameCount: snapshot.droppedFrameCount,
@@ -135,8 +145,22 @@ struct CameraResourceHealth: Equatable, Sendable {
         )
     }
 
+    var isThrottlingWarning: Bool {
+        thermalState == "serious" || thermalState == "critical"
+    }
+
+    var statusTitle: String {
+        if thermalState == "unknown" { return "확인 중" }
+        return thermalState == "serious" ? "스로틀링 경고" : level.title
+    }
+
+    var statusSymbolName: String {
+        if thermalState == "unknown" { return "questionmark.circle.fill" }
+        return thermalState == "serious" ? "exclamationmark.triangle.fill" : level.symbolName
+    }
+
     var accessibilityValue: String {
-        "상태 (level.title), 열 (thermalState), 메모리 (memoryPressure), 리소스 (tier)"
+        "상태 \(statusTitle), 열 \(thermalState), 메모리 \(memoryPressure), 리소스 \(tier)"
     }
 }
 
@@ -322,6 +346,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var recentThumbnail: UIImage?
     @Published private(set) var recentResult: CaptureResult?
     @Published var lastError: String?
+    @Published private(set) var thermalWarningMessage: String?
     @Published private(set) var diagnosticsExportStatus: String?
     @Published private(set) var diagnosticsShareURL: URL?
     @Published private(set) var locationTaggingStatus = "위치 태그 꺼짐"
@@ -425,6 +450,7 @@ final class CameraCaptureController: ObservableObject {
     private var dualResourceMonitorTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
+    private var lastThermalWarningState: String?
     private var pendingVideoSaveTask: Task<Void, Never>?
     private var deferredControlTask: Task<Void, Never>?
     private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -3907,7 +3933,23 @@ final class CameraCaptureController: ObservableObject {
                 } else {
                     result = try await captureService.stopRecording()
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
-                    if settings.mode == .dualAspect, let sourceURL = result.fileURL {
+                    if prioritizeDurableSave, let sourceURL = result.fileURL {
+                        if shouldSaveToPhotos {
+                            try await saveVideosToPhotoLibrary(
+                                [sourceURL],
+                                metadataSnapshot: metadataSnapshot
+                            )
+                            result.savedToPhotos = true
+                        }
+                        CameraDiagnostics.shared.record("recording_native_original_preserved", fields: [
+                            "mode": settings.mode.rawValue,
+                            "thermal_state": Self.thermalStateName(thermalState),
+                            "saved_to_photos": String(result.savedToPhotos)
+                        ])
+                    }
+                    if !prioritizeDurableSave,
+                       settings.mode == .dualAspect,
+                       let sourceURL = result.fileURL {
                         do {
                             let cropConfiguration = dualAspectPreviewConfiguration
                             let set = try await dualAspectProcessor.process(
@@ -3994,7 +4036,8 @@ final class CameraCaptureController: ObservableObject {
                             }
                         }
                     }
-                    if settings.mode != .dualAspect,
+                    if !prioritizeDurableSave,
+                       settings.mode != .dualAspect,
                        let item = colorEffectSnapshot.item,
                        let sourceURL = result.fileURL {
                         do {
@@ -4130,12 +4173,21 @@ final class CameraCaptureController: ObservableObject {
                 guard let self, !Task.isCancelled, isRecording else { return }
                 let decision = await multiCamService.handleResourcePressure()
                 dualHighCostPreviewEnabled = decision.usesHighCostPreview
+                let thermalWarning = decision.reasons.contains("thermal_serious")
+                    || decision.reasons.contains("thermal_critical")
                 guard decision.shouldSafelyFinishRecording, !isBusy else { continue }
-                CameraDiagnostics.shared.record("multicam_recording_safe_finish_requested", fields: [
-                    "tier": decision.tier.rawValue,
-                    "reasons": decision.reasons.joined(separator: ",")
-                ])
-                stopRecording()
+                CameraDiagnostics.shared.record(
+                    thermalWarning
+                        ? "multicam_recording_thermal_warning_finalize_requested"
+                        : "multicam_recording_safe_finish_requested",
+                    fields: [
+                        "tier": decision.tier.rawValue,
+                        "reasons": decision.reasons.joined(separator: ","),
+                        "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
+                        "recording_elapsed_seconds": String(format: "%.1f", recordingDuration)
+                    ]
+                )
+                stopRecording(deferPhotoLibrarySave: thermalWarning)
                 return
             }
         }
@@ -5187,9 +5239,19 @@ final class CameraCaptureController: ObservableObject {
         let diagnostics = CameraDiagnostics.shared
         let health = CameraResourceHealth.evaluate(
             snapshot: diagnostics.runtimeResourceSnapshot,
-            plan: diagnostics.resourceAllocationPlan
+            plan: diagnostics.resourceAllocationPlan,
+            thermalStateOverride: Self.thermalStateName(ProcessInfo.processInfo.thermalState)
         )
         resourceHealth = health
+        let warningState = health.isThrottlingWarning ? health.thermalState : nil
+        if warningState != lastThermalWarningState {
+            lastThermalWarningState = warningState
+            thermalWarningMessage = warningState.map { state in
+                state == "critical"
+                    ? "기기 온도가 위험 수준입니다. 지금까지의 녹화 원본을 먼저 저장합니다."
+                    : "기기 온도가 스로틀링 단계에 진입했습니다. 지금까지의 녹화를 정상 종료하고 원본을 저장합니다."
+            }
+        }
         let now = Date()
         if resourceHistory.last?.health != health {
             resourceHistory.append(CameraResourceHistorySample(timestamp: now, health: health))
@@ -5200,19 +5262,46 @@ final class CameraCaptureController: ObservableObject {
 
     private func handleDualResourcePressure(memoryWarning: Bool) {
         refreshResourceHealth()
-        guard settings.mode.usesMultiCamSession else { return }
+        let thermalWarning = resourceHealth.isThrottlingWarning
+        guard settings.mode.usesMultiCamSession else {
+            if thermalWarning, isRecording, !isBusy {
+                CameraDiagnostics.shared.record("recording_thermal_warning_finalize_requested", fields: [
+                    "mode": settings.mode.rawValue,
+                    "thermal_state": resourceHealth.thermalState,
+                    "recording_elapsed_seconds": String(format: "%.1f", recordingDuration)
+                ])
+                stopRecording()
+            }
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             let decision = await multiCamService.handleResourcePressure(memoryWarning: memoryWarning)
             dualHighCostPreviewEnabled = decision.usesHighCostPreview
-            if decision.shouldSafelyFinishRecording, isRecording {
-                CameraDiagnostics.shared.record("multicam_recording_safe_finish_requested", fields: [
-                    "tier": decision.tier.rawValue,
-                    "reasons": decision.reasons.joined(separator: ",")
-                ])
-                stopRecording()
+            let decisionThermalWarning = decision.reasons.contains("thermal_serious")
+                || decision.reasons.contains("thermal_critical")
+            if isRecording,
+               !isBusy,
+               decision.shouldSafelyFinishRecording || thermalWarning || decisionThermalWarning {
+                let shouldDeferPhotoLibrarySave = thermalWarning || decisionThermalWarning
+                CameraDiagnostics.shared.record(
+                    shouldDeferPhotoLibrarySave
+                        ? "multicam_recording_thermal_warning_finalize_requested"
+                        : "multicam_recording_safe_finish_requested",
+                    fields: [
+                        "tier": decision.tier.rawValue,
+                        "reasons": decision.reasons.joined(separator: ","),
+                        "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
+                        "recording_elapsed_seconds": String(format: "%.1f", recordingDuration)
+                    ]
+                )
+                stopRecording(deferPhotoLibrarySave: shouldDeferPhotoLibrarySave)
             }
         }
+    }
+
+    func dismissThermalWarning() {
+        thermalWarningMessage = nil
     }
 
     private func sessionName(for object: Any?) -> String {
