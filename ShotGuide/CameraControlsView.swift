@@ -506,6 +506,8 @@ struct CameraControlsView: View {
                 .padding(12)
             }
             .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 360)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.94))
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
@@ -1788,6 +1790,8 @@ struct CameraControlsView: View {
                     .padding(12)
                 }
                 .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, maxHeight: 360)
+                .foregroundStyle(.white)
+                .background(Color.black.opacity(0.94))
             }
             .accessibilityLabel("\(title), \(value)")
         }
