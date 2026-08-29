@@ -1175,13 +1175,13 @@ struct CameraControlsView: View {
 
             if settings.waveformEnabled {
                 Button(action: onEdit) {
-                    Label("웨이브폼 조정", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label("마이크 위젯 조정", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 40)
                         .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("shotguide.audio.waveform.edit")
+                .accessibilityIdentifier("shotguide.audio.microphone.edit")
             }
 
             if settings.position == .front || mode.usesMultiCamSession {
