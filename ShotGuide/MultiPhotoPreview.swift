@@ -111,12 +111,19 @@ struct MultiPhotoPreview: View {
         return "\(policy);live=\(live);cached=\(cached);rotating=\(rotating);refreshing=\(refreshing);surfaces=\(persistent);\(surfaces.reliabilityValue)"
     }
 
+    private var displayedRoles: [MultiCameraRole] {
+        let requested = Array(roles.prefix(3))
+        guard let previewPlan else { return requested }
+        let unavailable = Set(previewPlan.unavailableRoles)
+        return requested.filter { !unavailable.contains($0) }
+    }
+
     private var grid2x2: some View {
         LazyVGrid(
             columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)],
             spacing: 2
         ) {
-            ForEach(Array(roles.prefix(4)), id: \.self) { role in
+            ForEach(Array(displayedRoles.prefix(4)), id: \.self) { role in
                 tile(for: role)
                     .aspectRatio(1, contentMode: .fit)
             }
@@ -126,7 +133,7 @@ struct MultiPhotoPreview: View {
 
     private var rearThree: some View {
         GeometryReader { proxy in
-            let visibleRoles = Array(roles.prefix(3))
+            let visibleRoles = displayedRoles
             let spacing: CGFloat = 5
             let horizontalInset: CGFloat = 8
             let tileWidth = max(1, (proxy.size.width - horizontalInset * 2 - spacing) / 2)
@@ -168,13 +175,13 @@ struct MultiPhotoPreview: View {
 
     private var heroPlusThree: some View {
         VStack(spacing: 2) {
-            if let hero = roles.first {
+            if let hero = displayedRoles.first {
                 tile(for: hero)
                     .aspectRatio(16 / 9, contentMode: .fit)
             }
-            if roles.count > 1 {
+            if displayedRoles.count > 1 {
                 HStack(spacing: 2) {
-                    ForEach(Array(roles.dropFirst().prefix(3)), id: \.self) { role in
+                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
                         tile(for: role)
                             .aspectRatio(1, contentMode: .fit)
                     }
@@ -187,13 +194,13 @@ struct MultiPhotoPreview: View {
 
     private var verticalFilmstrip: some View {
         HStack(spacing: 2) {
-            if let hero = roles.first {
+            if let hero = displayedRoles.first {
                 tile(for: hero)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if roles.count > 1 {
+            if displayedRoles.count > 1 {
                 VStack(spacing: 2) {
-                    ForEach(Array(roles.dropFirst().prefix(3)), id: \.self) { role in
+                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
                         tile(for: role)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -206,13 +213,13 @@ struct MultiPhotoPreview: View {
 
     private var horizontalFilmstrip: some View {
         VStack(spacing: 2) {
-            if let hero = roles.first {
+            if let hero = displayedRoles.first {
                 tile(for: hero)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if roles.count > 1 {
+            if displayedRoles.count > 1 {
                 HStack(spacing: 2) {
-                    ForEach(Array(roles.dropFirst().prefix(3)), id: \.self) { role in
+                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
                         tile(for: role)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -225,7 +232,7 @@ struct MultiPhotoPreview: View {
 
     private var carousel: some View {
         HStack(spacing: 2) {
-            ForEach(Array(roles.prefix(4)), id: \.self) { role in
+            ForEach(Array(displayedRoles.prefix(4)), id: \.self) { role in
                 tile(for: role)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .aspectRatio(3 / 4, contentMode: .fit)

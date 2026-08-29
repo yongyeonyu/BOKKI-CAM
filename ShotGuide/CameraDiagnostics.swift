@@ -699,10 +699,8 @@ enum ShotGuideDiagnosticsICloudExporter {
             try transferItem(packageURL, destinationURL)
         } else {
             let stagingDirectory = stagingDirectoryURL
-                ?? fileManager.temporaryDirectory.appendingPathComponent(
-                    "ShotGuideDiagnosticsUpload",
-                    isDirectory: true
-                )
+                ?? packageURL.deletingLastPathComponent()
+                    .appendingPathComponent("PendingUploads", isDirectory: true)
             try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
             let stagingURL = stagingDirectory.appendingPathComponent(
                 ".icloud-upload-\(UUID().uuidString)-\(packageURL.lastPathComponent)",
@@ -716,7 +714,11 @@ enum ShotGuideDiagnosticsICloudExporter {
                     destinationURL: destinationURL
                 )
             } catch {
-                try? fileManager.removeItem(at: stagingURL)
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "diagnostics_icloud_export_failed",
+                    fields: ["staging_path": stagingURL.path]
+                )
                 throw error
             }
         }
