@@ -1301,22 +1301,30 @@ struct CameraControlsView: View {
     }
 
     private var modePicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(visibleModes) { candidate in
-                    Button {
-                        handleModePickerTap(candidate)
-                    } label: {
-                        modePickerItem(candidate)
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(visibleModes) { candidate in
+                        Button {
+                            handleModePickerTap(candidate)
+                        } label: {
+                            modePickerItem(candidate)
+                        }
+                        .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
+                        .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
+                        .accessibilityAddTraits(mode == candidate ? .isSelected : [])
+                        .id(candidate.rawValue)
                     }
-                    .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
-                    .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
-                    .accessibilityAddTraits(mode == candidate ? .isSelected : [])
-                    .id(candidate.rawValue)
+                }
+                .padding(.horizontal, 71)
+                .scrollTargetLayout()
+            }
+            .onChange(of: modePickerVisualID) { _, newID in
+                guard let newID else { return }
+                withAnimation(.snappy(duration: 0.2)) {
+                    reader.scrollTo(newID, anchor: .center)
                 }
             }
-            .padding(.horizontal, 71)
-            .scrollTargetLayout()
         }
         .frame(width: 210, height: 48)
         .accessibilityIdentifier("shotguide.camera.modePicker")
