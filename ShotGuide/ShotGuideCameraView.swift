@@ -2029,9 +2029,9 @@ private struct CameraResourceStatusOverlay: View {
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("기기 상태")
         .accessibilityValue(health.accessibilityValue)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .padding(.top, 12)
-        .padding(.leading, 16)
+        .padding(.trailing, 16)
     }
 
     private var statusColor: Color {
