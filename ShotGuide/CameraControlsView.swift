@@ -1324,6 +1324,7 @@ struct CameraControlsView: View {
         .accessibilityValue(mode.rawValue)
         .disabled(isRecording)
         .scrollPosition(id: $modePickerVisualID, anchor: .center)
+        .defaultScrollAnchor(.center)
         .scrollTargetBehavior(.viewAligned)
         .onAppear {
             modePickerVisualID = mode.rawValue
