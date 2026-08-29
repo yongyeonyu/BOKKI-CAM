@@ -25,10 +25,21 @@ struct GuideEditorView: View {
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
     @State private var showingResourceStatus = false
+    @State private var isRideHUDEditing = false
+    @State private var rideHUDDragOrigin: CGPoint?
+    @State private var rideHUDScaleOrigin: Double?
+    @State private var isWaveformEditing = false
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
     @AppStorage("shotguide.creator.opacity") private var creatorOpacity = 0.82
+    @AppStorage("camera.rideHUD.normalizedX") private var rideHUDNormalizedX = 0.70
+    @AppStorage("camera.rideHUD.normalizedY") private var rideHUDNormalizedY = 0.40
+    @AppStorage("camera.rideHUD.scale") private var rideHUDScale = 1.0
+    @AppStorage("camera.rideHUD.opacity") private var rideHUDOpacity = 1.0
+    @AppStorage("camera.waveform.normalizedX") private var waveformNormalizedX = 0.5
+    @AppStorage("camera.waveform.normalizedY") private var waveformNormalizedY = 0.72
+    @AppStorage("camera.waveform.scale") private var waveformScale = 1.0
 
     init() {
         let store = UserDefaultsGuideStore()
@@ -45,7 +56,6 @@ struct GuideEditorView: View {
             let multiPhotoPreviewTop = proxy.safeAreaInsets.top + (portraitLayout ? 126 : 82)
             let multiPhotoPreviewBottom = proxy.safeAreaInsets.bottom + (portraitLayout ? 138 : 104)
             let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
-            let rideHUDTop = proxy.safeAreaInsets.top + (portraitLayout ? 190 : 168)
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -225,7 +235,15 @@ struct GuideEditorView: View {
                         mask: camera.dualPreviewConfiguration.pipMask ?? .roundedRectangle,
                         onSelect: camera.setDualPreviewMode,
                         onSwap: camera.flipCamera,
-                        onToggleMask: camera.toggleDualPreviewMask
+                        onToggleMask: camera.toggleDualPreviewMask,
+                        rideHUDEnabled: camera.settings.rideHUDEnabled,
+                        isRideHUDEditing: isRideHUDEditing,
+                        onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
+                        onToggleRideHUDEditing: {
+                            guard camera.settings.rideHUDEnabled else { return }
+                            isRideHUDEditing.toggle()
+                        },
+                        onSetRideHUDOpacity: setRideHUDOpacity
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 156)
@@ -233,17 +251,40 @@ struct GuideEditorView: View {
                 }
 
                 if camera.settings.mode == .dualCapture,
-                   camera.settings.locationTaggingEnabled {
-                    RideTelemetryHUD(
-                        location: camera.rideLocation,
-                        track: camera.rideTrack,
-                        authorization: camera.rideLocationAuthorization,
-                        motionMonitor: camera.levelMonitor
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, rideHUDTop)
-                    .padding(.trailing, 18)
-                    .allowsHitTesting(false)
+                   camera.settings.rideHUDEnabled {
+                    GeometryReader { hudProxy in
+                        let width = rideHUDWidth(in: hudProxy.size)
+                        RideTelemetryHUD(
+                            location: camera.rideLocation,
+                            track: camera.rideTrack,
+                            authorization: camera.rideLocationAuthorization,
+                            motionMonitor: camera.levelMonitor,
+                            width: width,
+                            opacity: rideHUDOpacity
+                        )
+                        .position(rideHUDCenter(in: hudProxy.size, width: width))
+                        .overlay {
+                            if isRideHUDEditing {
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                                    .frame(width: width)
+                                    .overlay(alignment: .topLeading) {
+                                        Label("HUD 조정", systemImage: "hand.draw")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 4)
+                                            .background(.yellow, in: Capsule())
+                                            .offset(x: 8, y: -14)
+                                    }
+                            }
+                        }
+                        .simultaneousGesture(rideHUDDragGesture(in: hudProxy.size))
+                        .simultaneousGesture(rideHUDMagnificationGesture(in: hudProxy.size))
+                        .allowsHitTesting(isRideHUDEditing)
+                        .accessibilityHint(isRideHUDEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "GPS HUD 메뉴에서 조정을 시작할 수 있습니다.")
+                    }
+                    .ignoresSafeArea()
                 }
 
                 if camera.settings.mode == .multiPhoto {
@@ -274,29 +315,26 @@ struct GuideEditorView: View {
                 if camera.settings.mode.requiresVideoRecording,
                    camera.settings.mode != .timeLapse,
                    camera.settings.includeAudio {
-                    if camera.audioWaveforms.isEmpty {
-                        CameraAudioWaveformOverlay(snapshots: [])
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 205)
-                            .allowsHitTesting(false)
-                    } else if camera.activeCaptureGraph == .multiCam {
-                        MultiCamAudioWaveformOverlay(
-                            snapshots: camera.audioWaveforms,
-                            configuration: camera.dualPreviewConfiguration
-                        )
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                    } else if camera.activeCaptureGraph == .dualAspect {
-                        DualAspectAudioWaveformOverlay(snapshots: camera.audioWaveforms)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                    } else {
-                        CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 205)
-                            .allowsHitTesting(false)
+                    AudioWaveformPlacement(
+                        normalizedX: $waveformNormalizedX,
+                        normalizedY: $waveformNormalizedY,
+                        scale: $waveformScale,
+                        isEditing: isWaveformEditing
+                    ) {
+                        if camera.audioWaveforms.isEmpty {
+                            CameraAudioWaveformOverlay(snapshots: [])
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        } else if camera.activeCaptureGraph == .multiCam {
+                            MultiCamAudioWaveformOverlay(
+                                snapshots: camera.audioWaveforms,
+                                configuration: camera.dualPreviewConfiguration
+                            )
+                        } else if camera.activeCaptureGraph == .dualAspect {
+                            DualAspectAudioWaveformOverlay(snapshots: camera.audioWaveforms)
+                        } else {
+                            CameraAudioWaveformOverlay(snapshots: camera.audioWaveforms)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        }
                     }
                 }
 
@@ -341,7 +379,7 @@ struct GuideEditorView: View {
                     // the data model, but are intentionally hidden in camera parity.
                     onAdvancedSettings: { showingAdvancedSettings = true },
                     onGuides: {},
-                    onEdit: {},
+                    onEdit: { isWaveformEditing.toggle() },
                     orientationLock: camera.orientationLock,
                     onOrientationLockChanged: camera.setOrientationLock
                 )
@@ -522,6 +560,85 @@ struct GuideEditorView: View {
             get: { camera.settings },
             set: { camera.applySettings($0) }
         )
+    }
+
+    private func setRideHUDEnabled(_ enabled: Bool) {
+        var updated = camera.settings
+        updated.rideHUDEnabled = enabled
+        camera.applySettings(updated)
+        if !enabled {
+            isRideHUDEditing = false
+        }
+    }
+
+    private func setRideHUDOpacity(_ opacity: Double) {
+        rideHUDOpacity = min(max(opacity, 0.35), 1)
+    }
+
+    private func rideHUDWidth(in size: CGSize) -> CGFloat {
+        let base = min(320, max(180, size.width * 0.57))
+        return min(max(180, size.width - 36), base * rideHUDScale)
+    }
+
+    private func rideHUDCenter(in size: CGSize, width: CGFloat) -> CGPoint {
+        let horizontalInset = width / 2 + 18
+        let x = min(max(rideHUDNormalizedX * size.width, horizontalInset), size.width - horizontalInset)
+        let yInset = min(max(132, size.height * 0.16), 220)
+        let y = min(max(rideHUDNormalizedY * size.height, yInset), size.height - yInset)
+        return CGPoint(x: x, y: y)
+    }
+
+    private func rideHUDDragGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                guard isRideHUDEditing, size.width > 0, size.height > 0 else { return }
+                if rideHUDDragOrigin == nil {
+                    rideHUDDragOrigin = CGPoint(x: rideHUDNormalizedX, y: rideHUDNormalizedY)
+                }
+                guard let origin = rideHUDDragOrigin else { return }
+                rideHUDNormalizedX = min(
+                    max(origin.x + value.translation.width / size.width, 0.08),
+                    0.92
+                )
+                rideHUDNormalizedY = min(
+                    max(origin.y + value.translation.height / size.height, 0.16),
+                    0.84
+                )
+            }
+            .onEnded { _ in
+                rideHUDDragOrigin = nil
+                CameraDiagnostics.shared.record("hud_layout_changed", fields: [
+                    "mode": CameraMode.dualCapture.rawValue,
+                    "orientation": camera.cameraOrientationState.interfaceOrientation.rawValue,
+                    "normalized_x": rideHUDNormalizedX.formatted(.number.precision(.fractionLength(3))),
+                    "normalized_y": rideHUDNormalizedY.formatted(.number.precision(.fractionLength(3))),
+                    "scale": rideHUDScale.formatted(.number.precision(.fractionLength(2))),
+                    "opacity": rideHUDOpacity.formatted(.number.precision(.fractionLength(2)))
+                ])
+            }
+    }
+
+    private func rideHUDMagnificationGesture(in size: CGSize) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                guard isRideHUDEditing, size.width > 0 else { return }
+                if rideHUDScaleOrigin == nil {
+                    rideHUDScaleOrigin = rideHUDScale
+                }
+                guard let origin = rideHUDScaleOrigin else { return }
+                rideHUDScale = min(max(origin * Double(value), 0.75), 1.45)
+            }
+            .onEnded { _ in
+                rideHUDScaleOrigin = nil
+                CameraDiagnostics.shared.record("hud_layout_changed", fields: [
+                    "mode": CameraMode.dualCapture.rawValue,
+                    "orientation": camera.cameraOrientationState.interfaceOrientation.rawValue,
+                    "normalized_x": rideHUDNormalizedX.formatted(.number.precision(.fractionLength(3))),
+                    "normalized_y": rideHUDNormalizedY.formatted(.number.precision(.fractionLength(3))),
+                    "scale": rideHUDScale.formatted(.number.precision(.fractionLength(2))),
+                    "opacity": rideHUDOpacity.formatted(.number.precision(.fractionLength(2)))
+                ])
+            }
     }
 
     private func openPhotoLibrary() {
@@ -953,6 +1070,11 @@ private struct DualPreviewLayoutBar: View {
     let onSelect: (MultiCamPreviewLayoutMode) -> Void
     let onSwap: () -> Void
     let onToggleMask: () -> Void
+    let rideHUDEnabled: Bool
+    let isRideHUDEditing: Bool
+    let onToggleRideHUD: () -> Void
+    let onToggleRideHUDEditing: () -> Void
+    let onSetRideHUDOpacity: (Double) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -982,6 +1104,41 @@ private struct DualPreviewLayoutBar: View {
             .accessibilityLabel(mask == .circle
                 ? cameraUIString("camera.dual.maskCircle")
                 : cameraUIString("camera.dual.maskRounded"))
+            Menu {
+                Button(action: onToggleRideHUD) {
+                    Label(
+                        rideHUDEnabled ? "GPS HUD 끄기" : "GPS HUD 켜기",
+                        systemImage: rideHUDEnabled ? "map.fill" : "map"
+                    )
+                }
+                Button(action: onToggleRideHUDEditing) {
+                    Label(
+                        isRideHUDEditing ? "HUD 조정 완료" : "HUD 조정",
+                        systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
+                    )
+                }
+                .disabled(!rideHUDEnabled)
+                if rideHUDEnabled {
+                    Section("투명도") {
+                        ForEach([0.45, 0.65, 0.8, 1.0], id: \.self) { opacity in
+                            Button {
+                                onSetRideHUDOpacity(opacity)
+                            } label: {
+                                Label(
+                                    "\(Int(opacity * 100))%",
+                                    systemImage: abs(opacity - 1) < 0.01 ? "circle.fill" : "circle"
+                                )
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: rideHUDEnabled ? "map.fill" : "map")
+                    .frame(width: 32, height: 30)
+            }
+            .accessibilityLabel("GPS HUD")
+            .accessibilityValue(rideHUDEnabled ? "켜짐" : "꺼짐")
+            .accessibilityIdentifier("shotguide.ride.hud.menu")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -1532,10 +1689,12 @@ private struct RideTelemetryHUD: View {
     let track: [RideCoordinate]
     let authorization: CLAuthorizationStatus
     @ObservedObject var motionMonitor: CameraLevelMonitor
+    let width: CGFloat
+    let opacity: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RideMapCard(location: location, track: track)
+            RideMapCard(location: location, track: track, width: width - 18)
 
             HStack(spacing: 8) {
                 RideTelemetryMetric(title: "속도", value: speedValue, unit: "km/h")
@@ -1550,7 +1709,7 @@ private struct RideTelemetryHUD: View {
                 .minimumScaleFactor(0.7)
         }
         .padding(9)
-        .frame(width: 224)
+        .frame(width: width)
         .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -1559,6 +1718,7 @@ private struct RideTelemetryHUD: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("shotguide.ride.hud")
         .accessibilityLabel("자전거 GPS HUD, (locationStatus)")
+        .opacity(opacity)
     }
 
     private var speedValue: String {
@@ -1592,6 +1752,118 @@ private struct RideTelemetryHUD: View {
     }
 }
 
+private struct AudioWaveformPlacement<Content: View>: View {
+    @Binding var normalizedX: Double
+    @Binding var normalizedY: Double
+    @Binding var scale: Double
+    let isEditing: Bool
+    let content: () -> Content
+
+    @State private var dragOrigin: CGPoint?
+    @State private var scaleOrigin: Double?
+
+    init(
+        normalizedX: Binding<Double>,
+        normalizedY: Binding<Double>,
+        scale: Binding<Double>,
+        isEditing: Bool,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        _normalizedX = normalizedX
+        _normalizedY = normalizedY
+        _scale = scale
+        self.isEditing = isEditing
+        self.content = content
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let baseWidth = min(max(240, proxy.size.width - 36), 360)
+            let baseHeight = min(max(150, proxy.size.height * 0.30), 260)
+            let effectiveWidth = baseWidth * scale
+            let effectiveHeight = baseHeight * scale
+            let centerX = min(
+                max(normalizedX * proxy.size.width, effectiveWidth / 2 + 18),
+                proxy.size.width - effectiveWidth / 2 - 18
+            )
+            let centerY = min(
+                max(normalizedY * proxy.size.height, effectiveHeight / 2 + 18),
+                proxy.size.height - effectiveHeight / 2 - 18
+            )
+
+            ZStack {
+                content()
+                    .frame(width: baseWidth, height: baseHeight)
+                    .scaleEffect(scale)
+
+                if isEditing {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                        .frame(width: effectiveWidth, height: effectiveHeight)
+                        .overlay(alignment: .topLeading) {
+                            Label("웨이브폼 조정", systemImage: "waveform")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(.yellow, in: Capsule())
+                                .offset(y: -30)
+                        }
+                }
+            }
+            .position(x: centerX, y: centerY)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        guard isEditing, proxy.size.width > 0, proxy.size.height > 0 else { return }
+                        if dragOrigin == nil {
+                            dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
+                        }
+                        guard let origin = dragOrigin else { return }
+                        normalizedX = min(
+                            max(origin.x + value.translation.width / proxy.size.width, 0.08),
+                            0.92
+                        )
+                        normalizedY = min(
+                            max(origin.y + value.translation.height / proxy.size.height, 0.08),
+                            0.92
+                        )
+                    }
+                    .onEnded { _ in
+                        dragOrigin = nil
+                        recordLayout()
+                    }
+            )
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        guard isEditing else { return }
+                        if scaleOrigin == nil {
+                            scaleOrigin = scale
+                        }
+                        guard let origin = scaleOrigin else { return }
+                        scale = min(max(origin * Double(value), 0.65), 1.6)
+                    }
+                    .onEnded { _ in
+                        scaleOrigin = nil
+                        recordLayout()
+                    }
+            )
+            .allowsHitTesting(isEditing)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func recordLayout() {
+        CameraDiagnostics.shared.record("audio_waveform_layout_changed", fields: [
+            "orientation": UIDevice.current.orientation.rawValue.description,
+            "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
+            "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
+            "scale": scale.formatted(.number.precision(.fractionLength(2)))
+        ])
+    }
+}
+
 private struct RideTelemetryMetric: View {
     let title: String
     let value: String
@@ -1620,6 +1892,7 @@ private struct RideTelemetryMetric: View {
 private struct RideMapCard: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
+    let width: CGFloat
 
     @State private var position: MapCameraPosition = .automatic
 
@@ -1652,7 +1925,8 @@ private struct RideMapCard: View {
                     .background(.black.opacity(0.62), in: Capsule())
             }
         }
-        .frame(height: 112)
+        .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 200)
+        .frame(height: max(90, min(200, width * 0.5)))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onAppear { updateCamera(for: location) }
         .onChange(of: location) { _, newLocation in

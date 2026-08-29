@@ -796,7 +796,7 @@ final class CameraCaptureController: ObservableObject {
     private func updateLocationService(active: Bool) {
         let rideHUD = active
             && settings.mode == .dualCapture
-            && settings.locationTaggingEnabled
+            && settings.rideHUDEnabled
         locationService.update(
             enabled: settings.locationTaggingEnabled,
             active: active,
@@ -3143,7 +3143,8 @@ final class CameraCaptureController: ObservableObject {
         settings = updated
         Self.saveSettings(updated)
         if previousSettings.mode != updated.mode
-            || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled {
+            || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled
+            || previousSettings.rideHUDEnabled != updated.rideHUDEnabled {
             updateLocationService(active: isLifecycleActive)
         }
         updateSystemCameraContext()
@@ -5540,6 +5541,11 @@ final class CameraCaptureController: ObservableObject {
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
         ) as? Bool ?? false
+        if let storedRideHUD = defaults.object(forKey: "camera.rideHUD.enabled") as? Bool {
+            settings.rideHUDEnabled = storedRideHUD
+        } else {
+            settings.rideHUDEnabled = settings.locationTaggingEnabled
+        }
         if let policy = defaults.string(forKey: "camera.output.storagePolicy")
             .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) {
             settings.outputStoragePolicy = policy
@@ -5596,6 +5602,7 @@ final class CameraCaptureController: ObservableObject {
             settings.locationTaggingEnabled,
             forKey: "camera.metadata.locationTagging"
         )
+        defaults.set(settings.rideHUDEnabled, forKey: "camera.rideHUD.enabled")
         defaults.set(
             settings.outputStoragePolicy.rawValue,
             forKey: "camera.output.storagePolicy"
@@ -5804,10 +5811,13 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             forKey: .outputFormat
         ) ?? .heif
         saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
-        outputStoragePolicy = try values.decodeIfPresent(
+        let decodedOutputStoragePolicy = try values.decodeIfPresent(
             CaptureOutputStoragePolicy.self,
             forKey: .outputStoragePolicy
         ) ?? .processedOnly
+        outputStoragePolicy = schemaVersion >= 4
+            ? decodedOutputStoragePolicy
+            : .processedOnly
         photoLibraryIdentifiers = try values.decodeIfPresent(
             [String: String].self,
             forKey: .photoLibraryIdentifiers

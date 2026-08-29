@@ -155,6 +155,7 @@ struct CameraControlsView: View {
     @State private var modePickerVisualID: String?
     @State private var modePickerScrollPhase = "idle"
     @State private var modePickerCommitScheduled = false
+    @State private var showingVideoFormatPicker = false
     @Binding var mode: CameraMode
     @Binding var settings: CaptureSettings
     @Binding var isRecording: Bool
@@ -421,23 +422,8 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        Menu {
-            Section(cameraUIString("camera.menu.resolution")) {
-                ForEach(videoResolutionChoices, id: \.self) { resolution in
-                    Button(videoResolutionLabel(resolution)) {
-                        setVideoResolution(resolution)
-                    }
-                    .disabled(!supportsVideoResolution(resolution))
-                }
-            }
-            Section(cameraUIString("camera.menu.frameRate")) {
-                ForEach(videoFrameRateChoices, id: \.self) { frameRate in
-                    Button("\(Int(frameRate)) FPS") {
-                        settings.frameRate = frameRate
-                        notifySettingsChanged()
-                    }
-                }
-            }
+        Button {
+            showingVideoFormatPicker = true
         } label: {
             HStack(spacing: 5) {
                 Text(currentVideoResolutionTitle)
@@ -451,6 +437,60 @@ struct CameraControlsView: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 38)
             .background(.white.opacity(0.22), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingVideoFormatPicker) {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(cameraUIString("camera.menu.resolution"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                    ForEach(videoResolutionChoices, id: \.self) { resolution in
+                        Button {
+                            setVideoResolution(resolution)
+                            showingVideoFormatPicker = false
+                        } label: {
+                            HStack {
+                                Text(videoResolutionLabel(resolution))
+                                Spacer()
+                                if settings.videoResolution == resolution {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 40)
+                    }
+                    Divider()
+                        .padding(.vertical, 4)
+                    Text(cameraUIString("camera.menu.frameRate"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                    ForEach(videoFrameRateChoices, id: \.self) { frameRate in
+                        Button {
+                            settings.frameRate = frameRate
+                            notifySettingsChanged()
+                            showingVideoFormatPicker = false
+                        } label: {
+                            HStack {
+                                Text("\(Int(frameRate)) FPS")
+                                Spacer()
+                                if abs(settings.frameRate - frameRate) < 0.1 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 40)
+                    }
+                }
+                .padding(12)
+            }
+            .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 360)
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
@@ -1111,6 +1151,17 @@ struct CameraControlsView: View {
                 compactToggle(title: cameraUIString("camera.analysis.vectorscope"), symbol: "circle.hexagongrid", isOn: vectorscopeBinding)
             }
 
+            if settings.waveformEnabled {
+                Button(action: onEdit) {
+                    Label("웨이브폼 조정", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("shotguide.audio.waveform.edit")
+            }
+
             if settings.position == .front || mode.usesMultiCamSession {
                 HStack(spacing: 10) {
                     compactToggle(
@@ -1664,22 +1715,53 @@ struct CameraControlsView: View {
     private func settingMenu<Content: View>(
         title: String,
         value: String,
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        Menu {
-            content()
-        } label: {
-            VStack(spacing: 3) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.66))
-                Text(value)
-                    .font(.caption.weight(.semibold))
-            }
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        ScrollableSettingMenu(title: title, value: value, content: content)
+    }
+
+    private struct ScrollableSettingMenu<Content: View>: View {
+        let title: String
+        let value: String
+        let content: () -> Content
+        @State private var isPresented = false
+
+        init(
+            title: String,
+            value: String,
+            @ViewBuilder content: @escaping () -> Content
+        ) {
+            self.title = title
+            self.value = value
+            self.content = content
         }
-        .accessibilityLabel("\(title), \(value)")
+
+        var body: some View {
+            Button {
+                isPresented = true
+            } label: {
+                VStack(spacing: 3) {
+                    Text(title)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.66))
+                    Text(value)
+                        .font(.caption.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $isPresented) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        content()
+                    }
+                    .padding(12)
+                }
+                .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, maxHeight: 360)
+            }
+            .accessibilityLabel("\(title), \(value)")
+        }
     }
 
     private var zoomRange: ClosedRange<Double> {

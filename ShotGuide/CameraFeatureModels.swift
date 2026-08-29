@@ -796,6 +796,7 @@ struct CaptureSettings: Equatable, Sendable {
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool
     var locationTaggingEnabled: Bool
+    var rideHUDEnabled: Bool
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
 
@@ -852,6 +853,7 @@ struct CaptureSettings: Equatable, Sendable {
         focusExposureLocked: false,
         autoMacroEnabled: true,
         locationTaggingEnabled: false,
+        rideHUDEnabled: false,
         saveToPhotos: true,
         outputStoragePolicy: .processedOnly
     )
