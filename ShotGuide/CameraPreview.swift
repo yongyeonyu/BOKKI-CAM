@@ -3320,7 +3320,26 @@ final class MultiCamPreviewView: UIView {
         guard let connection = layer.connection else { return }
         if connection.isVideoRotationAngleSupported(rotationAngle) {
             connection.videoRotationAngle = rotationAngle
+            return
         }
+
+        let fallbackAngle: CGFloat = bounds.height > bounds.width ? 90 : 0
+        guard connection.isVideoRotationAngleSupported(fallbackAngle) else {
+            CameraDiagnostics.shared.record("multicam_preview_rotation_unsupported", fields: [
+                "requested_angle": String(describing: rotationAngle),
+                "fallback_angle": String(describing: fallbackAngle),
+                "preview_width": String(describing: bounds.width),
+                "preview_height": String(describing: bounds.height)
+            ])
+            return
+        }
+        connection.videoRotationAngle = fallbackAngle
+        CameraDiagnostics.shared.record("multicam_preview_rotation_fallback", fields: [
+            "requested_angle": String(describing: rotationAngle),
+            "applied_angle": String(describing: fallbackAngle),
+            "preview_width": String(describing: bounds.width),
+            "preview_height": String(describing: bounds.height)
+        ])
     }
 
     private final class PreviewLayerContainer: UIView {

@@ -1963,15 +1963,28 @@ private struct SceneOrientationReader: UIViewRepresentable {
 private final class SceneOrientationReaderView: UIView {
     var onChange: ((UIInterfaceOrientation) -> Void)?
     private var lastOrientation: UIInterfaceOrientation?
+    private var hasScheduledOrientationReport = false
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         reportOrientation()
+        scheduleOrientationReport()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         reportOrientation()
+        scheduleOrientationReport()
+    }
+
+    private func scheduleOrientationReport() {
+        guard !hasScheduledOrientationReport else { return }
+        hasScheduledOrientationReport = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.hasScheduledOrientationReport = false
+            self.reportOrientation()
+        }
     }
 
     func reportOrientation() {
