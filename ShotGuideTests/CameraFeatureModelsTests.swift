@@ -23,6 +23,19 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testKoreanDualCameraResolutionLabelsAreCompact() {
+        let locale = Locale(identifier: "ko")
+
+        XCTAssertEqual(
+            String(localized: "camera.menu.frontResolution", bundle: .main, locale: locale),
+            "전면"
+        )
+        XCTAssertEqual(
+            String(localized: "camera.menu.backResolution", bundle: .main, locale: locale),
+            "후면"
+        )
+    }
+
     func testPersistedCreativeLUTRequestsFramesBeforeLibraryLoad() {
         XCTAssertFalse(CameraCaptureController.requiresLUTPreviewFrames(
             identifier: "identity",

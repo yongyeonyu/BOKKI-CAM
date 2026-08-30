@@ -67,6 +67,29 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
     }
 
+    func testDualFormatSummaryUsesCompactKoreanCameraLabelsOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "듀얼 포맷 라벨 UI 검증은 simulator demo에서 실행합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-AppleLanguages",
+            "(ko)"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let summary = app.buttons["camera.dual.video.format.summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10))
+        XCTAssertTrue(summary.label.contains("전면:"))
+        XCTAssertTrue(summary.label.contains("후면:"))
+        XCTAssertFalse(summary.label.contains("전면 해상도"))
+        XCTAssertFalse(summary.label.contains("후면 해상도"))
+        XCTAssertEqual(summary.frame.height, 38, accuracy: 1)
+        keepScreenshot("CAM30LBL01-compact-dual-camera-labels")
+    }
+
     func testOverlayGridSlotEditorPersistsPreviewOnlyDocumentOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "사용자 오버레이 그리드 UI 검증은 simulator demo에서 실행합니다.")
         app.launchArguments = [
