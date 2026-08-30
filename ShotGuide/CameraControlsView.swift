@@ -974,8 +974,6 @@ struct CameraControlsView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 4)
-        .background(.black.opacity(0.34), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
