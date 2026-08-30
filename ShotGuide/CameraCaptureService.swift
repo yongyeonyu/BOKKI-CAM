@@ -34,7 +34,7 @@ actor CameraCaptureService {
     private var currentAudioInput: AVCaptureDeviceInput?
     private var preparedAudioInput: AVCaptureDeviceInput?
     private var microphoneReadinessReport = MicrophoneReadinessReport.unavailable
-    private var currentSettings = CaptureSettings.default
+    private var currentSettings = ShotGuideCaptureSettings.default
     private var capability = CaptureCapability.unavailable
     private var lifecycle: CaptureLifecycle = .idle
     private var activeGraph: CaptureGraphDescriptor?
@@ -47,7 +47,7 @@ actor CameraCaptureService {
     private var movieContinuation: CheckedContinuation<CaptureResult, Error>?
     private var movieStopTimeoutTask: Task<Void, Never>?
     private var timeLapseRecorder: TimeLapseRecordingCoordinator?
-    private var recordingSettings: CaptureSettings?
+    private var recordingSettings: ShotGuideCaptureSettings?
     private var recordingURL: URL?
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
     private var captureControls: [AVCaptureControl] = []
@@ -323,7 +323,7 @@ actor CameraCaptureService {
 
     // MARK: Session lifecycle
 
-    func start(settings: CaptureSettings = .default) async throws -> CaptureCapability {
+    func start(settings: ShotGuideCaptureSettings = .default) async throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
         lifecycle = .configuring
         CameraDiagnostics.shared.record("single_session_start_begin", fields: [
@@ -375,7 +375,7 @@ actor CameraCaptureService {
     /// Rebuilds the active single-camera graph in place. Authorization and
     /// physical-device discovery were already completed by `start`, so normal
     /// mode and lens transitions keep the same session and frame sink alive.
-    func reconfigure(settings: CaptureSettings) throws -> CaptureCapability {
+    func reconfigure(settings: ShotGuideCaptureSettings) throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
@@ -599,7 +599,7 @@ actor CameraCaptureService {
         capability
     }
 
-    func currentCaptureSettings() -> CaptureSettings {
+    func currentCaptureSettings() -> ShotGuideCaptureSettings {
         currentSettings
     }
 
@@ -614,7 +614,7 @@ actor CameraCaptureService {
     // MARK: Photo and video capture
 
     func capturePhoto(
-        settings: CaptureSettings? = nil,
+        settings: ShotGuideCaptureSettings? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> CaptureResult {
         let previousSettings = currentSettings
@@ -758,7 +758,7 @@ actor CameraCaptureService {
     }
 
     func captureBurst(
-        settings: CaptureSettings? = nil,
+        settings: ShotGuideCaptureSettings? = nil,
         count: Int = 10,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> [CaptureResult] {
@@ -836,7 +836,7 @@ actor CameraCaptureService {
     }
 
     private func performPhotoCapture(
-        _ settings: CaptureSettings,
+        _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
         allowsFocusStack: Bool = true
     ) async throws -> CaptureResult {
@@ -857,7 +857,7 @@ actor CameraCaptureService {
     }
 
     private func performNativePhotoCapture(
-        _ settings: CaptureSettings,
+        _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization,
         focusStackPlan: FocusStackPlan
     ) async throws -> CaptureResult {
@@ -889,7 +889,7 @@ actor CameraCaptureService {
 
     private func finalizedPhotoResult(
         _ result: CaptureResult,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
         var transformed = transformedPhotoResult(result, settings: settings)
         transformed = portraitProcessedResult(transformed, settings: settings)
@@ -917,7 +917,7 @@ actor CameraCaptureService {
         return transformed
     }
 
-    private func makeFocusStackPlan(settings: CaptureSettings) -> FocusStackPlan {
+    private func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
         guard let device = currentVideoInput?.device else { return .nativeSingleFrame }
         let nearSubject = settings.autoMacroEnabled
             && (device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38)
@@ -931,7 +931,7 @@ actor CameraCaptureService {
     }
 
     private func shouldExecuteFocusStack(
-        settings: CaptureSettings,
+        settings: ShotGuideCaptureSettings,
         plan: FocusStackPlan
     ) -> Bool {
         guard settings.mode == .photo,
@@ -946,7 +946,7 @@ actor CameraCaptureService {
     }
 
     private func performFocusStackCapture(
-        _ settings: CaptureSettings,
+        _ settings: ShotGuideCaptureSettings,
         plan: FocusStackPlan
     ) async throws -> CaptureResult {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
@@ -1120,7 +1120,7 @@ actor CameraCaptureService {
 
     private func portraitProcessedResult(
         _ result: CaptureResult,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
         guard settings.mode == .portrait,
               settings.photoCodec != .raw,
@@ -1152,7 +1152,7 @@ actor CameraCaptureService {
 
     private func transformedPhotoResult(
         _ result: CaptureResult,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
         guard settings.aspectRatio != .fourByThree,
               settings.mode == .photo,
@@ -1178,7 +1178,7 @@ actor CameraCaptureService {
         )
     }
 
-    private func centerCroppedPhotoData(_ data: Data, settings: CaptureSettings) -> Data? {
+    private func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let requestedRatio: CGFloat = switch settings.aspectRatio {
@@ -1208,7 +1208,7 @@ actor CameraCaptureService {
     }
 
     func startRecording(
-        settings: CaptureSettings? = nil,
+        settings: ShotGuideCaptureSettings? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws {
         var requested = settings ?? currentSettings
@@ -1727,7 +1727,7 @@ actor CameraCaptureService {
         currentSettings.focusExposureLocked = locked
     }
 
-    func applyManualControls(_ settings: CaptureSettings) throws {
+    func applyManualControls(_ settings: ShotGuideCaptureSettings) throws {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
         currentSettings.exposureControlMode = settings.exposureControlMode
         currentSettings.manualISO = settings.manualISO
@@ -1853,7 +1853,7 @@ actor CameraCaptureService {
 
     // MARK: Private configuration
 
-    private func configureSession(for settings: CaptureSettings) throws {
+    private func configureSession(for settings: ShotGuideCaptureSettings) throws {
         let settings = settings.enforcingAudioPolicy()
         guard let device = resolveDevice(for: settings) else {
             throw CaptureError.cameraUnavailable
@@ -2074,7 +2074,7 @@ actor CameraCaptureService {
     /// configured inside the session transaction because several of these
     /// switches rebuild the photo pipeline and can otherwise interrupt the
     /// live preview.
-    private func configurePhotoQualityPipeline(for settings: CaptureSettings) {
+    private func configurePhotoQualityPipeline(for settings: ShotGuideCaptureSettings) {
         let usesProcessedPhoto = settings.photoCodec != .raw
         let policy = CameraQualityPolicy.decision(requested: .maximum)
 
@@ -2104,7 +2104,7 @@ actor CameraCaptureService {
             && photoOutput.isContentAwareDistortionCorrectionSupported
     }
 
-    private func configureDevice(_ device: AVCaptureDevice, for settings: CaptureSettings) throws {
+    private func configureDevice(_ device: AVCaptureDevice, for settings: ShotGuideCaptureSettings) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
@@ -2260,7 +2260,7 @@ actor CameraCaptureService {
     /// lens change. Let the public camera controls finish their AF/AE settle
     /// window first; otherwise close subjects are frequently captured during
     /// focus travel even though the preview settles a moment later.
-    private func settleFocusAndExposure(for settings: CaptureSettings) async throws {
+    private func settleFocusAndExposure(for settings: ShotGuideCaptureSettings) async throws {
         guard settings.mode.isPhotoMode,
               let device = currentVideoInput?.device else { return }
 
@@ -2296,7 +2296,7 @@ actor CameraCaptureService {
     }
 
     private func configureModeSpecificCapture(
-        for settings: CaptureSettings,
+        for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
     ) throws {
         guard let input = currentVideoInput else { throw CaptureError.notConfigured }
@@ -2450,7 +2450,7 @@ actor CameraCaptureService {
     private func preferredPhotoFormat(
         for device: AVCaptureDevice,
         requiresDepth: Bool,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice.Format? {
         let candidates = device.formats
             .filter { !requiresDepth || !$0.supportedDepthDataFormats.isEmpty }
@@ -2504,7 +2504,7 @@ actor CameraCaptureService {
 
     private func preferredVideoFormat(
         for device: AVCaptureDevice,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let candidates = device.formats.filter { format in
@@ -2553,7 +2553,7 @@ actor CameraCaptureService {
 
     private func preferredCinematicFormat(
         for device: AVCaptureDevice,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let requestedFrameRate = settings.frameRate > 0 ? settings.frameRate : 30
@@ -2603,7 +2603,7 @@ actor CameraCaptureService {
     }
 
     private func selectedPhotoDimensions(
-        for settings: CaptureSettings,
+        for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
     ) -> CMVideoDimensions {
         let supported = device.activeFormat.supportedMaxPhotoDimensions
@@ -2718,7 +2718,7 @@ actor CameraCaptureService {
         }
     }
 
-    private func configureMovieOutput(for settings: CaptureSettings) {
+    private func configureMovieOutput(for settings: ShotGuideCaptureSettings) {
         guard let connection = movieOutput.connection(with: .video) else { return }
         if movieOutput.availableVideoCodecTypes.contains(settings.videoCodec.avCodec),
            movieOutput.supportedOutputSettingsKeys(for: connection).contains(AVVideoCodecKey) {
@@ -2797,7 +2797,7 @@ actor CameraCaptureService {
     }
 
     private func makePhotoSettings(
-        for settings: CaptureSettings,
+        for settings: ShotGuideCaptureSettings,
         livePhotoURL: URL?,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality
     ) throws -> AVCapturePhotoSettings {
@@ -2899,7 +2899,7 @@ actor CameraCaptureService {
 
     private func enrichedMetadataSnapshot(
         _ snapshot: CaptureMetadataSnapshot?,
-        settings: CaptureSettings
+        settings: ShotGuideCaptureSettings
     ) -> CaptureMetadataSnapshot {
         let device = currentVideoInput?.device
         let captureFields = [
@@ -3125,7 +3125,7 @@ actor CameraCaptureService {
         continuation.resume(with: result)
     }
 
-    private func resolveDevice(for settings: CaptureSettings) -> AVCaptureDevice? {
+    private func resolveDevice(for settings: ShotGuideCaptureSettings) -> AVCaptureDevice? {
         let position: AVCaptureDevice.Position = settings.position == .front ? .front : .back
         let devices = discoverDevices().filter { $0.position == position }
         if let lensID = settings.lensID, let lens = devices.first(where: { $0.uniqueID == lensID }) {
@@ -3249,7 +3249,7 @@ private extension CaptureFlashMode {
 }
 
 private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
-    private let settings: CaptureSettings
+    private let settings: ShotGuideCaptureSettings
     private let capturedAt: Date
     private let lensPosition: Float?
     private let focusStackPlan: FocusStackPlan
@@ -3265,7 +3265,7 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
     private var didComplete = false
 
     init(
-        settings: CaptureSettings,
+        settings: ShotGuideCaptureSettings,
         livePhotoURL: URL?,
         capturedAt: Date,
         lensPosition: Float?,

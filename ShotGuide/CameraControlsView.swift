@@ -1,3 +1,4 @@
+import enum CameraCore.CameraMode
 import enum CameraCore.CaptureOutputStoragePolicy
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
@@ -64,7 +65,7 @@ extension CameraLens {
     }
 }
 
-extension CaptureSettings {
+extension ShotGuideCaptureSettings {
     var clampedZoom: Double { min(max(zoomFactor, 0.5), 10) }
     var clampedExposure: Double { min(max(Double(exposureBias), -2), 2) }
 
@@ -210,7 +211,7 @@ struct CameraControlsView: View {
     @State private var modePickerDragOccurred = false
     @State private var showingVideoFormatPicker = false
     @Binding var mode: CameraMode
-    @Binding var settings: CaptureSettings
+    @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
     @Binding var isRecordingPaused: Bool
     @Binding var isExpanded: Bool
@@ -243,7 +244,7 @@ struct CameraControlsView: View {
     let onEdit: () -> Void
     let onResourceStatus: () -> Void
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
-    let onSettingsChanged: (CaptureSettings) -> Void
+    let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
@@ -253,7 +254,7 @@ struct CameraControlsView: View {
 
     init(
         mode: Binding<CameraMode>,
-        settings: Binding<CaptureSettings>,
+        settings: Binding<ShotGuideCaptureSettings>,
         isRecording: Binding<Bool>,
         isRecordingPaused: Binding<Bool> = .constant(false),
         isExpanded: Binding<Bool>,
@@ -285,7 +286,7 @@ struct CameraControlsView: View {
         onEdit: @escaping () -> Void = {},
         onResourceStatus: @escaping () -> Void = {},
         onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
-        onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in },
+        onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
     ) {
@@ -2813,7 +2814,7 @@ struct CameraFramingOverlay: View {
 
 private struct CameraControlsPreview: View {
     @State private var mode: CameraMode = .photo
-    @State private var settings = CaptureSettings.default
+    @State private var settings = ShotGuideCaptureSettings.default
     @State private var isRecording = false
     @State private var isExpanded = true
 

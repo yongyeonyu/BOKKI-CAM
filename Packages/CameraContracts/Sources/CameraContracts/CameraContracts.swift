@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CameraMode: String, CaseIterable, Codable, Sendable {
+public enum CameraMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case photo
     case portrait
     case pano
@@ -15,13 +15,23 @@ public enum CameraMode: String, CaseIterable, Codable, Sendable {
     case dualAspect
     case creator
 
-    public var recordsVideo: Bool {
+    public var id: String { rawValue }
+
+    public var requiresVideoRecording: Bool {
         switch self {
         case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo, .dualCapture, .dualAspect, .creator:
             return true
         case .photo, .portrait, .pano, .spatialPhoto, .multiPhoto:
             return false
         }
+    }
+
+    public var recordsVideo: Bool { requiresVideoRecording }
+
+    public var isPhotoMode: Bool { !requiresVideoRecording }
+
+    public var usesMultiCamSession: Bool {
+        self == .dualCapture || self == .creator
     }
 }
 
@@ -581,6 +591,9 @@ public enum VideoCodec: String, Codable, CaseIterable, Sendable {
 }
 
 public struct CaptureSettings: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
     public var mode: CameraMode
     public var position: CameraPosition
     public var lensID: String?
@@ -599,6 +612,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     public var saveToPhotos: Bool
 
     public init(mode: CameraMode = .photo, position: CameraPosition = .back, lensID: String? = nil, zoomFactor: Double = 1, exposureEV: Double = 0, focusPosition: Double? = nil, frameRate: Double = 30, width: Int = 1920, height: Int = 1080, photoCodec: PhotoCodec = .heif, videoCodec: VideoCodec = .hevc, aspectRatio: AspectRatio = .fourByThree, hdrEnabled: Bool = true, stabilizationEnabled: Bool = true, includeAudio: Bool = true, saveToPhotos: Bool = true) {
+        self.schemaVersion = Self.currentSchemaVersion
         self.mode = mode
         self.position = position
         self.lensID = lensID
@@ -615,9 +629,95 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         self.stabilizationEnabled = stabilizationEnabled
         self.includeAudio = includeAudio
         self.saveToPhotos = saveToPhotos
+        enforceAudioPolicy()
     }
 
     public static let `default` = CaptureSettings()
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case mode
+        case position
+        case lensID
+        case zoomFactor
+        case exposureEV
+        case focusPosition
+        case frameRate
+        case width
+        case height
+        case photoCodec
+        case videoCodec
+        case aspectRatio
+        case hdrEnabled
+        case stabilizationEnabled
+        case includeAudio
+        case saveToPhotos
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let storedVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 0
+        guard storedVersion <= Self.currentSchemaVersion else {
+            throw CaptureSettingsMigrationError.unsupportedSchemaVersion(
+                storedVersion,
+                latestSupported: Self.currentSchemaVersion
+            )
+        }
+
+        let defaults = Self.default
+        schemaVersion = Self.currentSchemaVersion
+        mode = try values.decodeIfPresent(CameraMode.self, forKey: .mode) ?? defaults.mode
+        position = try values.decodeIfPresent(CameraPosition.self, forKey: .position) ?? defaults.position
+        lensID = try values.decodeIfPresent(String.self, forKey: .lensID)
+        zoomFactor = try values.decodeIfPresent(Double.self, forKey: .zoomFactor) ?? defaults.zoomFactor
+        exposureEV = try values.decodeIfPresent(Double.self, forKey: .exposureEV) ?? defaults.exposureEV
+        focusPosition = try values.decodeIfPresent(Double.self, forKey: .focusPosition)
+        frameRate = try values.decodeIfPresent(Double.self, forKey: .frameRate) ?? defaults.frameRate
+        width = try values.decodeIfPresent(Int.self, forKey: .width) ?? defaults.width
+        height = try values.decodeIfPresent(Int.self, forKey: .height) ?? defaults.height
+        photoCodec = try values.decodeIfPresent(PhotoCodec.self, forKey: .photoCodec) ?? defaults.photoCodec
+        videoCodec = try values.decodeIfPresent(VideoCodec.self, forKey: .videoCodec) ?? defaults.videoCodec
+        aspectRatio = try values.decodeIfPresent(AspectRatio.self, forKey: .aspectRatio) ?? defaults.aspectRatio
+        hdrEnabled = try values.decodeIfPresent(Bool.self, forKey: .hdrEnabled) ?? defaults.hdrEnabled
+        stabilizationEnabled = try values.decodeIfPresent(Bool.self, forKey: .stabilizationEnabled)
+            ?? defaults.stabilizationEnabled
+        includeAudio = try values.decodeIfPresent(Bool.self, forKey: .includeAudio) ?? defaults.includeAudio
+        saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? defaults.saveToPhotos
+        enforceAudioPolicy()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
+        try values.encode(mode, forKey: .mode)
+        try values.encode(position, forKey: .position)
+        try values.encodeIfPresent(lensID, forKey: .lensID)
+        try values.encode(zoomFactor, forKey: .zoomFactor)
+        try values.encode(exposureEV, forKey: .exposureEV)
+        try values.encodeIfPresent(focusPosition, forKey: .focusPosition)
+        try values.encode(frameRate, forKey: .frameRate)
+        try values.encode(width, forKey: .width)
+        try values.encode(height, forKey: .height)
+        try values.encode(photoCodec, forKey: .photoCodec)
+        try values.encode(videoCodec, forKey: .videoCodec)
+        try values.encode(aspectRatio, forKey: .aspectRatio)
+        try values.encode(hdrEnabled, forKey: .hdrEnabled)
+        try values.encode(stabilizationEnabled, forKey: .stabilizationEnabled)
+        try values.encode(includeAudio, forKey: .includeAudio)
+        try values.encode(saveToPhotos, forKey: .saveToPhotos)
+    }
+
+    private mutating func enforceAudioPolicy() {
+        if mode == .timeLapse {
+            includeAudio = false
+        } else if mode.requiresVideoRecording {
+            includeAudio = true
+        }
+    }
+}
+
+public enum CaptureSettingsMigrationError: Error, Equatable, Sendable {
+    case unsupportedSchemaVersion(Int, latestSupported: Int)
 }
 
 public struct CaptureClock: Codable, Equatable, Sendable {

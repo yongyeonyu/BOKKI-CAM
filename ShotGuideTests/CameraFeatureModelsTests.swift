@@ -3,7 +3,10 @@ import AudioToolbox
 import CoreGraphics
 import CoreLocation
 import ImageIO
+import enum CameraCore.CameraMode
 import struct CameraCore.CaptureClock
+import struct CameraCore.CaptureGraphSignature
+import struct CameraCore.CaptureSettings
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoCapturePhase
@@ -238,6 +241,43 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraMode.creator.requiresVideoRecording)
     }
 
+    func testShotGuideSettingsBridgePreservesCommonCaptureContract() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.position = .front
+        settings.lensID = "front-wide"
+        settings.zoomFactor = 2
+        settings.exposureBias = 1.25
+        settings.focusControlMode = .manual
+        settings.manualFocusPosition = 0.7
+        settings.videoResolution = .uhd4K
+        settings.frameRate = 60
+        settings.videoCodec = .h264
+        settings.aspectRatio = .sixteenByNine
+        settings.hdrEnabled = false
+        settings.stabilization = .off
+        settings.includeAudio = false
+        settings.saveToPhotos = false
+
+        let contract: CaptureSettings = settings.contractSettings
+
+        XCTAssertEqual(contract.mode, .video)
+        XCTAssertEqual(contract.position, .front)
+        XCTAssertEqual(contract.lensID, "front-wide")
+        XCTAssertEqual(contract.zoomFactor, 2)
+        XCTAssertEqual(contract.exposureEV, 1.25)
+        XCTAssertEqual(contract.focusPosition ?? -1, 0.7, accuracy: 0.0001)
+        XCTAssertEqual(contract.width, 3840)
+        XCTAssertEqual(contract.height, 2160)
+        XCTAssertEqual(contract.frameRate, 60)
+        XCTAssertEqual(contract.videoCodec, .h264)
+        XCTAssertEqual(contract.aspectRatio, .sixteenByNine)
+        XCTAssertFalse(contract.hdrEnabled)
+        XCTAssertFalse(contract.stabilizationEnabled)
+        XCTAssertTrue(contract.includeAudio)
+        XCTAssertFalse(contract.saveToPhotos)
+    }
+
     func testNearestSupportedVideoFrameRateUsesSupportedLowerRange() {
         let ranges: [(minimum: Double, maximum: Double)] = [
             (24, 30),
@@ -274,7 +314,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testCaptureGraphsKeepMovieOutputOutOfPhotoModes() {
-        var photoSettings = CaptureSettings.default
+        var photoSettings = ShotGuideCaptureSettings.default
         photoSettings.mode = .photo
         photoSettings.livePhotoEnabled = true
         let photoGraph = CaptureGraphDescriptor.forSettings(photoSettings)
@@ -300,7 +340,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testVideoAudioPolicyOverridesLegacyOffAndKeepsTimeLapseSilent() {
-        var legacyVideo = CaptureSettings.default
+        var legacyVideo = ShotGuideCaptureSettings.default
         legacyVideo.mode = .video
         legacyVideo.includeAudio = false
         XCTAssertTrue(legacyVideo.enforcingAudioPolicy().includeAudio)
@@ -314,7 +354,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testCaptureGraphSignatureReusesSingleAndMatchingMultiCamFamilies() {
-        var photo = CaptureSettings.default
+        var photo = ShotGuideCaptureSettings.default
         photo.mode = .photo
         var video = photo
         video.mode = .video
@@ -353,7 +393,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testCaptureTransitionCoordinatorAcceptsOnlyLatestRequest() {
-        let settings = CaptureSettings.default
+        let settings = ShotGuideCaptureSettings.default
         let source = CaptureGraphSignature.forSettings(
             settings,
             dualAspectUsesIndependentLenses: false
@@ -414,7 +454,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testDefaultCaptureSettingsAreSafeAndPreviewOnly() {
-        let settings = CaptureSettings.default
+        let settings = ShotGuideCaptureSettings.default
         XCTAssertEqual(settings.mode, .photo)
         XCTAssertEqual(settings.position, .back)
         XCTAssertEqual(settings.aspectRatio, .fourByThree)
@@ -528,7 +568,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             CapturePhotoResolution(rawValue: "5712x4284"),
             CapturePhotoResolution(width: 5_712, height: 4_284)
         )
-        XCTAssertNotEqual(CaptureSettings.default.photoResolution.rawValue, "automatic")
+        XCTAssertNotEqual(ShotGuideCaptureSettings.default.photoResolution.rawValue, "automatic")
 
         let resolution = CapturePhotoResolution(width: 4_032, height: 3_024)
         let encoded = try JSONEncoder().encode(resolution)
@@ -562,7 +602,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        var requested = CaptureSettings.default
+        var requested = ShotGuideCaptureSettings.default
         requested.mode = .multiPhoto
         requested.position = .front
         requested.lensID = "front-camera"
@@ -587,7 +627,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        var requested = CaptureSettings.default
+        var requested = ShotGuideCaptureSettings.default
         requested.mode = .dualAspect
         CameraLaunchJournal.markActive(defaults: defaults)
         _ = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
@@ -1266,7 +1306,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     func testReliabilitySoakProfilesApplyIndependentDualSettings() {
         for profile in CameraReliabilitySoakProfile.allCases {
-            var settings = CaptureSettings.default
+            var settings = ShotGuideCaptureSettings.default
             profile.apply(to: &settings)
 
             XCTAssertEqual(settings.dualFrontVideoResolution, profile.resolution)
@@ -1558,7 +1598,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testCaptureMetadataSnapshotBuildsPublicQuickTimeMetadataWithoutUniqueDeviceID() {
-        XCTAssertFalse(CaptureSettings.default.locationTaggingEnabled)
+        XCTAssertFalse(ShotGuideCaptureSettings.default.locationTaggingEnabled)
         let snapshot = CaptureMetadataSnapshot(
             capturedAt: Date(timeIntervalSince1970: 1_800_000_000),
             location: nil,

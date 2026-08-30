@@ -1,45 +1,19 @@
 import AVFoundation
 import CoreGraphics
+import enum CameraCore.AspectRatio
+import enum CameraCore.CameraMode
+import enum CameraCore.CameraPosition
+import enum CameraCore.CaptureGraphFamily
 import enum CameraCore.CaptureOutputStoragePolicy
+import struct CameraCore.CaptureGraphSignature
+import struct CameraCore.CaptureSettings
 import struct CameraCore.OverlayVectorDocument
+import enum CameraCore.PhotoCodec
+import enum CameraCore.VideoCodec
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
-
-enum CameraMode: String, CaseIterable, Identifiable, Sendable {
-    case photo
-    case portrait
-    case pano
-    case spatialPhoto
-    case video
-    case cinematic
-    case slowMotion
-    case timeLapse
-    case spatialVideo
-    case dualCapture
-    case multiPhoto
-    case dualAspect
-    case creator
-
-    var id: String { rawValue }
-
-    var requiresVideoRecording: Bool {
-        switch self {
-        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo,
-             .dualCapture, .dualAspect, .creator:
-            return true
-        case .photo, .portrait, .pano, .spatialPhoto, .multiPhoto:
-            return false
-        }
-    }
-
-    var isPhotoMode: Bool { !requiresVideoRecording }
-
-    var usesMultiCamSession: Bool {
-        self == .dualCapture || self == .creator
-    }
-}
 
 /// The state of the serialized capture graph.  Keeping this separate from
 /// SwiftUI state makes interruptions and mode changes observable to callers
@@ -70,7 +44,7 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
     let metadataOutput: Bool
     let audioInput: Bool
 
-    static func forSettings(_ settings: CaptureSettings) -> CaptureGraphDescriptor {
+    static func forSettings(_ settings: ShotGuideCaptureSettings) -> CaptureGraphDescriptor {
         let settings = settings.enforcingAudioPolicy()
         let recordsVideo = settings.mode.requiresVideoRecording
         let usesDirectTimeLapseWriter = settings.mode == .timeLapse
@@ -87,21 +61,9 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
     }
 }
 
-enum CaptureGraphFamily: String, Equatable, Hashable, Sendable {
-    case single
-    case multiCam
-    case dualAspect
-    case multiPhoto
-}
-
-struct CaptureGraphSignature: Equatable, Sendable {
-    let family: CaptureGraphFamily
-    let primaryPosition: CameraLensPosition
-    let primaryLensID: String?
-    let secondaryLensID: String?
-
+extension CaptureGraphSignature {
     static func forSettings(
-        _ settings: CaptureSettings,
+        _ settings: ShotGuideCaptureSettings,
         dualAspectUsesIndependentLenses: Bool
     ) -> CaptureGraphSignature {
         let family: CaptureGraphFamily
@@ -116,22 +78,10 @@ struct CaptureGraphSignature: Equatable, Sendable {
         }
         return CaptureGraphSignature(
             family: family,
-            primaryPosition: settings.position,
+            primaryPosition: settings.position.contractPosition,
             primaryLensID: settings.lensID,
             secondaryLensID: family == .multiCam ? settings.dualBackLensID : nil
         )
-    }
-
-    func canReconfigureInPlace(to target: CaptureGraphSignature) -> Bool {
-        guard family == target.family else { return false }
-        switch family {
-        case .single:
-            return true
-        case .multiCam:
-            return secondaryLensID == target.secondaryLensID
-        case .dualAspect, .multiPhoto:
-            return false
-        }
     }
 }
 
@@ -1063,7 +1013,7 @@ struct OverlayGridStore {
     }
 }
 
-struct CaptureSettings: Equatable, Sendable {
+struct ShotGuideCaptureSettings: Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
     var lensID: String?
@@ -1133,7 +1083,7 @@ struct CaptureSettings: Equatable, Sendable {
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
 
-    static let `default` = CaptureSettings(
+    static let `default` = ShotGuideCaptureSettings(
         mode: .photo,
         position: .back,
         lensID: nil,
@@ -1194,7 +1144,7 @@ struct CaptureSettings: Equatable, Sendable {
     )
 }
 
-extension CaptureSettings {
+extension ShotGuideCaptureSettings {
     mutating func enforceAudioPolicy() {
         if mode == .timeLapse {
             includeAudio = false
@@ -1203,10 +1153,49 @@ extension CaptureSettings {
         }
     }
 
-    func enforcingAudioPolicy() -> CaptureSettings {
+    func enforcingAudioPolicy() -> ShotGuideCaptureSettings {
         var result = self
         result.enforceAudioPolicy()
         return result
+    }
+
+    var contractSettings: CaptureSettings {
+        let dimensions = mode.isPhotoMode
+            ? (photoResolution.width, photoResolution.height)
+            : (videoResolution.width, videoResolution.height)
+        let contractVideoCodec: VideoCodec
+        switch videoCodec {
+        case .h264: contractVideoCodec = .h264
+        case .hevc, .av1Experimental: contractVideoCodec = .hevc
+        case .proRes422: contractVideoCodec = .proRes422
+        }
+        return CaptureSettings(
+            mode: mode,
+            position: position.contractPosition,
+            lensID: lensID,
+            zoomFactor: zoomFactor,
+            exposureEV: Double(exposureBias),
+            focusPosition: focusControlMode == .manual ? Double(manualFocusPosition) : nil,
+            frameRate: frameRate,
+            width: dimensions.0,
+            height: dimensions.1,
+            photoCodec: PhotoCodec(rawValue: photoCodec.rawValue) ?? .heif,
+            videoCodec: contractVideoCodec,
+            aspectRatio: AspectRatio(rawValue: aspectRatio.rawValue) ?? .fourByThree,
+            hdrEnabled: hdrEnabled,
+            stabilizationEnabled: stabilization != .off,
+            includeAudio: includeAudio,
+            saveToPhotos: saveToPhotos
+        )
+    }
+}
+
+private extension CameraLensPosition {
+    var contractPosition: CameraPosition {
+        switch self {
+        case .front: .front
+        case .back: .back
+        }
     }
 }
 

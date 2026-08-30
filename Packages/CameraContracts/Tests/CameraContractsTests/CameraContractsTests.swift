@@ -6,6 +6,139 @@ import Testing
     let value = CameraMode.dualCapture
     let data = try JSONEncoder().encode(value)
     #expect(try JSONDecoder().decode(CameraMode.self, from: data) == value)
+    #expect(value.requiresVideoRecording)
+    #expect(!value.isPhotoMode)
+    #expect(value.usesMultiCamSession)
+    #expect(value.id == value.rawValue)
+}
+
+@Test func cameraModeRawValuesRemainStable() {
+    #expect(CameraMode.allCases.map(\.rawValue) == [
+        "photo",
+        "portrait",
+        "pano",
+        "spatialPhoto",
+        "video",
+        "cinematic",
+        "slowMotion",
+        "timeLapse",
+        "spatialVideo",
+        "dualCapture",
+        "multiPhoto",
+        "dualAspect",
+        "creator"
+    ])
+}
+
+@Test func captureSettingsMigratesLegacyAudioAndWritesCurrentSchema() throws {
+    let legacyVideo = Data("""
+    {
+      "mode": "video",
+      "position": "back",
+      "includeAudio": false,
+      "width": 3840,
+      "height": 2160
+    }
+    """.utf8)
+    let migratedVideo = try JSONDecoder().decode(CaptureSettings.self, from: legacyVideo)
+
+    #expect(migratedVideo.schemaVersion == CaptureSettings.currentSchemaVersion)
+    #expect(migratedVideo.includeAudio)
+    #expect(migratedVideo.width == 3840)
+    #expect(migratedVideo.photoCodec == .heif)
+
+    let legacyTimeLapse = Data("""
+    {"mode":"timeLapse","position":"back","includeAudio":true}
+    """.utf8)
+    let migratedTimeLapse = try JSONDecoder().decode(CaptureSettings.self, from: legacyTimeLapse)
+    #expect(!migratedTimeLapse.includeAudio)
+
+    let encoded = try JSONEncoder().encode(migratedVideo)
+    let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    #expect(object["schemaVersion"] as? Int == CaptureSettings.currentSchemaVersion)
+}
+
+@Test func captureSettingsRejectsUnsupportedFutureSchema() throws {
+    let future = Data("""
+    {"schemaVersion":999,"mode":"photo","position":"back"}
+    """.utf8)
+
+    #expect(throws: CaptureSettingsMigrationError.unsupportedSchemaVersion(
+        999,
+        latestSupported: CaptureSettings.currentSchemaVersion
+    )) {
+        try JSONDecoder().decode(CaptureSettings.self, from: future)
+    }
+}
+
+@Test func captureDomainContractsRoundTripAndGateReadiness() throws {
+    let settings = CaptureSettings(mode: .video, lensID: "back-wide")
+    let generation = CaptureGeneration.initial.advanced()
+    let signature = CaptureGraphSignature(
+        family: .single,
+        primaryPosition: .back,
+        primaryLensID: settings.lensID,
+        secondaryLensID: nil
+    )
+    let readiness = CaptureReadiness(
+        generation: generation,
+        mode: settings.mode,
+        camera: .ready,
+        preview: .ready,
+        microphone: .degraded
+    )
+    let state = CameraViewState(
+        generation: generation,
+        settings: settings,
+        lifecycle: .ready,
+        readiness: readiness
+    )
+    let plan = CaptureGraphPlan(
+        generation: generation,
+        signature: signature,
+        settings: settings
+    )
+
+    #expect(readiness.isReady)
+    #expect(!CaptureReadiness(
+        generation: generation,
+        mode: .video,
+        camera: .ready,
+        preview: .ready,
+        microphone: .unavailable
+    ).isReady)
+    #expect(CaptureReadiness(
+        generation: generation,
+        mode: .timeLapse,
+        camera: .ready,
+        preview: .ready,
+        microphone: .unavailable
+    ).isReady)
+    #expect(CaptureReadiness(
+        generation: generation,
+        mode: .photo,
+        camera: .ready,
+        preview: .ready,
+        microphone: .unavailable
+    ).isReady)
+    #expect(signature.canReconfigureInPlace(to: CaptureGraphSignature(
+        family: .single,
+        primaryPosition: .front,
+        primaryLensID: "front",
+        secondaryLensID: nil
+    )))
+    #expect(try JSONDecoder().decode(
+        CameraViewState.self,
+        from: JSONEncoder().encode(state)
+    ) == state)
+    #expect(try JSONDecoder().decode(
+        CaptureGraphPlan.self,
+        from: JSONEncoder().encode(plan)
+    ) == plan)
+    #expect(try JSONDecoder().decode(
+        CameraIntent.self,
+        from: JSONEncoder().encode(CameraIntent.applySettings(settings))
+    ) == .applySettings(settings))
 }
 
 @Test func sensorOrientationSnapshotSeparatesSensorAndOutputCanvas() throws {

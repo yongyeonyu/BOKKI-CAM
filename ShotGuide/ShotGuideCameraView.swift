@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import enum CameraCore.CameraMode
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.OverlayNormalizedPoint
 import struct CameraCore.OverlayVectorDocument
@@ -687,7 +688,7 @@ struct GuideEditorView: View {
         )
     }
 
-    private var settingsBinding: Binding<CaptureSettings> {
+    private var settingsBinding: Binding<ShotGuideCaptureSettings> {
         Binding(
             get: { camera.settings },
             set: { camera.applySettings($0) }
@@ -2245,7 +2246,7 @@ private struct CameraAdvancedSettingsView: View {
         )
     }
 
-    private func settingBinding<Value>(_ keyPath: WritableKeyPath<CaptureSettings, Value>) -> Binding<Value> {
+    private func settingBinding<Value>(_ keyPath: WritableKeyPath<ShotGuideCaptureSettings, Value>) -> Binding<Value> {
         Binding(
             get: { camera.settings[keyPath: keyPath] },
             set: { value in

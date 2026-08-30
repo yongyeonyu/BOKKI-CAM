@@ -125,10 +125,10 @@ let package = Package(
             dependencies: [.product(name: "CameraLUTCore", package: "CameraLUTKit")]
         ),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),
-        .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine"]),
+        .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
         .testTarget(name: "DualCameraEngineTests", dependencies: ["DualCameraEngine"]),
-        .testTarget(name: "CameraOverlayKitTests", dependencies: ["CameraOverlayKit"]),
-        .testTarget(name: "ImagePipelineTests", dependencies: ["ImagePipeline"]),
+        .testTarget(name: "CameraOverlayKitTests", dependencies: ["CameraOverlayKit", "CameraCore"]),
+        .testTarget(name: "ImagePipelineTests", dependencies: ["ImagePipeline", "CameraCore"]),
         .testTarget(name: "LUTKitTests", dependencies: ["LUTKit"])
     ]
 )

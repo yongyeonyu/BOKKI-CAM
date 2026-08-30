@@ -1,6 +1,8 @@
 @preconcurrency import AVFoundation
 import AVKit
+import enum CameraCore.CameraMode
 import enum CameraCore.CaptureOutputStoragePolicy
+import struct CameraCore.CaptureGraphSignature
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
@@ -179,8 +181,8 @@ struct CameraResourceHistorySample: Equatable, Sendable {
 }
 
 struct CameraLaunchRecoveryState: Equatable {
-    let settings: CaptureSettings
-    let pendingSettings: CaptureSettings?
+    let settings: ShotGuideCaptureSettings
+    let pendingSettings: ShotGuideCaptureSettings?
     let recoveredFromUncleanLaunch: Bool
 }
 
@@ -215,7 +217,7 @@ enum CameraReliabilitySoakProfile: String, CaseIterable {
         return CameraReliabilitySoakProfile(rawValue: arguments[optionIndex + 1])
     }
 
-    func apply(to settings: inout CaptureSettings) {
+    func apply(to settings: inout ShotGuideCaptureSettings) {
         settings.videoResolution = resolution
         settings.frameRate = frameRate
         settings.dualFrontVideoResolution = resolution
@@ -237,12 +239,12 @@ struct CameraLaunchJournal {
     private static let recoveryLivePhotoKey = "camera.launch.recovery.livePhoto"
 
     static func recoveryState(
-        loadedSettings: CaptureSettings,
+        loadedSettings: ShotGuideCaptureSettings,
         defaults: UserDefaults = .standard
     ) -> CameraLaunchRecoveryState {
         let wasUnclean = defaults.bool(forKey: activeKey)
         let pendingMode = defaults.string(forKey: recoveryModeKey).flatMap(CameraMode.init(rawValue:))
-        var pendingSettings: CaptureSettings?
+        var pendingSettings: ShotGuideCaptureSettings?
 
         if wasUnclean, pendingMode == nil {
             pendingSettings = loadedSettings
@@ -294,7 +296,7 @@ struct CameraLaunchJournal {
         defaults.removeObject(forKey: recoveryLivePhotoKey)
     }
 
-    private static func persistPending(_ settings: CaptureSettings, defaults: UserDefaults) {
+    private static func persistPending(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults) {
         defaults.set(settings.mode.rawValue, forKey: recoveryModeKey)
         defaults.set(settings.position.rawValue, forKey: recoveryPositionKey)
         if let lensID = settings.lensID {
@@ -341,7 +343,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var accessState: CameraAccessState = .checking
     @Published private(set) var isModeTransitioning = false
     @Published private(set) var capability = CaptureCapability.unavailable
-    @Published var settings: CaptureSettings
+    @Published var settings: ShotGuideCaptureSettings
     @Published private(set) var isRecording = false
     @Published private(set) var isRecordingPaused = false
     @Published private(set) var isQuickTake = false
@@ -486,7 +488,7 @@ final class CameraCaptureController: ObservableObject {
     private var orientationEpoch: UInt64 = 0
     private var recordingOrientationState: CameraOrientationState?
     private var captureOrientationState: CameraOrientationState?
-    private var pendingRecoverySettings: CaptureSettings?
+    private var pendingRecoverySettings: ShotGuideCaptureSettings?
     private var runtimeRecoveryAttempts = 0
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
@@ -502,7 +504,7 @@ final class CameraCaptureController: ObservableObject {
     }
     private enum DeferredCameraControl {
         case mode(CameraMode)
-        case settings(CaptureSettings)
+        case settings(ShotGuideCaptureSettings)
     }
     private var deferredCameraControl: DeferredCameraControl?
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
@@ -845,7 +847,7 @@ final class CameraCaptureController: ObservableObject {
         dualHighCostPreviewEnabled ? activePreviewLUT : nil
     }
 
-    private func singlePreviewFrameDeliveryRequired(for configuration: CaptureSettings) -> Bool {
+    private func singlePreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         guard !configuration.mode.usesMultiCamSession,
               configuration.mode != .multiPhoto else { return false }
         if configuration.mode == .dualAspect {
@@ -863,12 +865,12 @@ final class CameraCaptureController: ObservableObject {
             || analysisEnabled
     }
 
-    private func multiCamPreviewFrameDeliveryRequired(for configuration: CaptureSettings) -> Bool {
+    private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         configuration.mode.usesMultiCamSession
             && (activeDualPreviewLUT != nil || configuration.multiCamProcessingMode == .softwareAndHardware)
     }
 
-    private func applyPreviewFrameDeliveryPolicy(for configuration: CaptureSettings) {
+    private func applyPreviewFrameDeliveryPolicy(for configuration: ShotGuideCaptureSettings) {
         let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
         let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
         sensorDriver.setFrameDeliveryEnabled(singleEnabled)
@@ -1327,7 +1329,7 @@ final class CameraCaptureController: ObservableObject {
         applySettings(updated, requiresReconfiguration: true)
     }
 
-    func applySettings(_ updated: CaptureSettings) {
+    func applySettings(_ updated: ShotGuideCaptureSettings) {
         let updated = updated.enforcingAudioPolicy()
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
@@ -2791,7 +2793,7 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
-    private func captureGraphSignature(for settings: CaptureSettings) -> CaptureGraphSignature {
+    private func captureGraphSignature(for settings: ShotGuideCaptureSettings) -> CaptureGraphSignature {
         CaptureGraphSignature.forSettings(
             settings,
             dualAspectUsesIndependentLenses: settings.mode == .dualAspect
@@ -3418,7 +3420,7 @@ final class CameraCaptureController: ObservableObject {
         CameraLaunchJournal.clearRecovery()
     }
 
-    private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
+    private func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
         let updated = updated.enforcingAudioPolicy()
         guard !(isBusy && !isModeTransitioning && requiresReconfiguration) else { return }
         let previousSettings = settings
@@ -3508,7 +3510,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func warmReconfigureSingleCapture(
-        _ updated: CaptureSettings,
+        _ updated: ShotGuideCaptureSettings,
         operation: CaptureTransitionOperation
     ) {
         lifecycleGeneration = operation.expectedStartupGeneration
@@ -3640,7 +3642,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func warmReconfigureMultiCamCapture(
-        _ updated: CaptureSettings,
+        _ updated: ShotGuideCaptureSettings,
         operation: CaptureTransitionOperation
     ) {
         lifecycleGeneration = operation.expectedStartupGeneration
@@ -3739,7 +3741,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func dualVideoConfiguration(
-        for captureSettings: CaptureSettings
+        for captureSettings: ShotGuideCaptureSettings
     ) -> DualCaptureVideoConfiguration {
         DualCaptureVideoConfiguration(
             resolution: captureSettings.videoResolution,
@@ -3943,7 +3945,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func startRecording(
-        settings requestedSettings: CaptureSettings? = nil,
+        settings requestedSettings: ShotGuideCaptureSettings? = nil,
         source: String
     ) {
         CameraDiagnostics.shared.record("recording_start_requested", fields: [
@@ -6064,8 +6066,8 @@ final class CameraCaptureController: ObservableObject {
         return UIImage(cgImage: result.image)
     }
 
-    private static func loadSettings(defaults: UserDefaults = .standard) -> CaptureSettings {
-        var settings = CaptureSettings.default
+    private static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
+        var settings = ShotGuideCaptureSettings.default
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
             settings.mode = mode
         }
@@ -6189,7 +6191,7 @@ final class CameraCaptureController: ObservableObject {
         return settings
     }
 
-    private static func saveSettings(_ settings: CaptureSettings, defaults: UserDefaults = .standard) {
+    private static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
