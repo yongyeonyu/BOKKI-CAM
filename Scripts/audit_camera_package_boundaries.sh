@@ -1,0 +1,101 @@
+#!/bin/zsh
+set -euo pipefail
+
+repository_dir="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repository_dir"
+
+typeset -a package_manifests
+while IFS= read -r manifest; do
+  package_manifests+=("$manifest")
+done < <(find Packages ShotGuideCameraKit -name Package.swift -type f -print | sort)
+
+if (( ${#package_manifests[@]} == 0 )); then
+  print -u2 'No camera package manifests were found.'
+  exit 1
+fi
+
+for manifest in "${package_manifests[@]}"; do
+  swift package --package-path "${manifest:h}" describe --type json >/dev/null
+done
+swift package --package-path ShotGuideCameraKit show-dependencies --format json >/dev/null
+
+typeset -a contract_roots mode_roots ui_roots health_roots
+contract_roots=(Packages/CameraContracts/Sources)
+
+while IFS= read -r source_root; do
+  mode_roots+=("$source_root")
+done < <(
+  find Packages -mindepth 2 -maxdepth 2 -type d -path '*CameraMode/Sources' -print
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name '*CameraMode' -print
+)
+
+while IFS= read -r source_root; do
+  ui_roots+=("$source_root")
+done < <(
+  find Packages ShotGuideCameraKit/Sources -type d \
+    \( -name CameraUI -o -name CameraUIComponents -o -name CameraPreviewUI \) -print
+)
+
+while IFS= read -r source_root; do
+  health_roots+=("$source_root")
+done < <(
+  find Packages ShotGuideCameraKit/Sources -type d \
+    \( -name DeviceHealthKit -o -name DeviceHealthDomain -o -name DeviceHealthRuntime \) -print
+)
+
+failure_count=0
+
+check_sources() {
+  local rule_name="$1"
+  local pattern="$2"
+  shift 2
+  local -a source_roots=("$@")
+  local matches
+
+  if (( ${#source_roots[@]} == 0 )); then
+    return
+  fi
+  matches="$(rg -n --glob '*.swift' "$pattern" "${source_roots[@]}" || true)"
+  if [[ -n "$matches" ]]; then
+    print -u2 "Boundary violation: $rule_name"
+    print -u2 -r -- "$matches"
+    (( failure_count += 1 ))
+  fi
+}
+
+check_sources \
+  'CameraContracts must remain platform-light' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(AVFoundation|UIKit|SwiftUI|CoreImage|Metal|MetalKit)([[:space:]]|$)' \
+  "${contract_roots[@]}"
+
+check_sources \
+  'mode policy targets must not import capture or UI frameworks' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(AVFoundation|UIKit|SwiftUI)([[:space:]]|$)' \
+  "${mode_roots[@]}"
+
+check_sources \
+  'mode policy targets must not own capture sessions' \
+  'AVCapture(Session|MultiCamSession|DeviceInput|PhotoOutput|MovieFileOutput)|\.(startRunning|stopRunning)[[:space:]]*\(' \
+  "${mode_roots[@]}"
+
+check_sources \
+  'CameraUI must not import AVFoundation' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+AVFoundation([[:space:]]|$)' \
+  "${ui_roots[@]}"
+
+check_sources \
+  'CameraUI must not depend on concrete capture services or sessions' \
+  'CameraCaptureService|MultiCamCaptureService|DualAspectLensCaptureService|MultiPhotoCaptureService|AVCapture(Session|MultiCamSession)' \
+  "${ui_roots[@]}"
+
+check_sources \
+  'DeviceHealthKit must return decisions instead of mutating sessions' \
+  '\.(startRunning|stopRunning|beginConfiguration|commitConfiguration)[[:space:]]*\(' \
+  "${health_roots[@]}"
+
+if (( failure_count > 0 )); then
+  print -u2 "Camera package boundary audit failed with $failure_count rule violation(s)."
+  exit 1
+fi
+
+print "Camera package boundary audit passed: ${#package_manifests[@]} manifests resolved, dependency cycles 0, prohibited ownership/import violations 0."
