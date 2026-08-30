@@ -19,7 +19,7 @@ for manifest in "${package_manifests[@]}"; do
 done
 swift package --package-path ShotGuideCameraKit show-dependencies --format json >/dev/null
 
-typeset -a contract_roots mode_roots ui_roots health_roots
+typeset -a contract_roots mode_roots ui_roots hardware_roots health_roots
 contract_roots=(Packages/CameraContracts/Sources)
 
 while IFS= read -r source_root; do
@@ -34,6 +34,13 @@ while IFS= read -r source_root; do
 done < <(
   find Packages ShotGuideCameraKit/Sources -type d \
     \( -name CameraUI -o -name CameraUIComponents -o -name CameraPreviewUI \) -print
+)
+
+while IFS= read -r source_root; do
+  hardware_roots+=("$source_root")
+done < <(
+  find Packages ShotGuideCameraKit/Sources -type d \
+    \( -name CameraHardwareKit -o -name CameraHardwareDomain -o -name SensorAudioRuntime \) -print
 )
 
 while IFS= read -r source_root; do
@@ -87,6 +94,16 @@ check_sources \
   'CameraUI must not depend on concrete capture services or sessions' \
   'CameraCaptureService|MultiCamCaptureService|DualAspectLensCaptureService|MultiPhotoCaptureService|AVCapture(Session|MultiCamSession)' \
   "${ui_roots[@]}"
+
+check_sources \
+  'CameraHardwareKit must discover hardware without owning sessions' \
+  'AVCapture(Session|MultiCamSession)|\.(startRunning|stopRunning|beginConfiguration|commitConfiguration)[[:space:]]*\(' \
+  "${hardware_roots[@]}"
+
+check_sources \
+  'DeviceHealthKit must remain free of capture and UI frameworks' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(AVFoundation|UIKit|SwiftUI|CoreImage|Metal|MetalKit)([[:space:]]|$)' \
+  "${health_roots[@]}"
 
 check_sources \
   'DeviceHealthKit must return decisions instead of mutating sessions' \

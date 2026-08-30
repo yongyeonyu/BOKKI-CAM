@@ -27,6 +27,8 @@ let package = Package(
         .library(name: "MultiPhotoCameraModeBridge", targets: ["MultiPhotoCameraModeBridge"]),
         .library(name: "DualAspectCameraModeBridge", targets: ["DualAspectCameraModeBridge"]),
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
+        .library(name: "CameraHardwareKit", targets: ["CameraHardwareKit"]),
+        .library(name: "DeviceHealthKit", targets: ["DeviceHealthKit"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
         .library(name: "ImagePipeline", targets: ["ImagePipeline"]),
@@ -111,7 +113,21 @@ let package = Package(
             name: "SensorEngine",
             dependencies: [.product(name: "CameraEngineCore", package: "CameraEngineKit")]
         ),
-        .target(name: "DualCameraEngine", dependencies: ["CameraCore", "ImagePipeline", "LUTKit"]),
+        .target(
+            name: "CameraHardwareKit",
+            dependencies: [
+                .product(name: "CameraContracts", package: "CameraContracts"),
+                .product(name: "CameraEngineCore", package: "CameraEngineKit")
+            ]
+        ),
+        .target(
+            name: "DeviceHealthKit",
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
+            name: "DualCameraEngine",
+            dependencies: ["CameraCore", "DeviceHealthKit", "ImagePipeline", "LUTKit"]
+        ),
         .target(
             name: "CameraOverlayKit",
             dependencies: [.product(name: "CameraOverlayCore", package: "CameraOverlayKit")]
@@ -126,6 +142,11 @@ let package = Package(
         ),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
+        .testTarget(
+            name: "CameraHardwareKitTests",
+            dependencies: ["CameraHardwareKit"]
+        ),
+        .testTarget(name: "DeviceHealthKitTests", dependencies: ["DeviceHealthKit"]),
         .testTarget(name: "DualCameraEngineTests", dependencies: ["DualCameraEngine"]),
         .testTarget(name: "CameraOverlayKitTests", dependencies: ["CameraOverlayKit", "CameraCore"]),
         .testTarget(name: "ImagePipelineTests", dependencies: ["ImagePipeline", "CameraCore"]),

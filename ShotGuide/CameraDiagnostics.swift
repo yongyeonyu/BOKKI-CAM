@@ -1,11 +1,80 @@
 import Foundation
 import OSLog
 import AVFoundation
+import DeviceHealthKit
 import Metal
 import UIKit
 import Darwin
 import SensorEngine
 import VideoToolbox
+
+enum CameraDeviceHealthAdapter {
+    static func decision(
+        snapshot: RuntimeResourceSnapshot,
+        profile: DeviceResourceProfile
+    ) -> ResourceDecision {
+        DeviceHealthPolicy().decide(snapshot: ResourceSnapshot(
+            activeProcessorCount: snapshot.activeProcessorCount,
+            thermalState: thermalState(snapshot.thermalState),
+            lowPowerMode: snapshot.lowPowerMode,
+            hardwareCost: snapshot.cameraHardwareCost.map(Float.init),
+            systemPressureCost: snapshot.cameraSystemPressureCost.map(Float.init),
+            memoryPressure: memoryPressure(snapshot.memoryPressure),
+            physicalMemoryBytes: snapshot.physicalMemoryBytes,
+            availableMemoryBytes: snapshot.availableMemoryBytes,
+            availableStorageBytes: snapshot.availableStorageBytes,
+            storageWriteBytesPerSecond: snapshot.measuredStorageWriteBytesPerSecond,
+            hardwareEncoderCount: snapshot.codecs.filter(\.hardwareEncode).count,
+            preferredBufferedFrames: profile.preferredBufferedFrames,
+            cacheMemoryFraction: profile.cacheMemoryFraction,
+            profileReason: profile.resourceClass
+        ))
+    }
+
+    static func allocationPlan(
+        snapshot: RuntimeResourceSnapshot,
+        profile: DeviceResourceProfile
+    ) -> ResourceAllocationPlan {
+        let decision = decision(snapshot: snapshot, profile: profile)
+        let tier: ResourceTier = switch decision.allocationTier {
+        case .maximum: .maximum
+        case .balanced: .balanced
+        case .resolutionPriority: .resolutionPriority
+        case .survival: .survival
+        }
+        let allowed = Set(ResourceFeature.allCases.filter { feature in
+            decision.allowedFeatures.contains {
+                $0.rawValue == feature.rawValue
+            }
+        })
+        return ResourceAllocationPlan(
+            tier: tier,
+            allowedFeatures: allowed,
+            preferredBufferedFrames: decision.preferredBufferedFrames,
+            cacheMemoryLimitBytes: decision.cacheMemoryLimitBytes,
+            maximumConcurrentEncoders: decision.maximumConcurrentEncoders,
+            reasons: decision.reasons
+        )
+    }
+
+    private static func thermalState(_ value: String) -> DeviceThermalState {
+        switch value.lowercased() {
+        case "fair": .fair
+        case "serious": .serious
+        case "critical": .critical
+        default: .nominal
+        }
+    }
+
+    private static func memoryPressure(_ value: String) -> DeviceMemoryPressureState {
+        switch value.lowercased() {
+        case "normal": .normal
+        case "warning": .warning
+        case "critical": .critical
+        default: .unknown
+        }
+    }
+}
 
 struct CameraDiagnosticEntry: Codable, Equatable, Sendable {
     let timestamp: String
@@ -302,7 +371,7 @@ final class CameraDiagnostics: @unchecked Sendable {
             fileManager: fileManager
         )
         let effectiveProfile = resourceProfile ?? .unknown
-        let allocationPlan = ResourceFeatureGate.plan(
+        let allocationPlan = CameraDeviceHealthAdapter.allocationPlan(
             snapshot: runtimeSnapshot,
             profile: effectiveProfile
         )
@@ -401,7 +470,10 @@ final class CameraDiagnostics: @unchecked Sendable {
             writerBackPressureCount: UInt64(max(0, writerBackPressureCount))
         )
         let profile = runtimeResourceProfile ?? .unknown
-        let plan = ResourceFeatureGate.plan(snapshot: updated, profile: profile)
+        let plan = CameraDeviceHealthAdapter.allocationPlan(
+            snapshot: updated,
+            profile: profile
+        )
         runtimeResourceSnapshot = updated
         resourceAllocationPlan = plan
         var fields = updated.diagnosticFields

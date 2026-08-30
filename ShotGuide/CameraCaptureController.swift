@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AVKit
+import CameraHardwareKit
 import enum CameraCore.CameraMode
 import enum CameraCore.CaptureOutputStoragePolicy
 import struct CameraCore.CaptureGraphSignature
@@ -792,12 +793,10 @@ final class CameraCaptureController: ObservableObject {
             "initial_mode": settings.mode.rawValue,
             "recovered_unclean_launch": String(launchRecovery.recoveredFromUncleanLaunch),
             "pending_recovery_mode": recoveryModeAvailable?.rawValue ?? "none",
-            "camera_authorization": Self.authorizationName(
-                AVCaptureDevice.authorizationStatus(for: .video)
-            ),
-            "microphone_authorization": Self.authorizationName(
-                AVCaptureDevice.authorizationStatus(for: .audio)
-            )
+            "camera_authorization": CameraHardwareDiscovery
+                .authorizationState(for: .video).rawValue,
+            "microphone_authorization": CameraHardwareDiscovery
+                .authorizationState(for: .audio).rawValue
         ])
         CameraDiagnostics.shared.startReliabilitySoakIfRequested()
     }
@@ -5992,16 +5991,6 @@ final class CameraCaptureController: ObservableObject {
         case .landscapeLeft: return .landscapeLeft
         case .landscapeRight: return .landscapeRight
         default: return nil
-        }
-    }
-
-    private static func authorizationName(_ status: AVAuthorizationStatus) -> String {
-        switch status {
-        case .notDetermined: return "not_determined"
-        case .restricted: return "restricted"
-        case .denied: return "denied"
-        case .authorized: return "authorized"
-        @unknown default: return "unknown"
         }
     }
 

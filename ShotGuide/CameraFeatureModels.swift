@@ -1,4 +1,5 @@
 import AVFoundation
+import CameraHardwareKit
 import CoreGraphics
 import enum CameraCore.AspectRatio
 import enum CameraCore.CameraMode
@@ -14,6 +15,12 @@ import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
+
+typealias MicrophoneAuthorizationReadiness = CameraHardwareKit.MicrophoneAuthorizationReadiness
+typealias MicrophoneRouteRole = CameraHardwareKit.MicrophoneRouteRole
+typealias MicrophoneRouteReadiness = CameraHardwareKit.MicrophoneRouteReadiness
+typealias MicrophoneRouteStatus = CameraHardwareKit.MicrophoneRouteStatus
+typealias MicrophoneReadinessReport = CameraHardwareKit.MicrophoneReadinessReport
 
 /// The state of the serialized capture graph.  Keeping this separate from
 /// SwiftUI state makes interruptions and mode changes observable to callers
@@ -111,88 +118,6 @@ struct CaptureTransitionCoordinator: Sendable {
 
     func isCurrent(_ operation: CaptureTransitionOperation) -> Bool {
         operation.id == latestOperationID
-    }
-}
-
-enum MicrophoneAuthorizationReadiness: String, Equatable, Sendable {
-    case authorized
-    case notDetermined
-    case denied
-    case restricted
-    case unavailable
-}
-
-enum MicrophoneRouteRole: String, CaseIterable, Equatable, Sendable {
-    case front
-    case back
-    case omnidirectional
-}
-
-enum MicrophoneRouteReadiness: String, Equatable, Sendable {
-    case ready
-    case degraded
-    case unavailable
-}
-
-struct MicrophoneRouteStatus: Equatable, Sendable {
-    let role: MicrophoneRouteRole
-    let readiness: MicrophoneRouteReadiness
-    let portCount: Int
-}
-
-struct MicrophoneReadinessReport: Equatable, Sendable {
-    let authorization: MicrophoneAuthorizationReadiness
-    let inputPrepared: Bool
-    let routes: [MicrophoneRouteStatus]
-
-    static let unavailable = make(
-        authorization: .unavailable,
-        inputPrepared: false,
-        portCounts: [:]
-    )
-
-    static func make(
-        authorization: MicrophoneAuthorizationReadiness,
-        inputPrepared: Bool,
-        portCounts: [MicrophoneRouteRole: Int]
-    ) -> MicrophoneReadinessReport {
-        let routes = MicrophoneRouteRole.allCases.map { role in
-            let count = max(0, portCounts[role, default: 0])
-            let readiness: MicrophoneRouteReadiness
-            if authorization != .authorized || !inputPrepared {
-                readiness = .unavailable
-            } else if count > 0 {
-                readiness = .ready
-            } else {
-                readiness = .unavailable
-            }
-            return MicrophoneRouteStatus(
-                role: role,
-                readiness: readiness,
-                portCount: count
-            )
-        }
-        return MicrophoneReadinessReport(
-            authorization: authorization,
-            inputPrepared: inputPrepared,
-            routes: routes
-        )
-    }
-
-    var overallReadiness: MicrophoneRouteReadiness {
-        guard authorization == .authorized, inputPrepared else { return .unavailable }
-        return routes.contains(where: { $0.readiness == .ready }) ? .ready : .degraded
-    }
-
-    var readbackValue: String {
-        let routeValues = routes.map {
-            "\($0.role.rawValue)=\($0.readiness.rawValue):\($0.portCount)"
-        }
-        return ([
-            "state=\(overallReadiness.rawValue)",
-            "authorization=\(authorization.rawValue)",
-            "input_prepared=\(inputPrepared)"
-        ] + routeValues).joined(separator: ";")
     }
 }
 

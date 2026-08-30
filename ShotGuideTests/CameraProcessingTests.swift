@@ -41,7 +41,10 @@ final class CameraProcessingTests: XCTestCase {
             thermalState: "nominal",
             memoryPressure: "normal"
         )
-        let nominalPlan = ResourceFeatureGate.plan(snapshot: nominal, profile: .unknown)
+        let nominalPlan = CameraDeviceHealthAdapter.allocationPlan(
+            snapshot: nominal,
+            profile: .unknown
+        )
         XCTAssertEqual(
             CameraResourceHealth.evaluate(snapshot: nominal, plan: nominalPlan).level,
             .stable
@@ -56,7 +59,10 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(
             CameraResourceHealth.evaluate(
                 snapshot: dropping,
-                plan: ResourceFeatureGate.plan(snapshot: dropping, profile: .unknown)
+                plan: CameraDeviceHealthAdapter.allocationPlan(
+                    snapshot: dropping,
+                    profile: .unknown
+                )
             ).level,
             .highLoad
         )
@@ -75,7 +81,10 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(
             CameraResourceHealth.evaluate(
                 snapshot: critical,
-                plan: ResourceFeatureGate.plan(snapshot: critical, profile: .unknown)
+                plan: CameraDeviceHealthAdapter.allocationPlan(
+                    snapshot: critical,
+                    profile: .unknown
+                )
             ).level,
             .critical
         )
@@ -89,7 +98,10 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(
             CameraResourceHealth.evaluate(
                 snapshot: balancedPressure,
-                plan: ResourceFeatureGate.plan(snapshot: balancedPressure, profile: .unknown)
+                plan: CameraDeviceHealthAdapter.allocationPlan(
+                    snapshot: balancedPressure,
+                    profile: .unknown
+                )
             ).level,
             .stable
         )
@@ -103,7 +115,10 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(
             CameraResourceHealth.evaluate(
                 snapshot: nearThermalLimit,
-                plan: ResourceFeatureGate.plan(snapshot: nearThermalLimit, profile: .unknown)
+                plan: CameraDeviceHealthAdapter.allocationPlan(
+                    snapshot: nearThermalLimit,
+                    profile: .unknown
+                )
             ).level,
             .attention
         )
@@ -150,13 +165,19 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertTrue(
             CameraResourceHealth.evaluate(
                 snapshot: criticalMemory,
-                plan: ResourceFeatureGate.plan(snapshot: criticalMemory, profile: .unknown)
+                plan: CameraDeviceHealthAdapter.allocationPlan(
+                    snapshot: criticalMemory,
+                    profile: .unknown
+                )
             ).shouldPresentWarning
         )
 
         let unknownThermalCriticalMemory = CameraResourceHealth.evaluate(
             snapshot: criticalMemory,
-            plan: ResourceFeatureGate.plan(snapshot: criticalMemory, profile: .unknown),
+            plan: CameraDeviceHealthAdapter.allocationPlan(
+                snapshot: criticalMemory,
+                profile: .unknown
+            ),
             thermalStateOverride: "unknown"
         )
         XCTAssertEqual(unknownThermalCriticalMemory.statusTitle, "위험")

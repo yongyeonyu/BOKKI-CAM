@@ -1,7 +1,9 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraHardwareKit
 import CoreMedia
 import CoreImage
+import DeviceHealthKit
 import DualCameraEngine
 import Foundation
 import Metal
@@ -2751,7 +2753,7 @@ actor MultiCamCaptureService {
     private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
     private var receivedMemoryWarning = false
-    private let resourceGovernor = DualCaptureResourceGovernor()
+    private let resourceGovernor = DeviceHealthPolicy()
     private let formatRecoveryPolicy = DualCaptureFormatRecoveryPolicy()
     private let frameTelemetry = DualCaptureFrameTelemetry()
 
@@ -2779,7 +2781,7 @@ actor MultiCamCaptureService {
             hasFrontCamera: discovery.devices.contains { $0.position == .front },
             hasBackCamera: discovery.devices.contains { $0.position == .back },
             canAddIndependentOutputs: canAddOutputs,
-            supportsAudio: AVCaptureDevice.default(for: .audio) != nil,
+            supportsAudio: CameraHardwareDiscovery.defaultAudioDevice() != nil,
             hardwareCost: configured ? session.hardwareCost : nil,
             systemPressureCost: configured ? session.systemPressureCost : nil
         )
@@ -2960,7 +2962,7 @@ actor MultiCamCaptureService {
         appliedVideoConfiguration
     }
 
-    func handleResourcePressure(memoryWarning: Bool = false) -> DualCaptureResourceDecision {
+    func handleResourcePressure(memoryWarning: Bool = false) -> ResourceDecision {
         if memoryWarning { receivedMemoryWarning = true }
         let decision = resourceDecision()
         recordResourceDecision(decision)
@@ -3121,8 +3123,8 @@ actor MultiCamCaptureService {
         if let stopError { throw stopError }
     }
 
-    private func resourceDecision() -> DualCaptureResourceDecision {
-        resourceGovernor.decide(snapshot: DualCaptureResourceSnapshot(
+    private func resourceDecision() -> ResourceDecision {
+        resourceGovernor.decide(snapshot: ResourceSnapshot(
             activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
             thermalState: Self.resourceThermalState(ProcessInfo.processInfo.thermalState),
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
@@ -3155,7 +3157,7 @@ actor MultiCamCaptureService {
 
     private func constrainedConfiguration(
         _ configuration: DualCaptureVideoConfiguration,
-        decision: DualCaptureResourceDecision
+        decision: ResourceDecision
     ) -> DualCaptureVideoConfiguration {
         if configuration.performancePolicy == .manual {
             return configuration
@@ -3226,7 +3228,7 @@ actor MultiCamCaptureService {
 
     private static func constrainedResolution(
         _ resolution: CaptureVideoResolution,
-        tier: DualCaptureQualityTier,
+        tier: CaptureResourceTier,
         preserveFormat: Bool
     ) -> CaptureVideoResolution {
         guard !preserveFormat else { return resolution }
@@ -3248,7 +3250,7 @@ actor MultiCamCaptureService {
         return rank[requested, default: 0] <= rank[ceiling, default: 0] ? requested : ceiling
     }
 
-    private func recordResourceDecision(_ decision: DualCaptureResourceDecision) {
+    private func recordResourceDecision(_ decision: ResourceDecision) {
         CameraDiagnostics.shared.record("multicam_resource_decision", fields: [
             "tier": decision.tier.rawValue,
             "workers": String(decision.maxConcurrentWorkers),
@@ -3263,7 +3265,7 @@ actor MultiCamCaptureService {
 
     private static func resourceThermalState(
         _ state: ProcessInfo.ThermalState
-    ) -> DualCaptureThermalState {
+    ) -> DeviceThermalState {
         switch state {
         case .nominal: .nominal
         case .fair: .fair
@@ -3721,13 +3723,9 @@ actor MultiCamCaptureService {
     }
 
     private func requestAuthorization() async throws {
-        var videoStatus = AVCaptureDevice.authorizationStatus(for: .video)
-        if videoStatus == .notDetermined {
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
-            videoStatus = granted ? .authorized : .denied
-        }
+        let videoStatus = await CameraHardwareDiscovery.requestAuthorization(for: .video)
         CameraDiagnostics.shared.record("multicam_video_authorization", fields: [
-            "status": Self.authorizationName(videoStatus)
+            "status": videoStatus.rawValue
         ])
         switch videoStatus {
         case .authorized:
@@ -3736,23 +3734,19 @@ actor MultiCamCaptureService {
             throw CaptureError.cameraRestricted
         case .denied, .notDetermined:
             throw CaptureError.cameraDenied
-        @unknown default:
+        case .unavailable:
             throw CaptureError.cameraDenied
         }
 
-        guard AVCaptureDevice.default(for: .audio) != nil else {
+        guard CameraHardwareDiscovery.defaultAudioDevice() != nil else {
             CameraDiagnostics.shared.record("multicam_audio_authorization", fields: [
                 "status": "no_audio_device"
             ])
             return
         }
-        var audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        if audioStatus == .notDetermined {
-            let granted = await AVCaptureDevice.requestAccess(for: .audio)
-            audioStatus = granted ? .authorized : .denied
-        }
+        let audioStatus = await CameraHardwareDiscovery.requestAuthorization(for: .audio)
         CameraDiagnostics.shared.record("multicam_audio_authorization", fields: [
-            "status": Self.authorizationName(audioStatus)
+            "status": audioStatus.rawValue
         ])
     }
 
@@ -3812,9 +3806,8 @@ actor MultiCamCaptureService {
         try addVideoConnection(input: frontInput, output: frontOutput)
         try addVideoConnection(input: backInput, output: backOutput)
 
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-           let audioDevice = AVCaptureDevice.default(for: .audio),
-           let audioInput = try? AVCaptureDeviceInput(device: audioDevice),
+        if CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized,
+           let audioInput = CameraHardwareDiscovery.makeDefaultAudioInput(),
            session.canAddInput(audioInput) {
             session.addInputWithNoConnections(audioInput)
             let configuredRoutes = configureAudioRoutes(for: audioInput)
@@ -4051,20 +4044,7 @@ actor MultiCamCaptureService {
     }
 
     private func discoverCameraPair(preferredBackDeviceID: String? = nil) -> CameraPairDiscovery {
-        let types: [AVCaptureDevice.DeviceType] = [
-            .builtInWideAngleCamera,
-            .builtInUltraWideCamera,
-            .builtInTelephotoCamera,
-            .builtInTrueDepthCamera,
-            .builtInDualCamera,
-            .builtInDualWideCamera,
-            .builtInTripleCamera
-        ]
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: types,
-            mediaType: .video,
-            position: .unspecified
-        )
+        let discovery = CameraHardwareDiscovery.discoverySession()
         let supportedSets = discovery.supportedMultiCamDeviceSets.map(Array.init)
         let descriptors = supportedSets.map { $0.map(Self.descriptor) }
         let selection = DualCaptureDevicePairSelector.select(
@@ -4928,16 +4908,6 @@ actor MultiCamCaptureService {
         return "\(position)|\(device.deviceType.rawValue)|\(device.localizedName)|id=\(device.uniqueID)|virtual=\(device.isVirtualDevice)|multicam_formats=\(multiCamFormats)"
     }
 
-    private static func authorizationName(_ status: AVAuthorizationStatus) -> String {
-        switch status {
-        case .notDetermined: return "not_determined"
-        case .restricted: return "restricted"
-        case .denied: return "denied"
-        case .authorized: return "authorized"
-        @unknown default: return "unknown"
-        }
-    }
-
     private static func positionName(_ position: AVCaptureDevice.Position) -> String {
         switch position {
         case .front: return "front"
@@ -5041,10 +5011,8 @@ actor DualAspectLensCaptureService {
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             return .unavailable("이 기기는 후면 다중 카메라를 지원하지 않습니다.")
         }
-        let supportedSets = AVCaptureDevice.DiscoverySession(
-            deviceTypes: Self.rearDeviceTypes,
-            mediaType: .video,
-            position: .unspecified
+        let supportedSets = CameraHardwareDiscovery.discoverySession(
+            deviceTypes: Self.rearDeviceTypes
         ).supportedMultiCamDeviceSets
         guard supportedSets.contains(where: { set in
             let ids = Set(set.map(\.uniqueID))
@@ -5296,9 +5264,8 @@ actor DualAspectLensCaptureService {
         let verticalInput = try AVCaptureDeviceInput(device: vertical)
         let horizontalInput = try AVCaptureDeviceInput(device: horizontal)
         let candidateAudioInput: AVCaptureDeviceInput?
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-           let audioDevice = AVCaptureDevice.default(for: .audio) {
-            candidateAudioInput = try? AVCaptureDeviceInput(device: audioDevice)
+        if CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized {
+            candidateAudioInput = CameraHardwareDiscovery.makeDefaultAudioInput()
         } else {
             candidateAudioInput = nil
         }
@@ -5459,11 +5426,11 @@ actor DualAspectLensCaptureService {
     }
 
     private func discoverPhysicalRearDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
+        CameraHardwareDiscovery.discoverVideoDevices(
+            position: .back,
             deviceTypes: Self.rearDeviceTypes,
-            mediaType: .video,
-            position: .back
-        ).devices.filter { !$0.isVirtualDevice && $0.constituentDevices.isEmpty }
+            physicalOnly: true
+        )
     }
 
     private static let rearDeviceTypes: [AVCaptureDevice.DeviceType] = [

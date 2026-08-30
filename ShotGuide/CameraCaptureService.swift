@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraHardwareKit
 import CoreImage
 import CoreMedia
 import Foundation
@@ -80,12 +81,12 @@ actor CameraCaptureService {
     // MARK: Authorization and capability discovery
 
     func authorizationState() -> CameraAuthorizationState {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        switch CameraHardwareDiscovery.authorizationState(for: .video) {
         case .authorized: return .authorized
         case .restricted: return .restricted
         case .denied: return .denied
         case .notDetermined: return .checking
-        @unknown default: return .unavailable
+        case .unavailable: return .unavailable
         }
     }
 
@@ -94,12 +95,8 @@ actor CameraCaptureService {
         case .authorized, .restricted, .denied, .unavailable:
             return authorizationState()
         case .checking:
-            let granted = await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .video) { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
-            return granted ? .authorized : authorizationState()
+            let result = await CameraHardwareDiscovery.requestAuthorization(for: .video)
+            return Self.cameraAuthorizationState(result)
         }
     }
 
@@ -243,7 +240,7 @@ actor CameraCaptureService {
         // capability matrix remains stable while the user is in Video mode.
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
         result.supportsProRes = movieOutput.availableVideoCodecTypes.contains(.proRes422)
-        result.supportsAudio = AVCaptureDevice.default(for: .audio) != nil
+        result.supportsAudio = CameraHardwareDiscovery.defaultAudioDevice() != nil
         result.supportsVideoStabilization = devices.contains {
             $0.activeFormat.isVideoStabilizationModeSupported(.auto)
         }
@@ -296,7 +293,9 @@ actor CameraCaptureService {
         }
         sensorRegistrySnapshot = SensorRegistrySnapshot(
             generation: sensorRegistryGeneration,
-            descriptors: devices.map(makeSensorRegistryDescriptor),
+            descriptors: devices.map {
+                CameraHardwareDiscovery.sensorRegistryDescriptor(for: $0)
+            },
             supportedMultiCameraSets: supportedSets
         )
         CameraDiagnostics.shared.record("sensor_registry_bootstrapped", fields: [
@@ -477,45 +476,7 @@ actor CameraCaptureService {
     }
 
     private func makeDiscoverySession() -> AVCaptureDevice.DiscoverySession {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [
-                .builtInTrueDepthCamera,
-                .builtInWideAngleCamera,
-                .builtInUltraWideCamera,
-                .builtInTelephotoCamera,
-                .builtInDualCamera,
-                .builtInDualWideCamera,
-                .builtInTripleCamera
-            ],
-            mediaType: .video,
-            position: .unspecified
-        )
-    }
-
-    private func makeSensorRegistryDescriptor(
-        _ device: AVCaptureDevice
-    ) -> SensorRegistryDescriptor {
-        let ranges = device.formats.flatMap(\.videoSupportedFrameRateRanges)
-        let dimensions = device.formats.map {
-            CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-        }
-        let photoDimensions = device.formats.flatMap(\.supportedMaxPhotoDimensions)
-        return SensorRegistryDescriptor(
-            id: device.uniqueID,
-            position: device.position == .front ? "front" : "back",
-            sensorKind: lensKind(for: device.deviceType).rawValue,
-            deviceType: device.deviceType.rawValue,
-            isVirtualDevice: !device.constituentDevices.isEmpty,
-            minimumFrameRate: ranges.map(\.minFrameRate).min() ?? 0,
-            maximumFrameRate: ranges.map(\.maxFrameRate).max() ?? 0,
-            maximumWidth: dimensions.map { Int($0.width) }.max() ?? 0,
-            maximumHeight: dimensions.map { Int($0.height) }.max() ?? 0,
-            maximumPhotoWidth: photoDimensions.map { Int($0.width) }.max() ?? 0,
-            maximumPhotoHeight: photoDimensions.map { Int($0.height) }.max() ?? 0,
-            supportsHDR: device.formats.contains { $0.isVideoHDRSupported },
-            supportsDepth: device.formats.contains { !$0.supportedDepthDataFormats.isEmpty },
-            supportsMultiCam: device.formats.contains { $0.isMultiCamSupported }
-        )
+        CameraHardwareDiscovery.discoverySession()
     }
 
     func setVideoFrameSink(
@@ -534,58 +495,22 @@ actor CameraCaptureService {
     }
 
     func requestAudioAuthorization() async -> Bool {
-        await requestMicrophoneAuthorization()
+        await CameraHardwareDiscovery.requestAuthorization(for: .audio) == .authorized
     }
 
     func prepareMicrophoneRoutes() async -> MicrophoneReadinessReport {
-        let granted = await requestMicrophoneAuthorization()
-        let authorization = Self.microphoneAuthorizationReadiness(
-            AVCaptureDevice.authorizationStatus(for: .audio)
-        )
-        guard granted,
-              let device = AVCaptureDevice.default(for: .audio),
-              let input = try? AVCaptureDeviceInput(device: device) else {
-            preparedAudioInput = nil
-            microphoneReadinessReport = .make(
-                authorization: authorization,
-                inputPrepared: false,
-                portCounts: [:]
-            )
-            CameraDiagnostics.shared.record("microphone_routes_prepared", fields: [
-                "readback": microphoneReadinessReport.readbackValue
-            ])
-            return microphoneReadinessReport
-        }
-
+        let authorization = await CameraHardwareDiscovery.requestAuthorization(for: .audio)
+        let input = authorization == .authorized
+            ? CameraHardwareDiscovery.makeDefaultAudioInput()
+            : nil
         preparedAudioInput = input
-        let positions: [(MicrophoneRouteRole, AVCaptureDevice.Position)] = [
-            (.front, .front),
-            (.back, .back),
-            (.omnidirectional, .unspecified)
-        ]
-        var portCounts: [MicrophoneRouteRole: Int] = [:]
-        for (role, position) in positions {
-            let ports = input.ports(
-                for: .audio,
-                sourceDeviceType: .microphone,
-                sourceDevicePosition: position
-            )
-            portCounts[role] = Set(ports.map(ObjectIdentifier.init)).count
-        }
-        if portCounts[.omnidirectional, default: 0] == 0 {
-            portCounts[.omnidirectional] = Set(
-                input.ports
-                    .filter { $0.mediaType == .audio }
-                    .map(ObjectIdentifier.init)
-            ).count
-        }
-        microphoneReadinessReport = .make(
-            authorization: authorization,
-            inputPrepared: true,
-            portCounts: portCounts
+        microphoneReadinessReport = CameraHardwareDiscovery.microphoneReadiness(
+            input: input,
+            authorization: authorization
         )
+        let deviceName = input?.device.localizedName ?? "unavailable"
         CameraDiagnostics.shared.record("microphone_routes_prepared", fields: [
-            "device": device.localizedName,
+            "device": deviceName,
             "readback": microphoneReadinessReport.readbackValue
         ])
         return microphoneReadinessReport
@@ -1900,8 +1825,8 @@ actor CameraCaptureService {
                 self.currentAudioInput = nil
             }
         } else if currentAudioInput == nil,
-                  AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                  let input = preparedAudioInput ?? Self.makeDefaultAudioInput(),
+                  CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized,
+                  let input = preparedAudioInput ?? CameraHardwareDiscovery.makeDefaultAudioInput(),
                   session.canAddInput(input) {
             session.addInput(input)
             currentAudioInput = input
@@ -2861,7 +2786,7 @@ actor CameraCaptureService {
             configureAudioWaveformDelegate()
             return
         }
-        guard let input = preparedAudioInput ?? Self.makeDefaultAudioInput(),
+        guard let input = preparedAudioInput ?? CameraHardwareDiscovery.makeDefaultAudioInput(),
               session.canAddInput(input) else {
             throw CaptureError.configurationFailed("마이크 입력")
         }
@@ -3020,33 +2945,7 @@ actor CameraCaptureService {
     }
 
     private func requestMicrophoneAuthorization() async -> Bool {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: return true
-        case .notDetermined:
-            return await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
-        default: return false
-        }
-    }
-
-    private static func makeDefaultAudioInput() -> AVCaptureDeviceInput? {
-        guard let device = AVCaptureDevice.default(for: .audio) else { return nil }
-        return try? AVCaptureDeviceInput(device: device)
-    }
-
-    private static func microphoneAuthorizationReadiness(
-        _ status: AVAuthorizationStatus
-    ) -> MicrophoneAuthorizationReadiness {
-        switch status {
-        case .authorized: .authorized
-        case .notDetermined: .notDetermined
-        case .denied: .denied
-        case .restricted: .restricted
-        @unknown default: .unavailable
-        }
+        await CameraHardwareDiscovery.requestAuthorization(for: .audio) == .authorized
     }
 
     private func configureDeferredStartPolicy(hasVideoDataConsumer: Bool) {
@@ -3200,31 +3099,24 @@ actor CameraCaptureService {
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {
-        let types: [AVCaptureDevice.DeviceType] = [
-            .builtInTrueDepthCamera,
-            .builtInWideAngleCamera,
-            .builtInUltraWideCamera,
-            .builtInTelephotoCamera,
-            .builtInDualCamera,
-            .builtInDualWideCamera,
-            .builtInTripleCamera
-        ]
-        return AVCaptureDevice.DiscoverySession(
-            deviceTypes: types,
-            mediaType: .video,
-            position: .unspecified
-        ).devices
+        CameraHardwareDiscovery.discoverVideoDevices()
     }
 
     private func lensKind(for deviceType: AVCaptureDevice.DeviceType) -> CameraLensKind {
-        switch deviceType {
-        case .builtInUltraWideCamera: return .ultraWide
-        case .builtInTelephotoCamera: return .telephoto
-        case .builtInTrueDepthCamera: return .trueDepth
-        case .builtInDualCamera: return .dual
-        case .builtInDualWideCamera: return .dualWide
-        case .builtInTripleCamera: return .triple
-        default: return .wide
+        CameraLensKind(
+            rawValue: CameraHardwareDiscovery.sensorKind(for: deviceType).rawValue
+        ) ?? .wide
+    }
+
+    private static func cameraAuthorizationState(
+        _ authorization: HardwareAuthorizationState
+    ) -> CameraAuthorizationState {
+        switch authorization {
+        case .authorized: .authorized
+        case .notDetermined: .checking
+        case .restricted: .restricted
+        case .denied: .denied
+        case .unavailable: .unavailable
         }
     }
 
