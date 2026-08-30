@@ -1,0 +1,279 @@
+import CameraContracts
+import CameraLUTCore
+import CoreGraphics
+import CoreImage
+import Foundation
+
+public enum CameraLUTRenderError: Error, Equatable, LocalizedError, Sendable {
+    case unsupportedOneDimensionalLUT
+    case invalidColorContract
+    case colorSpaceUnavailable(CameraColorGamut, CameraTransferFunction)
+    case filterUnavailable
+    case outputUnavailable
+    case tenBitEncodingRequiresFileDestination
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedOneDimensionalLUT:
+            "1D LUT은 이미지 renderer에서 지원하지 않습니다."
+        case .invalidColorContract:
+            "요청한 색공간·비트 심도·다이내믹 레인지 조합을 사용할 수 없습니다."
+        case .colorSpaceUnavailable(let gamut, let transferFunction):
+            "색공간을 만들 수 없습니다: \(gamut.rawValue)/\(transferFunction.rawValue)"
+        case .filterUnavailable:
+            "Core Image LUT filter를 만들 수 없습니다."
+        case .outputUnavailable:
+            "LUT 처리 결과를 만들 수 없습니다."
+        case .tenBitEncodingRequiresFileDestination:
+            "10-bit HEIF는 파일 destination으로 인코딩해야 합니다."
+        }
+    }
+}
+
+public struct CameraPreparedLUTCube: Equatable, Sendable {
+    public let identifier: String
+    public let dimension: Int
+    public let fingerprint: UInt64
+    public let rgbaFloatData: Data
+
+    public init(identifier: String, dimension: Int, fingerprint: UInt64, rgbaFloatData: Data) {
+        self.identifier = identifier
+        self.dimension = dimension
+        self.fingerprint = fingerprint
+        self.rgbaFloatData = rgbaFloatData
+    }
+}
+
+public final class CameraLUTRenderer: @unchecked Sendable {
+    public static let shared = CameraLUTRenderer()
+
+    private let context: CIContext
+    private let cacheLock = NSLock()
+    private var preparedCubes: [UInt64: CameraPreparedLUTCube] = [:]
+
+    public init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+        self.context = context
+    }
+
+    public func prepare(_ lut: CubeLUT) throws -> CameraPreparedLUTCube {
+        guard lut.descriptor.dimension == .threeD else {
+            throw CameraLUTRenderError.unsupportedOneDimensionalLUT
+        }
+        let fingerprint = Self.fingerprint(of: lut)
+        cacheLock.lock()
+        if let cached = preparedCubes[fingerprint] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let floats = lut.values.flatMap { value in
+            [Float(value.red), Float(value.green), Float(value.blue), Float(1)]
+        }
+        let prepared = CameraPreparedLUTCube(
+            identifier: lut.descriptor.identifier,
+            dimension: lut.descriptor.size,
+            fingerprint: fingerprint,
+            rgbaFloatData: floats.withUnsafeBytes { Data($0) }
+        )
+        cacheLock.lock()
+        preparedCubes[fingerprint] = prepared
+        cacheLock.unlock()
+        return prepared
+    }
+
+    public func filteredImage(
+        _ source: CIImage,
+        lut: CubeLUT,
+        intensity: Double,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        preparedCube: CameraPreparedLUTCube? = nil
+    ) throws -> CIImage {
+        try validate(colorContract)
+        let expectedFingerprint = Self.fingerprint(of: lut)
+        let prepared = if let preparedCube,
+                          preparedCube.fingerprint == expectedFingerprint {
+            preparedCube
+        } else {
+            try prepare(lut)
+        }
+        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
+            throw CameraLUTRenderError.filterUnavailable
+        }
+        filter.setValue(source, forKey: kCIInputImageKey)
+        filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
+        filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
+        filter.setValue(
+            try colorSpace(for: colorContract.working),
+            forKey: "inputColorSpace"
+        )
+        guard var output = filter.outputImage else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        let amount = min(max(intensity, 0), 1)
+        if amount < 1 {
+            guard let blend = CIFilter(name: "CIBlendWithAlphaMask") else {
+                throw CameraLUTRenderError.filterUnavailable
+            }
+            let mask = CIImage(
+                color: CIColor(red: 1, green: 1, blue: 1, alpha: amount)
+            )
+                .cropped(to: source.extent)
+            blend.setValue(output, forKey: kCIInputImageKey)
+            blend.setValue(source, forKey: kCIInputBackgroundImageKey)
+            blend.setValue(mask, forKey: kCIInputMaskImageKey)
+            output = blend.outputImage ?? output
+        }
+        return output.cropped(to: source.extent)
+    }
+
+    public func jpegRepresentation(
+        of image: CIImage,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        quality: Double = 0.97
+    ) throws -> Data {
+        try validate(colorContract)
+        guard let data = context.jpegRepresentation(
+            of: image,
+            colorSpace: try colorSpace(for: colorContract.output),
+            options: [
+                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
+                    min(max(quality, 0), 1)
+            ]
+        ) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return data
+    }
+
+    public func heifRepresentation(
+        of image: CIImage,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        quality: Double = 0.97
+    ) throws -> Data {
+        try validate(colorContract)
+        guard colorContract.output.bitDepth == .eight else {
+            throw CameraLUTRenderError.tenBitEncodingRequiresFileDestination
+        }
+        guard let data = context.heifRepresentation(
+            of: image,
+            format: .RGBA8,
+            colorSpace: try colorSpace(for: colorContract.output),
+            options: [
+                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
+                    min(max(quality, 0), 1)
+            ]
+        ) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return data
+    }
+
+    public func createCGImage(
+        _ image: CIImage,
+        colorContract: CameraImageColorContract = .displayP3SDR
+    ) throws -> CGImage {
+        try validate(colorContract)
+        guard let image = context.createCGImage(
+            image,
+            from: image.extent,
+            format: try workingFormat(for: colorContract.output),
+            colorSpace: try colorSpace(for: colorContract.output)
+        ) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return image
+    }
+
+    public func render(
+        _ image: CIImage,
+        to pixelBuffer: CVPixelBuffer,
+        bounds: CGRect,
+        colorContract: CameraImageColorContract
+    ) throws {
+        try validate(colorContract)
+        context.render(
+            image,
+            to: pixelBuffer,
+            bounds: bounds,
+            colorSpace: try colorSpace(for: colorContract.output)
+        )
+    }
+
+    public func colorSpace(for descriptor: CameraColorDescriptor) throws -> CGColorSpace {
+        try validate(descriptor)
+        let name: CFString
+        switch (descriptor.gamut, descriptor.transferFunction) {
+        case (.sRGB, .linear): name = CGColorSpace.extendedLinearSRGB
+        case (.sRGB, .sRGB), (.sRGB, .rec709): name = CGColorSpace.sRGB
+        case (.displayP3, .linear): name = CGColorSpace.extendedLinearDisplayP3
+        case (.displayP3, .sRGB), (.displayP3, .rec709): name = CGColorSpace.displayP3
+        case (.displayP3, .pq): name = CGColorSpace.displayP3_PQ
+        case (.displayP3, .hlg): name = CGColorSpace.displayP3_HLG
+        case (.rec709, .pq): name = CGColorSpace.itur_709_PQ
+        case (.rec709, .hlg): name = CGColorSpace.itur_709_HLG
+        case (.rec709, _): name = CGColorSpace.itur_709
+        case (.rec2020, .pq): name = CGColorSpace.itur_2100_PQ
+        case (.rec2020, .hlg): name = CGColorSpace.itur_2100_HLG
+        case (.rec2020, .linear): name = CGColorSpace.extendedLinearITUR_2020
+        case (.rec2020, .sRGB): name = CGColorSpace.itur_2020_sRGBGamma
+        case (.rec2020, .rec709): name = CGColorSpace.itur_2020
+        case (.sRGB, .hlg), (.sRGB, .pq):
+            throw CameraLUTRenderError.colorSpaceUnavailable(
+                descriptor.gamut,
+                descriptor.transferFunction
+            )
+        }
+        guard let colorSpace = CGColorSpace(name: name) else {
+            throw CameraLUTRenderError.colorSpaceUnavailable(
+                descriptor.gamut,
+                descriptor.transferFunction
+            )
+        }
+        return colorSpace
+    }
+
+    public func workingFormat(for descriptor: CameraColorDescriptor) throws -> CIFormat {
+        try validate(descriptor)
+        return descriptor.bitDepth == .eight && descriptor.dynamicRange == .sdr
+            ? .RGBA8
+            : .RGBAh
+    }
+
+    private func validate(_ contract: CameraImageColorContract) throws {
+        try validate(contract.input)
+        try validate(contract.working)
+        try validate(contract.output)
+    }
+
+    private func validate(_ descriptor: CameraColorDescriptor) throws {
+        guard descriptor.supportsRequestedDynamicRange else {
+            throw CameraLUTRenderError.invalidColorContract
+        }
+        let hdrTransfer = descriptor.transferFunction == .hlg || descriptor.transferFunction == .pq
+        guard descriptor.dynamicRange == .hdr || !hdrTransfer else {
+            throw CameraLUTRenderError.invalidColorContract
+        }
+    }
+
+    private static func fingerprint(of lut: CubeLUT) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        func combine(_ byte: UInt8) {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        for byte in lut.descriptor.identifier.utf8 { combine(byte) }
+        withUnsafeBytes(of: lut.descriptor.size.littleEndian) { bytes in
+            for byte in bytes { combine(byte) }
+        }
+        for value in lut.values {
+            for component in [value.red, value.green, value.blue] {
+                var bits = component.bitPattern.littleEndian
+                withUnsafeBytes(of: &bits) { bytes in
+                    for byte in bytes { combine(byte) }
+                }
+            }
+        }
+        return hash
+    }
+}

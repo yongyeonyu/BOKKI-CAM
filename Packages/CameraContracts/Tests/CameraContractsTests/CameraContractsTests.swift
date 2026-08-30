@@ -71,6 +71,40 @@ import Testing
     }
 }
 
+@Test func cameraImageColorContractsRoundTripAndRejectEightBitHDR() throws {
+    let contract = CameraImageColorContract(
+        input: .rec709SDR8Video,
+        working: .displayP3SDR8Full,
+        output: .rec2020HDR10Video
+    )
+    let data = try JSONEncoder().encode(contract)
+    #expect(try JSONDecoder().decode(CameraImageColorContract.self, from: data) == contract)
+    #expect(contract.output.supportsRequestedDynamicRange)
+    #expect(CameraColorDescriptor.rec2020HDR10Video.transferFunction == .pq)
+    #expect(CameraColorDescriptor.rec2020HLG10Video.transferFunction == .hlg)
+
+    let invalid = CameraColorDescriptor(
+        gamut: .rec2020,
+        transferFunction: .hlg,
+        range: .video,
+        bitDepth: .eight,
+        dynamicRange: .hdr
+    )
+    #expect(!invalid.supportsRequestedDynamicRange)
+}
+
+@Test func cameraLUTSelectionClampsIntensityAndKeepsGeneration() {
+    let selection = CameraLUTSelection(
+        identifier: "shotguide-warm",
+        intensity: 1.5,
+        generation: 42
+    )
+    #expect(selection.intensity == 1)
+    #expect(selection.generation == 42)
+    #expect(!selection.isIdentity)
+    #expect(CameraLUTSelection(identifier: nil, intensity: 1).isIdentity)
+}
+
 @Test func captureDomainContractsRoundTripAndGateReadiness() throws {
     let settings = CaptureSettings(mode: .video, lensID: "back-wide")
     let generation = CaptureGeneration.initial.advanced()

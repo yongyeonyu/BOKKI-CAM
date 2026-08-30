@@ -1,0 +1,211 @@
+import CameraContracts
+import CameraLUTCore
+import CameraLUTRender
+import CameraQualityRender
+import CoreImage
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public enum CameraImageOutputFormat: String, Codable, Sendable {
+    case heif
+    case jpeg
+}
+
+public struct CameraEncodedImageProcessingResult: Sendable {
+    public let data: Data
+    public let lutIdentifier: String
+    public let lutIntensity: Double
+    public let colorContract: CameraImageColorContract
+    public let sourceMetadataPreserved: Bool
+
+    public init(
+        data: Data,
+        lutIdentifier: String,
+        lutIntensity: Double,
+        colorContract: CameraImageColorContract,
+        sourceMetadataPreserved: Bool
+    ) {
+        self.data = data
+        self.lutIdentifier = lutIdentifier
+        self.lutIntensity = min(max(lutIntensity, 0), 1)
+        self.colorContract = colorContract
+        self.sourceMetadataPreserved = sourceMetadataPreserved
+    }
+}
+
+public enum CameraEncodedImageProcessingError: Error, Equatable, LocalizedError, Sendable {
+    case invalidImageData
+    case encodingFailed
+    case unsupportedTenBitDataEncoding
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidImageData: "이미지 데이터를 해석할 수 없습니다."
+        case .encodingFailed: "파생 이미지 인코딩에 실패했습니다."
+        case .unsupportedTenBitDataEncoding: "10-bit HEIF는 파일 출력 경로를 사용해야 합니다."
+        }
+    }
+}
+
+public struct CameraEncodedImageProcessor: Sendable {
+    private let qualityRenderer: CameraQualityRenderer
+    private let lutRenderer: CameraLUTRenderer
+
+    public init(
+        qualityRenderer: CameraQualityRenderer = .shared,
+        lutRenderer: CameraLUTRenderer = .shared
+    ) {
+        self.qualityRenderer = qualityRenderer
+        self.lutRenderer = lutRenderer
+    }
+
+    public func process(
+        originalData: Data,
+        lut: CubeLUT,
+        intensity: Double,
+        outputFormat: CameraImageOutputFormat,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        qualityOptions: CameraQualityRenderOptions = CameraQualityRenderOptions()
+    ) throws -> CameraEncodedImageProcessingResult {
+        guard colorContract.output.bitDepth == .eight else {
+            throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
+        }
+        guard let source = CGImageSourceCreateWithData(originalData as CFData, nil),
+              let input = CIImage(
+                  data: originalData,
+                  options: [.applyOrientationProperty: true]
+              ) else {
+            throw CameraEncodedImageProcessingError.invalidImageData
+        }
+        let rendered = try qualityRenderer.process(
+            input,
+            options: qualityOptions,
+            lut: lut,
+            lutIntensity: intensity,
+            colorContract: colorContract
+        )
+        let cgImage = try lutRenderer.createCGImage(
+            rendered.image,
+            colorContract: colorContract
+        )
+        let output = NSMutableData()
+        let type = outputFormat == .heif ? UTType.heic : UTType.jpeg
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            type.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw CameraEncodedImageProcessingError.encodingFailed
+        }
+        var properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+            as? [CFString: Any] ?? [:]
+        let preservedMetadata = !properties.isEmpty
+        properties[kCGImagePropertyOrientation] = 1
+        properties[kCGImagePropertyHasAlpha] = false
+        properties[kCGImageDestinationLossyCompressionQuality] = 0.97
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw CameraEncodedImageProcessingError.encodingFailed
+        }
+        return CameraEncodedImageProcessingResult(
+            data: output as Data,
+            lutIdentifier: lut.descriptor.identifier,
+            lutIntensity: intensity,
+            colorContract: colorContract,
+            sourceMetadataPreserved: preservedMetadata
+        )
+    }
+}
+
+public typealias MultiPhotoOutputFormat = CameraImageOutputFormat
+
+public struct MultiPhotoImageProcessingResult: Sendable {
+    public let data: Data
+    public let lutIdentifier: String
+    public let lutIntensity: Double
+    public let colorContract: CameraImageColorContract
+    public let sourceMetadataPreserved: Bool
+
+    public init(
+        data: Data,
+        lutIdentifier: String,
+        lutIntensity: Double,
+        colorContract: CameraImageColorContract,
+        sourceMetadataPreserved: Bool
+    ) {
+        self.data = data
+        self.lutIdentifier = lutIdentifier
+        self.lutIntensity = min(max(lutIntensity, 0), 1)
+        self.colorContract = colorContract
+        self.sourceMetadataPreserved = sourceMetadataPreserved
+    }
+}
+
+public enum MultiPhotoImageProcessingError: Error, LocalizedError, Equatable, Sendable {
+    case missingLUTIdentifier
+    case unknownLUT(String)
+    case invalidImageData
+    case encodingFailed
+    case unsupportedColorContract
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingLUTIdentifier: "LUT 식별자가 없습니다."
+        case .unknownLUT(let identifier): "LUT를 찾을 수 없습니다: \(identifier)"
+        case .invalidImageData: "이미지 데이터를 해석할 수 없습니다."
+        case .encodingFailed: "파생 이미지 인코딩에 실패했습니다."
+        case .unsupportedColorContract: "요청한 색공간·비트 심도 조합을 지원하지 않습니다."
+        }
+    }
+}
+
+/// Produces one role-specific derivative from an encoded original. Every role
+/// receives the same immutable LUT and color contract supplied by the caller.
+public struct MultiPhotoImageProcessor: Sendable {
+    private let processor: CameraEncodedImageProcessor
+
+    public init(processor: CameraEncodedImageProcessor = CameraEncodedImageProcessor()) {
+        self.processor = processor
+    }
+
+    public func process(
+        originalData: Data,
+        selection: MultiPhotoLUTSelection,
+        library: LUTLibrary,
+        outputFormat: MultiPhotoOutputFormat = .heif,
+        colorContract: CameraImageColorContract = .displayP3SDR
+    ) throws -> MultiPhotoImageProcessingResult {
+        guard let identifier = selection.identifier, !identifier.isEmpty else {
+            throw MultiPhotoImageProcessingError.missingLUTIdentifier
+        }
+        guard let lut = library.lut(for: identifier) else {
+            throw MultiPhotoImageProcessingError.unknownLUT(identifier)
+        }
+        do {
+            let result = try processor.process(
+                originalData: originalData,
+                lut: lut,
+                intensity: selection.intensity,
+                outputFormat: outputFormat,
+                colorContract: colorContract
+            )
+            return MultiPhotoImageProcessingResult(
+                data: result.data,
+                lutIdentifier: result.lutIdentifier,
+                lutIntensity: result.lutIntensity,
+                colorContract: result.colorContract,
+                sourceMetadataPreserved: result.sourceMetadataPreserved
+            )
+        } catch CameraEncodedImageProcessingError.invalidImageData {
+            throw MultiPhotoImageProcessingError.invalidImageData
+        } catch CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding {
+            throw MultiPhotoImageProcessingError.unsupportedColorContract
+        } catch {
+            throw MultiPhotoImageProcessingError.encodingFailed
+        }
+    }
+}
+
+public typealias RoleLUTImagePipeline = MultiPhotoImageProcessor

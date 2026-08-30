@@ -1,0 +1,139 @@
+import CameraContracts
+import CameraLUTCore
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+@testable import CameraMediaProcessing
+
+final class CameraMediaProcessingTests: XCTestCase {
+    func testEncodedPhotoUsesSharedColorContractAndPreservesMetadata() throws {
+        let original = try makeOrientedJPEG()
+        let result = try CameraEncodedImageProcessor().process(
+            originalData: original,
+            lut: LUTCatalog.identity3D(),
+            intensity: 0.5,
+            outputFormat: .jpeg,
+            colorContract: .displayP3SDR
+        )
+
+        XCTAssertEqual(result.lutIdentifier, "identity")
+        XCTAssertEqual(result.lutIntensity, 0.5)
+        XCTAssertEqual(result.colorContract, .displayP3SDR)
+        XCTAssertTrue(result.sourceMetadataPreserved)
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let properties = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        )
+        XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int, 1)
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        XCTAssertEqual(exif?[kCGImagePropertyExifUserComment] as? String, "CAM30LIBR1-stage4")
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(decoded.width, 1)
+        XCTAssertEqual(decoded.height, 2)
+        XCTAssertEqual(decoded.colorSpace?.name, CGColorSpace.displayP3)
+    }
+
+    func testMultiPhotoUsesGlobalLUTAndDisplayP3Contract() throws {
+        let lut = LUTCatalog.identity3D(identifier: "global", name: "Global")
+        let selection = MultiPhotoLUTSelection(
+            role: .backWide,
+            identifier: "global",
+            intensity: 1
+        )
+        let result = try MultiPhotoImageProcessor().process(
+            originalData: makePlainJPEG(),
+            selection: selection,
+            library: LUTLibrary([lut]),
+            outputFormat: .jpeg
+        )
+
+        XCTAssertEqual(result.lutIdentifier, "global")
+        XCTAssertEqual(result.lutIntensity, 1)
+        XCTAssertEqual(result.colorContract, .displayP3SDR)
+        XCTAssertFalse(result.data.isEmpty)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(decoded.colorSpace?.name, CGColorSpace.displayP3)
+    }
+
+    func testHEIFEncodingUsesDisplayP3Contract() throws {
+        let result = try CameraEncodedImageProcessor().process(
+            originalData: makePlainJPEG(),
+            lut: LUTCatalog.identity3D(),
+            intensity: 0,
+            outputFormat: .heif,
+            colorContract: .displayP3SDR
+        )
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.heic.identifier)
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(decoded.colorSpace?.name, CGColorSpace.displayP3)
+    }
+
+    func testMultiPhotoRejectsMissingUnknownAndTenBitLUTRequests() throws {
+        let original = makePlainJPEG()
+        let processor = MultiPhotoImageProcessor()
+        XCTAssertThrowsError(try processor.process(
+            originalData: original,
+            selection: MultiPhotoLUTSelection(role: .front, identifier: nil, intensity: 1),
+            library: LUTLibrary()
+        )) { error in
+            XCTAssertEqual(error as? MultiPhotoImageProcessingError, .missingLUTIdentifier)
+        }
+        XCTAssertThrowsError(try processor.process(
+            originalData: original,
+            selection: MultiPhotoLUTSelection(role: .front, identifier: "missing", intensity: 1),
+            library: LUTLibrary()
+        )) { error in
+            XCTAssertEqual(error as? MultiPhotoImageProcessingError, .unknownLUT("missing"))
+        }
+        XCTAssertThrowsError(try processor.process(
+            originalData: original,
+            selection: MultiPhotoLUTSelection(role: .front, identifier: "identity", intensity: 1),
+            library: LUTLibrary([LUTCatalog.identity3D()]),
+            colorContract: CameraImageColorContract(
+                input: .rec2020HDR10Video,
+                working: .rec2020HDR10Video,
+                output: .rec2020HDR10Video
+            )
+        )) { error in
+            XCTAssertEqual(error as? MultiPhotoImageProcessingError, .unsupportedColorContract)
+        }
+    }
+
+    private func makeOrientedJPEG() throws -> Data {
+        let source = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.1))
+            .cropped(to: CGRect(x: 0, y: 0, width: 2, height: 1))
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let cgImage = try XCTUnwrap(context.createCGImage(source, from: source.extent))
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            data,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ))
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifUserComment: "CAM30LIBR1-stage4"
+            ]
+        ]
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private func makePlainJPEG() -> Data {
+        let source = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.8))
+            .cropped(to: CGRect(x: 0, y: 0, width: 4, height: 3))
+        return CIContext(options: [.cacheIntermediates: false]).jpegRepresentation(
+            of: source,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+            options: [:]
+        )!
+    }
+}

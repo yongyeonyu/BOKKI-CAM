@@ -2,6 +2,7 @@
 import CoreImage
 import CoreVideo
 import ImageIO
+import LUTKit
 import SensorEngine
 import XCTest
 @testable import ShotGuide
@@ -367,6 +368,140 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(result.image.extent.height, 6)
     }
 
+    func testFrameProcessorKeepsSharedQualityFeatureOrder() throws {
+        let buffer = try makePixelBuffer(width: 8, height: 6)
+        let result = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: CameraProcessingOptions(
+                quality: .enhanced,
+                portraitDepth: false,
+                style: .warm
+            )
+        )
+
+        XCTAssertEqual(result.metadata.appliedFeatures, [
+            "shotguide_auto_adjustment",
+            "shotguide_hdr_like_tone",
+            "shotguide_low_light_recovery",
+            "shotguide_style_warm"
+        ])
+    }
+
+    func testAppLUTBridgeUsesSharedPreparedCubeAndIntensity() throws {
+        let cube = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "stage4-swap"
+        )
+        let item = CameraLUTItem(cube: cube)
+        let prepared = try XCTUnwrap(CameraLUTRenderer.prepareCubeData(for: item))
+        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let zero = try XCTUnwrap(CameraLUTRenderer.filteredImage(
+            source,
+            item: item,
+            intensity: 0,
+            colorSpace: colorSpace,
+            preparedCubeData: prepared
+        ))
+        let full = try XCTUnwrap(CameraLUTRenderer.filteredImage(
+            source,
+            item: item,
+            intensity: 1,
+            colorSpace: colorSpace,
+            preparedCubeData: prepared
+        ))
+
+        XCTAssertEqual(try pixel(from: zero), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(from: full), [0, 0, 255, 255])
+    }
+
+    func testVideoColorProfileMapsSDRAndHDRTriples() {
+        let sdr = CameraVideoColorProfile.resolve(
+            colorPrimaries: nil,
+            transferFunction: nil,
+            yCbCrMatrix: nil
+        )
+        XCTAssertEqual(sdr.colorContract.output, .rec709SDR8Video)
+        XCTAssertEqual(sdr.colorPrimaries, AVVideoColorPrimaries_ITU_R_709_2)
+
+        let hlg = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_P3_D65,
+            transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+        )
+        XCTAssertEqual(hlg.colorContract.output, .displayP3HLG10Video)
+
+        let pq = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
+            transferFunction: AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
+        )
+        XCTAssertEqual(pq.colorContract.output, .rec2020HDR10Video)
+
+        let linearHDR = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
+            transferFunction: AVVideoTransferFunction_Linear,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
+        )
+        XCTAssertEqual(linearHDR.colorContract.output.dynamicRange, .hdr)
+        XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
+    }
+
+    func testLUTVideoProcessorExportsDerivativeAndPreservesSDRColorTags() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideLUTVideoTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeVideo(at: sourceURL, width: 64, height: 48, transform: .identity)
+        let cube = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "stage4-video-swap"
+        )
+        let result = try await CameraLUTVideoProcessor().process(
+            sourceURL: sourceURL,
+            item: CameraLUTItem(cube: cube),
+            intensity: 0.5
+        )
+        defer { try? FileManager.default.removeItem(at: result.derivativeURL) }
+
+        XCTAssertNotEqual(result.derivativeURL, sourceURL)
+        XCTAssertEqual(result.intensity, 0.5)
+        let derivative = AVURLAsset(url: result.derivativeURL)
+        let tracks = try await derivative.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let duration = try await derivative.load(.duration)
+        let naturalSize = try await track.load(.naturalSize)
+        XCTAssertEqual(CMTimeGetSeconds(duration), 0.1, accuracy: 0.04)
+        XCTAssertEqual(naturalSize, CGSize(width: 64, height: 48))
+        let profile = CameraVideoColorProfile.read(
+            from: try await track.load(.formatDescriptions).first
+        )
+        XCTAssertEqual(profile.colorContract.output, .rec709SDR8Video)
+    }
+
     func testDualAspectProcessorExportsRealRasterOrientations() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDualAspectTests-\(UUID().uuidString)", isDirectory: true)
@@ -716,5 +851,19 @@ final class CameraProcessingTests: XCTestCase {
             }
         }
         return buffer
+    }
+
+    private func pixel(from image: CIImage) throws -> [UInt8] {
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        CIContext(options: [.cacheIntermediates: false]).render(
+            image,
+            toBitmap: &bytes,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        )
+        return bytes
     }
 }

@@ -4,6 +4,7 @@ import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
 import CoreImage
 import CoreVideo
+import LUTKit
 import MetalKit
 import SwiftUI
 import UIKit
@@ -1274,7 +1275,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var liveFrameHandlerID: UUID?
     private var latestImage: CIImage?
     private var item: CameraLUTItem?
-    private var preparedCubeData: Data?
+    private var preparedCubeData: CameraPreparedLUTCube?
     private var intensity: Double = 1
     private var rotationAngle: CGFloat = 0
     private var mirrored = false
@@ -1340,7 +1341,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
         }
-        let cubeByteCount = preparedCubeData?.count ?? 0
+        let cubeByteCount = preparedCubeData?.rgbaFloatData.count ?? 0
         self.intensity = min(max(intensity, 0), 1)
         self.rotationAngle = rotationAngle
         self.mirrored = mirrored

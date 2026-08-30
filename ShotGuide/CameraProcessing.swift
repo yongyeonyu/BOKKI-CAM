@@ -6,6 +6,7 @@ import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
+import ImagePipeline
 import LUTKit
 import UniformTypeIdentifiers
 import Vision
@@ -1042,35 +1043,23 @@ enum CameraLUTRenderer {
         guard item.cube.descriptor.dimension == .threeD else {
             throw CaptureError.unsupported("1D LUT은 사진 저장 처리에 아직 사용할 수 없습니다.")
         }
-        guard let source = CIImage(
-            data: imageData,
-            options: [.applyOrientationProperty: true]
-        ) else { throw CaptureError.captureFailed("LUT 원본 사진을 읽을 수 없습니다.") }
-        let workingColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
-            ?? CGColorSpaceCreateDeviceRGB()
-        guard let output = filteredImage(
-            source,
-            item: item,
-            intensity: intensity,
-            colorSpace: workingColorSpace
-        ) else { throw CaptureError.captureFailed("LUT 처리 결과를 만들 수 없습니다.") }
-        let context = CIContext(options: [.cacheIntermediates: false])
         switch codec {
         case .jpeg:
-            guard let data = context.jpegRepresentation(
-                of: output,
-                colorSpace: workingColorSpace,
-                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.97]
-            ) else { throw CaptureError.captureFailed("LUT JPEG를 인코딩할 수 없습니다.") }
-            return data
+            return try CameraEncodedImageProcessor().process(
+                originalData: imageData,
+                lut: item.cube,
+                intensity: intensity,
+                outputFormat: .jpeg,
+                colorContract: .displayP3SDR
+            ).data
         case .heif:
-            guard let data = context.heifRepresentation(
-                of: output,
-                format: .RGBA8,
-                colorSpace: workingColorSpace,
-                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.97]
-            ) else { throw CaptureError.captureFailed("LUT HEIF를 인코딩할 수 없습니다.") }
-            return data
+            return try CameraEncodedImageProcessor().process(
+                originalData: imageData,
+                lut: item.cube,
+                intensity: intensity,
+                outputFormat: .heif,
+                colorContract: .displayP3SDR
+            ).data
         case .raw:
             throw CaptureError.unsupported("RAW 원본에는 LUT를 직접 합성하지 않습니다.")
         }
@@ -1080,45 +1069,133 @@ enum CameraLUTRenderer {
         _ source: CIImage,
         item: CameraLUTItem,
         intensity: Double,
-        colorSpace: CGColorSpace? = nil,
-        preparedCubeData: Data? = nil
+        colorContract: CameraImageColorContract,
+        preparedCubeData: CameraPreparedLUTCube? = nil
     ) -> CIImage? {
-        guard item.cube.descriptor.dimension == .threeD else { return nil }
-        let cubeData = preparedCubeData ?? rgbaData(for: item.cube)
-        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
-            return nil
-        }
-        filter.setValue(source, forKey: kCIInputImageKey)
-        filter.setValue(item.cube.descriptor.size, forKey: "inputCubeDimension")
-        filter.setValue(cubeData, forKey: "inputCubeData")
-        filter.setValue(
-            colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB(),
-            forKey: "inputColorSpace"
+        try? SharedCameraLUTRenderer.shared.filteredImage(
+            source,
+            lut: item.cube,
+            intensity: intensity,
+            colorContract: colorContract,
+            preparedCube: preparedCubeData
         )
-        guard var output = filter.outputImage else { return nil }
-        let amount = min(max(intensity, 0), 1)
-        if amount < 1,
-           let blend = CIFilter(name: "CIBlendWithAlphaMask") {
-            let mask = CIImage(color: CIColor(red: amount, green: amount, blue: amount))
-                .cropped(to: source.extent)
-            blend.setValue(output, forKey: kCIInputImageKey)
-            blend.setValue(source, forKey: kCIInputBackgroundImageKey)
-            blend.setValue(mask, forKey: kCIInputMaskImageKey)
-            output = blend.outputImage ?? output
-        }
-        return output.cropped(to: source.extent)
     }
 
-    static func prepareCubeData(for item: CameraLUTItem) -> Data? {
-        guard item.cube.descriptor.dimension == .threeD else { return nil }
-        return rgbaData(for: item.cube)
+    static func filteredImage(
+        _ source: CIImage,
+        item: CameraLUTItem,
+        intensity: Double,
+        colorSpace: CGColorSpace? = nil,
+        preparedCubeData: CameraPreparedLUTCube? = nil
+    ) -> CIImage? {
+        let descriptor = colorDescriptor(for: colorSpace)
+        let contract = CameraImageColorContract(
+            input: descriptor,
+            working: descriptor,
+            output: descriptor
+        )
+        return filteredImage(
+            source,
+            item: item,
+            intensity: intensity,
+            colorContract: contract,
+            preparedCubeData: preparedCubeData
+        )
     }
 
-    private static func rgbaData(for cube: CubeLUT) -> Data {
-        let floats = cube.values.flatMap { value in
-            [Float(value.red), Float(value.green), Float(value.blue), Float(1)]
+    static func prepareCubeData(for item: CameraLUTItem) -> CameraPreparedLUTCube? {
+        try? SharedCameraLUTRenderer.shared.prepare(item.cube)
+    }
+
+    private static func colorDescriptor(
+        for colorSpace: CGColorSpace?
+    ) -> CameraColorDescriptor {
+        guard let name = colorSpace?.name else { return .displayP3SDR8Full }
+        if name == CGColorSpace.sRGB || name == CGColorSpace.extendedSRGB {
+            return .sRGBSDR8Full
         }
-        return floats.withUnsafeBytes { Data($0) }
+        if name == CGColorSpace.itur_709 {
+            return .rec709SDR8Video
+        }
+        if name == CGColorSpace.itur_2100_HLG {
+            return .rec2020HLG10Video
+        }
+        if name == CGColorSpace.itur_2100_PQ {
+            return .rec2020HDR10Video
+        }
+        if name == CGColorSpace.displayP3_HLG {
+            return .displayP3HLG10Video
+        }
+        if name == CGColorSpace.displayP3_PQ {
+            return .displayP3HDR10Video
+        }
+        return .displayP3SDR8Full
+    }
+}
+
+struct CameraVideoColorProfile: Equatable, Sendable {
+    let colorContract: CameraImageColorContract
+    let colorPrimaries: String
+    let transferFunction: String
+    let yCbCrMatrix: String
+
+    static func resolve(
+        colorPrimaries: String?,
+        transferFunction: String?,
+        yCbCrMatrix: String?
+    ) -> CameraVideoColorProfile {
+        let primaries = colorPrimaries ?? AVVideoColorPrimaries_ITU_R_709_2
+        let transfer = transferFunction ?? AVVideoTransferFunction_ITU_R_709_2
+        let matrix = yCbCrMatrix ?? AVVideoYCbCrMatrix_ITU_R_709_2
+        let gamut: CameraColorGamut
+        if primaries == AVVideoColorPrimaries_P3_D65 {
+            gamut = .displayP3
+        } else if primaries == AVVideoColorPrimaries_ITU_R_2020 {
+            gamut = .rec2020
+        } else {
+            gamut = .rec709
+        }
+        let transferValue: CameraTransferFunction
+        if transfer == AVVideoTransferFunction_ITU_R_2100_HLG {
+            transferValue = .hlg
+        } else if transfer == AVVideoTransferFunction_SMPTE_ST_2084_PQ {
+            transferValue = .pq
+        } else if transfer == AVVideoTransferFunction_Linear {
+            transferValue = .linear
+        } else {
+            transferValue = .rec709
+        }
+        let isLinearHDR = transferValue == .linear && gamut == .rec2020
+        let isHDR = transferValue == .hlg || transferValue == .pq || isLinearHDR
+        let descriptor = CameraColorDescriptor(
+            gamut: gamut,
+            transferFunction: transferValue,
+            range: .video,
+            bitDepth: isLinearHDR ? .sixteenFloat : (isHDR ? .ten : .eight),
+            dynamicRange: isHDR ? .hdr : .sdr
+        )
+        return CameraVideoColorProfile(
+            colorContract: CameraImageColorContract(
+                input: descriptor,
+                working: descriptor,
+                output: descriptor
+            ),
+            colorPrimaries: primaries,
+            transferFunction: transfer,
+            yCbCrMatrix: matrix
+        )
+    }
+
+    static func read(from description: CMFormatDescription?) -> CameraVideoColorProfile {
+        guard let description else {
+            return resolve(colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil)
+        }
+        let extensions = CMFormatDescriptionGetExtensions(description) as NSDictionary? ?? [:]
+        return resolve(
+            colorPrimaries: extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String,
+            transferFunction: extensions[kCMFormatDescriptionExtension_TransferFunction] as? String,
+            yCbCrMatrix: extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
+        )
     }
 }
 
@@ -1147,20 +1224,24 @@ actor CameraLUTVideoProcessor {
             )
         }
         let asset = AVURLAsset(url: sourceURL)
-        guard try await !asset.loadTracks(withMediaType: .video).isEmpty else {
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw CaptureError.captureFailed("LUT 영상 트랙을 찾을 수 없습니다.")
         }
+        let colorProfile = CameraVideoColorProfile.read(
+            from: try await videoTrack.load(.formatDescriptions).first
+        )
         _ = try await asset.load(.duration)
         let amount = min(max(intensity, 0), 1)
         let renderContext = context
-        let videoComposition = try await AVVideoComposition(
+        let videoComposition = try await AVMutableVideoComposition(
             applyingFiltersTo: asset
         ) { request in
             let source = request.sourceImage.clampedToExtent()
             guard let filtered = CameraLUTRenderer.filteredImage(
                 source,
                 item: item,
-                intensity: amount
+                intensity: amount,
+                colorContract: colorProfile.colorContract
             ) else {
                 return AVCIImageFilteringResult(
                     resultImage: source.cropped(to: request.sourceImage.extent),
@@ -1172,6 +1253,9 @@ actor CameraLUTVideoProcessor {
                 ciContext: renderContext
             )
         }
+        videoComposition.colorPrimaries = colorProfile.colorPrimaries
+        videoComposition.colorTransferFunction = colorProfile.transferFunction
+        videoComposition.colorYCbCrMatrix = colorProfile.yCbCrMatrix
         let directory = try outputDirectory()
         let outputURL = directory.appendingPathComponent(
             "LUT-\(item.id)-\(UUID().uuidString).mov"
@@ -2070,10 +2154,14 @@ final class DepthBokehRenderer {
 /// already has a permitted depth buffer. It does not acquire camera frames.
 final class CameraFrameProcessor: FrameProcessor {
     private let context: CIContext
-    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let qualityRenderer: CameraQualityRenderer
 
-    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+    init(
+        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        qualityRenderer: CameraQualityRenderer = .shared
+    ) {
         self.context = context
+        self.qualityRenderer = qualityRenderer
     }
 
     func process(
@@ -2101,23 +2189,19 @@ final class CameraFrameProcessor: FrameProcessor {
             )
             return FrameProcessingResult(image: input, metadata: metadata)
         }
-        var image = input
-        var appliedFeatures: [String] = []
-
-        if options.automaticAdjustment {
-            image = applyAutomaticAdjustment(to: image, quality: decision.effective)
-            appliedFeatures.append("shotguide_auto_adjustment")
-        }
-
-        if options.hdrLikeTone, decision.effective != .economy {
-            image = applyHDRLikeTone(to: image, quality: decision.effective)
-            appliedFeatures.append("shotguide_hdr_like_tone")
-        }
-
-        if options.lowLightRecovery, decision.shouldUseExpensiveFilters {
-            image = applyLowLightRecovery(to: image, quality: decision.effective)
-            appliedFeatures.append("shotguide_low_light_recovery")
-        }
+        let baseResult = try qualityRenderer.process(
+            input,
+            options: CameraQualityRenderOptions(
+                quality: decision.effective.renderQuality,
+                style: .natural,
+                automaticAdjustment: options.automaticAdjustment,
+                hdrLikeTone: options.hdrLikeTone,
+                lowLightRecovery: options.lowLightRecovery
+            ),
+            colorContract: .displayP3SDR
+        )
+        var image = baseResult.image
+        var appliedFeatures = baseResult.appliedFeatures
 
         var portraitDepthApplied = false
         if options.portraitDepth,
@@ -2129,10 +2213,16 @@ final class CameraFrameProcessor: FrameProcessor {
             appliedFeatures.append("shotguide_portrait_depth")
         }
 
-        image = applyStyle(options.style, to: image, quality: decision.effective)
-        if options.style != .natural {
-            appliedFeatures.append("shotguide_style_\(options.style.rawValue)")
-        }
+        let styleResult = try qualityRenderer.process(
+            image,
+            options: CameraQualityRenderOptions(
+                quality: decision.effective.renderQuality,
+                style: options.style.renderStyle
+            ),
+            colorContract: .displayP3SDR
+        )
+        image = styleResult.image
+        appliedFeatures.append(contentsOf: styleResult.appliedFeatures)
 
         let metadata = FrameProcessingMetadata(
             inputWidth: width,
@@ -2161,45 +2251,12 @@ final class CameraFrameProcessor: FrameProcessor {
             width: CVPixelBufferGetWidth(outputPixelBuffer),
             height: CVPixelBufferGetHeight(outputPixelBuffer)
         )
-        context.render(result.image, to: outputPixelBuffer, bounds: bounds, colorSpace: colorSpace)
-    }
-
-    private func applyAutomaticAdjustment(
-        to image: CIImage,
-        quality: CameraProcessingQuality
-    ) -> CIImage {
-        let filter = CIFilter(name: "CIColorControls")
-        filter?.setValue(image, forKey: kCIInputImageKey)
-        filter?.setValue(quality == .economy ? 1.01 : 1.03, forKey: kCIInputContrastKey)
-        filter?.setValue(quality == .maximum ? 1.04 : 1.02, forKey: kCIInputSaturationKey)
-        return filter?.outputImage ?? image
-    }
-
-    private func applyHDRLikeTone(
-        to image: CIImage,
-        quality: CameraProcessingQuality
-    ) -> CIImage {
-        let filter = CIFilter(name: "CIHighlightShadowAdjust")
-        filter?.setValue(image, forKey: kCIInputImageKey)
-        filter?.setValue(quality == .maximum ? 0.65 : 0.45, forKey: "inputHighlightAmount")
-        filter?.setValue(quality == .maximum ? 0.55 : 0.35, forKey: "inputShadowAmount")
-        return filter?.outputImage ?? image
-    }
-
-    private func applyLowLightRecovery(
-        to image: CIImage,
-        quality: CameraProcessingQuality
-    ) -> CIImage {
-        let exposure = CIFilter(name: "CIExposureAdjust")
-        exposure?.setValue(image, forKey: kCIInputImageKey)
-        exposure?.setValue(quality == .maximum ? 0.55 : 0.35, forKey: kCIInputEVKey)
-        let exposed = exposure?.outputImage ?? image
-
-        let noise = CIFilter(name: "CINoiseReduction")
-        noise?.setValue(exposed, forKey: kCIInputImageKey)
-        noise?.setValue(quality == .maximum ? 0.03 : 0.02, forKey: "inputNoiseLevel")
-        noise?.setValue(quality == .maximum ? 0.45 : 0.25, forKey: "inputSharpness")
-        return noise?.outputImage ?? exposed
+        try SharedCameraLUTRenderer.shared.render(
+            result.image,
+            to: outputPixelBuffer,
+            bounds: bounds,
+            colorContract: .displayP3SDR
+        )
     }
 
     private func applyPortraitDepth(
@@ -2212,30 +2269,27 @@ final class CameraFrameProcessor: FrameProcessor {
             radius: 4
         )
     }
+}
 
-    private func applyStyle(
-        _ style: CameraProcessingStyle,
-        to image: CIImage,
-        quality: CameraProcessingQuality
-    ) -> CIImage {
-        let filter = CIFilter(name: "CIColorControls")
-        filter?.setValue(image, forKey: kCIInputImageKey)
-        switch style {
-        case .natural:
-            return image
-        case .warm:
-            filter?.setValue(1.08, forKey: kCIInputSaturationKey)
-            filter?.setValue(0.03, forKey: kCIInputBrightnessKey)
-        case .cool:
-            filter?.setValue(0.94, forKey: kCIInputSaturationKey)
-            filter?.setValue(-0.02, forKey: kCIInputBrightnessKey)
-        case .highContrast:
-            filter?.setValue(1.22, forKey: kCIInputContrastKey)
-            filter?.setValue(quality == .maximum ? 1.05 : 1.0, forKey: kCIInputSaturationKey)
-        case .monochrome:
-            filter?.setValue(0, forKey: kCIInputSaturationKey)
-            filter?.setValue(1.08, forKey: kCIInputContrastKey)
+private extension CameraProcessingQuality {
+    var renderQuality: CameraRenderQuality {
+        switch self {
+        case .economy: .economy
+        case .balanced: .balanced
+        case .enhanced: .enhanced
+        case .maximum: .maximum
         }
-        return filter?.outputImage ?? image
+    }
+}
+
+private extension CameraProcessingStyle {
+    var renderStyle: CameraRenderStyle {
+        switch self {
+        case .natural: .natural
+        case .warm: .warm
+        case .cool: .cool
+        case .highContrast: .highContrast
+        case .monochrome: .monochrome
+        }
     }
 }

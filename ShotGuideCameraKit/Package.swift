@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "CameraPreviewKit", targets: ["CameraPreviewKit"]),
         .library(name: "CameraQualityKit", targets: ["CameraQualityKit"]),
         .library(name: "CameraLUTKit", targets: ["CameraLUTKit"]),
+        .library(name: "CameraImageKit", targets: ["CameraImageKit"]),
         .library(name: "PhotoCameraModeBridge", targets: ["PhotoCameraModeBridge"]),
         .library(name: "VideoCameraModeBridge", targets: ["VideoCameraModeBridge"]),
         .library(name: "PortraitCameraModeBridge", targets: ["PortraitCameraModeBridge"]),
@@ -71,11 +72,28 @@ let package = Package(
         ),
         .target(
             name: "CameraQualityKit",
-            dependencies: [.product(name: "CameraQualityCore", package: "CameraQualityKit")]
+            dependencies: [
+                .product(name: "CameraQualityCore", package: "CameraQualityKit"),
+                .product(name: "CameraQualityRender", package: "CameraQualityKit"),
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
+            ]
         ),
         .target(
             name: "CameraLUTKit",
-            dependencies: [.product(name: "CameraLUTCore", package: "CameraLUTKit")]
+            dependencies: [
+                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
+                .product(name: "CameraLUTRender", package: "CameraLUTKit")
+            ]
+        ),
+        .target(
+            name: "CameraImageKit",
+            dependencies: [
+                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
+                .product(name: "CameraLUTRender", package: "CameraLUTKit"),
+                .product(name: "CameraQualityCore", package: "CameraQualityKit"),
+                .product(name: "CameraQualityRender", package: "CameraQualityKit"),
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
+            ]
         ),
         .target(
             name: "PhotoCameraModeBridge",
@@ -139,11 +157,18 @@ let package = Package(
         ),
         .target(
             name: "ImagePipeline",
-            dependencies: [.product(name: "CameraQualityCore", package: "CameraQualityKit")]
+            dependencies: [
+                .product(name: "CameraQualityCore", package: "CameraQualityKit"),
+                .product(name: "CameraQualityRender", package: "CameraQualityKit"),
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
+            ]
         ),
         .target(
             name: "LUTKit",
-            dependencies: [.product(name: "CameraLUTCore", package: "CameraLUTKit")]
+            dependencies: [
+                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
+                .product(name: "CameraLUTRender", package: "CameraLUTKit")
+            ]
         ),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
