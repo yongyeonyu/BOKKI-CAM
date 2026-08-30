@@ -16,19 +16,7 @@ let package = Package(
         .library(name: "CameraImageKit", targets: ["CameraImageKit"]),
         .library(name: "CameraModesKit", targets: ["CameraModesKit"]),
         .library(name: "CameraInteractionKit", targets: ["CameraInteractionKit"]),
-        .library(name: "PhotoCameraModeBridge", targets: ["PhotoCameraModeBridge"]),
-        .library(name: "VideoCameraModeBridge", targets: ["VideoCameraModeBridge"]),
-        .library(name: "PortraitCameraModeBridge", targets: ["PortraitCameraModeBridge"]),
-        .library(name: "SpatialPhotoCameraModeBridge", targets: ["SpatialPhotoCameraModeBridge"]),
-        .library(name: "SpatialVideoCameraModeBridge", targets: ["SpatialVideoCameraModeBridge"]),
-        .library(name: "CinematicCameraModeBridge", targets: ["CinematicCameraModeBridge"]),
-        .library(name: "PanoramaCameraModeBridge", targets: ["PanoramaCameraModeBridge"]),
-        .library(name: "SlowMotionCameraModeBridge", targets: ["SlowMotionCameraModeBridge"]),
-        .library(name: "TimeLapseCameraModeBridge", targets: ["TimeLapseCameraModeBridge"]),
-        .library(name: "DualVideoCameraModeBridge", targets: ["DualVideoCameraModeBridge"]),
-        .library(name: "CreatorCameraModeBridge", targets: ["CreatorCameraModeBridge"]),
-        .library(name: "MultiPhotoCameraModeBridge", targets: ["MultiPhotoCameraModeBridge"]),
-        .library(name: "DualAspectCameraModeBridge", targets: ["DualAspectCameraModeBridge"]),
+        .library(name: "CameraUI", targets: ["CameraUI"]),
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "CameraHardwareKit", targets: ["CameraHardwareKit"]),
         .library(name: "DeviceHealthKit", targets: ["DeviceHealthKit"]),
@@ -44,20 +32,7 @@ let package = Package(
         .package(path: "../Packages/CameraLUTKit"),
         .package(path: "../Packages/CameraQualityKit"),
         .package(path: "../Packages/CameraOverlayKit"),
-        .package(path: "../Packages/CameraPreviewKit"),
-        .package(path: "../Packages/PhotoCameraMode"),
-        .package(path: "../Packages/VideoCameraMode"),
-        .package(path: "../Packages/PortraitCameraMode"),
-        .package(path: "../Packages/SpatialPhotoCameraMode"),
-        .package(path: "../Packages/SpatialVideoCameraMode"),
-        .package(path: "../Packages/CinematicCameraMode"),
-        .package(path: "../Packages/PanoramaCameraMode"),
-        .package(path: "../Packages/SlowMotionCameraMode"),
-        .package(path: "../Packages/TimeLapseCameraMode"),
-        .package(path: "../Packages/DualVideoCameraMode"),
-        .package(path: "../Packages/CreatorCameraMode"),
-        .package(path: "../Packages/MultiPhotoCameraMode"),
-        .package(path: "../Packages/DualAspectCameraMode")
+        .package(path: "../Packages/CameraPreviewKit")
     ],
     targets: [
         .target(
@@ -106,38 +81,13 @@ let package = Package(
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
         .target(
-            name: "PhotoCameraModeBridge",
-            dependencies: [.product(name: "PhotoCameraMode", package: "PhotoCameraMode")],
-            path: "Sources/PhotoCameraMode"
+            name: "CameraUI",
+            dependencies: [
+                .product(name: "CameraContracts", package: "CameraContracts"),
+                .product(name: "CameraOverlayCore", package: "CameraOverlayKit")
+            ],
+            resources: [.process("Resources")]
         ),
-        .target(
-            name: "VideoCameraModeBridge",
-            dependencies: [.product(name: "VideoCameraMode", package: "VideoCameraMode")],
-            path: "Sources/VideoCameraMode"
-        ),
-        .target(
-            name: "PortraitCameraModeBridge",
-            dependencies: [.product(name: "PortraitCameraMode", package: "PortraitCameraMode")],
-            path: "Sources/PortraitCameraMode"
-        ),
-        .target(
-            name: "SpatialPhotoCameraModeBridge",
-            dependencies: [.product(name: "SpatialPhotoCameraMode", package: "SpatialPhotoCameraMode")],
-            path: "Sources/SpatialPhotoCameraMode"
-        ),
-        .target(
-            name: "SpatialVideoCameraModeBridge",
-            dependencies: [.product(name: "SpatialVideoCameraMode", package: "SpatialVideoCameraMode")],
-            path: "Sources/SpatialVideoCameraMode"
-        ),
-        .target(name: "CinematicCameraModeBridge", dependencies: [.product(name: "CinematicCameraMode", package: "CinematicCameraMode")], path: "Sources/CinematicCameraMode"),
-        .target(name: "PanoramaCameraModeBridge", dependencies: [.product(name: "PanoramaCameraMode", package: "PanoramaCameraMode")], path: "Sources/PanoramaCameraMode"),
-        .target(name: "SlowMotionCameraModeBridge", dependencies: [.product(name: "SlowMotionCameraMode", package: "SlowMotionCameraMode")], path: "Sources/SlowMotionCameraMode"),
-        .target(name: "TimeLapseCameraModeBridge", dependencies: [.product(name: "TimeLapseCameraMode", package: "TimeLapseCameraMode")], path: "Sources/TimeLapseCameraMode"),
-        .target(name: "DualVideoCameraModeBridge", dependencies: [.product(name: "DualVideoCameraMode", package: "DualVideoCameraMode")], path: "Sources/DualVideoCameraMode"),
-        .target(name: "CreatorCameraModeBridge", dependencies: [.product(name: "CreatorCameraMode", package: "CreatorCameraMode")], path: "Sources/CreatorCameraMode"),
-        .target(name: "MultiPhotoCameraModeBridge", dependencies: [.product(name: "MultiPhotoCameraMode", package: "MultiPhotoCameraMode")], path: "Sources/MultiPhotoCameraMode"),
-        .target(name: "DualAspectCameraModeBridge", dependencies: [.product(name: "DualAspectCameraMode", package: "DualAspectCameraMode")], path: "Sources/DualAspectCameraMode"),
         .target(
             name: "SensorEngine",
             dependencies: [.product(name: "CameraEngineCore", package: "CameraEngineKit")]
@@ -195,6 +145,7 @@ let package = Package(
                 .product(name: "CameraContracts", package: "CameraContracts")
             ]
         ),
+        .testTarget(name: "CameraUITests", dependencies: ["CameraUI"]),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
         .testTarget(
             name: "CameraHardwareKitTests",

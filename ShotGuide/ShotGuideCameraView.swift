@@ -6,6 +6,7 @@ import struct CameraCore.OverlayNormalizedPoint
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
+import CameraUI
 import CoreImage
 import CoreLocation
 import MapKit

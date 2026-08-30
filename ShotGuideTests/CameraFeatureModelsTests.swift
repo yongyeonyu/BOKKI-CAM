@@ -9,6 +9,7 @@ import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureSettings
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
+import CameraUI
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration

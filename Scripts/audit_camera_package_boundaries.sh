@@ -144,12 +144,30 @@ check_sources \
   '(captureService|multiCamService|dualAspectLensService|multiPhotoCaptureService)\.(start|reconfigure|reset|stop|preparePreview)[[:space:]]*\(' \
   ShotGuide/CameraCaptureController.swift
 
-for module_name in CameraModesKit CameraInteractionKit; do
+for module_name in CameraModesKit CameraInteractionKit CameraUI; do
   if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" ShotGuide; then
     print -u2 "Boundary violation: production app must import ${module_name}"
     (( failure_count += 1 ))
   fi
 done
+
+legacy_mode_bridges='(Photo|Video|Portrait|SpatialPhoto|SpatialVideo|Cinematic|Panorama|SlowMotion|TimeLapse|DualVideo|Creator|MultiPhoto|DualAspect)CameraModeBridge'
+legacy_bridge_matches="$(rg -n "$legacy_mode_bridges" ShotGuide ShotGuideCameraKit/Package.swift ShotGuide.xcodeproj/project.pbxproj || true)"
+if [[ -n "$legacy_bridge_matches" ]]; then
+  print -u2 'Boundary violation: legacy mode bridge products must be removed after CameraModesKit adoption'
+  print -u2 -r -- "$legacy_bridge_matches"
+  (( failure_count += 1 ))
+fi
+
+typeset -a legacy_mode_manifests
+while IFS= read -r manifest; do
+  legacy_mode_manifests+=("$manifest")
+done < <(find Packages -mindepth 2 -maxdepth 2 -path '*CameraMode/Package.swift' -type f -print | sort)
+if (( ${#legacy_mode_manifests[@]} > 0 )); then
+  print -u2 'Boundary violation: legacy per-mode package roots must be removed after CameraModesKit adoption'
+  print -u2 -r -- "${(F)legacy_mode_manifests}"
+  (( failure_count += 1 ))
+fi
 
 if (( failure_count > 0 )); then
   print -u2 "Camera package boundary audit failed with $failure_count rule violation(s)."

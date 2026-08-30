@@ -7,7 +7,7 @@ import Foundation
 import ImageIO
 import Photos
 import SensorEngine
-import TimeLapseCameraModeBridge
+import CameraModesKit
 import UniformTypeIdentifiers
 import VideoToolbox
 

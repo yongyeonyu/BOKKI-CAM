@@ -2,6 +2,7 @@ import AVFoundation
 import AudioToolbox
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
+import CameraUI
 import CoreImage
 import CoreVideo
 import LUTKit

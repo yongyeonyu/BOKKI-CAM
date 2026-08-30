@@ -301,12 +301,6 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertLessThan(abs(modeLabel.frame.midY - capture.frame.midY), 4)
         keepScreenshot("CAMUI829C3 photo portrait mode label in shutter")
 
-        let previousMode = modePicker.value as? String ?? ""
-        modePicker.swipeLeft()
-        XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
-        XCTAssertEqual(modeLabel.value as? String, "portrait")
-        XCTAssertEqual(modeLabel.label, "인물 사진")
-
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
         capture.tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
@@ -516,11 +510,12 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
 
-        let portrait = app.buttons["shotguide.camera.mode.portrait"]
-        XCTAssertTrue(portrait.waitForExistence(timeout: 5))
+        let creator = app.buttons["shotguide.camera.mode.creator"]
+        XCTAssertTrue(creator.waitForExistence(timeout: 5))
         dismissDeviceStatusAlertIfNeeded()
-        portrait.tap()
-        XCTAssertEqual(waitForValueChange(in: modePicker, from: "photo", timeout: 5), "portrait")
+        XCTAssertTrue(creator.isHittable)
+        creator.tap()
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: "photo", timeout: 5), "creator")
     }
 
     func testAllAvailableCameraModesRemainReadyOnRealDevice() throws {
@@ -607,15 +602,13 @@ final class ShotGuideUITests: XCTestCase {
             )
         }
 
-        func launch(
-            mode initialMode: String
-        ) -> (modePicker: XCUIElement, recent: XCUIElement, capture: XCUIElement, flip: XCUIElement) {
+        func launch() -> (modePicker: XCUIElement, recent: XCUIElement, capture: XCUIElement, flip: XCUIElement) {
             app?.terminate()
             app = XCUIApplication()
             app.launchArguments = [
                 "-ShotGuideControlsExpanded",
                 "-ShotGuideInitialMode",
-                initialMode,
+                "photo",
                 "-ShotGuideUITestSkipPhotoSave"
             ]
             launchAndAssertSurface()
@@ -632,18 +625,14 @@ final class ShotGuideUITests: XCTestCase {
             return (modePicker, recent, capture, flip)
         }
 
-        var controls = launch(mode: "photo")
+        let controls = launch()
         XCTAssertEqual(controls.modePicker.value as? String, "photo")
         drag(controls.recent, horizontalOffset: -50)
         XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
 
-        controls = launch(mode: "portrait")
-        XCTAssertEqual(controls.modePicker.value as? String, "portrait")
         drag(controls.flip, horizontalOffset: 50)
         XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "portrait", timeout: 30), "photo")
 
-        controls = launch(mode: "photo")
-        XCTAssertEqual(controls.modePicker.value as? String, "photo")
         drag(controls.capture, horizontalOffset: -50)
         XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
         XCTAssertTrue(

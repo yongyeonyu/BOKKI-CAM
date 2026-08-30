@@ -1,7 +1,6 @@
 import enum CameraCore.CameraMode
 import enum CameraCore.CaptureOutputStoragePolicy
-import struct CameraCore.OverlayVectorDocument
-import CameraOverlayKit
+import CameraUI
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -245,7 +244,7 @@ struct CameraControlsView: View {
         .dynamicTypeSize(.xSmall ... .xxxLarge)
         .animation(.snappy(duration: 0.24), value: isExpanded)
         .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier("shotguide.camera.controls")
+        .accessibilityIdentifier(CameraUIAccessibilityID.controls)
     }
 
     private var topBar: some View {
@@ -1357,7 +1356,7 @@ struct CameraControlsView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                HStack(spacing: 2) {
+                HStack(spacing: CameraUIControlMetrics.modeItemSpacing) {
                     ForEach(visibleModes) { candidate in
                         Button {
                             handleModePickerTap(candidate)
@@ -1366,23 +1365,28 @@ struct CameraControlsView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
-                        .accessibilityIdentifier("shotguide.camera.mode.\(candidate.rawValue)")
+                        .accessibilityIdentifier(
+                            CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
+                        )
                         .accessibilityAddTraits(mode == candidate ? .isSelected : [])
                     }
                 }
-                .frame(width: modePickerContentWidth, height: 48)
+                .frame(
+                    width: modePickerContentWidth,
+                    height: CameraUIControlMetrics.modePickerHeight
+                )
                 .offset(x: modePickerOffset(viewportWidth: proxy.size.width))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 48)
+        .frame(height: CameraUIControlMetrics.modePickerHeight)
         .contentShape(Rectangle())
         .coordinateSpace(name: "modePickerViewport")
         .disabled(isRecording)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("shotguide.camera.modePicker")
+        .accessibilityIdentifier(CameraUIAccessibilityID.modePicker)
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .accessibilityValue(mode.rawValue)
         .onAppear {
@@ -1396,15 +1400,15 @@ struct CameraControlsView: View {
     }
 
     private var modePickerContentWidth: CGFloat {
-        guard !visibleModes.isEmpty else { return 68 }
-        return CGFloat(visibleModes.count) * 68
-            + CGFloat(max(0, visibleModes.count - 1)) * 2
+        CameraUIControlMetrics.modePickerContentWidth(itemCount: visibleModes.count)
     }
 
     private func modePickerOffset(viewportWidth: CGFloat) -> CGFloat {
         guard let currentIndex = visibleModes.firstIndex(of: mode) else { return 0 }
-        let firstCenter = (viewportWidth - modePickerContentWidth) / 2 + 34
-        let currentCenter = firstCenter + CGFloat(currentIndex) * 70
+        let firstCenter = (viewportWidth - modePickerContentWidth) / 2
+            + CameraUIControlMetrics.modeItemWidth / 2
+        let currentCenter = firstCenter
+            + CGFloat(currentIndex) * CameraUIControlMetrics.modeItemStride
         let restingOffset = viewportWidth / 2 - currentCenter
         return restingOffset + (modePickerDragging ? displayedModePickerDrag : 0)
     }
@@ -1413,8 +1417,9 @@ struct CameraControlsView: View {
         guard let currentIndex = visibleModes.firstIndex(of: mode) else {
             return modePickerHorizontalDrag
         }
-        let minimum = -CGFloat(max(0, visibleModes.count - currentIndex - 1)) * 70
-        let maximum = CGFloat(currentIndex) * 70
+        let minimum = -CGFloat(max(0, visibleModes.count - currentIndex - 1))
+            * CameraUIControlMetrics.modeItemStride
+        let maximum = CGFloat(currentIndex) * CameraUIControlMetrics.modeItemStride
         if modePickerHorizontalDrag < minimum {
             return minimum + (modePickerHorizontalDrag - minimum) * 0.18
         }
@@ -1472,20 +1477,10 @@ struct CameraControlsView: View {
 
     private func modePickerItem(_ candidate: CameraMode) -> some View {
         let isCentered = modePickerCenteredID == candidate.rawValue
-        return Text(modeDisplayTitle(candidate))
-            .font(.system(size: 13, weight: .medium))
-            .lineLimit(2)
-            .minimumScaleFactor(0.7)
-            .allowsTightening(true)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(Color.white.opacity(0.9))
-            .frame(width: 56)
-            .padding(.horizontal, 4)
-            .frame(height: 34)
-            .background(Color.black.opacity(0.52), in: Capsule())
-            .frame(width: 68, height: 42)
-            .opacity(isCentered ? 0 : 1)
+        return CameraModePill(
+            title: modeDisplayTitle(candidate),
+            isCentered: isCentered
+        )
     }
 
     private func updateCenteredModeForDrag(_ translation: CGFloat) {
@@ -1493,7 +1488,8 @@ struct CameraControlsView: View {
             modePickerCenteredID = nil
             return
         }
-        let rawIndex = CGFloat(currentIndex) - translation / 70
+        let rawIndex = CGFloat(currentIndex)
+            - translation / CameraUIControlMetrics.modeItemStride
         let centeredIndex = min(
             max(Int(rawIndex.rounded()), 0),
             visibleModes.count - 1
@@ -1554,7 +1550,8 @@ struct CameraControlsView: View {
         let targetMode = visibleModes[targetIndex]
         modePickerCommitScheduled = true
         withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.9)) {
-            modePickerHorizontalDrag = -CGFloat(targetIndex - currentIndex) * 70
+            modePickerHorizontalDrag = -CGFloat(targetIndex - currentIndex)
+                * CameraUIControlMetrics.modeItemStride
             modePickerCenteredID = targetMode.rawValue
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
@@ -1704,7 +1701,11 @@ struct CameraControlsView: View {
                 )
                 onCapture()
             } label: {
-                shutterShape
+                CameraCaptureVisual(
+                    style: mode.usesVideoShutter || isRecording
+                        ? .video(isRecording: isRecording)
+                        : .photo
+                )
             }
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.35)
@@ -1730,7 +1731,7 @@ struct CameraControlsView: View {
             .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start")) : cameraUIString("camera.capture.photo"))
             .accessibilityHint((mode.usesVideoShutter || isRecording) ? cameraUIString("camera.capture.videoHint") : cameraUIString("camera.capture.photoHint"))
             .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
-            .accessibilityIdentifier("shotguide.capture")
+            .accessibilityIdentifier(CameraUIAccessibilityID.capture)
 
             shutterModeTitle
 
@@ -1852,34 +1853,6 @@ struct CameraControlsView: View {
         }
     }
 
-    @ViewBuilder
-    private var shutterShape: some View {
-        if mode.usesVideoShutter || isRecording {
-            Circle()
-                .stroke(.white, lineWidth: 4)
-                .frame(width: 78, height: 78)
-                .overlay {
-                    if isRecording {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(.red)
-                            .frame(width: 30, height: 30)
-                    } else {
-                        Circle().fill(.red).padding(7)
-                    }
-                }
-                .animation(.easeInOut(duration: 0.18), value: isRecording)
-        } else {
-            ZStack {
-                Circle()
-                    .fill(Color(white: 0.42))
-                    .frame(width: 82, height: 82)
-                Circle()
-                    .fill(.white)
-                    .frame(width: 68, height: 68)
-            }
-        }
-    }
-
     private var shutterModeTitle: some View {
         Text(displayedShutterMode.title)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
@@ -1890,7 +1863,7 @@ struct CameraControlsView: View {
             .multilineTextAlignment(.center)
             .frame(width: 58)
             .allowsHitTesting(false)
-            .accessibilityIdentifier("shotguide.camera.capture.modeLabel")
+            .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
             .accessibilityValue(mode.rawValue)
     }
 
@@ -2574,141 +2547,6 @@ struct CameraControlsView: View {
 
     private func gridPresetTitle(_ preset: CameraGridPreset) -> String {
         cameraUIString(preset.localizationKey)
-    }
-}
-
-// MARK: - Optional overlays
-
-/// Preview/grid/level overlays are kept outside of the capture surface so
-/// guides and framing aids never become part of a saved asset.
-struct CameraFramingOverlay: View {
-    let gridPreset: CameraGridPreset
-    let overlayDocument: OverlayVectorDocument?
-    let levelEnabled: Bool
-    var levelAngle: Angle = .zero
-    var visibleAspectRatio: CGFloat?
-
-    init(
-        gridPreset: CameraGridPreset = .off,
-        overlayDocument: OverlayVectorDocument? = nil,
-        levelEnabled: Bool,
-        levelAngle: Angle = .zero,
-        visibleAspectRatio: CGFloat? = nil
-    ) {
-        self.gridPreset = gridPreset
-        self.overlayDocument = overlayDocument
-        self.levelEnabled = levelEnabled
-        self.levelAngle = levelAngle
-        self.visibleAspectRatio = visibleAspectRatio
-    }
-
-    init(gridEnabled: Bool, levelEnabled: Bool, levelAngle: Angle = .zero) {
-        self.init(
-            gridPreset: gridEnabled ? .thirds : .off,
-            overlayDocument: nil,
-            levelEnabled: levelEnabled,
-            levelAngle: levelAngle
-        )
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let visibleRect = aspectFitRect(in: proxy.size)
-            ZStack {
-                if let overlayDocument, !overlayDocument.isEmpty {
-                    vectorOverlay(overlayDocument, in: visibleRect)
-                } else if gridPreset.isVisible {
-                    grid(in: visibleRect)
-                }
-                if levelEnabled {
-                    Capsule()
-                        .fill(.yellow)
-                        .frame(width: min(proxy.size.width * 0.34, 150), height: 2)
-                        .rotationEffect(levelAngle)
-                        .shadow(color: .black.opacity(0.48), radius: 2)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(false)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(cameraUIString(gridPreset.isVisible || overlayDocument?.isEmpty == false || levelEnabled
-            ? "camera.accessibility.framingVisible"
-            : "camera.accessibility.framingHidden"))
-        .accessibilityValue(overlayDocument.map { "사용자 오버레이 경로 \($0.paths.count)개" } ?? "")
-        .accessibilityIdentifier("shotguide.camera.overlayGrid.preview")
-    }
-
-    private func grid(in rect: CGRect) -> some View {
-        Path { path in
-            for (start, end) in gridPreset.segments(in: rect.size) {
-                path.move(to: CGPoint(x: rect.minX + start.x, y: rect.minY + start.y))
-                path.addLine(to: CGPoint(x: rect.minX + end.x, y: rect.minY + end.y))
-            }
-        }
-        .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
-    }
-
-    private func vectorOverlay(
-        _ document: OverlayVectorDocument,
-        in rect: CGRect
-    ) -> some View {
-        Canvas { context, _ in
-            let projected = OverlayVectorProjector().project(
-                document,
-                in: OverlayProjectionRect(
-                    x: rect.minX,
-                    y: rect.minY,
-                    width: rect.width,
-                    height: rect.height
-                )
-            )
-            for projectedPath in projected {
-                var path = Path()
-                guard let first = projectedPath.points.first else { continue }
-                path.move(to: CGPoint(x: first.x, y: first.y))
-                if projectedPath.kind == .cubicBezier, projectedPath.points.count >= 4 {
-                    path.addCurve(
-                        to: CGPoint(x: projectedPath.points[3].x, y: projectedPath.points[3].y),
-                        control1: CGPoint(x: projectedPath.points[1].x, y: projectedPath.points[1].y),
-                        control2: CGPoint(x: projectedPath.points[2].x, y: projectedPath.points[2].y)
-                    )
-                } else {
-                    for point in projectedPath.points.dropFirst() {
-                        path.addLine(to: CGPoint(x: point.x, y: point.y))
-                    }
-                }
-                if projectedPath.closed { path.closeSubpath() }
-                context.stroke(
-                    path,
-                    with: .color(.yellow.opacity(0.88)),
-                    style: StrokeStyle(
-                        lineWidth: max(0.75, projectedPath.lineWidth),
-                        lineCap: .round,
-                        lineJoin: .round
-                    )
-                )
-            }
-        }
-        .mask(Rectangle().path(in: rect))
-    }
-
-    private func aspectFitRect(in size: CGSize) -> CGRect {
-        guard let visibleAspectRatio,
-              visibleAspectRatio.isFinite,
-              visibleAspectRatio > 0,
-              size.width > 0,
-              size.height > 0 else {
-            return CGRect(origin: .zero, size: size)
-        }
-        let containerRatio = size.width / size.height
-        if visibleAspectRatio > containerRatio {
-            let height = size.width / visibleAspectRatio
-            return CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
-        }
-        let width = size.height * visibleAspectRatio
-        return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: size.height)
     }
 }
 

@@ -17,6 +17,7 @@ import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.MultiPhotoPhaseTiming
 import struct CameraCore.MultiPhotoDimensions
+import CameraUI
 import Combine
 @preconcurrency import CoreLocation
 import CoreMotion

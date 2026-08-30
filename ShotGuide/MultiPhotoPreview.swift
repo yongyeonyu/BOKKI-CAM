@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraUI
 import CoreImage
 import DualCameraEngine
 import MetalKit
