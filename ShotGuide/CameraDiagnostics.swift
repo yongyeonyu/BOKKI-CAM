@@ -645,6 +645,7 @@ final class CameraDiagnostics: @unchecked Sendable {
 enum ShotGuideDiagnosticsICloudExporter {
     static let containerIdentifier = "iCloud.com.taption.shotguide"
     static let folderName = "ShotGuideLogs"
+    static let uploadPollIntervals = [1, 5, 10, 20, 30, 60]
 
     typealias UbiquityTransfer = (_ sourceURL: URL, _ destinationURL: URL) throws -> Void
 
@@ -659,6 +660,21 @@ enum ShotGuideDiagnosticsICloudExporter {
         let isUploading: Bool
         let isUploaded: Bool
         let errorDescription: String?
+
+        var phase: UploadPhase {
+            if errorDescription != nil { return .failed }
+            if isUploaded { return .uploaded }
+            if isUploading { return .uploading }
+            return isUbiquitousItem ? .pending : .notUbiquitous
+        }
+    }
+
+    enum UploadPhase: String, Equatable, Sendable {
+        case notUbiquitous
+        case uploading
+        case uploaded
+        case pending
+        case failed
     }
 
     enum ExportError: LocalizedError {

@@ -88,6 +88,75 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
+    func testModePickerSwipeResolverSelectsAdjacentModeFromEitherDirection() {
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 1,
+                count: 4,
+                translation: -32,
+                predictedEndTranslation: -88
+            ),
+            2
+        )
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 2,
+                count: 4,
+                translation: 32,
+                predictedEndTranslation: 0
+            ),
+            1
+        )
+        XCTAssertNil(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 0,
+                count: 4,
+                translation: 32,
+                predictedEndTranslation: 64
+            )
+        )
+    }
+
+    func testDiagnosticsICloudUploadStatusClassifiesTerminalAndPendingStates() {
+        XCTAssertEqual(
+            ShotGuideDiagnosticsICloudExporter.UploadStatus(
+                isUbiquitousItem: true,
+                isUploading: true,
+                isUploaded: false,
+                errorDescription: nil
+            ).phase,
+            .uploading
+        )
+        XCTAssertEqual(
+            ShotGuideDiagnosticsICloudExporter.UploadStatus(
+                isUbiquitousItem: true,
+                isUploading: false,
+                isUploaded: false,
+                errorDescription: nil
+            ).phase,
+            .pending
+        )
+        XCTAssertEqual(
+            ShotGuideDiagnosticsICloudExporter.UploadStatus(
+                isUbiquitousItem: false,
+                isUploading: false,
+                isUploaded: false,
+                errorDescription: "network"
+            ).phase,
+            .failed
+        )
+        XCTAssertEqual(
+            ShotGuideDiagnosticsICloudExporter.UploadStatus(
+                isUbiquitousItem: true,
+                isUploading: false,
+                isUploaded: true,
+                errorDescription: nil
+            ).phase,
+            .uploaded
+        )
+        XCTAssertEqual(ShotGuideDiagnosticsICloudExporter.uploadPollIntervals, [1, 5, 10, 20, 30, 60])
+    }
+
     func testModeClassification() {
         XCTAssertTrue(CameraMode.photo.isPhotoMode)
         XCTAssertTrue(CameraMode.multiPhoto.isPhotoMode)
@@ -141,7 +210,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         photoSettings.livePhotoEnabled = true
         let photoGraph = CaptureGraphDescriptor.forSettings(photoSettings)
         XCTAssertTrue(photoGraph.photoOutput)
-        XCTAssertTrue(photoGraph.videoDataOutput)
+        XCTAssertFalse(photoGraph.videoDataOutput)
         XCTAssertFalse(photoGraph.movieOutput)
         XCTAssertTrue(photoGraph.audioInput)
 
@@ -150,12 +219,13 @@ final class CameraFeatureModelsTests: XCTestCase {
         let videoGraph = CaptureGraphDescriptor.forSettings(videoSettings)
         XCTAssertTrue(videoGraph.photoOutput)
         XCTAssertTrue(videoGraph.movieOutput)
+        XCTAssertFalse(videoGraph.videoDataOutput)
         XCTAssertTrue(videoGraph.audioInput)
 
         var timeLapseSettings = photoSettings
         timeLapseSettings.mode = .timeLapse
         let timeLapseGraph = CaptureGraphDescriptor.forSettings(timeLapseSettings)
-        XCTAssertTrue(timeLapseGraph.videoDataOutput)
+        XCTAssertFalse(timeLapseGraph.videoDataOutput)
         XCTAssertFalse(timeLapseGraph.movieOutput)
         XCTAssertFalse(timeLapseGraph.audioInput)
     }

@@ -790,13 +790,14 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         if isZeroFilledFrame(pixelBuffer, width: width, height: height) {
-            service?.requestPreviewJPEGFallback(for: role)
+            // A valid camera image can be completely black in a dark scene.
+            // Keep the BGRA frame on the normal Metal path so a dark sensor
+            // does not get reported as an unavailable preview surface.
             stateLock.withLock {
                 var slot = slots[role] ?? SurfaceSlot()
                 slot.blackFrameCount += 1
                 slots[role] = slot
             }
-            return
         }
         var cvTexture: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(

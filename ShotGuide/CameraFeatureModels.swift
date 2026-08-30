@@ -59,6 +59,8 @@ enum CaptureLifecycle: String, Sendable {
 /// Describes the outputs that must be present for a capture mode.  A movie
 /// output is intentionally absent from still-photo graphs: AVFoundation
 /// disables Live Photo support when AVCaptureMovieFileOutput is attached.
+/// Video-data delivery is demand-driven by the active frame consumer, so it is
+/// not an unconditional part of any single-camera graph.
 struct CaptureGraphDescriptor: Equatable, Sendable {
     let mode: CameraMode
     let photoOutput: Bool
@@ -74,7 +76,7 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
             mode: settings.mode,
             photoOutput: true,
             movieOutput: recordsVideo && !usesDirectTimeLapseWriter,
-            videoDataOutput: true,
+            videoDataOutput: false,
             metadataOutput: settings.mode == .cinematic,
             audioInput: recordsVideo && !usesDirectTimeLapseWriter
                 ? settings.includeAudio

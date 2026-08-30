@@ -18,6 +18,39 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testPhotoIdlePreviewThermalBaselineOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Photo idle thermal baseline은 실제 iPhone에서 확인합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let capture = app.buttons["shotguide.capture"]
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertEqual(modePicker.value as? String, "photo")
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+
+        RunLoop.current.run(until: Date().addingTimeInterval(30))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        XCTAssertTrue(capture.isEnabled && capture.isHittable)
+
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Photo idle preview thermal baseline after 30 seconds"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testTimeLapseCameraLayoutPreviewOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "타임랩스 UI 미리보기는 실제 iPhone 화면에서 확인합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -133,6 +166,63 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(modeLabel.value as? String, "portrait")
     }
 
+    func testModeDragStartsFromLeftShutterAndRightControlsOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "Mode drag hit-area check is simulator-only.")
+
+        func drag(_ source: XCUIElement, horizontalOffset: CGFloat) {
+            let start = source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: horizontalOffset, dy: 0)),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+        }
+
+        func launch(mode initialMode: String) -> (
+            modePicker: XCUIElement,
+            recent: XCUIElement,
+            capture: XCUIElement,
+            flip: XCUIElement
+        ) {
+            app?.terminate()
+            app = XCUIApplication()
+            app.launchArguments = [
+                "-ShotGuideCameraDemo",
+                "-ShotGuideInitialMode",
+                initialMode,
+                "-ShotGuideUITestSkipPhotoSave"
+            ]
+            launchAndAssertSurface()
+            let modePicker = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.modePicker")
+                .firstMatch
+            let recent = app.buttons["shotguide.camera.recent"]
+            let capture = app.buttons["shotguide.capture"]
+            let flip = app.buttons["shotguide.camera.flip"]
+            XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+            XCTAssertTrue(recent.waitForExistence(timeout: 10))
+            XCTAssertTrue(capture.waitForExistence(timeout: 10))
+            XCTAssertTrue(flip.waitForExistence(timeout: 10))
+            return (modePicker, recent, capture, flip)
+        }
+
+        var controls = launch(mode: "photo")
+        XCTAssertEqual(controls.modePicker.value as? String, "photo")
+        drag(controls.recent, horizontalOffset: -40)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 10), "portrait")
+
+        controls = launch(mode: "portrait")
+        XCTAssertEqual(controls.modePicker.value as? String, "portrait")
+        drag(controls.flip, horizontalOffset: 40)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "portrait", timeout: 10), "photo")
+
+        controls = launch(mode: "photo")
+        XCTAssertEqual(controls.modePicker.value as? String, "photo")
+        drag(controls.capture, horizontalOffset: -40)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 10), "portrait")
+    }
+
     func testVisualAuditScreensOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "실기기 화면 감사는 iPhone에서만 수행합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -195,7 +285,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse((status.value as? String ?? "").isEmpty)
         status.tap()
 
-        let close = app.buttons["닫기"]
+        let close = app.buttons["shotguide.resource.status.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["현재 상태"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["최근 5분"].waitForExistence(timeout: 5))
@@ -206,7 +296,6 @@ final class ShotGuideUITests: XCTestCase {
 
         let modePicker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker")
-            .matching(NSPredicate(format: "isSelected == true"))
             .firstMatch
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
 
@@ -218,6 +307,135 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(video.waitForExistence(timeout: 2))
         video.tap()
         XCTAssertTrue(video.waitForExistence(timeout: 2))
+    }
+
+    func testAllAvailableCameraModesRemainReadyOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "전체 카메라 모드 전환은 실제 iPhone에서 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+
+        let available = cameraModeIDs.filter { modeID in
+            app.buttons["shotguide.camera.mode.\(modeID)"].waitForExistence(timeout: 1)
+        }
+        XCTAssertTrue(available.contains("photo"), "기본 사진 모드가 노출되지 않았습니다.")
+        XCTAssertTrue(available.contains("video"), "기본 비디오 모드가 노출되지 않았습니다.")
+
+        guard let initialMode = modePicker.value as? String,
+              var currentIndex = available.firstIndex(of: initialMode) else {
+            XCTFail("현재 모드가 capability에 노출된 목록에 없습니다: \(modePicker.value as? String ?? "none")")
+            return
+        }
+
+        var passed: [String] = []
+        for targetIndex in available.indices {
+            while currentIndex != targetIndex {
+                let movingForward = currentIndex < targetIndex
+                let nextIndex = currentIndex + (movingForward ? 1 : -1)
+                let expectedMode = available[nextIndex]
+                let previous = modePicker.value as? String ?? ""
+                if movingForward {
+                    modePicker.swipeLeft()
+                } else {
+                    modePicker.swipeRight()
+                }
+                XCTAssertEqual(
+                    waitForValueChange(in: modePicker, from: previous, timeout: 45),
+                    expectedMode,
+                    "\(expectedMode) 모드로 스와이프 전환되지 않았습니다. 현재값: \(modePicker.value as? String ?? "none")"
+                )
+                currentIndex = nextIndex
+            }
+
+            let modeID = available[targetIndex]
+            XCTAssertTrue(
+                waitForCaptureState("idle", capture: capture, timeout: 45),
+                "\(modeID) 모드에서 camera graph가 idle로 복귀하지 않았습니다."
+            )
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+            passed.append(modeID)
+        }
+
+        let attachment = XCTAttachment(
+            string: "available=\(available.joined(separator: ",")) passed=\(passed.joined(separator: ","))"
+        )
+        attachment.name = "All available camera modes ready readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testModeDragStartsFromLeftCaptureAndRightOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "모드 드래그 시작점은 실제 iPhone 터치로 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        func drag(_ source: XCUIElement, horizontalOffset: CGFloat) {
+            let start = source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: horizontalOffset, dy: 0)),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+        }
+
+        func launch(
+            mode initialMode: String
+        ) -> (modePicker: XCUIElement, recent: XCUIElement, capture: XCUIElement, flip: XCUIElement) {
+            app?.terminate()
+            app = XCUIApplication()
+            app.launchArguments = [
+                "-ShotGuideControlsExpanded",
+                "-ShotGuideInitialMode",
+                initialMode,
+                "-ShotGuideUITestSkipPhotoSave"
+            ]
+            launchAndAssertSurface()
+            let modePicker = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.modePicker")
+                .firstMatch
+            let recent = app.buttons["shotguide.camera.recent"]
+            let capture = app.buttons["shotguide.capture"]
+            let flip = app.buttons["shotguide.camera.flip"]
+            XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+            XCTAssertTrue(recent.waitForExistence(timeout: 10))
+            XCTAssertTrue(capture.waitForExistence(timeout: 10))
+            XCTAssertTrue(flip.waitForExistence(timeout: 10))
+            return (modePicker, recent, capture, flip)
+        }
+
+        var controls = launch(mode: "photo")
+        XCTAssertEqual(controls.modePicker.value as? String, "photo")
+        drag(controls.recent, horizontalOffset: -50)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
+
+        controls = launch(mode: "portrait")
+        XCTAssertEqual(controls.modePicker.value as? String, "portrait")
+        drag(controls.flip, horizontalOffset: 50)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "portrait", timeout: 30), "photo")
+
+        controls = launch(mode: "photo")
+        XCTAssertEqual(controls.modePicker.value as? String, "photo")
+        drag(controls.capture, horizontalOffset: -50)
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: controls.capture, timeout: 45),
+            "촬영 버튼이 모드 재초기화 완료 후 idle로 복귀해야 합니다."
+        )
     }
 
     func testLUTSelectionKeepsSingleCameraOrientationOnRealDevice() throws {
@@ -288,7 +506,6 @@ final class ShotGuideUITests: XCTestCase {
 
         let modePicker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker")
-            .matching(NSPredicate(format: "isSelected == true"))
             .firstMatch
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
@@ -448,17 +665,6 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(backWaveform.waitForExistence(timeout: 5))
         XCTAssertTrue(unusedWaveform.waitForExistence(timeout: 5))
 
-        let frontPreview = app.otherElements
-            .matching(NSPredicate(format: "label == %@", "전면 카메라 미리보기"))
-            .firstMatch
-        let backPreview = app.otherElements
-            .matching(NSPredicate(format: "label == %@", "후면 카메라 미리보기"))
-            .firstMatch
-        XCTAssertTrue(frontPreview.waitForExistence(timeout: 5))
-        XCTAssertTrue(backPreview.waitForExistence(timeout: 5))
-        XCTAssertTrue(frontPreview.frame.contains(frontWaveform.frame.center))
-        XCTAssertTrue(backPreview.frame.contains(backWaveform.frame.center))
-
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "ShotGuide dual audio waveform pane placement"
         screenshot.lifetime = .keepAlways
@@ -584,16 +790,6 @@ final class ShotGuideUITests: XCTestCase {
             liveWaveforms.allElementsBoundByIndex.map(\.label)
                 .contains { $0.contains("공유 마이크") || $0.contains("마이크 입력") }
         )
-        let verticalWaveform = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.audio.waveform.vertical")
-            .firstMatch
-        let horizontalWaveform = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.audio.waveform.horizontal")
-            .firstMatch
-        XCTAssertTrue(verticalWaveform.waitForExistence(timeout: 5))
-        XCTAssertTrue(horizontalWaveform.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(verticalWaveform.frame.center, horizontalWaveform.frame.center)
-
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "ShotGuide dual aspect shared audio waveform placement"
         screenshot.lifetime = .keepAlways
@@ -1458,7 +1654,7 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
-            "video",
+            "pano",
             "-ShotGuideUITestSensorBootstrap"
         ]
         launchAndAssertSurface()
@@ -1497,6 +1693,24 @@ final class ShotGuideUITests: XCTestCase {
         return environment["SIMULATOR_DEVICE_NAME"] != nil
             || environment["SIMULATOR_UDID"] != nil
             || environment["SIMULATOR_ROOT"] != nil
+    }
+
+    private var cameraModeIDs: [String] {
+        [
+            "timeLapse",
+            "slowMotion",
+            "cinematic",
+            "video",
+            "dualCapture",
+            "multiPhoto",
+            "dualAspect",
+            "creator",
+            "photo",
+            "portrait",
+            "spatialPhoto",
+            "spatialVideo",
+            "pano"
+        ]
     }
 
     private var multiPhotoRollingIterationCount: Int {

@@ -338,7 +338,10 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("single_session_configuration_completed", fields: [
                 "mode": settings.mode.rawValue,
                 "input_count": String(session.inputs.count),
-                "output_count": String(session.outputs.count)
+                "output_count": String(session.outputs.count),
+                "video_data_output_attached": String(
+                    session.outputs.contains(where: { $0 === videoDataOutput })
+                )
             ])
         } catch {
             lifecycle = .failed
@@ -402,7 +405,10 @@ actor CameraCaptureService {
         if session.isRunning { session.stopRunning() }
         timeLapseRecorder?.cancel()
         timeLapseRecorder = nil
+        videoFrameSink = nil
+        videoFrameQueue = nil
         videoDataMultiplexer.detachAll()
+        videoDataMultiplexer.setSink(nil)
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         session.beginConfiguration()
@@ -1231,6 +1237,7 @@ actor CameraCaptureService {
             lifecycle = .processing
             videoDataMultiplexer.detach(recorder)
             timeLapseRecorder = nil
+            updateVideoDataDelegate()
             recordingSettings = nil
             recordingURL = nil
             recordingMetadataSnapshot = nil
@@ -1812,6 +1819,7 @@ actor CameraCaptureService {
         }
 
         let graph = CaptureGraphDescriptor.forSettings(settings)
+        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
         lifecycle = .configuring
 
         session.beginConfiguration()
@@ -1850,7 +1858,11 @@ actor CameraCaptureService {
         }
 
         try configureOutput(photoOutput, enabled: graph.photoOutput, name: "사진 출력")
-        try configureOutput(videoDataOutput, enabled: graph.videoDataOutput, name: "센서 프레임 출력")
+        try configureOutput(
+            videoDataOutput,
+            enabled: hasVideoDataConsumer,
+            name: "센서 프레임 출력"
+        )
         try configureOutput(movieOutput, enabled: graph.movieOutput, name: "동영상 출력")
         try configureOutput(
             audioDataOutput,
@@ -1874,7 +1886,6 @@ actor CameraCaptureService {
         videoDataOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
-        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
         videoDataOutput.setSampleBufferDelegate(
             hasVideoDataConsumer ? videoDataMultiplexer : nil,
             queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
@@ -1913,6 +1924,11 @@ actor CameraCaptureService {
             mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front,
             stabilization: settings.mode == .timeLapse ? settings.stabilization : nil
         )
+        configureVideoDataOutputBufferPolicy(
+            for: device,
+            previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil,
+            pixelFormat: preferredPixelFormat
+        )
         configureCaptureControls(for: device)
         activeGraph = graph
         isConfigured = true
@@ -1932,12 +1948,62 @@ actor CameraCaptureService {
     }
 
     private func updateVideoDataDelegate() {
-        guard isConfigured else { return }
         let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
+        var outputAttached = session.outputs.contains(where: { $0 === videoDataOutput })
+        let wasOutputAttached = outputAttached
+
+        if isConfigured, outputAttached != hasVideoDataConsumer {
+            if !hasVideoDataConsumer {
+                videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
+            }
+            session.beginConfiguration()
+            if hasVideoDataConsumer {
+                if session.canAddOutput(videoDataOutput) {
+                    session.addOutput(videoDataOutput)
+                    outputAttached = true
+                    configureVideoConnections(
+                        mirrorFrontCamera: currentSettings.mirrorFrontCamera
+                            && currentSettings.position == .front,
+                        stabilization: currentSettings.mode == .timeLapse
+                            ? currentSettings.stabilization
+                            : nil
+                    )
+                } else {
+                    CameraDiagnostics.shared.record("video_data_output_attach_failed", fields: [
+                        "mode": currentSettings.mode.rawValue,
+                        "reason": "session_cannot_add_output"
+                    ])
+                }
+            } else {
+                session.removeOutput(videoDataOutput)
+                outputAttached = false
+            }
+            session.commitConfiguration()
+        }
+
+        guard isConfigured else { return }
+        if let device = currentVideoInput?.device {
+            let pixelFormats = videoDataOutput.availableVideoPixelFormatTypes
+            let pixelFormat = pixelFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            configureVideoDataOutputBufferPolicy(
+                for: device,
+                previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil,
+                pixelFormat: pixelFormat
+            )
+        }
         videoDataOutput.setSampleBufferDelegate(
-            hasVideoDataConsumer ? videoDataMultiplexer : nil,
-            queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
+            hasVideoDataConsumer && outputAttached ? videoDataMultiplexer : nil,
+            queue: hasVideoDataConsumer && outputAttached ? videoFrameQueue ?? frameQueue : nil
         )
+        if wasOutputAttached != outputAttached {
+            CameraDiagnostics.shared.record("video_data_output_attachment_changed", fields: [
+                "mode": currentSettings.mode.rawValue,
+                "attached": String(outputAttached),
+                "consumer": String(hasVideoDataConsumer)
+            ])
+        }
     }
 
     /// Enables only public photo-pipeline features that the current output,
@@ -2641,6 +2707,30 @@ actor CameraCaptureService {
             case .auto: connection.preferredVideoStabilizationMode = .auto
             }
         }
+    }
+
+    private func configureVideoDataOutputBufferPolicy(
+        for device: AVCaptureDevice,
+        previewSized: Bool,
+        pixelFormat: OSType
+    ) {
+        // Let AVFoundation choose the preview proxy size for on-screen preview.
+        // Setting deliversPreviewSizedOutputBuffers explicitly throws on this
+        // device while the output is attached to an active session; automatic
+        // sizing is the documented default and still exposes the effective
+        // choice through the read-only getter below.
+        videoDataOutput.automaticallyConfiguresOutputBufferDimensions = previewSized
+        videoDataOutput.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat
+        ]
+        guard previewSized else { return }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        CameraDiagnostics.shared.record("camera_preview_buffer_policy", fields: [
+            "policy": "automatic_preview_sized",
+            "source_dimensions": "\(dimensions.width)x\(dimensions.height)",
+            "delivers_preview_sized": String(videoDataOutput.deliversPreviewSizedOutputBuffers),
+            "automatic_dimensions": String(videoDataOutput.automaticallyConfiguresOutputBufferDimensions)
+        ])
     }
 
     private func makePhotoSettings(

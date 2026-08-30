@@ -3079,6 +3079,13 @@ final class CameraCaptureController: ObservableObject {
             throw CancellationError()
         }
         hasActiveCaptureSession = true
+        if graph == .single || graph == .dualAspect {
+            let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
+            applyPreviewFrameDeliveryPolicy(for: settings)
+            await captureService.setVideoFrameSink(
+                previewFramesRequired ? sensorDriver : nil
+            )
+        }
         hasCompletedInitialCameraCheck = true
         runtimeRecoveryAttempts = 0
         isGraphRecoveryInProgress = false
@@ -3088,7 +3095,10 @@ final class CameraCaptureController: ObservableObject {
         updateVideoRotation()
         CameraDiagnostics.shared.record("camera_start_ready", fields: [
             "graph": graph.rawValue,
-            "generation": String(generation)
+            "generation": String(generation),
+            "mode": settings.mode.rawValue,
+            "selected_lut": selectedLUTIdentifier,
+            "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings))
         ])
     }
 
@@ -3197,6 +3207,7 @@ final class CameraCaptureController: ObservableObject {
         }
 
         CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo")
+        let requestedSettings = settings
         var fallback = settings
         fallback.mode = .photo
         fallback.lensID = nil
@@ -3217,8 +3228,18 @@ final class CameraCaptureController: ObservableObject {
             Self.saveSettings(fallback)
             capability = discovered
             try await finishStartup(graph: .single, generation: generation)
-            publishError(error)
-            CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded")
+            lastError = nil
+            if requestedSettings.mode != .photo {
+                pendingRecoverySettings = requestedSettings
+                recoveryModeAvailable = requestedSettings.mode
+                publishDiagnosticsStatus(
+                    "\(requestedSettings.mode.title)을 시작하지 못해 사진 모드로 복구했습니다. 다시 시도할 수 있습니다."
+                )
+            }
+            CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded", fields: [
+                "requested_mode": requestedSettings.mode.rawValue,
+                "fallback_mode": fallback.mode.rawValue
+            ])
         } catch {
             guard isLifecycleActive, lifecycleGeneration == generation else { return }
             isGraphRecoveryInProgress = false
@@ -5176,17 +5197,50 @@ final class CameraCaptureController: ObservableObject {
 
     private func monitorDiagnosticsUpload(at url: URL) {
         Task.detached(priority: .utility) {
-            for delay in [1, 6, 13] {
-                try? await Task.sleep(for: .seconds(delay))
+            var elapsedSeconds = 0
+            for (index, interval) in ShotGuideDiagnosticsICloudExporter.uploadPollIntervals.enumerated() {
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                elapsedSeconds += interval
                 let status = ShotGuideDiagnosticsICloudExporter.uploadStatus(at: url)
                 CameraDiagnostics.shared.record("diagnostics_icloud_upload_status", fields: [
                     "filename": url.lastPathComponent,
                     "is_ubiquitous": String(status.isUbiquitousItem),
                     "is_uploading": String(status.isUploading),
                     "is_uploaded": String(status.isUploaded),
-                    "error": status.errorDescription ?? "none"
+                    "error": status.errorDescription ?? "none",
+                    "phase": status.phase.rawValue,
+                    "terminal": String(status.phase == .uploaded || status.phase == .failed),
+                    "poll_index": String(index + 1),
+                    "elapsed_seconds": String(elapsedSeconds)
                 ])
+                switch status.phase {
+                case .uploaded:
+                    CameraDiagnostics.shared.record("diagnostics_icloud_upload_completed", fields: [
+                        "filename": url.lastPathComponent,
+                        "elapsed_seconds": String(elapsedSeconds)
+                    ])
+                    return
+                case .failed:
+                    CameraDiagnostics.shared.record("diagnostics_icloud_upload_failed", fields: [
+                        "filename": url.lastPathComponent,
+                        "elapsed_seconds": String(elapsedSeconds),
+                        "error": status.errorDescription ?? "unknown"
+                    ])
+                    return
+                case .notUbiquitous, .uploading, .pending:
+                    continue
+                }
             }
+            CameraDiagnostics.shared.record("diagnostics_icloud_upload_pending", fields: [
+                "filename": url.lastPathComponent,
+                "elapsed_seconds": String(elapsedSeconds),
+                "reason": "upload_not_terminal_within_observation_window"
+            ])
         }
     }
 
@@ -5242,7 +5296,10 @@ final class CameraCaptureController: ObservableObject {
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
                         fields["error"] = error.localizedDescription
                     }
-                    CameraDiagnostics.shared.record("capture_session_runtime_error", fields: fields)
+                    CameraDiagnostics.shared.record(
+                        isCurrent ? "capture_session_runtime_error" : "capture_session_stale_runtime_error",
+                        fields: fields
+                    )
 #if targetEnvironment(simulator)
                     let isDemoMode = ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo")
 #else

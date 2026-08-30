@@ -1985,12 +1985,10 @@ private struct CameraResourceStatusOverlay: View {
 
     var body: some View {
         Button(action: onTap) {
-            Label(health.statusTitle, systemImage: health.statusSymbolName)
+            Image(systemName: health.statusSymbolName)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .frame(width: 68, height: 38)
+                .frame(width: 38, height: 38)
                 .background(.black.opacity(0.72), in: Capsule())
                 .overlay {
                     Capsule()
@@ -2048,6 +2046,7 @@ private struct CameraResourceStatusPanel: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("닫기", action: onDismiss)
+                        .accessibilityIdentifier("shotguide.resource.status.close")
                 }
             }
         }

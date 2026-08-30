@@ -742,6 +742,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var frameSequence: UInt64 = 0
     private var frameDeliveryEnabled = true
     private var frameDeliveryGeneration: UInt64 = 0
+    private var lastReportedFrameSignature: String?
     private let recentBufferLimit: Int
     private var pixelBufferPool: CVPixelBufferPool?
     private var preallocatedPoolBuffers: [CVPixelBuffer] = []
@@ -768,6 +769,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             preallocatedPoolBuffers.removeAll(keepingCapacity: false)
             preparedPoolSignature = nil
             preparedPixelFormatType = nil
+            lastReportedFrameSignature = nil
         }
         lock.unlock()
     }
@@ -849,11 +851,27 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let deliveryGeneration = frameDeliveryGeneration
         lock.unlock()
         guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let sourceWidth = CVPixelBufferGetWidth(sourceBuffer)
+        let sourceHeight = CVPixelBufferGetHeight(sourceBuffer)
+        let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
+        let sourceSignature = "\(sourceWidth)x\(sourceHeight):\(sourcePixelFormat)"
+        lock.lock()
+        let shouldReportDimensions = lastReportedFrameSignature != sourceSignature
+        if shouldReportDimensions { lastReportedFrameSignature = sourceSignature }
+        lock.unlock()
+        if shouldReportDimensions {
+            CameraDiagnostics.shared.record("camera_preview_buffer_dimensions", fields: [
+                "width": String(sourceWidth),
+                "height": String(sourceHeight),
+                "pixel_format": String(sourcePixelFormat),
+                "delivery_generation": String(deliveryGeneration)
+            ])
+        }
         guard let pixelBuffer = makeOwnedPixelBuffer(from: sourceBuffer) else {
             CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
-                "width": String(CVPixelBufferGetWidth(sourceBuffer)),
-                "height": String(CVPixelBufferGetHeight(sourceBuffer)),
-                "pixel_format": String(CVPixelBufferGetPixelFormatType(sourceBuffer))
+                "width": String(sourceWidth),
+                "height": String(sourceHeight),
+                "pixel_format": String(sourcePixelFormat)
             ])
             return
         }
