@@ -19,7 +19,7 @@ for manifest in "${package_manifests[@]}"; do
 done
 swift package --package-path ShotGuideCameraKit show-dependencies --format json >/dev/null
 
-typeset -a contract_roots mode_roots ui_roots hardware_roots health_roots
+typeset -a contract_roots mode_roots ui_roots hardware_roots health_roots runtime_roots
 contract_roots=(Packages/CameraContracts/Sources)
 
 while IFS= read -r source_root; do
@@ -48,6 +48,12 @@ while IFS= read -r source_root; do
 done < <(
   find Packages ShotGuideCameraKit/Sources -type d \
     \( -name DeviceHealthKit -o -name DeviceHealthDomain -o -name DeviceHealthRuntime \) -print
+)
+
+while IFS= read -r source_root; do
+  runtime_roots+=("$source_root")
+done < <(
+  find Packages ShotGuideCameraKit/Sources -type d -name CameraSessionRuntime -print
 )
 
 failure_count=0
@@ -109,6 +115,16 @@ check_sources \
   'DeviceHealthKit must return decisions instead of mutating sessions' \
   '\.(startRunning|stopRunning|beginConfiguration|commitConfiguration)[[:space:]]*\(' \
   "${health_roots[@]}"
+
+check_sources \
+  'CameraSessionRuntime must coordinate lifecycle without platform sessions' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(AVFoundation|UIKit|SwiftUI|CoreImage|Metal|MetalKit)([[:space:]]|$)|AVCapture(Session|MultiCamSession)' \
+  "${runtime_roots[@]}"
+
+check_sources \
+  'CameraCaptureController must route backend lifecycle through CaptureSessionCoordinator' \
+  '(captureService|multiCamService|dualAspectLensService|multiPhotoCaptureService)\.(start|reconfigure|reset|stop|preparePreview)[[:space:]]*\(' \
+  ShotGuide/CameraCaptureController.swift
 
 if (( failure_count > 0 )); then
   print -u2 "Camera package boundary audit failed with $failure_count rule violation(s)."

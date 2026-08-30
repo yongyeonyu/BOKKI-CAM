@@ -29,6 +29,7 @@ let package = Package(
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "CameraHardwareKit", targets: ["CameraHardwareKit"]),
         .library(name: "DeviceHealthKit", targets: ["DeviceHealthKit"]),
+        .library(name: "CameraRuntimeKit", targets: ["CameraSessionRuntime"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
         .library(name: "ImagePipeline", targets: ["ImagePipeline"]),
@@ -125,6 +126,10 @@ let package = Package(
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
         .target(
+            name: "CameraSessionRuntime",
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
             name: "DualCameraEngine",
             dependencies: ["CameraCore", "DeviceHealthKit", "ImagePipeline", "LUTKit"]
         ),
@@ -147,6 +152,10 @@ let package = Package(
             dependencies: ["CameraHardwareKit"]
         ),
         .testTarget(name: "DeviceHealthKitTests", dependencies: ["DeviceHealthKit"]),
+        .testTarget(
+            name: "CameraSessionRuntimeTests",
+            dependencies: ["CameraSessionRuntime"]
+        ),
         .testTarget(name: "DualCameraEngineTests", dependencies: ["DualCameraEngine"]),
         .testTarget(name: "CameraOverlayKitTests", dependencies: ["CameraOverlayKit", "CameraCore"]),
         .testTarget(name: "ImagePipelineTests", dependencies: ["ImagePipeline", "CameraCore"]),

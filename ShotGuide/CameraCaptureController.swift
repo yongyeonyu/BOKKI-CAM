@@ -1,9 +1,14 @@
 @preconcurrency import AVFoundation
 import AVKit
 import CameraHardwareKit
+import CameraSessionRuntime
 import enum CameraCore.CameraMode
+import struct CameraCore.CaptureGeneration
+import struct CameraCore.CaptureGraphPlan
 import enum CameraCore.CaptureOutputStoragePolicy
 import struct CameraCore.CaptureGraphSignature
+import struct CameraCore.CaptureReadiness
+import enum CameraCore.CaptureResourceReadiness
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
@@ -448,6 +453,7 @@ final class CameraCaptureController: ObservableObject {
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
     private let dualAspectLensService = DualAspectLensCaptureService()
+    private let captureSessionCoordinator = CaptureSessionCoordinator()
     let multiPhotoCaptureService = MultiPhotoCaptureService()
     private let frameProcessor = CameraFrameProcessor()
     private let burstMerger = CameraBurstMerger()
@@ -2163,17 +2169,29 @@ final class CameraCaptureController: ObservableObject {
               settings.mode == .multiPhoto,
               !Task.isCancelled else { return }
         do {
-            let preparation = try await multiPhotoCaptureService.preparePreview(
-                roles: multiPhotoRoles,
-                previewCyclingEnabled: true,
-                requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
-                maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
+            let plan = try await prepareCaptureGraph(
+                for: settings,
+                generation: generation
             )
+            let service = multiPhotoCaptureService
+            let roles = multiPhotoRoles
+            let requestedDimensions = multiPhotoRequestedPhotoDimensions
+            let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
+            let preparation = try await captureSessionCoordinator.start(
+                generation: plan.generation
+            ) {
+                try await service.preparePreview(
+                    roles: roles,
+                    previewCyclingEnabled: true,
+                    requestedPhotoDimensions: requestedDimensions,
+                    maximumPhotoPixelCount: maximumPixelCount
+                )
+            }
             multiPhotoPlan = preparation.capturePlan
             multiPhotoPreviewPlan = preparation.previewPlan
             try validateMultiPhotoCapture(generation: generation)
             multiPhotoPreviewGeneration &+= 1
-            hasActiveCaptureSession = true
+            try await finishStartup(graph: .multiPhoto, generation: generation)
             CameraDiagnostics.shared.record("multi_photo_preview_restored")
         } catch is CancellationError {
             return
@@ -2800,6 +2818,54 @@ final class CameraCaptureController: ObservableObject {
         )
     }
 
+    private func captureGraphPlan(
+        for settings: ShotGuideCaptureSettings,
+        generation: Int
+    ) -> CaptureGraphPlan {
+        CaptureGraphPlan(
+            generation: CaptureGeneration(rawValue: UInt64(max(0, generation))),
+            signature: captureGraphSignature(for: settings),
+            settings: settings.contractSettings
+        )
+    }
+
+    private func prepareCaptureGraph(
+        for settings: ShotGuideCaptureSettings,
+        generation: Int
+    ) async throws -> CaptureGraphPlan {
+        let plan = captureGraphPlan(for: settings, generation: generation)
+        let stop: CaptureSessionStopOperation
+        switch plan.signature.family {
+        case .single:
+            let service = captureService
+            stop = { await service.reset() }
+        case .multiCam:
+            let service = multiCamService
+            stop = { try? await service.reset() }
+        case .dualAspect:
+            let service = dualAspectLensService
+            stop = { try? await service.stop() }
+        case .multiPhoto:
+            let service = multiPhotoCaptureService
+            stop = { try? await service.stop() }
+        }
+        try await captureSessionCoordinator.prepare(plan, stop: stop)
+        return plan
+    }
+
+    private func microphoneCaptureReadiness(
+        for settings: ShotGuideCaptureSettings
+    ) -> CaptureResourceReadiness {
+        guard settings.mode.requiresVideoRecording, settings.mode != .timeLapse else {
+            return .ready
+        }
+        switch microphoneReadiness.overallReadiness {
+        case .ready: return CaptureResourceReadiness.ready
+        case .degraded: return CaptureResourceReadiness.degraded
+        case .unavailable: return CaptureResourceReadiness.unavailable
+        }
+    }
+
     private func activeGraph(for signature: CaptureGraphSignature) -> ActiveCaptureGraph {
         switch signature.family {
         case .single: .single
@@ -2831,13 +2897,40 @@ final class CameraCaptureController: ObservableObject {
         ])
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
-            capability = Self.simulatorDemoCapability
-            accessState = .ready
-            hasActiveCaptureSession = true
-            activeCaptureGraph = .single
-            levelMonitor.start()
-            if !availableModes.contains(settings.mode) { settings.mode = .photo }
-            activeCaptureSignature = captureGraphSignature(for: settings)
+            startupTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if lifecycleGeneration == generation { startupTask = nil }
+                }
+                capability = Self.simulatorDemoCapability
+                if !availableModes.contains(settings.mode) { settings.mode = .photo }
+                do {
+                    let plan = try await prepareCaptureGraph(
+                        for: settings,
+                        generation: generation
+                    )
+                    _ = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) { true }
+                    try await captureSessionCoordinator.publish(CaptureReadiness(
+                        generation: plan.generation,
+                        mode: settings.mode,
+                        camera: .ready,
+                        preview: .ready,
+                        microphone: .ready
+                    ))
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    accessState = .ready
+                    hasActiveCaptureSession = true
+                    activeCaptureGraph = .single
+                    activeCaptureSignature = plan.signature
+                    levelMonitor.start()
+                } catch {
+                    guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    accessState = .unavailable
+                    publishError(error)
+                }
+            }
             return
         }
 #endif
@@ -2952,7 +3045,17 @@ final class CameraCaptureController: ObservableObject {
                             dualAspectPreviewConfiguration.horizontalFrameRate
                         )
                     }
-                    discovered = try await captureService.start(settings: singleCaptureSettings)
+                    let preparedSingleSettings = singleCaptureSettings
+                    let plan = try await prepareCaptureGraph(
+                        for: preparedSingleSettings,
+                        generation: generation
+                    )
+                    let service = captureService
+                    discovered = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.start(settings: preparedSingleSettings)
+                    }
                     if requestedMode != .dualAspect {
                         await reconcileSingleCaptureSettings()
                     }
@@ -3002,12 +3105,24 @@ final class CameraCaptureController: ObservableObject {
                         ))
                         return
                     }
-                    let preparation = try await multiPhotoCaptureService.preparePreview(
-                        roles: multiPhotoRoles,
-                        previewCyclingEnabled: true,
-                        requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
-                        maximumPhotoPixelCount: multiPhotoMaximumPhotoPixelCount
+                    let plan = try await prepareCaptureGraph(
+                        for: settings,
+                        generation: generation
                     )
+                    let service = multiPhotoCaptureService
+                    let roles = multiPhotoRoles
+                    let requestedDimensions = multiPhotoRequestedPhotoDimensions
+                    let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
+                    let preparation = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.preparePreview(
+                            roles: roles,
+                            previewCyclingEnabled: true,
+                            requestedPhotoDimensions: requestedDimensions,
+                            maximumPhotoPixelCount: maximumPixelCount
+                        )
+                    }
                     multiPhotoPlan = preparation.capturePlan
                     multiPhotoPreviewPlan = preparation.previewPlan
                     do {
@@ -3049,17 +3164,28 @@ final class CameraCaptureController: ObservableObject {
                         publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
                         return
                     }
-                    let started = try await dualAspectLensService.start(
-                        verticalLensID: lensConfiguration.verticalLensID,
-                        horizontalLensID: lensConfiguration.horizontalLensID,
-                        verticalResolution: dualAspectPreviewConfiguration.verticalResolution,
-                        horizontalResolution: dualAspectPreviewConfiguration.horizontalResolution,
-                        verticalFrameRate: dualAspectPreviewConfiguration.verticalFrameRate,
-                        horizontalFrameRate: dualAspectPreviewConfiguration.horizontalFrameRate,
-                        verticalCropCenter: dualAspectPreviewConfiguration.verticalCenter.point,
-                        horizontalCropCenter: dualAspectPreviewConfiguration.horizontalCenter.point,
-                        rotationAngle: videoRotationAngle
+                    let plan = try await prepareCaptureGraph(
+                        for: settings,
+                        generation: generation
                     )
+                    let service = dualAspectLensService
+                    let previewConfiguration = dualAspectPreviewConfiguration
+                    let rotationAngle = videoRotationAngle
+                    let started = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.start(
+                            verticalLensID: lensConfiguration.verticalLensID,
+                            horizontalLensID: lensConfiguration.horizontalLensID,
+                            verticalResolution: previewConfiguration.verticalResolution,
+                            horizontalResolution: previewConfiguration.horizontalResolution,
+                            verticalFrameRate: previewConfiguration.verticalFrameRate,
+                            horizontalFrameRate: previewConfiguration.horizontalFrameRate,
+                            verticalCropCenter: previewConfiguration.verticalCenter.point,
+                            horizontalCropCenter: previewConfiguration.horizontalCenter.point,
+                            rotationAngle: rotationAngle
+                        )
+                    }
                     dualAspectLensSupport = started
                     try await finishStartup(graph: .dualAspect, generation: generation)
                     return
@@ -3070,7 +3196,17 @@ final class CameraCaptureController: ObservableObject {
                         fallback.mode = .video
                         fallback.position = .back
                         fallback.lensID = nil
-                        let fallbackCapability = try await captureService.start(settings: fallback)
+                        let fallbackSettings = fallback
+                        let plan = try await prepareCaptureGraph(
+                            for: fallbackSettings,
+                            generation: generation
+                        )
+                        let service = captureService
+                        let fallbackCapability = try await captureSessionCoordinator.start(
+                            generation: plan.generation
+                        ) {
+                            try await service.start(settings: fallbackSettings)
+                        }
                         settings = fallback
                         Self.saveSettings(fallback)
                         capability = fallbackCapability
@@ -3080,10 +3216,21 @@ final class CameraCaptureController: ObservableObject {
                         try await finishStartup(graph: .single, generation: generation)
                         return
                     }
-                    _ = try await multiCamService.start(
-                        configuration: dualVideoConfiguration(for: settings),
-                        backDeviceID: settings.dualBackLensID
+                    let plan = try await prepareCaptureGraph(
+                        for: settings,
+                        generation: generation
                     )
+                    let service = multiCamService
+                    let configuration = dualVideoConfiguration(for: settings)
+                    let backDeviceID = settings.dualBackLensID
+                    _ = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.start(
+                            configuration: configuration,
+                            backDeviceID: backDeviceID
+                        )
+                    }
                     await reconcileDualVideoConfiguration()
                     dualPreviewGeneration += 1
                     try await finishStartup(graph: .multiCam, generation: generation)
@@ -3121,7 +3268,6 @@ final class CameraCaptureController: ObservableObject {
         guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
             throw CancellationError()
         }
-        activeCaptureGraph = graph
         let ready: Bool
         switch graph {
         case .single:
@@ -3174,8 +3320,18 @@ final class CameraCaptureController: ObservableObject {
         guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
             throw CancellationError()
         }
+        let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
+        try await captureSessionCoordinator.publish(CaptureReadiness(
+            generation: captureGeneration,
+            mode: settings.mode,
+            camera: .ready,
+            preview: .ready,
+            microphone: microphoneCaptureReadiness(for: settings)
+        ))
+        let sessionSnapshot = await captureSessionCoordinator.snapshot()
+        activeCaptureGraph = graph
         hasActiveCaptureSession = true
-        activeCaptureSignature = captureGraphSignature(for: settings)
+        activeCaptureSignature = sessionSnapshot.plan?.signature
         preparingCaptureGraph = nil
         if graph == .single || graph == .dualAspect {
             let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
@@ -3282,18 +3438,7 @@ final class CameraCaptureController: ObservableObject {
         dualFrontSensorDriver.setFrameDeliveryEnabled(false)
         dualBackSensorDriver.setFrameDeliveryEnabled(false)
         levelMonitor.stop()
-        if graphs.contains(.multiPhoto) {
-            try? await multiPhotoCaptureService.stop()
-        }
-        if graphs.contains(.dualAspect) {
-            try? await dualAspectLensService.stop()
-        }
-        if graphs.contains(.multiCam) {
-            try? await multiCamService.reset()
-        }
-        if graphs.contains(.single) || graphs.contains(.dualAspect) {
-            await captureService.reset()
-        }
+        try? await captureSessionCoordinator.stop(force: true)
         sensorDriver.discardBufferedFrames()
         dualFrontSensorDriver.discardBufferedFrames()
         dualBackSensorDriver.discardBufferedFrames()
@@ -3345,9 +3490,19 @@ final class CameraCaptureController: ObservableObject {
             await captureService.setVideoFrameSink(
                 singlePreviewFramesRequired ? sensorDriver : nil
             )
-            let discovered = try await captureService.start(settings: fallback)
+            let fallbackSettings = fallback
+            let plan = try await prepareCaptureGraph(
+                for: fallbackSettings,
+                generation: generation
+            )
+            let service = captureService
+            let discovered = try await captureSessionCoordinator.start(
+                generation: plan.generation
+            ) {
+                try await service.start(settings: fallbackSettings)
+            }
             guard isLifecycleActive, lifecycleGeneration == generation else {
-                await captureService.reset()
+                try? await captureSessionCoordinator.stop(force: true)
                 return
             }
             settings = fallback
@@ -3537,7 +3692,11 @@ final class CameraCaptureController: ObservableObject {
                 previewFramesRequired ? sensorDriver : nil
             )
             do {
-                var discovered = try await captureService.reconfigure(settings: updated)
+                let plan = captureGraphPlan(for: updated, generation: generation)
+                let service = captureService
+                var discovered = try await captureSessionCoordinator.reconfigure(plan) {
+                    try await service.reconfigure(settings: updated)
+                }
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
                 discovered.supportsDualCapture = capability.supportsDualCapture
@@ -3545,27 +3704,7 @@ final class CameraCaptureController: ObservableObject {
                 discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                 capability = discovered
                 await reconcileSingleCaptureSettings()
-                let ready: Bool
-                if previewFramesRequired {
-                    prepareSensorBufferPool(
-                        for: sensorDriver,
-                        resolution: capability.activeVideoResolution ?? updated.videoResolution
-                    )
-                    ready = await waitForAdvancingFrames(from: [sensorDriver])
-                } else {
-                    ready = previewSession.isRunning
-                }
-                try Task.checkCancellation()
-                guard ready else {
-                    throw CaptureError.cameraUnavailable
-                }
-                activeCaptureGraph = .single
-                activeCaptureSignature = operation.target
-                preparingCaptureGraph = nil
-                hasActiveCaptureSession = true
-                isModeTransitioning = false
-                accessState = .ready
-                updateVideoRotation()
+                try await finishStartup(graph: .single, generation: generation)
                 CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
                     "generation": String(generation),
@@ -3581,7 +3720,6 @@ final class CameraCaptureController: ObservableObject {
                     error: error,
                     event: "camera_warm_reconfiguration_failed"
                 )
-                await captureService.reset()
                 guard !Task.isCancelled,
                       isLifecycleActive,
                       lifecycleGeneration == generation else { return }
@@ -3590,34 +3728,23 @@ final class CameraCaptureController: ObservableObject {
                     previewFramesRequired ? sensorDriver : nil
                 )
                 do {
-                    var discovered = try await captureService.start(settings: updated)
+                    let plan = try await prepareCaptureGraph(
+                        for: updated,
+                        generation: generation
+                    )
+                    let service = captureService
+                    var discovered = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.start(settings: updated)
+                    }
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     discovered.supportsDualCapture = capability.supportsDualCapture
                     discovered.supportsCreator = capability.supportsCreator
                     discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                     capability = discovered
                     await reconcileSingleCaptureSettings()
-                    let ready: Bool
-                    if previewFramesRequired {
-                        prepareSensorBufferPool(
-                            for: sensorDriver,
-                            resolution: capability.activeVideoResolution ?? updated.videoResolution
-                        )
-                        ready = await waitForAdvancingFrames(from: [sensorDriver])
-                    } else {
-                        ready = previewSession.isRunning
-                    }
-                    try Task.checkCancellation()
-                    guard ready else {
-                        throw CaptureError.cameraUnavailable
-                    }
-                    activeCaptureGraph = .single
-                    activeCaptureSignature = operation.target
-                    preparingCaptureGraph = nil
-                    hasActiveCaptureSession = true
-                    isModeTransitioning = false
-                    accessState = .ready
-                    updateVideoRotation()
+                    try await finishStartup(graph: .single, generation: generation)
                     CameraDiagnostics.shared.record("camera_warm_reconfiguration_cold_fallback_ready", fields: [
                         "mode": updated.mode.rawValue,
                         "generation": String(generation),
@@ -3666,10 +3793,16 @@ final class CameraCaptureController: ObservableObject {
                 if microphoneReadiness.overallReadiness != .ready {
                     microphoneReadiness = await captureService.prepareMicrophoneRoutes()
                 }
-                let report = try await multiCamService.start(
-                    configuration: dualVideoConfiguration(for: updated),
-                    backDeviceID: updated.dualBackLensID
-                )
+                let plan = captureGraphPlan(for: updated, generation: generation)
+                let service = multiCamService
+                let configuration = dualVideoConfiguration(for: updated)
+                let backDeviceID = updated.dualBackLensID
+                let report = try await captureSessionCoordinator.reconfigure(plan) {
+                    try await service.start(
+                        configuration: configuration,
+                        backDeviceID: backDeviceID
+                    )
+                }
                 try Task.checkCancellation()
                 guard isLifecycleActive,
                       lifecycleGeneration == generation,
@@ -3700,15 +3833,25 @@ final class CameraCaptureController: ObservableObject {
                     event: "multicam_warm_reconfiguration_failed",
                     fields: ["operation_id": String(operation.id)]
                 )
-                try? await multiCamService.reset()
                 guard !Task.isCancelled,
                       isLifecycleActive,
                       lifecycleGeneration == generation else { return }
                 do {
-                    let report = try await multiCamService.start(
-                        configuration: dualVideoConfiguration(for: updated),
-                        backDeviceID: updated.dualBackLensID
+                    let plan = try await prepareCaptureGraph(
+                        for: updated,
+                        generation: generation
                     )
+                    let service = multiCamService
+                    let configuration = dualVideoConfiguration(for: updated)
+                    let backDeviceID = updated.dualBackLensID
+                    let report = try await captureSessionCoordinator.start(
+                        generation: plan.generation
+                    ) {
+                        try await service.start(
+                            configuration: configuration,
+                            backDeviceID: backDeviceID
+                        )
+                    }
                     capability.supportsDualCapture = report.isSupported
                     capability.supportsCreator = report.isSupported
                     await reconcileDualVideoConfiguration()
@@ -4042,6 +4185,9 @@ final class CameraCaptureController: ObservableObject {
                 guard isLifecycleActive, lifecycleGeneration == generation else {
                     throw CancellationError()
                 }
+                try await captureSessionCoordinator.markRecordingStarted(
+                    generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
+                )
                 recordingEpoch &+= 1
                 isRecording = true
                 isRecordingPaused = false
@@ -4066,6 +4212,9 @@ final class CameraCaptureController: ObservableObject {
                         usesMultiCam: usesMultiCam
                     )
                 }
+                await captureSessionCoordinator.markRecordingFinished(
+                    generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
+                )
                 if lifecycleGeneration == generation {
                     isBusy = false
                     if requestedSettings != nil { isQuickTake = false }
@@ -4079,6 +4228,15 @@ final class CameraCaptureController: ObservableObject {
                     "generation": String(generation)
                 ])
             } catch {
+                if backendStarted {
+                    await discardStartedRecording(
+                        usesIndependentDualAspect: usesIndependentDualAspect,
+                        usesMultiCam: usesMultiCam
+                    )
+                }
+                await captureSessionCoordinator.markRecordingFinished(
+                    generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
+                )
                 if lifecycleGeneration == generation, isLifecycleActive {
                     isBusy = false
                     if requestedSettings != nil { isQuickTake = false }
@@ -4128,6 +4286,9 @@ final class CameraCaptureController: ObservableObject {
         let wantsPhotoLibrarySave = settings.saveToPhotos && !skipsPhotoSaveForUITesting
         let shouldSaveToPhotos = wantsPhotoLibrarySave && !deferPhotoLibrarySave
         let thermalState = ProcessInfo.processInfo.thermalState
+        let sessionGeneration = CaptureGeneration(
+            rawValue: UInt64(max(0, lifecycleGeneration))
+        )
         let prioritizeDurableSave = deferPhotoLibrarySave
             || thermalState == .serious
             || thermalState == .critical
@@ -4152,11 +4313,13 @@ final class CameraCaptureController: ObservableObject {
             var stagingFiles = Set<URL>()
             var stagingDirectories = Set<URL>()
             var canDeleteStaging = true
+            var backendRecordingStopped = false
             do {
                 var result: CaptureResult
                 if settings.mode == .dualAspect,
                    dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses {
                     let take = try await dualAspectLensService.stopRecording()
+                    backendRecordingStopped = true
                     stagingDirectories.insert(take.frontVideoURL.deletingLastPathComponent())
                     var verticalURL = take.frontVideoURL
                     var horizontalURL = take.backVideoURL
@@ -4229,6 +4392,7 @@ final class CameraCaptureController: ObservableObject {
                     let take = try await multiCamService.stopRecording(
                         validateReadback: requestedReliabilitySoakProfile != nil
                     )
+                    backendRecordingStopped = true
                     CameraDiagnostics.shared.recordRuntimeCaptureMetrics(
                         hardwareCost: nil,
                         systemPressureCost: nil,
@@ -4373,6 +4537,7 @@ final class CameraCaptureController: ObservableObject {
                     )
                 } else {
                     result = try await captureService.stopRecording()
+                    backendRecordingStopped = true
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
                     if prioritizeDurableSave, let sourceURL = result.fileURL {
                         if shouldSaveToPhotos {
@@ -4551,10 +4716,33 @@ final class CameraCaptureController: ObservableObject {
                 if isLifecycleActive {
                     photoLibrarySync.refresh()
                 }
+                await captureSessionCoordinator.markRecordingFinished(
+                    generation: sessionGeneration
+                )
                 if restorePreviewSettings {
-                    capability = try await captureService.start(settings: settings)
+                    let restoreSettings = settings
+                    let plan = captureGraphPlan(
+                        for: restoreSettings,
+                        generation: lifecycleGeneration
+                    )
+                    let service = captureService
+                    capability = try await captureSessionCoordinator.reconfigure(plan) {
+                        try await service.start(settings: restoreSettings)
+                    }
+                    try await finishStartup(graph: .single, generation: lifecycleGeneration)
                 }
             } catch {
+                if backendRecordingStopped {
+                    await captureSessionCoordinator.markRecordingFinished(
+                        generation: sessionGeneration
+                    )
+                } else {
+                    try? await captureSessionCoordinator.stop(force: true)
+                    hasActiveCaptureSession = false
+                    activeCaptureGraph = .none
+                    activeCaptureSignature = nil
+                    preparingCaptureGraph = nil
+                }
                 soakReason = "capture_error"
                 soakResult = "fail"
                 if requestedReliabilitySoakProfile != nil,

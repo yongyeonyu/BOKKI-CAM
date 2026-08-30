@@ -1,0 +1,358 @@
+import CameraContracts
+import Foundation
+
+public typealias CaptureSessionStopOperation = @Sendable () async -> Void
+
+public enum CaptureSessionPhase: String, Codable, Equatable, Sendable {
+    case idle
+    case prepared
+    case starting
+    case ready
+}
+
+public enum CaptureSessionCommand: String, Codable, Equatable, Sendable {
+    case prepared
+    case started
+    case reconfigured
+    case published
+    case recordingStarted
+    case recordingFinished
+    case stopped
+    case discarded
+    case failed
+}
+
+public struct CaptureSessionTraceEvent: Codable, Equatable, Sendable {
+    public let sequence: UInt64
+    public let command: CaptureSessionCommand
+    public let generation: CaptureGeneration?
+    public let family: CaptureGraphFamily?
+    public let detail: String
+
+    public init(
+        sequence: UInt64,
+        command: CaptureSessionCommand,
+        generation: CaptureGeneration?,
+        family: CaptureGraphFamily?,
+        detail: String
+    ) {
+        self.sequence = sequence
+        self.command = command
+        self.generation = generation
+        self.family = family
+        self.detail = detail
+    }
+}
+
+public struct CaptureSessionSnapshot: Codable, Equatable, Sendable {
+    public let phase: CaptureSessionPhase
+    public let plan: CaptureGraphPlan?
+    public let readiness: CaptureReadiness?
+    public let recordingGeneration: CaptureGeneration?
+    public let latestRequestID: UInt64
+
+    public init(
+        phase: CaptureSessionPhase,
+        plan: CaptureGraphPlan?,
+        readiness: CaptureReadiness?,
+        recordingGeneration: CaptureGeneration?,
+        latestRequestID: UInt64
+    ) {
+        self.phase = phase
+        self.plan = plan
+        self.readiness = readiness
+        self.recordingGeneration = recordingGeneration
+        self.latestRequestID = latestRequestID
+    }
+}
+
+public enum CaptureSessionCoordinatorError: Error, Equatable, Sendable {
+    case superseded(CaptureGeneration)
+    case graphNotPrepared
+    case generationMismatch(expected: CaptureGeneration, actual: CaptureGeneration)
+    case incompatibleReconfiguration(CaptureGraphFamily, CaptureGraphFamily)
+    case readinessMismatch(CaptureGeneration)
+    case graphNotReady(CaptureGeneration)
+    case recordingInProgress(CaptureGeneration)
+}
+
+public protocol CaptureSessionCoordinating: Actor {
+    func prepare(
+        _ plan: CaptureGraphPlan,
+        stop: @escaping CaptureSessionStopOperation
+    ) async throws
+
+    func start<Result: Sendable>(
+        generation: CaptureGeneration,
+        operation: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result
+
+    func reconfigure<Result: Sendable>(
+        _ plan: CaptureGraphPlan,
+        operation: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result
+
+    func publish(_ readiness: CaptureReadiness) async throws
+    func stop(force: Bool) async throws
+    func markRecordingStarted(generation: CaptureGeneration) throws
+    func markRecordingFinished(generation: CaptureGeneration)
+    func snapshot() -> CaptureSessionSnapshot
+}
+
+public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
+    private struct OwnedGraph: Sendable {
+        let plan: CaptureGraphPlan
+        let requestID: UInt64
+        let stop: CaptureSessionStopOperation
+    }
+
+    private let traceLimit: Int
+    private var phase: CaptureSessionPhase = .idle
+    private var graph: OwnedGraph?
+    private var readiness: CaptureReadiness?
+    private var recordingGeneration: CaptureGeneration?
+    private var latestRequestID: UInt64 = 0
+    private var traceSequence: UInt64 = 0
+    private var trace: [CaptureSessionTraceEvent] = []
+    private var operationLocked = false
+    private var operationWaiters: [CheckedContinuation<Void, Never>] = []
+
+    public init(traceLimit: Int = 128) {
+        self.traceLimit = max(1, traceLimit)
+    }
+
+    public func prepare(
+        _ plan: CaptureGraphPlan,
+        stop: @escaping CaptureSessionStopOperation
+    ) async throws {
+        try ensureRecordingAllowsMutation()
+        let requestID = registerRequest()
+        await acquireOperation()
+        defer { releaseOperation() }
+        try ensureRecordingAllowsMutation()
+        try ensureCurrent(requestID, generation: plan.generation)
+
+        await stopOwnedGraph(command: .stopped, detail: "replaced")
+        try ensureCurrent(requestID, generation: plan.generation)
+        graph = OwnedGraph(plan: plan, requestID: requestID, stop: stop)
+        phase = .prepared
+        readiness = nil
+        appendTrace(.prepared, plan: plan, detail: "request=\(requestID)")
+    }
+
+    public func start<Result: Sendable>(
+        generation: CaptureGeneration,
+        operation: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result {
+        await acquireOperation()
+        defer { releaseOperation() }
+        guard let current = graph, phase == .prepared else {
+            throw CaptureSessionCoordinatorError.graphNotPrepared
+        }
+        guard current.plan.generation == generation else {
+            throw CaptureSessionCoordinatorError.generationMismatch(
+                expected: current.plan.generation,
+                actual: generation
+            )
+        }
+        try ensureCurrent(current.requestID, generation: generation)
+        phase = .starting
+
+        let result: Result
+        do {
+            result = try await operation()
+        } catch {
+            appendTrace(.failed, plan: current.plan, detail: "start")
+            await stopOwnedGraph(command: .stopped, detail: "start_failed")
+            throw error
+        }
+        guard current.requestID == latestRequestID else {
+            appendTrace(.discarded, plan: current.plan, detail: "start_superseded")
+            throw CaptureSessionCoordinatorError.superseded(generation)
+        }
+        appendTrace(.started, plan: current.plan, detail: "awaiting_readiness")
+        return result
+    }
+
+    public func reconfigure<Result: Sendable>(
+        _ plan: CaptureGraphPlan,
+        operation: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result {
+        try ensureRecordingAllowsMutation()
+        let requestID = registerRequest()
+        await acquireOperation()
+        defer { releaseOperation() }
+        try ensureRecordingAllowsMutation()
+        try ensureCurrent(requestID, generation: plan.generation)
+        guard let current = graph, phase == .ready || phase == .starting else {
+            if let current = graph {
+                graph = OwnedGraph(
+                    plan: current.plan,
+                    requestID: requestID,
+                    stop: current.stop
+                )
+            }
+            throw CaptureSessionCoordinatorError.graphNotReady(plan.generation)
+        }
+        guard current.plan.signature.canReconfigureInPlace(to: plan.signature) else {
+            graph = OwnedGraph(
+                plan: current.plan,
+                requestID: requestID,
+                stop: current.stop
+            )
+            appendTrace(.failed, plan: plan, detail: "incompatible_reconfigure")
+            throw CaptureSessionCoordinatorError.incompatibleReconfiguration(
+                current.plan.signature.family,
+                plan.signature.family
+            )
+        }
+
+        let replacement = OwnedGraph(plan: plan, requestID: requestID, stop: current.stop)
+        graph = replacement
+        phase = .starting
+        readiness = nil
+        let result: Result
+        do {
+            result = try await operation()
+        } catch {
+            appendTrace(.failed, plan: plan, detail: "reconfigure")
+            await stopOwnedGraph(command: .stopped, detail: "reconfigure_failed")
+            throw error
+        }
+        guard requestID == latestRequestID else {
+            appendTrace(.discarded, plan: plan, detail: "reconfigure_superseded")
+            throw CaptureSessionCoordinatorError.superseded(plan.generation)
+        }
+        appendTrace(.reconfigured, plan: plan, detail: "awaiting_readiness")
+        return result
+    }
+
+    public func publish(_ readiness: CaptureReadiness) async throws {
+        await acquireOperation()
+        defer { releaseOperation() }
+        guard let current = graph, phase == .starting else {
+            throw CaptureSessionCoordinatorError.graphNotReady(readiness.generation)
+        }
+        guard current.plan.generation == readiness.generation,
+              current.plan.settings.mode == readiness.mode else {
+            appendTrace(.failed, plan: current.plan, detail: "readiness_mismatch")
+            await stopOwnedGraph(command: .stopped, detail: "readiness_mismatch")
+            throw CaptureSessionCoordinatorError.readinessMismatch(readiness.generation)
+        }
+        try ensureCurrent(current.requestID, generation: readiness.generation)
+        guard readiness.isReady else {
+            appendTrace(.failed, plan: current.plan, detail: "not_ready")
+            await stopOwnedGraph(command: .stopped, detail: "not_ready")
+            throw CaptureSessionCoordinatorError.graphNotReady(readiness.generation)
+        }
+        self.readiness = readiness
+        phase = .ready
+        appendTrace(.published, plan: current.plan, detail: "ready")
+    }
+
+    public func stop(force: Bool = false) async throws {
+        if !force { try ensureRecordingAllowsMutation() }
+        _ = registerRequest()
+        await acquireOperation()
+        defer { releaseOperation() }
+        if !force { try ensureRecordingAllowsMutation() }
+        await stopOwnedGraph(command: .stopped, detail: force ? "forced" : "requested")
+        recordingGeneration = nil
+    }
+
+    public func markRecordingStarted(generation: CaptureGeneration) throws {
+        guard let current = graph,
+              phase == .ready,
+              current.plan.generation == generation else {
+            throw CaptureSessionCoordinatorError.graphNotReady(generation)
+        }
+        recordingGeneration = generation
+        appendTrace(.recordingStarted, plan: current.plan, detail: "recording")
+    }
+
+    public func markRecordingFinished(generation: CaptureGeneration) {
+        guard recordingGeneration == generation else { return }
+        recordingGeneration = nil
+        appendTrace(.recordingFinished, plan: graph?.plan, detail: "recording")
+    }
+
+    public func snapshot() -> CaptureSessionSnapshot {
+        CaptureSessionSnapshot(
+            phase: phase,
+            plan: graph?.plan,
+            readiness: readiness,
+            recordingGeneration: recordingGeneration,
+            latestRequestID: latestRequestID
+        )
+    }
+
+    public func traceEvents() -> [CaptureSessionTraceEvent] {
+        trace
+    }
+
+    private func registerRequest() -> UInt64 {
+        latestRequestID &+= 1
+        return latestRequestID
+    }
+
+    private func ensureCurrent(_ requestID: UInt64, generation: CaptureGeneration) throws {
+        guard requestID == latestRequestID else {
+            throw CaptureSessionCoordinatorError.superseded(generation)
+        }
+    }
+
+    private func ensureRecordingAllowsMutation() throws {
+        if let recordingGeneration {
+            throw CaptureSessionCoordinatorError.recordingInProgress(recordingGeneration)
+        }
+    }
+
+    private func stopOwnedGraph(
+        command: CaptureSessionCommand,
+        detail: String
+    ) async {
+        let owned = graph
+        graph = nil
+        phase = .idle
+        readiness = nil
+        guard let owned else { return }
+        await owned.stop()
+        appendTrace(command, plan: owned.plan, detail: detail)
+    }
+
+    private func appendTrace(
+        _ command: CaptureSessionCommand,
+        plan: CaptureGraphPlan?,
+        detail: String
+    ) {
+        traceSequence &+= 1
+        trace.append(CaptureSessionTraceEvent(
+            sequence: traceSequence,
+            command: command,
+            generation: plan?.generation,
+            family: plan?.signature.family,
+            detail: detail
+        ))
+        if trace.count > traceLimit {
+            trace.removeFirst(trace.count - traceLimit)
+        }
+    }
+
+    private func acquireOperation() async {
+        if !operationLocked {
+            operationLocked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            operationWaiters.append(continuation)
+        }
+    }
+
+    private func releaseOperation() {
+        guard !operationWaiters.isEmpty else {
+            operationLocked = false
+            return
+        }
+        operationWaiters.removeFirst().resume()
+    }
+}
