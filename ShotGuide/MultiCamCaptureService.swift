@@ -2727,6 +2727,8 @@ private struct ConfiguredDualCaptureAudioRoute {
 /// Public-API front/rear capture service. It is intentionally separate from
 /// CameraCaptureService so single-camera mode keeps its existing graph and
 /// lifecycle. The UI can opt into this service only after checking the report.
+typealias MultiCamOperationCheckpoint = @Sendable () async throws -> Void
+
 actor MultiCamCaptureService {
     nonisolated let session: AVCaptureMultiCamSession
     nonisolated let frontSensorDriver = CameraSensorDriver(bufferLimit: 1)
@@ -2828,8 +2830,10 @@ actor MultiCamCaptureService {
 
     func start(
         configuration: DualCaptureVideoConfiguration,
-        backDeviceID: String? = nil
+        backDeviceID: String? = nil,
+        checkpoint: MultiCamOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualCaptureCapabilityReport {
+        try await checkpoint()
         CameraDiagnostics.shared.record("multicam_start_requested", fields: [
             "is_multicam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported),
             "requested_resolution": configuration.resolution.rawValue,
@@ -2862,27 +2866,38 @@ actor MultiCamCaptureService {
             )
         }
         try await requestAuthorization()
+        try await checkpoint()
         do {
             if configured,
                let backDeviceID,
                backInput?.device.uniqueID != backDeviceID {
                 throw CaptureError.configurationFailed("후면 카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
             }
+            try await checkpoint()
             requestedBackDeviceID = backDeviceID
             try configureIfNeeded(backDeviceID: backDeviceID)
+            try await checkpoint()
             if validatedVideoOptions == nil {
-                validatedVideoOptions = try validateVideoOptions()
+                validatedVideoOptions = try await validateVideoOptions(checkpoint: checkpoint)
             }
+            try await checkpoint()
             requestedVideoConfiguration = configuration
             var decision = resourceDecision()
             var constrained = constrainedConfiguration(configuration, decision: decision)
-            var applied = try applyVideoConfiguration(constrained)
+            var applied = try await applyVideoConfiguration(
+                constrained,
+                checkpoint: checkpoint
+            )
             decision = resourceDecision()
             let postflight = constrainedConfiguration(configuration, decision: decision)
             if postflight != constrained {
                 constrained = postflight
-                applied = try applyVideoConfiguration(constrained)
+                applied = try await applyVideoConfiguration(
+                    constrained,
+                    checkpoint: checkpoint
+                )
             }
+            try await checkpoint()
             var fallbackReasons = applied.fallbackReasons
             if constrained != configuration {
                 for reason in decision.reasons.map({ "resource_\($0)" })
@@ -2913,7 +2928,9 @@ actor MultiCamCaptureService {
         guard report.isSupported else {
             throw CaptureError.unsupported(report.reason ?? "멀티캠 비용 한도를 초과했습니다.")
         }
+        try await checkpoint()
         if !session.isRunning { session.startRunning() }
+        try await checkpoint()
         guard session.isRunning else {
             let error = CaptureError.configurationFailed(
                 "MultiCam 세션이 시작되지 않았습니다. 하드웨어 비용 \(session.hardwareCost), 시스템 압력 \(session.systemPressureCost)."
@@ -2934,6 +2951,7 @@ actor MultiCamCaptureService {
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
+        try await checkpoint()
         return report
     }
 
@@ -3005,7 +3023,10 @@ actor MultiCamCaptureService {
     private func restoreRequestedVideoConfiguration() async {
         guard configured, !isRecording else { return }
         do {
-            let restored = try applyVideoConfiguration(requestedVideoConfiguration)
+            let restored = try await applyVideoConfiguration(
+                requestedVideoConfiguration,
+                checkpoint: { try Task.checkCancellation() }
+            )
             appliedVideoConfiguration = DualCaptureAppliedVideoConfiguration(
                 requested: requestedVideoConfiguration,
                 applied: restored.applied,
@@ -4235,7 +4256,10 @@ actor MultiCamCaptureService {
             .map(\.element)
     }
 
-    private func validateVideoOptions() throws -> [DualCaptureVideoOption] {
+    private func validateVideoOptions(
+        checkpoint: MultiCamOperationCheckpoint
+    ) async throws -> [DualCaptureVideoOption] {
+        try await checkpoint()
         guard let front = frontInput?.device, let back = backInput?.device else {
             throw CaptureError.notConfigured
         }
@@ -4278,6 +4302,7 @@ actor MultiCamCaptureService {
 
         var validated: [DualCaptureVideoOption] = []
         for option in candidates {
+            try await checkpoint()
             let frontCandidates = Self.matchingMultiCamFormats(
                 on: front,
                 width: option.width,
@@ -4299,6 +4324,7 @@ actor MultiCamCaptureService {
             )?
             for frontCandidate in frontCandidates {
                 for backCandidate in backCandidates {
+                    try await checkpoint()
                     do {
                         try applyFormats(
                             front: frontCandidate,
@@ -4316,6 +4342,7 @@ actor MultiCamCaptureService {
                         )
                         continue
                     }
+                    try await checkpoint()
                     let hardwareCost = session.hardwareCost
                     let pressureCost = session.systemPressureCost
                     let accepted = hardwareCost <= 1 && pressureCost <= 1
@@ -4366,12 +4393,15 @@ actor MultiCamCaptureService {
                 "accepted": String(best.accepted)
             ])
         }
+        try await checkpoint()
         return validated
     }
 
     private func applyVideoConfiguration(
-        _ requested: DualCaptureVideoConfiguration
-    ) throws -> DualCaptureAppliedVideoConfiguration {
+        _ requested: DualCaptureVideoConfiguration,
+        checkpoint: MultiCamOperationCheckpoint
+    ) async throws -> DualCaptureAppliedVideoConfiguration {
+        try await checkpoint()
         guard !isRecording,
               let front = frontInput?.device,
               let back = backInput?.device else { throw CaptureError.notConfigured }
@@ -4404,6 +4434,7 @@ actor MultiCamCaptureService {
             backFormat: AVCaptureDevice.Format,
             hdrApplied: Bool
         )?
+        var shouldRestoreConfiguration = true
         let previousFront = (
             front.activeFormat,
             front.activeVideoMinFrameDuration,
@@ -4417,7 +4448,7 @@ actor MultiCamCaptureService {
             backInput?.videoMinFrameDurationOverride
         )
         defer {
-            if selected == nil {
+            if shouldRestoreConfiguration {
                 session.beginConfiguration()
                 try? restoreFormat(
                     previousFront.0,
@@ -4450,6 +4481,7 @@ actor MultiCamCaptureService {
             return $0.2 < $1.2
         }
         for (_, _, _, frontOption, backOption) in candidatePairs {
+            try await checkpoint()
             let frontFormats = Self.matchingMultiCamFormats(
                 on: front,
                 width: frontOption.width,
@@ -4472,6 +4504,7 @@ actor MultiCamCaptureService {
             )?
             for frontFormat in frontFormats {
                 for backFormat in backFormats {
+                    try await checkpoint()
                     let hdrApplied = requested.hdrEnabled
                         && codec == .hevc
                         && frontFormat.isVideoHDRSupported
@@ -4499,6 +4532,7 @@ actor MultiCamCaptureService {
                         )
                         continue
                     }
+                    try await checkpoint()
                     let hardwareCost = session.hardwareCost
                     let pressureCost = session.systemPressureCost
                     let accepted = hardwareCost <= 1 && pressureCost <= 1
@@ -4568,6 +4602,7 @@ actor MultiCamCaptureService {
                 "accepted": String(best.accepted)
             ])
             guard best.accepted else { continue }
+            try await checkpoint()
             do {
                 try applyFormats(
                     front: best.front,
@@ -4585,6 +4620,7 @@ actor MultiCamCaptureService {
                 )
                 continue
             }
+            try await checkpoint()
             guard session.hardwareCost <= 1, session.systemPressureCost <= 1 else {
                 CameraDiagnostics.shared.record("multicam_independent_format_selection_cost_changed", fields: [
                     "hardware_cost": String(session.hardwareCost),
@@ -4695,6 +4731,8 @@ actor MultiCamCaptureService {
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
         ])
+        try await checkpoint()
+        shouldRestoreConfiguration = false
         return result
     }
 

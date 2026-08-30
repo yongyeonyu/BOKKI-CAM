@@ -3,6 +3,28 @@ import Foundation
 
 public typealias CaptureSessionStopOperation = @Sendable () async -> Void
 
+public struct CaptureOperationLease: Sendable {
+    public let generation: CaptureGeneration
+    public let requestID: UInt64
+
+    private let validate: @Sendable () async throws -> Void
+
+    fileprivate init(
+        generation: CaptureGeneration,
+        requestID: UInt64,
+        validate: @escaping @Sendable () async throws -> Void
+    ) {
+        self.generation = generation
+        self.requestID = requestID
+        self.validate = validate
+    }
+
+    public func checkpoint() async throws {
+        try await validate()
+        try Task.checkCancellation()
+    }
+}
+
 public enum CaptureSessionPhase: String, Codable, Equatable, Sendable {
     case idle
     case prepared
@@ -84,12 +106,12 @@ public protocol CaptureSessionCoordinating: Actor {
 
     func start<Result: Sendable>(
         generation: CaptureGeneration,
-        operation: @escaping @Sendable () async throws -> Result
+        operation: @escaping @Sendable (CaptureOperationLease) async throws -> Result
     ) async throws -> Result
 
     func reconfigure<Result: Sendable>(
         _ plan: CaptureGraphPlan,
-        operation: @escaping @Sendable () async throws -> Result
+        operation: @escaping @Sendable (CaptureOperationLease) async throws -> Result
     ) async throws -> Result
 
     func publish(_ readiness: CaptureReadiness) async throws
@@ -125,6 +147,7 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         _ plan: CaptureGraphPlan,
         stop: @escaping CaptureSessionStopOperation
     ) async throws {
+        try Task.checkCancellation()
         try ensureRecordingAllowsMutation()
         let requestID = registerRequest()
         await acquireOperation()
@@ -142,8 +165,9 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
 
     public func start<Result: Sendable>(
         generation: CaptureGeneration,
-        operation: @escaping @Sendable () async throws -> Result
+        operation: @escaping @Sendable (CaptureOperationLease) async throws -> Result
     ) async throws -> Result {
+        try Task.checkCancellation()
         await acquireOperation()
         defer { releaseOperation() }
         guard let current = graph, phase == .prepared else {
@@ -157,18 +181,29 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         }
         try ensureCurrent(current.requestID, generation: generation)
         phase = .starting
+        let lease = makeLease(requestID: current.requestID, generation: generation)
 
         let result: Result
         do {
-            result = try await operation()
+            try await lease.checkpoint()
+            result = try await operation(lease)
+            try await lease.checkpoint()
+        } catch let error as CaptureSessionCoordinatorError {
+            if case .superseded = error {
+                appendTrace(.discarded, plan: current.plan, detail: "start_superseded")
+            } else {
+                appendTrace(.failed, plan: current.plan, detail: "start")
+                await stopOwnedGraph(command: .stopped, detail: "start_failed")
+            }
+            throw error
+        } catch is CancellationError {
+            appendTrace(.discarded, plan: current.plan, detail: "start_cancelled")
+            await stopOwnedGraph(command: .stopped, detail: "start_cancelled")
+            throw CancellationError()
         } catch {
             appendTrace(.failed, plan: current.plan, detail: "start")
             await stopOwnedGraph(command: .stopped, detail: "start_failed")
             throw error
-        }
-        guard current.requestID == latestRequestID else {
-            appendTrace(.discarded, plan: current.plan, detail: "start_superseded")
-            throw CaptureSessionCoordinatorError.superseded(generation)
         }
         appendTrace(.started, plan: current.plan, detail: "awaiting_readiness")
         return result
@@ -176,8 +211,9 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
 
     public func reconfigure<Result: Sendable>(
         _ plan: CaptureGraphPlan,
-        operation: @escaping @Sendable () async throws -> Result
+        operation: @escaping @Sendable (CaptureOperationLease) async throws -> Result
     ) async throws -> Result {
+        try Task.checkCancellation()
         try ensureRecordingAllowsMutation()
         let requestID = registerRequest()
         await acquireOperation()
@@ -211,17 +247,28 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         graph = replacement
         phase = .starting
         readiness = nil
+        let lease = makeLease(requestID: requestID, generation: plan.generation)
         let result: Result
         do {
-            result = try await operation()
+            try await lease.checkpoint()
+            result = try await operation(lease)
+            try await lease.checkpoint()
+        } catch let error as CaptureSessionCoordinatorError {
+            if case .superseded = error {
+                appendTrace(.discarded, plan: plan, detail: "reconfigure_superseded")
+            } else {
+                appendTrace(.failed, plan: plan, detail: "reconfigure")
+                await stopOwnedGraph(command: .stopped, detail: "reconfigure_failed")
+            }
+            throw error
+        } catch is CancellationError {
+            appendTrace(.discarded, plan: plan, detail: "reconfigure_cancelled")
+            await stopOwnedGraph(command: .stopped, detail: "reconfigure_cancelled")
+            throw CancellationError()
         } catch {
             appendTrace(.failed, plan: plan, detail: "reconfigure")
             await stopOwnedGraph(command: .stopped, detail: "reconfigure_failed")
             throw error
-        }
-        guard requestID == latestRequestID else {
-            appendTrace(.discarded, plan: plan, detail: "reconfigure_superseded")
-            throw CaptureSessionCoordinatorError.superseded(plan.generation)
         }
         appendTrace(.reconfigured, plan: plan, detail: "awaiting_readiness")
         return result
@@ -297,6 +344,26 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
 
     private func ensureCurrent(_ requestID: UInt64, generation: CaptureGeneration) throws {
         guard requestID == latestRequestID else {
+            throw CaptureSessionCoordinatorError.superseded(generation)
+        }
+    }
+
+    private func makeLease(
+        requestID: UInt64,
+        generation: CaptureGeneration
+    ) -> CaptureOperationLease {
+        CaptureOperationLease(generation: generation, requestID: requestID) {
+            try await self.validateLease(requestID: requestID, generation: generation)
+        }
+    }
+
+    private func validateLease(
+        requestID: UInt64,
+        generation: CaptureGeneration
+    ) throws {
+        try ensureCurrent(requestID, generation: generation)
+        guard graph?.requestID == requestID,
+              graph?.plan.generation == generation else {
             throw CaptureSessionCoordinatorError.superseded(generation)
         }
     }

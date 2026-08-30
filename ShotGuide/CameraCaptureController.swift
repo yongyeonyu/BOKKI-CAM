@@ -2173,7 +2173,7 @@ final class CameraCaptureController: ObservableObject {
             let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
             let preparation = try await captureSessionCoordinator.start(
                 generation: plan.generation
-            ) {
+            ) { _ in
                 try await service.preparePreview(
                     roles: roles,
                     previewCyclingEnabled: true,
@@ -2905,7 +2905,7 @@ final class CameraCaptureController: ObservableObject {
                     )
                     _ = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) { true }
+                    ) { _ in true }
                     try await captureSessionCoordinator.publish(CaptureReadiness(
                         generation: plan.generation,
                         mode: settings.mode,
@@ -3047,7 +3047,7 @@ final class CameraCaptureController: ObservableObject {
                     let service = captureService
                     discovered = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { _ in
                         try await service.start(settings: preparedSingleSettings)
                     }
                     if requestedMode != .dualAspect {
@@ -3109,7 +3109,7 @@ final class CameraCaptureController: ObservableObject {
                     let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
                     let preparation = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { _ in
                         try await service.preparePreview(
                             roles: roles,
                             previewCyclingEnabled: true,
@@ -3167,7 +3167,7 @@ final class CameraCaptureController: ObservableObject {
                     let rotationAngle = videoRotationAngle
                     let started = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { _ in
                         try await service.start(
                             verticalLensID: lensConfiguration.verticalLensID,
                             horizontalLensID: lensConfiguration.horizontalLensID,
@@ -3198,7 +3198,7 @@ final class CameraCaptureController: ObservableObject {
                         let service = captureService
                         let fallbackCapability = try await captureSessionCoordinator.start(
                             generation: plan.generation
-                        ) {
+                        ) { _ in
                             try await service.start(settings: fallbackSettings)
                         }
                         settings = fallback
@@ -3219,10 +3219,11 @@ final class CameraCaptureController: ObservableObject {
                     let backDeviceID = settings.dualBackLensID
                     _ = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { lease in
                         try await service.start(
                             configuration: configuration,
-                            backDeviceID: backDeviceID
+                            backDeviceID: backDeviceID,
+                            checkpoint: { try await lease.checkpoint() }
                         )
                     }
                     await reconcileDualVideoConfiguration()
@@ -3492,7 +3493,7 @@ final class CameraCaptureController: ObservableObject {
             let service = captureService
             let discovered = try await captureSessionCoordinator.start(
                 generation: plan.generation
-            ) {
+            ) { _ in
                 try await service.start(settings: fallbackSettings)
             }
             guard isLifecycleActive, lifecycleGeneration == generation else {
@@ -3688,7 +3689,7 @@ final class CameraCaptureController: ObservableObject {
             do {
                 let plan = captureGraphPlan(for: updated, generation: generation)
                 let service = captureService
-                var discovered = try await captureSessionCoordinator.reconfigure(plan) {
+                var discovered = try await captureSessionCoordinator.reconfigure(plan) { _ in
                     try await service.reconfigure(settings: updated)
                 }
                 try Task.checkCancellation()
@@ -3729,7 +3730,7 @@ final class CameraCaptureController: ObservableObject {
                     let service = captureService
                     var discovered = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { _ in
                         try await service.start(settings: updated)
                     }
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -3791,10 +3792,11 @@ final class CameraCaptureController: ObservableObject {
                 let service = multiCamService
                 let configuration = dualVideoConfiguration(for: updated)
                 let backDeviceID = updated.dualBackLensID
-                let report = try await captureSessionCoordinator.reconfigure(plan) {
+                let report = try await captureSessionCoordinator.reconfigure(plan) { lease in
                     try await service.start(
                         configuration: configuration,
-                        backDeviceID: backDeviceID
+                        backDeviceID: backDeviceID,
+                        checkpoint: { try await lease.checkpoint() }
                     )
                 }
                 try Task.checkCancellation()
@@ -3840,10 +3842,11 @@ final class CameraCaptureController: ObservableObject {
                     let backDeviceID = updated.dualBackLensID
                     let report = try await captureSessionCoordinator.start(
                         generation: plan.generation
-                    ) {
+                    ) { lease in
                         try await service.start(
                             configuration: configuration,
-                            backDeviceID: backDeviceID
+                            backDeviceID: backDeviceID,
+                            checkpoint: { try await lease.checkpoint() }
                         )
                     }
                     capability.supportsDualCapture = report.isSupported
@@ -4720,7 +4723,7 @@ final class CameraCaptureController: ObservableObject {
                         generation: lifecycleGeneration
                     )
                     let service = captureService
-                    capability = try await captureSessionCoordinator.reconfigure(plan) {
+                    capability = try await captureSessionCoordinator.reconfigure(plan) { _ in
                         try await service.start(settings: restoreSettings)
                     }
                     try await finishStartup(graph: .single, generation: lifecycleGeneration)
