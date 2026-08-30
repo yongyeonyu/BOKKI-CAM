@@ -31,6 +31,7 @@ struct MultiPhotoPreview: View {
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
     let gridPreset: CameraGridPreset
+    let overlayDocument: OverlayVectorDocument?
     let videoRotationAngle: CGFloat
     let onToggleSelection: (MultiCameraRole) -> Void
     let onFocus: (MultiCameraRole, CGPoint) -> Void
@@ -51,6 +52,7 @@ struct MultiPhotoPreview: View {
         selectedRoles: Set<MultiCameraRole> = Set(MultiCameraRole.allCases),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
         gridPreset: CameraGridPreset = .off,
+        overlayDocument: OverlayVectorDocument? = nil,
         videoRotationAngle: CGFloat = 90,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
@@ -67,6 +69,7 @@ struct MultiPhotoPreview: View {
         self.selectedRoles = selectedRoles
         self.focusStates = focusStates
         self.gridPreset = gridPreset
+        self.overlayDocument = overlayDocument
         self.videoRotationAngle = videoRotationAngle
         self.onToggleSelection = onToggleSelection
         self.onFocus = onFocus
@@ -292,10 +295,19 @@ struct MultiPhotoPreview: View {
                 .opacity(hasSurface ? 0 : 1)
                 .allowsHitTesting(false)
 
-            CameraFramingOverlay(
-                gridPreset: gridPreset,
-                levelEnabled: false
-            )
+            GeometryReader { proxy in
+                let content = multiPhotoAspectFitRect(
+                    aspectRatio: sourceAspectRatio,
+                    in: CGRect(origin: .zero, size: proxy.size)
+                )
+                CameraFramingOverlay(
+                    gridPreset: gridPreset,
+                    overlayDocument: overlayDocument,
+                    levelEnabled: false
+                )
+                .frame(width: content.width, height: content.height)
+                .position(x: content.midX, y: content.midY)
+            }
             .allowsHitTesting(false)
 
             MultiPhotoInteractionView(

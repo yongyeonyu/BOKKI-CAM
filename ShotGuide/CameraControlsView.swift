@@ -1,4 +1,6 @@
 import enum CameraCore.CaptureOutputStoragePolicy
+import struct CameraCore.OverlayVectorDocument
+import CameraOverlayKit
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -226,6 +228,7 @@ struct CameraControlsView: View {
     let isCaptureDisabled: Bool
     let isCaptureReady: Bool
     let resourceHealth: CameraResourceHealth
+    let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -239,6 +242,7 @@ struct CameraControlsView: View {
     let onGuides: () -> Void
     let onEdit: () -> Void
     let onResourceStatus: () -> Void
+    let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (CaptureSettings) -> Void
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
@@ -266,6 +270,7 @@ struct CameraControlsView: View {
         isCaptureDisabled: Bool = false,
         isCaptureReady: Bool = false,
         resourceHealth: CameraResourceHealth = .unavailable,
+        configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -279,6 +284,7 @@ struct CameraControlsView: View {
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
         onResourceStatus: @escaping () -> Void = {},
+        onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
@@ -301,6 +307,7 @@ struct CameraControlsView: View {
         self.isCaptureDisabled = isCaptureDisabled
         self.isCaptureReady = isCaptureReady
         self.resourceHealth = resourceHealth
+        self.configuredOverlayGridSlots = configuredOverlayGridSlots
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -314,6 +321,7 @@ struct CameraControlsView: View {
         self.onGuides = onGuides
         self.onEdit = onEdit
         self.onResourceStatus = onResourceStatus
+        self.onOverlayGridSlot = onOverlayGridSlot
         self.onSettingsChanged = onSettingsChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
@@ -842,18 +850,12 @@ struct CameraControlsView: View {
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
             Menu {
-                ForEach(CameraGridPreset.allCases) { preset in
-                    Button {
-                        setGridPreset(preset)
-                    } label: {
-                        Label(gridPresetTitle(preset), systemImage: preset.symbolName)
-                    }
-                }
+                gridSelectionMenuItems
             } label: {
-                Image(systemName: settings.gridPreset.symbolName)
+                Image(systemName: gridSelectionSymbolName)
             }
             .accessibilityLabel(cameraUIString("camera.grid.title"))
-            .accessibilityValue(gridPresetTitle(settings.gridPreset))
+            .accessibilityValue(gridSelectionTitle)
             .accessibilityIdentifier("shotguide.camera.grid")
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
@@ -971,15 +973,9 @@ struct CameraControlsView: View {
                 }
                 settingMenu(
                     title: cameraUIString("camera.grid.title"),
-                    value: gridPresetTitle(settings.gridPreset)
+                    value: gridSelectionTitle
                 ) {
-                    ForEach(CameraGridPreset.allCases) { preset in
-                        Button {
-                            setGridPreset(preset)
-                        } label: {
-                            Label(gridPresetTitle(preset), systemImage: preset.symbolName)
-                        }
-                    }
+                    gridSelectionMenuItems
                 }
                 Button(action: onAdvancedSettings) {
                     Label("고급 설정", systemImage: "gearshape")
@@ -2604,8 +2600,58 @@ struct CameraControlsView: View {
         CameraDiagnostics.shared.record("camera_ui_control_action", fields: details)
     }
 
+    @ViewBuilder
+    private var gridSelectionMenuItems: some View {
+        Button {
+            setGridPreset(.off)
+        } label: {
+            Label(gridPresetTitle(.off), systemImage: settings.overlayGridSlot == nil
+                && settings.gridPreset == .off ? "checkmark.square.fill" : CameraGridPreset.off.symbolName)
+        }
+        .accessibilityIdentifier("shotguide.camera.grid.off")
+
+        ForEach(CameraOverlayGridSlot.allCases) { slot in
+            Button {
+                onOverlayGridSlot(slot)
+            } label: {
+                Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+            }
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
+            .accessibilityValue(configuredOverlayGridSlots.contains(slot) ? "저장됨" : "비어 있음")
+        }
+
+        Divider()
+
+        ForEach(CameraGridPreset.allCases.filter { $0 != .off }) { preset in
+            Button {
+                setGridPreset(preset)
+            } label: {
+                Label(
+                    gridPresetTitle(preset),
+                    systemImage: settings.overlayGridSlot == nil && settings.gridPreset == preset
+                        ? "checkmark.square.fill" : preset.symbolName
+                )
+            }
+            .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
+        }
+    }
+
+    private var gridSelectionTitle: String {
+        settings.overlayGridSlot?.title ?? gridPresetTitle(settings.gridPreset)
+    }
+
+    private var gridSelectionSymbolName: String {
+        settings.overlayGridSlot == nil ? settings.gridPreset.symbolName : "square.grid.3x3.fill"
+    }
+
+    private func overlayGridSlotSymbolName(_ slot: CameraOverlayGridSlot) -> String {
+        if settings.overlayGridSlot == slot { return "checkmark.square.fill" }
+        return configuredOverlayGridSlots.contains(slot) ? "square.grid.3x3.fill" : "square.dashed"
+    }
+
     private func setGridPreset(_ preset: CameraGridPreset) {
         settings.gridPreset = preset
+        settings.overlayGridSlot = nil
         CameraDiagnostics.shared.record("grid_preset_changed", fields: [
             "preset": preset.rawValue,
             "mode": mode.rawValue
@@ -2624,22 +2670,29 @@ struct CameraControlsView: View {
 /// guides and framing aids never become part of a saved asset.
 struct CameraFramingOverlay: View {
     let gridPreset: CameraGridPreset
+    let overlayDocument: OverlayVectorDocument?
     let levelEnabled: Bool
     var levelAngle: Angle = .zero
+    var visibleAspectRatio: CGFloat?
 
     init(
         gridPreset: CameraGridPreset = .off,
+        overlayDocument: OverlayVectorDocument? = nil,
         levelEnabled: Bool,
-        levelAngle: Angle = .zero
+        levelAngle: Angle = .zero,
+        visibleAspectRatio: CGFloat? = nil
     ) {
         self.gridPreset = gridPreset
+        self.overlayDocument = overlayDocument
         self.levelEnabled = levelEnabled
         self.levelAngle = levelAngle
+        self.visibleAspectRatio = visibleAspectRatio
     }
 
     init(gridEnabled: Bool, levelEnabled: Bool, levelAngle: Angle = .zero) {
         self.init(
             gridPreset: gridEnabled ? .thirds : .off,
+            overlayDocument: nil,
             levelEnabled: levelEnabled,
             levelAngle: levelAngle
         )
@@ -2647,9 +2700,12 @@ struct CameraFramingOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let visibleRect = aspectFitRect(in: proxy.size)
             ZStack {
-                if gridPreset.isVisible {
-                    grid(in: proxy.size)
+                if let overlayDocument, !overlayDocument.isEmpty {
+                    vectorOverlay(overlayDocument, in: visibleRect)
+                } else if gridPreset.isVisible {
+                    grid(in: visibleRect)
                 }
                 if levelEnabled {
                     Capsule()
@@ -2664,19 +2720,82 @@ struct CameraFramingOverlay: View {
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(cameraUIString(gridPreset.isVisible || levelEnabled
+        .accessibilityLabel(cameraUIString(gridPreset.isVisible || overlayDocument?.isEmpty == false || levelEnabled
             ? "camera.accessibility.framingVisible"
             : "camera.accessibility.framingHidden"))
+        .accessibilityValue(overlayDocument.map { "사용자 오버레이 경로 \($0.paths.count)개" } ?? "")
+        .accessibilityIdentifier("shotguide.camera.overlayGrid.preview")
     }
 
-    private func grid(in size: CGSize) -> some View {
+    private func grid(in rect: CGRect) -> some View {
         Path { path in
-            for (start, end) in gridPreset.segments(in: size) {
-                path.move(to: start)
-                path.addLine(to: end)
+            for (start, end) in gridPreset.segments(in: rect.size) {
+                path.move(to: CGPoint(x: rect.minX + start.x, y: rect.minY + start.y))
+                path.addLine(to: CGPoint(x: rect.minX + end.x, y: rect.minY + end.y))
             }
         }
         .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+    }
+
+    private func vectorOverlay(
+        _ document: OverlayVectorDocument,
+        in rect: CGRect
+    ) -> some View {
+        Canvas { context, _ in
+            let projected = OverlayVectorProjector().project(
+                document,
+                in: OverlayProjectionRect(
+                    x: rect.minX,
+                    y: rect.minY,
+                    width: rect.width,
+                    height: rect.height
+                )
+            )
+            for projectedPath in projected {
+                var path = Path()
+                guard let first = projectedPath.points.first else { continue }
+                path.move(to: CGPoint(x: first.x, y: first.y))
+                if projectedPath.kind == .cubicBezier, projectedPath.points.count >= 4 {
+                    path.addCurve(
+                        to: CGPoint(x: projectedPath.points[3].x, y: projectedPath.points[3].y),
+                        control1: CGPoint(x: projectedPath.points[1].x, y: projectedPath.points[1].y),
+                        control2: CGPoint(x: projectedPath.points[2].x, y: projectedPath.points[2].y)
+                    )
+                } else {
+                    for point in projectedPath.points.dropFirst() {
+                        path.addLine(to: CGPoint(x: point.x, y: point.y))
+                    }
+                }
+                if projectedPath.closed { path.closeSubpath() }
+                context.stroke(
+                    path,
+                    with: .color(.yellow.opacity(0.88)),
+                    style: StrokeStyle(
+                        lineWidth: max(0.75, projectedPath.lineWidth),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+            }
+        }
+        .mask(Rectangle().path(in: rect))
+    }
+
+    private func aspectFitRect(in size: CGSize) -> CGRect {
+        guard let visibleAspectRatio,
+              visibleAspectRatio.isFinite,
+              visibleAspectRatio > 0,
+              size.width > 0,
+              size.height > 0 else {
+            return CGRect(origin: .zero, size: size)
+        }
+        let containerRatio = size.width / size.height
+        if visibleAspectRatio > containerRatio {
+            let height = size.width / visibleAspectRatio
+            return CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
+        }
+        let width = size.height * visibleAspectRatio
+        return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: size.height)
     }
 }
 

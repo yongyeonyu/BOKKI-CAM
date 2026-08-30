@@ -248,15 +248,54 @@ public struct OverlayNormalizedPoint: Codable, Equatable, Sendable {
     }
 }
 
+public enum OverlayVectorPathKind: String, Codable, CaseIterable, Sendable {
+    case freehand
+    case line
+    case cubicBezier
+}
+
 public struct OverlayVectorPath: Codable, Equatable, Sendable {
     public let points: [OverlayNormalizedPoint]
     public let closed: Bool
     public let lineWidth: Double
+    public let kind: OverlayVectorPathKind
 
-    public init(points: [OverlayNormalizedPoint], closed: Bool = false, lineWidth: Double = 1) {
+    public init(
+        points: [OverlayNormalizedPoint],
+        closed: Bool = false,
+        lineWidth: Double = 1,
+        kind: OverlayVectorPathKind = .freehand
+    ) {
         self.points = points
         self.closed = closed
         self.lineWidth = min(max(lineWidth.isFinite ? lineWidth : 1, 0), 100)
+        self.kind = kind
+    }
+
+    public var isRenderable: Bool {
+        switch kind {
+        case .freehand, .line:
+            points.count >= 2
+        case .cubicBezier:
+            points.count >= 4
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case points
+        case closed
+        case lineWidth
+        case kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            points: try container.decode([OverlayNormalizedPoint].self, forKey: .points),
+            closed: try container.decodeIfPresent(Bool.self, forKey: .closed) ?? false,
+            lineWidth: try container.decodeIfPresent(Double.self, forKey: .lineWidth) ?? 1,
+            kind: try container.decodeIfPresent(OverlayVectorPathKind.self, forKey: .kind) ?? .freehand
+        )
     }
 }
 
@@ -267,6 +306,10 @@ public struct OverlayVectorDocument: Codable, Equatable, Sendable {
     public init(paths: [OverlayVectorPath] = [], version: Int = 1) {
         self.paths = paths
         self.version = max(1, version)
+    }
+
+    public var isEmpty: Bool {
+        !paths.contains(where: \.isRenderable)
     }
 }
 

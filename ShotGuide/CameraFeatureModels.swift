@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import enum CameraCore.CaptureOutputStoragePolicy
+import struct CameraCore.OverlayVectorDocument
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -918,6 +919,150 @@ enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+enum CameraOverlayGridSlot: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case one = 1
+    case two
+    case three
+    case four
+    case five
+
+    var id: Int { rawValue }
+    var title: String { "오버레이 그리드 \(rawValue)" }
+}
+
+struct CameraGridSelectionState: Equatable, Sendable {
+    let preset: CameraGridPreset
+    let overlaySlot: CameraOverlayGridSlot?
+}
+
+enum CameraGridSelectionMigration {
+    static func resolve(
+        overlaySlotRawValue: Int?,
+        presetRawValue: String?,
+        legacyEnabled: Bool?
+    ) -> CameraGridSelectionState {
+        if let overlaySlotRawValue,
+           let slot = CameraOverlayGridSlot(rawValue: overlaySlotRawValue) {
+            return CameraGridSelectionState(preset: .off, overlaySlot: slot)
+        }
+        if let presetRawValue,
+           let preset = CameraGridPreset(rawValue: presetRawValue) {
+            return CameraGridSelectionState(preset: preset, overlaySlot: nil)
+        }
+        return CameraGridSelectionState(
+            preset: legacyEnabled == true ? .thirds : .off,
+            overlaySlot: nil
+        )
+    }
+}
+
+struct OverlayGridLibrary: Codable, Equatable, Sendable {
+    struct Entry: Codable, Equatable, Sendable {
+        let slot: CameraOverlayGridSlot
+        let document: OverlayVectorDocument
+    }
+
+    static let currentVersion = 1
+    static let empty = OverlayGridLibrary()
+
+    private(set) var version: Int
+    private(set) var entries: [Entry]
+
+    init(version: Int = currentVersion, entries: [Entry] = []) {
+        self.version = max(1, version)
+        var documents: [CameraOverlayGridSlot: OverlayVectorDocument] = [:]
+        for entry in entries where !entry.document.isEmpty {
+            documents[entry.slot] = entry.document
+        }
+        self.entries = CameraOverlayGridSlot.allCases.compactMap { slot in
+            documents[slot].map { Entry(slot: slot, document: $0) }
+        }
+    }
+
+    var configuredSlots: Set<CameraOverlayGridSlot> {
+        Set(entries.map(\.slot))
+    }
+
+    func document(for slot: CameraOverlayGridSlot) -> OverlayVectorDocument? {
+        entries.first(where: { $0.slot == slot })?.document
+    }
+
+    func replacing(
+        _ document: OverlayVectorDocument,
+        in slot: CameraOverlayGridSlot
+    ) throws -> OverlayGridLibrary {
+        guard !document.isEmpty else { throw OverlayGridStoreError.emptyDocument }
+        var updated = Dictionary(uniqueKeysWithValues: entries.map { ($0.slot, $0.document) })
+        updated[slot] = document
+        return OverlayGridLibrary(entries: CameraOverlayGridSlot.allCases.compactMap { candidate in
+            updated[candidate].map { Entry(slot: candidate, document: $0) }
+        })
+    }
+}
+
+enum OverlayGridStoreError: LocalizedError {
+    case emptyDocument
+    case unsupportedVersion(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyDocument:
+            "빈 오버레이는 저장할 수 없습니다."
+        case .unsupportedVersion(let version):
+            "지원하지 않는 오버레이 저장 형식입니다. (버전 \(version))"
+        }
+    }
+}
+
+struct OverlayGridStore {
+    let fileURL: URL
+    private let fileManager: FileManager
+
+    init(fileURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        let baseURL = fileManager.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? fileManager.temporaryDirectory
+        self.fileURL = fileURL ?? baseURL
+            .appendingPathComponent("ShotGuide", isDirectory: true)
+            .appendingPathComponent("CameraOverlays.json", isDirectory: false)
+    }
+
+    func load() throws -> OverlayGridLibrary {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return .empty }
+        let library = try JSONDecoder().decode(
+            OverlayGridLibrary.self,
+            from: Data(contentsOf: fileURL)
+        )
+        guard library.version <= OverlayGridLibrary.currentVersion else {
+            throw OverlayGridStoreError.unsupportedVersion(library.version)
+        }
+        return OverlayGridLibrary(version: library.version, entries: library.entries)
+    }
+
+    func replace(
+        _ document: OverlayVectorDocument,
+        in slot: CameraOverlayGridSlot,
+        library: OverlayGridLibrary
+    ) throws -> OverlayGridLibrary {
+        let updated = try library.replacing(document, in: slot)
+        try fileManager.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(updated).write(to: fileURL, options: .atomic)
+        return updated
+    }
+
+    func reset() throws {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
+        try fileManager.removeItem(at: fileURL)
+    }
+}
+
 struct CaptureSettings: Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
@@ -934,10 +1079,16 @@ struct CaptureSettings: Equatable, Sendable {
     var livePhotoEnabled: Bool
     var aspectRatio: CameraAspectRatio
     var gridPreset: CameraGridPreset
+    var overlayGridSlot: CameraOverlayGridSlot?
     var gridEnabled: Bool {
-        get { gridPreset.isVisible }
+        get { gridPreset.isVisible || overlayGridSlot != nil }
         set {
-            gridPreset = newValue && gridPreset == .off ? .thirds : (newValue ? gridPreset : .off)
+            if newValue {
+                if gridPreset == .off, overlayGridSlot == nil { gridPreset = .thirds }
+            } else {
+                gridPreset = .off
+                overlayGridSlot = nil
+            }
         }
     }
     var levelEnabled: Bool
@@ -998,6 +1149,7 @@ struct CaptureSettings: Equatable, Sendable {
         livePhotoEnabled: true,
         aspectRatio: .fourByThree,
         gridPreset: .off,
+        overlayGridSlot: nil,
         levelEnabled: true,
         videoResolution: .hd1080,
         frameRate: 30,

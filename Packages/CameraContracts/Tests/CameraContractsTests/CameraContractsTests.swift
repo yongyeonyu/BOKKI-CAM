@@ -374,6 +374,30 @@ import Testing
     #expect(overlay.paths[0].lineWidth == 100)
 }
 
+@Test func overlayVectorPathKindsRoundTripAndLegacyPathsRemainReadable() throws {
+    let document = OverlayVectorDocument(paths: [
+        .init(
+            points: [
+                .init(x: 0, y: 0),
+                .init(x: 0.25, y: 0.75),
+                .init(x: 0.75, y: 0.25),
+                .init(x: 1, y: 1)
+            ],
+            lineWidth: 2,
+            kind: .cubicBezier
+        )
+    ], version: 2)
+    let encoded = try JSONEncoder().encode(document)
+    #expect(try JSONDecoder().decode(OverlayVectorDocument.self, from: encoded) == document)
+    #expect(document.isEmpty == false)
+
+    let legacy = Data(#"{"points":[{"x":0,"y":0},{"x":1,"y":1}],"closed":false,"lineWidth":1}"#.utf8)
+    let decodedLegacy = try JSONDecoder().decode(OverlayVectorPath.self, from: legacy)
+    #expect(decodedLegacy.kind == .freehand)
+    #expect(decodedLegacy.isRenderable)
+    #expect(OverlayVectorDocument(paths: []).isEmpty)
+}
+
 @Test func lockedRoleRemainsInEveryEligibleRollingWindow() {
     let roles = MultiCameraRole.allCases
     let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }

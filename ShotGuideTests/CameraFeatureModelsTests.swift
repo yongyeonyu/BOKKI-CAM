@@ -11,6 +11,8 @@ import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoAsset
 import struct CameraCore.MultiPhotoTake
+import struct CameraCore.OverlayVectorDocument
+import struct CameraCore.OverlayVectorPath
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import XCTest
@@ -28,6 +30,67 @@ final class CameraFeatureModelsTests: XCTestCase {
             CameraGridPreset.square.segments(in: CGSize(width: 400, height: 200)).first?.0,
             CGPoint(x: 100, y: 0)
         )
+    }
+
+    func testOverlayGridSlotsMigrationAndAtomicPersistence() throws {
+        XCTAssertEqual(CameraOverlayGridSlot.allCases.map(\.rawValue), [1, 2, 3, 4, 5])
+        XCTAssertEqual(
+            CameraGridSelectionMigration.resolve(
+                overlaySlotRawValue: 3,
+                presetRawValue: CameraGridPreset.goldenRatio.rawValue,
+                legacyEnabled: true
+            ),
+            CameraGridSelectionState(preset: .off, overlaySlot: .three)
+        )
+        XCTAssertEqual(
+            CameraGridSelectionMigration.resolve(
+                overlaySlotRawValue: nil,
+                presetRawValue: CameraGridPreset.fourByFour.rawValue,
+                legacyEnabled: true
+            ),
+            CameraGridSelectionState(preset: .fourByFour, overlaySlot: nil)
+        )
+        XCTAssertEqual(
+            CameraGridSelectionMigration.resolve(
+                overlaySlotRawValue: 9,
+                presetRawValue: nil,
+                legacyEnabled: true
+            ),
+            CameraGridSelectionState(preset: .thirds, overlaySlot: nil)
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CAM30GRID1-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OverlayGridStore(fileURL: directory.appendingPathComponent("library.json"))
+        let slotOne = OverlayVectorDocument(paths: [
+            OverlayVectorPath(
+                points: [.init(x: 0, y: 0), .init(x: 1, y: 1)],
+                kind: .line
+            )
+        ], version: 2)
+        let slotFive = OverlayVectorDocument(paths: [
+            OverlayVectorPath(
+                points: [
+                    .init(x: 0, y: 0),
+                    .init(x: 0.25, y: 0.5),
+                    .init(x: 0.75, y: 0.5),
+                    .init(x: 1, y: 1)
+                ],
+                kind: .cubicBezier
+            )
+        ], version: 2)
+
+        var library = try store.replace(slotOne, in: .one, library: .empty)
+        library = try store.replace(slotFive, in: .five, library: library)
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.configuredSlots, [.one, .five])
+        XCTAssertEqual(reloaded.document(for: .one), slotOne)
+        XCTAssertEqual(reloaded.document(for: .five), slotFive)
+        XCTAssertThrowsError(
+            try store.replace(.init(), in: .two, library: library)
+        )
+        XCTAssertEqual(try store.load(), reloaded)
     }
 
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {

@@ -1,6 +1,10 @@
 import AVFoundation
 import AVKit
 import enum CameraCore.MultiCameraRole
+import struct CameraCore.OverlayNormalizedPoint
+import struct CameraCore.OverlayVectorDocument
+import struct CameraCore.OverlayVectorPath
+import enum CameraCore.OverlayVectorPathKind
 import CoreImage
 import CoreLocation
 import MapKit
@@ -14,8 +18,12 @@ struct GuideEditorView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var camera = CameraCaptureController()
     private let store: GuideStore
+    private let overlayGridStore: OverlayGridStore
 
     @State private var document: GuideDocument
+    @State private var overlayGridLibrary: OverlayGridLibrary
+    @State private var editingOverlayGridSlot: CameraOverlayGridSlot?
+    @State private var overlayGridLoadError: String?
     @State private var showingEditor = false
     @State private var showingGuides = false
     @State private var showingRecentCapture = false
@@ -41,8 +49,23 @@ struct GuideEditorView: View {
 
     init() {
         let store = UserDefaultsGuideStore()
+        let overlayGridStore = OverlayGridStore()
+        var overlayGridLibrary = OverlayGridLibrary.empty
+        var overlayGridLoadError: String?
+        do {
+            if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestResetOverlayGrid") {
+                try overlayGridStore.reset()
+            }
+            overlayGridLibrary = try overlayGridStore.load()
+        } catch {
+            overlayGridLoadError = error.localizedDescription
+        }
         self.store = store
+        self.overlayGridStore = overlayGridStore
         _document = State(initialValue: (try? store.load().first) ?? GuideDocument(name: "Guide 01"))
+        _overlayGridLibrary = State(initialValue: overlayGridLibrary)
+        _editingOverlayGridSlot = State(initialValue: nil)
+        _overlayGridLoadError = State(initialValue: overlayGridLoadError)
         _controlsExpanded = State(
             initialValue: ProcessInfo.processInfo.arguments.contains("-ShotGuideControlsExpanded")
         )
@@ -77,6 +100,7 @@ struct GuideEditorView: View {
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
                             gridPreset: camera.settings.gridPreset,
+                            overlayDocument: activeOverlayDocument,
                             videoRotationAngle: camera.videoRotationAngle,
                             onToggleSelection: camera.toggleMultiPhotoRole,
                             onFocus: camera.focusMultiPhotoRole,
@@ -90,6 +114,7 @@ struct GuideEditorView: View {
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
                             gridPreset: camera.settings.gridPreset,
+                            overlayDocument: activeOverlayDocument,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
@@ -116,6 +141,7 @@ struct GuideEditorView: View {
                             rotationAngle: camera.videoRotationAngle,
                             processingMode: camera.settings.multiCamProcessingMode,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
+                            overlayDocument: activeOverlayDocument,
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
                             lutItem: camera.activeDualPreviewLUT,
@@ -182,11 +208,16 @@ struct GuideEditorView: View {
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? .off : camera.settings.gridPreset,
+                    overlayDocument: camera.settings.mode.usesMultiCamSession
+                        || camera.settings.mode == .dualAspect
+                        || camera.settings.mode == .multiPhoto
+                        ? nil : activeOverlayDocument,
                     levelEnabled: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? false : camera.settings.levelEnabled,
-                    monitor: camera.levelMonitor
+                    monitor: camera.levelMonitor,
+                    visibleAspectRatio: activeSinglePreviewAspectRatio
                 )
                 .ignoresSafeArea()
 
@@ -349,6 +380,7 @@ struct GuideEditorView: View {
                             && !camera.multiPhotoCaptureEnabled),
                     isCaptureReady: camera.accessState == .ready,
                     resourceHealth: camera.resourceHealth,
+                    configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
                     onRecentCapture: openPhotoLibrary,
@@ -364,11 +396,26 @@ struct GuideEditorView: View {
                     onGuides: {},
                     onEdit: { isWaveformEditing.toggle() },
                     onResourceStatus: { showingResourceStatus = true },
+                    onOverlayGridSlot: selectOverlayGridSlot,
                     orientationLock: camera.orientationLock,
                     onOrientationLockChanged: camera.setOrientationLock
                 )
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .ignoresSafeArea(edges: .bottom)
+
+                if let editingOverlayGridSlot {
+                    OverlayGridEditorView(
+                        slot: editingOverlayGridSlot,
+                        initialDocument: overlayGridLibrary.document(for: editingOverlayGridSlot),
+                        onCancel: { self.editingOverlayGridSlot = nil },
+                        onSave: { document in
+                            try saveOverlayGrid(document, in: editingOverlayGridSlot)
+                        }
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .ignoresSafeArea()
+                    .zIndex(9)
+                }
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
                     VStack(spacing: 0) {
@@ -487,6 +534,7 @@ struct GuideEditorView: View {
         .onAppear {
             uiScreenInstanceID = UUID()
             recordCameraScreenEvent("camera_ui_screen_appeared")
+            reconcileOverlayGridSelection()
             camera.start()
         }
         .onDisappear {
@@ -644,6 +692,102 @@ struct GuideEditorView: View {
             get: { camera.settings },
             set: { camera.applySettings($0) }
         )
+    }
+
+    private var activeOverlayDocument: OverlayVectorDocument? {
+        guard let slot = camera.settings.overlayGridSlot else { return nil }
+        return overlayGridLibrary.document(for: slot)
+    }
+
+    private var activeSinglePreviewAspectRatio: CGFloat? {
+        let landscape = camera.cameraOrientationState.interfaceOrientation.isLandscape
+        let sourceRatio: CGFloat
+        if camera.settings.mode.isPhotoMode {
+            sourceRatio = switch camera.settings.aspectRatio {
+            case .fourByThree: 4.0 / 3.0
+            case .sixteenByNine: 16.0 / 9.0
+            case .oneByOne: 1
+            case .nineBySixteen: 9.0 / 16.0
+            }
+        } else if camera.settings.videoResolution.isAutomatic {
+            sourceRatio = 16.0 / 9.0
+        } else {
+            sourceRatio = CGFloat(camera.settings.videoResolution.width)
+                / CGFloat(camera.settings.videoResolution.height)
+        }
+        guard sourceRatio > 0 else { return nil }
+        return landscape ? max(sourceRatio, 1 / sourceRatio) : min(sourceRatio, 1 / sourceRatio)
+    }
+
+    private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot) {
+        guard overlayGridLibrary.document(for: slot) != nil else {
+            controlsExpanded = false
+            editingOverlayGridSlot = slot
+            CameraDiagnostics.shared.record("overlay_grid_editor_opened", fields: [
+                "slot": String(slot.rawValue),
+                "source": "empty_slot"
+            ])
+            return
+        }
+        if camera.settings.overlayGridSlot == slot {
+            controlsExpanded = false
+            editingOverlayGridSlot = slot
+            CameraDiagnostics.shared.record("overlay_grid_editor_opened", fields: [
+                "slot": String(slot.rawValue),
+                "source": "selected_slot"
+            ])
+            return
+        }
+        var updated = camera.settings
+        updated.gridPreset = .off
+        updated.overlayGridSlot = slot
+        camera.applySettings(updated)
+        CameraDiagnostics.shared.record("overlay_grid_selected", fields: [
+            "slot": String(slot.rawValue),
+            "mode": camera.settings.mode.rawValue,
+            "graph": camera.activeCaptureGraph.rawValue
+        ])
+    }
+
+    private func saveOverlayGrid(
+        _ document: OverlayVectorDocument,
+        in slot: CameraOverlayGridSlot
+    ) throws {
+        let updatedLibrary = try overlayGridStore.replace(
+            document,
+            in: slot,
+            library: overlayGridLibrary
+        )
+        overlayGridLibrary = updatedLibrary
+        var updatedSettings = camera.settings
+        updatedSettings.gridPreset = .off
+        updatedSettings.overlayGridSlot = slot
+        camera.applySettings(updatedSettings)
+        editingOverlayGridSlot = nil
+        CameraDiagnostics.shared.record("overlay_grid_saved", fields: [
+            "slot": String(slot.rawValue),
+            "path_count": String(document.paths.count),
+            "mode": camera.settings.mode.rawValue,
+            "graph": camera.activeCaptureGraph.rawValue
+        ])
+    }
+
+    private func reconcileOverlayGridSelection() {
+        if let overlayGridLoadError {
+            CameraDiagnostics.shared.record("overlay_grid_load_failed", fields: [
+                "error": overlayGridLoadError
+            ])
+            self.overlayGridLoadError = nil
+        }
+        guard let slot = camera.settings.overlayGridSlot,
+              overlayGridLibrary.document(for: slot) == nil else { return }
+        var updated = camera.settings
+        updated.overlayGridSlot = nil
+        updated.gridPreset = .off
+        camera.applySettings(updated)
+        CameraDiagnostics.shared.record("overlay_grid_missing_selection_recovered", fields: [
+            "slot": String(slot.rawValue)
+        ])
     }
 
     private func setRideHUDEnabled(_ enabled: Bool) {
@@ -1427,16 +1571,499 @@ private struct CreatorTeleprompterSettingsView: View {
     }
 }
 
+private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
+    case freehand
+    case line
+    case bezier
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .freehand: "자유선"
+        case .line: "직선"
+        case .bezier: "베지어"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .freehand: "pencil.tip"
+        case .line: "line.diagonal"
+        case .bezier: "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+private struct OverlayBezierHandle: Equatable {
+    let pathIndex: Int
+    let pointIndex: Int
+}
+
+private struct OverlayGridEditorView: View {
+    let slot: CameraOverlayGridSlot
+    let onCancel: () -> Void
+    let onSave: (OverlayVectorDocument) throws -> Void
+
+    @State private var tool = OverlayGridEditorTool.freehand
+    @State private var paths: [OverlayVectorPath]
+    @State private var undoHistory: [[OverlayVectorPath]] = []
+    @State private var redoHistory: [[OverlayVectorPath]] = []
+    @State private var gestureStart: OverlayNormalizedPoint?
+    @State private var livePoints: [OverlayNormalizedPoint] = []
+    @State private var movingBezierHandle: OverlayBezierHandle?
+    @State private var selectedBezierPathIndex: Int?
+    @State private var errorMessage: String?
+
+    init(
+        slot: CameraOverlayGridSlot,
+        initialDocument: OverlayVectorDocument?,
+        onCancel: @escaping () -> Void,
+        onSave: @escaping (OverlayVectorDocument) throws -> Void
+    ) {
+        self.slot = slot
+        self.onCancel = onCancel
+        self.onSave = onSave
+        let initialPaths = initialDocument?.paths.filter(\.isRenderable) ?? []
+        _paths = State(initialValue: initialPaths)
+        _selectedBezierPathIndex = State(
+            initialValue: initialPaths.firstIndex(where: { $0.kind == .cubicBezier })
+        )
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let portrait = proxy.size.height >= proxy.size.width
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(drawingGesture(in: proxy.size))
+                    .accessibilityElement()
+                    .accessibilityLabel("오버레이 그리기 영역")
+                    .accessibilityValue("경로 \(paths.count)개")
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.canvas")
+
+                CameraFramingOverlay(
+                    gridPreset: .off,
+                    overlayDocument: displayDocument,
+                    levelEnabled: false
+                )
+                .accessibilityHidden(true)
+
+                bezierHandles(in: proxy.size)
+
+                VStack {
+                    editorTopBar
+                        .padding(.top, proxy.safeAreaInsets.top + (portrait ? 104 : 10))
+                        .padding(.horizontal, portrait ? 20 : 84)
+                    Spacer(minLength: 0)
+                }
+
+                editorControls(portrait: portrait)
+
+                Text("overlay paths")
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.pathCount")
+                    .accessibilityValue(String(paths.count))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.overlayGrid.editor")
+        .alert(
+            "오버레이 저장 실패",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )
+        ) {
+            Button("확인", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "알 수 없는 오류")
+        }
+    }
+
+    private var editorTopBar: some View {
+        HStack {
+            Button("취소", action: onCancel)
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.cancel")
+            Spacer()
+            Text(slot.title)
+                .font(.headline)
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.header")
+            Spacer()
+            Button("저장", action: save)
+                .foregroundStyle(.yellow)
+                .disabled(displayDocument.isEmpty)
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.save")
+        }
+        .font(.body.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .frame(height: 52)
+        .background(.black.opacity(0.72), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func editorControls(portrait: Bool) -> some View {
+        if portrait {
+            VStack(spacing: 8) {
+                Spacer()
+                if let measurementText {
+                    Text(measurementText)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.72), in: Capsule())
+                }
+                HStack(spacing: 6) {
+                    ForEach(OverlayGridEditorTool.allCases) { candidate in
+                        toolButton(candidate)
+                    }
+                    actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
+                    actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
+                    actionButton("trash", identifier: "clear", enabled: !paths.isEmpty, action: clear)
+                }
+                .padding(7)
+                .background(.black.opacity(0.72), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+                .padding(.horizontal, 14)
+                .padding(.bottom, 184)
+            }
+        } else {
+            HStack {
+                Spacer()
+                VStack(spacing: 8) {
+                    if let measurementText {
+                        Text(measurementText)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.yellow)
+                    }
+                    ForEach(OverlayGridEditorTool.allCases) { candidate in
+                        toolButton(candidate)
+                    }
+                    Divider().overlay(.white.opacity(0.22))
+                    actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
+                    actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
+                    actionButton("trash", identifier: "clear", enabled: !paths.isEmpty, action: clear)
+                }
+                .padding(8)
+                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.14), lineWidth: 1))
+                .padding(.trailing, 16)
+            }
+        }
+    }
+
+    private func toolButton(_ candidate: OverlayGridEditorTool) -> some View {
+        Button {
+            tool = candidate
+            livePoints.removeAll(keepingCapacity: false)
+            gestureStart = nil
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: candidate.symbolName)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(candidate.title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(tool == candidate ? .yellow : .white)
+            .frame(minWidth: 48, minHeight: 42)
+            .background(tool == candidate ? .white.opacity(0.1) : .clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.camera.overlayGrid.tool.\(candidate.rawValue)")
+        .accessibilityAddTraits(tool == candidate ? .isSelected : [])
+    }
+
+    private func actionButton(
+        _ symbol: String,
+        identifier: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 42)
+                .background(.white.opacity(0.08), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityIdentifier("shotguide.camera.overlayGrid.\(identifier)")
+    }
+
+    private var displayDocument: OverlayVectorDocument {
+        var displayed = paths
+        if let livePath { displayed.append(livePath) }
+        return OverlayVectorDocument(paths: displayed, version: 2)
+    }
+
+    private var livePath: OverlayVectorPath? {
+        switch tool {
+        case .freehand:
+            guard livePoints.count >= 2 else { return nil }
+            return OverlayVectorPath(points: livePoints, lineWidth: 1.5, kind: .freehand)
+        case .line:
+            guard livePoints.count == 2 else { return nil }
+            return OverlayVectorPath(points: livePoints, lineWidth: 1.5, kind: .line)
+        case .bezier:
+            guard livePoints.count == 2 else { return nil }
+            return OverlayVectorPath(
+                points: bezierPoints(from: livePoints[0], to: livePoints[1]),
+                lineWidth: 1.5,
+                kind: .cubicBezier
+            )
+        }
+    }
+
+    private func drawingGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                let point = normalized(value.location, in: size)
+                if gestureStart == nil, movingBezierHandle == nil {
+                    if tool == .bezier,
+                       let handle = nearestBezierHandle(to: value.location, in: size) {
+                        movingBezierHandle = handle
+                        selectedBezierPathIndex = handle.pathIndex
+                        pushUndoState()
+                    } else {
+                        let snapped = snapped(point, relativeTo: nil)
+                        gestureStart = snapped
+                        livePoints = [snapped]
+                    }
+                }
+                if let movingBezierHandle {
+                    replaceBezierPoint(
+                        movingBezierHandle,
+                        with: snapped(point, relativeTo: nil)
+                    )
+                    return
+                }
+                guard let gestureStart else { return }
+                let current = snapped(point, relativeTo: gestureStart)
+                switch tool {
+                case .freehand:
+                    if let last = livePoints.last,
+                       normalizedDistance(last, current) < 0.0025 { return }
+                    livePoints.append(current)
+                case .line, .bezier:
+                    livePoints = [gestureStart, current]
+                }
+            }
+            .onEnded { _ in
+                if movingBezierHandle != nil {
+                    movingBezierHandle = nil
+                    gestureStart = nil
+                    livePoints.removeAll(keepingCapacity: false)
+                    return
+                }
+                commitLivePath()
+            }
+    }
+
+    private func commitLivePath() {
+        defer {
+            gestureStart = nil
+            livePoints.removeAll(keepingCapacity: false)
+        }
+        guard let livePath, livePath.isRenderable else { return }
+        pushUndoState()
+        paths.append(livePath)
+        if livePath.kind == .cubicBezier {
+            selectedBezierPathIndex = paths.indices.last
+        }
+    }
+
+    private func pushUndoState() {
+        undoHistory.append(paths)
+        if undoHistory.count > 50 { undoHistory.removeFirst() }
+        redoHistory.removeAll(keepingCapacity: false)
+    }
+
+    private func undo() {
+        guard let previous = undoHistory.popLast() else { return }
+        redoHistory.append(paths)
+        paths = previous
+        selectedBezierPathIndex = paths.lastIndex(where: { $0.kind == .cubicBezier })
+    }
+
+    private func redo() {
+        guard let next = redoHistory.popLast() else { return }
+        undoHistory.append(paths)
+        paths = next
+        selectedBezierPathIndex = paths.lastIndex(where: { $0.kind == .cubicBezier })
+    }
+
+    private func clear() {
+        guard !paths.isEmpty else { return }
+        pushUndoState()
+        paths.removeAll(keepingCapacity: false)
+        selectedBezierPathIndex = nil
+    }
+
+    private func save() {
+        let document = OverlayVectorDocument(paths: paths, version: 2)
+        guard !document.isEmpty else { return }
+        do {
+            try onSave(document)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func bezierPoints(
+        from start: OverlayNormalizedPoint,
+        to end: OverlayNormalizedPoint
+    ) -> [OverlayNormalizedPoint] {
+        let deltaX = end.x - start.x
+        return [
+            start,
+            OverlayNormalizedPoint(x: start.x + deltaX / 3, y: start.y),
+            OverlayNormalizedPoint(x: start.x + deltaX * 2 / 3, y: end.y),
+            end
+        ]
+    }
+
+    @ViewBuilder
+    private func bezierHandles(in size: CGSize) -> some View {
+        if let index = selectedBezierPathIndex,
+           paths.indices.contains(index),
+           paths[index].kind == .cubicBezier,
+           paths[index].points.count >= 4 {
+            let points = paths[index].points.prefix(4).map { displayPoint($0, in: size) }
+            Path { path in
+                path.move(to: points[0])
+                path.addLine(to: points[1])
+                path.move(to: points[2])
+                path.addLine(to: points[3])
+            }
+            .stroke(.yellow.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                Circle()
+                    .fill(.yellow)
+                    .frame(width: 11, height: 11)
+                    .overlay(Circle().stroke(.black, lineWidth: 1))
+                    .position(point)
+            }
+        }
+    }
+
+    private func nearestBezierHandle(
+        to location: CGPoint,
+        in size: CGSize
+    ) -> OverlayBezierHandle? {
+        var nearest: (handle: OverlayBezierHandle, distance: CGFloat)?
+        for pathIndex in paths.indices where paths[pathIndex].kind == .cubicBezier {
+            for pointIndex in paths[pathIndex].points.indices.prefix(4) {
+                let point = displayPoint(paths[pathIndex].points[pointIndex], in: size)
+                let distance = hypot(point.x - location.x, point.y - location.y)
+                if distance <= 28, distance < (nearest?.distance ?? .greatestFiniteMagnitude) {
+                    nearest = (OverlayBezierHandle(pathIndex: pathIndex, pointIndex: pointIndex), distance)
+                }
+            }
+        }
+        return nearest?.handle
+    }
+
+    private func replaceBezierPoint(
+        _ handle: OverlayBezierHandle,
+        with point: OverlayNormalizedPoint
+    ) {
+        guard paths.indices.contains(handle.pathIndex),
+              paths[handle.pathIndex].points.indices.contains(handle.pointIndex) else { return }
+        let original = paths[handle.pathIndex]
+        var points = original.points
+        points[handle.pointIndex] = point
+        paths[handle.pathIndex] = OverlayVectorPath(
+            points: points,
+            closed: original.closed,
+            lineWidth: original.lineWidth,
+            kind: original.kind
+        )
+    }
+
+    private var measurementText: String? {
+        let points: [OverlayNormalizedPoint]
+        if let livePath {
+            points = livePath.points
+        } else if let index = selectedBezierPathIndex,
+                  paths.indices.contains(index) {
+            points = paths[index].points
+        } else {
+            return nil
+        }
+        guard let start = points.first, let end = points.last else { return nil }
+        let deltaX = end.x - start.x
+        let deltaY = end.y - start.y
+        let length = hypot(deltaX, deltaY) * 100
+        let angle = atan2(deltaY, deltaX) * 180 / .pi
+        return String(format: "길이 %.0f%% · 각도 %.0f°", length, angle)
+    }
+
+    private func normalized(_ point: CGPoint, in size: CGSize) -> OverlayNormalizedPoint {
+        OverlayNormalizedPoint(
+            x: point.x / max(size.width, 1),
+            y: point.y / max(size.height, 1)
+        )
+    }
+
+    private func displayPoint(_ point: OverlayNormalizedPoint, in size: CGSize) -> CGPoint {
+        CGPoint(x: point.x * size.width, y: point.y * size.height)
+    }
+
+    private func snapped(
+        _ point: OverlayNormalizedPoint,
+        relativeTo start: OverlayNormalizedPoint?
+    ) -> OverlayNormalizedPoint {
+        let anchors = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0]
+        var x = point.x
+        var y = point.y
+        if let anchor = anchors.min(by: { abs($0 - x) < abs($1 - x) }),
+           abs(anchor - x) < 0.018 { x = anchor }
+        if let anchor = anchors.min(by: { abs($0 - y) < abs($1 - y) }),
+           abs(anchor - y) < 0.018 { y = anchor }
+        if let start {
+            if abs(x - start.x) < 0.018 { x = start.x }
+            if abs(y - start.y) < 0.018 { y = start.y }
+            let deltaX = x - start.x
+            let deltaY = y - start.y
+            if abs(abs(deltaX) - abs(deltaY)) < 0.018 {
+                let magnitude = max(abs(deltaX), abs(deltaY))
+                x = start.x + (deltaX < 0 ? -magnitude : magnitude)
+                y = start.y + (deltaY < 0 ? -magnitude : magnitude)
+            }
+        }
+        return OverlayNormalizedPoint(x: x, y: y)
+    }
+
+    private func normalizedDistance(
+        _ lhs: OverlayNormalizedPoint,
+        _ rhs: OverlayNormalizedPoint
+    ) -> Double {
+        hypot(lhs.x - rhs.x, lhs.y - rhs.y)
+    }
+}
+
 private struct CameraLevelFramingOverlay: View {
     let gridPreset: CameraGridPreset
+    let overlayDocument: OverlayVectorDocument?
     let levelEnabled: Bool
     @ObservedObject var monitor: CameraLevelMonitor
+    let visibleAspectRatio: CGFloat?
 
     var body: some View {
         CameraFramingOverlay(
             gridPreset: gridPreset,
+            overlayDocument: overlayDocument,
             levelEnabled: levelEnabled && monitor.isAvailable,
-            levelAngle: monitor.angle
+            levelAngle: monitor.angle,
+            visibleAspectRatio: visibleAspectRatio
         )
     }
 }

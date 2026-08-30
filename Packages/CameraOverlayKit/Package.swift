@@ -11,6 +11,12 @@ let package = Package(
             name: "CameraOverlayCore",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
-        .testTarget(name: "CameraOverlayCoreTests", dependencies: ["CameraOverlayCore"])
+        .testTarget(
+            name: "CameraOverlayCoreTests",
+            dependencies: [
+                "CameraOverlayCore",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        )
     ]
 )

@@ -112,3 +112,102 @@ public struct AspectCropCalculator: Sendable {
         )
     }
 }
+
+public enum OverlayQuarterTurn: Int, Codable, CaseIterable, Sendable {
+    case degrees0 = 0
+    case degrees90 = 90
+    case degrees180 = 180
+    case degrees270 = 270
+}
+
+public struct OverlayProjectionRect: Codable, Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x.isFinite ? x : 0
+        self.y = y.isFinite ? y : 0
+        self.width = max(0, width.isFinite ? width : 0)
+        self.height = max(0, height.isFinite ? height : 0)
+    }
+}
+
+public struct OverlayProjectedPoint: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct OverlayProjectedPath: Equatable, Sendable {
+    public let points: [OverlayProjectedPoint]
+    public let closed: Bool
+    public let lineWidth: Double
+    public let kind: OverlayVectorPathKind
+
+    public init(
+        points: [OverlayProjectedPoint],
+        closed: Bool,
+        lineWidth: Double,
+        kind: OverlayVectorPathKind
+    ) {
+        self.points = points
+        self.closed = closed
+        self.lineWidth = lineWidth
+        self.kind = kind
+    }
+}
+
+/// Converts one upright, normalized overlay document into a concrete preview
+/// pane. Capture services never receive the projected paths.
+public struct OverlayVectorProjector: Sendable {
+    public init() {}
+
+    public func project(
+        _ document: OverlayVectorDocument,
+        in rect: OverlayProjectionRect,
+        rotation: OverlayQuarterTurn = .degrees0,
+        mirrored: Bool = false
+    ) -> [OverlayProjectedPath] {
+        document.paths.compactMap { path in
+            guard path.isRenderable else { return nil }
+            return OverlayProjectedPath(
+                points: path.points.map {
+                    let normalized = transform($0, rotation: rotation, mirrored: mirrored)
+                    return OverlayProjectedPoint(
+                        x: rect.x + normalized.x * rect.width,
+                        y: rect.y + normalized.y * rect.height
+                    )
+                },
+                closed: path.closed,
+                lineWidth: path.lineWidth,
+                kind: path.kind
+            )
+        }
+    }
+
+    public func transform(
+        _ point: OverlayNormalizedPoint,
+        rotation: OverlayQuarterTurn,
+        mirrored: Bool
+    ) -> OverlayNormalizedPoint {
+        let rotated: OverlayNormalizedPoint
+        switch rotation {
+        case .degrees0:
+            rotated = point
+        case .degrees90:
+            rotated = OverlayNormalizedPoint(x: 1 - point.y, y: point.x)
+        case .degrees180:
+            rotated = OverlayNormalizedPoint(x: 1 - point.x, y: 1 - point.y)
+        case .degrees270:
+            rotated = OverlayNormalizedPoint(x: point.y, y: 1 - point.x)
+        }
+        guard mirrored else { return rotated }
+        return OverlayNormalizedPoint(x: 1 - rotated.x, y: rotated.y)
+    }
+}
