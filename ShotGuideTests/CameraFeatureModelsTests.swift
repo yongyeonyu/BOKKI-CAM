@@ -112,30 +112,48 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
-        var coordinator = ModePickerInteractionCoordinator()
+        var reducer = ModePickerInteractionReducer()
         let gestureID = UUID()
-        coordinator.beginDrag(gestureID: gestureID)
-        coordinator.updatePendingMode("video")
-        coordinator.updatePendingMode("multiPhoto")
+        reducer.reduce(.beginDrag(gestureID: gestureID), currentMode: .photo)
+        reducer.reduce(
+            .updateDrag(gestureID: gestureID, pendingMode: .video),
+            currentMode: .photo
+        )
+        reducer.reduce(
+            .updateDrag(gestureID: gestureID, pendingMode: .multiPhoto),
+            currentMode: .photo
+        )
 
         XCTAssertEqual(
-            coordinator.finishSnap(finalModeID: "multiPhoto", currentModeID: "photo"),
-            "multiPhoto"
+            reducer.reduce(
+                .snap(gestureID: gestureID, finalMode: .multiPhoto),
+                currentMode: .photo
+            ),
+            .selectMode(.multiPhoto)
         )
-        XCTAssertEqual(coordinator.commitCount, 1)
-        XCTAssertEqual(coordinator.phase, .idle)
-        XCTAssertNil(coordinator.finishSnap(finalModeID: "video", currentModeID: "photo"))
-        XCTAssertEqual(coordinator.commitCount, 1)
+        XCTAssertEqual(reducer.commitCount, 1)
+        XCTAssertEqual(reducer.phase, .idle)
+        XCTAssertNil(
+            reducer.reduce(
+                .snap(gestureID: gestureID, finalMode: .video),
+                currentMode: .photo
+            )
+        )
+        XCTAssertEqual(reducer.commitCount, 1)
     }
 
     func testModePickerDoesNotCommitBeforeFinalSnap() {
-        var coordinator = ModePickerInteractionCoordinator()
-        coordinator.beginDrag(gestureID: UUID())
-        coordinator.updatePendingMode("video")
+        var reducer = ModePickerInteractionReducer()
+        let gestureID = UUID()
+        reducer.reduce(.beginDrag(gestureID: gestureID), currentMode: .photo)
+        reducer.reduce(
+            .updateDrag(gestureID: gestureID, pendingMode: .video),
+            currentMode: .photo
+        )
 
-        XCTAssertEqual(coordinator.phase, .dragging)
-        XCTAssertEqual(coordinator.pendingModeID, "video")
-        XCTAssertEqual(coordinator.commitCount, 0)
+        XCTAssertEqual(reducer.phase, .dragging)
+        XCTAssertEqual(reducer.state.pendingMode, .video)
+        XCTAssertEqual(reducer.commitCount, 0)
     }
 
     func testModePickerCenterResolverChoosesNearestMode() {
@@ -150,7 +168,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testModePickerCenterResolverBreaksTieInDragDirection() {
-        let centers = ["left": CGFloat(71), "right": CGFloat(139)]
+        let centers = ["left": 71.0, "right": 139.0]
         XCTAssertEqual(
             ModePickerCenterResolver.nearestID(
                 centers: centers,
@@ -326,6 +344,49 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         capability.supportsPano = true
         XCTAssertTrue(capability.availableModes.contains(.pano))
+    }
+
+    func testGroupedModeSelectionAdapterPreservesProductDefaults() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.frameRate = 240
+        settings.videoCodec = .h264
+        settings.position = .front
+
+        var selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .slowMotion,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+        XCTAssertEqual(settings.mode, .slowMotion)
+        XCTAssertEqual(settings.videoResolution, .hd1080)
+        XCTAssertEqual(settings.frameRate, 240)
+        XCTAssertTrue(settings.includeAudio)
+
+        selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .timeLapse,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+        XCTAssertEqual(settings.mode, .timeLapse)
+        XCTAssertEqual(settings.videoCodec, .hevc)
+        XCTAssertEqual(settings.frameRate, 30)
+        XCTAssertFalse(settings.includeAudio)
+
+        selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .pano,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+        XCTAssertEqual(settings.position, .back)
+        XCTAssertEqual(settings.aspectRatio, .fourByThree)
+
+        selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .cinematic,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+        XCTAssertEqual(settings.frameRate, 30)
+        XCTAssertEqual(settings.stabilization, .cinematic)
     }
 
     func testCaptureGraphsKeepMovieOutputOutOfPhotoModes() {

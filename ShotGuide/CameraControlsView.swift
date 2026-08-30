@@ -85,109 +85,11 @@ extension ShotGuideCaptureSettings {
 
 // MARK: - Camera controls
 
-enum ModePickerInteractionPhase: String, Equatable {
-    case idle
-    case pressing
-    case dragging
-    case committing
-}
-
-struct ModePickerInteractionCoordinator: Equatable {
-    private(set) var phase: ModePickerInteractionPhase = .idle
-    private(set) var pendingModeID: String?
-    private(set) var gestureID: UUID?
-    private(set) var commitCount = 0
-
-    mutating func beginDrag(gestureID: UUID) {
-        phase = .dragging
-        self.gestureID = gestureID
-        pendingModeID = nil
-        commitCount = 0
-    }
-
-    mutating func updatePendingMode(_ modeID: String) {
-        guard phase == .dragging else { return }
-        pendingModeID = modeID
-    }
-
-    mutating func commitTap(modeID: String, currentModeID: String) -> String? {
-        guard phase == .idle else { return nil }
-        phase = .pressing
-        pendingModeID = modeID
-        phase = .committing
-        let result = modeID == currentModeID ? nil : modeID
-        if result != nil { commitCount = 1 }
-        phase = .idle
-        pendingModeID = nil
-        return result
-    }
-
-    mutating func finishSnap(finalModeID: String, currentModeID: String) -> String? {
-        guard phase == .dragging, gestureID != nil else { return nil }
-        pendingModeID = finalModeID
-        phase = .committing
-        let result = finalModeID == currentModeID ? nil : finalModeID
-        if result != nil { commitCount += 1 }
-        phase = .idle
-        pendingModeID = nil
-        gestureID = nil
-        return result
-    }
-
-    mutating func cancelDrag() {
-        guard phase == .dragging else { return }
-        phase = .idle
-        pendingModeID = nil
-        gestureID = nil
-        commitCount = 0
-    }
-}
-
 private struct ModePickerCenterPreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGFloat] = [:]
 
     static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
-
-struct ModePickerCenterResolver {
-    static func nearestID(
-        centers: [String: CGFloat],
-        viewportCenter: CGFloat,
-        horizontalDrag: CGFloat
-    ) -> String? {
-        let ordered = centers.sorted {
-            let leftDistance = abs($0.value - viewportCenter)
-            let rightDistance = abs($1.value - viewportCenter)
-            if abs(leftDistance - rightDistance) > 0.5 {
-                return leftDistance < rightDistance
-            }
-            if horizontalDrag < 0 {
-                return $0.value > $1.value
-            }
-            if horizontalDrag > 0 {
-                return $0.value < $1.value
-            }
-            return $0.key < $1.key
-        }
-        return ordered.first?.key
-    }
-}
-
-struct ModePickerSwipeResolver {
-    static func targetIndex(
-        currentIndex: Int,
-        count: Int,
-        translation: CGFloat,
-        itemStride: CGFloat = 70
-    ) -> Int? {
-        guard currentIndex >= 0,
-              currentIndex < count,
-              count > 0,
-              itemStride > 0 else { return nil }
-        let rawIndex = CGFloat(currentIndex) - translation / itemStride
-        return min(max(Int(rawIndex.rounded()), 0), count - 1)
     }
 }
 
@@ -202,7 +104,7 @@ struct CameraControlsView: View {
     @State private var recordingIndicatorPulse = false
     @GestureState private var modePickerDragInProgress = false
     @State private var modePickerDragging = false
-    @State private var modePickerInteraction = ModePickerInteractionCoordinator()
+    @State private var modePickerInteraction = ModePickerInteractionReducer()
     @State private var modePickerCenteredID: String?
     @State private var modePickerHorizontalDrag: CGFloat = 0
     @State private var modePickerLastTranslation: CGSize = .zero
@@ -1557,7 +1459,7 @@ struct CameraControlsView: View {
                     "mode_gesture_release",
                     gestureID: gestureID,
                     source: "bottom_controls_drag",
-                    pendingMode: modePickerInteraction.pendingModeID.flatMap(CameraMode.init(rawValue:)),
+                    pendingMode: modePickerInteraction.state.pendingMode,
                     translation: value.translation,
                     predictedEndTranslation: value.predictedEndTranslation
                 )
@@ -1598,7 +1500,12 @@ struct CameraControlsView: View {
         )
         let centeredMode = visibleModes[centeredIndex]
         modePickerCenteredID = centeredMode.rawValue
-        modePickerInteraction.updatePendingMode(centeredMode.rawValue)
+        if let gestureID = modePickerInteraction.gestureID {
+            modePickerInteraction.reduce(
+                .updateDrag(gestureID: gestureID, pendingMode: centeredMode),
+                currentMode: mode
+            )
+        }
     }
 
     private func beginModePickerDragIfNeeded(_ value: DragGesture.Value) {
@@ -1609,7 +1516,10 @@ struct CameraControlsView: View {
         modePickerCommitScheduled = false
         modePickerLastTranslation = value.translation
         modePickerLastPredictedEndTranslation = value.predictedEndTranslation
-        modePickerInteraction.beginDrag(gestureID: gestureID)
+        modePickerInteraction.reduce(
+            .beginDrag(gestureID: gestureID),
+            currentMode: mode
+        )
         recordModePickerEvent(
             "mode_gesture_begin",
             gestureID: gestureID,
@@ -1628,9 +1538,12 @@ struct CameraControlsView: View {
               let targetIndex = ModePickerSwipeResolver.targetIndex(
                   currentIndex: currentIndex,
                   count: visibleModes.count,
-                  translation: translation
+                  translation: Double(translation)
               ) else {
-            modePickerInteraction.cancelDrag()
+            modePickerInteraction.reduce(
+                .cancelDrag(gestureID: gestureID),
+                currentMode: mode
+            )
             modePickerDragging = false
             modePickerHorizontalDrag = 0
             modePickerLastTranslation = .zero
@@ -1662,12 +1575,11 @@ struct CameraControlsView: View {
             pendingMode: finalMode,
             finalMode: finalMode
         )
-        let committedModeID = modePickerInteraction.finishSnap(
-            finalModeID: finalMode.rawValue,
-            currentModeID: mode.rawValue
+        let effect = modePickerInteraction.reduce(
+            .snap(gestureID: gestureID, finalMode: finalMode),
+            currentMode: mode
         )
-        if let committedModeID,
-           let committedMode = CameraMode(rawValue: committedModeID) {
+        if case .selectMode(let committedMode)? = effect {
             mode = committedMode
             modePickerCenteredID = committedMode.rawValue
             recordModePickerEvent(
@@ -1705,11 +1617,11 @@ struct CameraControlsView: View {
     }
 
     private func commitCenteredMode(_ candidate: CameraMode, gestureID: UUID, source: String) {
-        let committedModeID = modePickerInteraction.commitTap(
-            modeID: candidate.rawValue,
-            currentModeID: mode.rawValue
+        let effect = modePickerInteraction.reduce(
+            .tap(candidate),
+            currentMode: mode
         )
-        if let committedModeID, let committedMode = CameraMode(rawValue: committedModeID) {
+        if case .selectMode(let committedMode)? = effect {
             mode = committedMode
             modePickerCenteredID = committedMode.rawValue
         }
@@ -1851,7 +1763,7 @@ struct CameraControlsView: View {
                     "mode_gesture_release",
                     gestureID: gestureID,
                     source: "bottom_controls_cancelled_outside",
-                    pendingMode: modePickerInteraction.pendingModeID.flatMap(CameraMode.init(rawValue:)),
+                    pendingMode: modePickerInteraction.state.pendingMode,
                     translation: modePickerLastTranslation,
                     predictedEndTranslation: modePickerLastPredictedEndTranslation
                 )

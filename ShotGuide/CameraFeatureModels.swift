@@ -1,20 +1,20 @@
 import AVFoundation
+import CameraCore
 import CameraHardwareKit
+import CameraInteractionKit
+import CameraModesKit
 import CoreGraphics
-import enum CameraCore.AspectRatio
-import enum CameraCore.CameraMode
-import enum CameraCore.CameraPosition
-import enum CameraCore.CaptureGraphFamily
-import enum CameraCore.CaptureOutputStoragePolicy
-import struct CameraCore.CaptureGraphSignature
-import struct CameraCore.CaptureSettings
-import struct CameraCore.OverlayVectorDocument
-import enum CameraCore.PhotoCodec
-import enum CameraCore.VideoCodec
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
+
+typealias ModePickerInteractionReducer = CameraInteractionKit.ModePickerInteractionReducer
+typealias ModePickerCenterResolver = CameraInteractionKit.ModePickerCenterResolver
+typealias ModePickerSwipeResolver = CameraInteractionKit.ModePickerSwipeResolver
+typealias CaptureTransitionOperation = CameraInteractionKit.CaptureTransitionOperation
+typealias CaptureTransitionCoordinator = CameraInteractionKit.CaptureTransitionCoordinator
+typealias CameraModePolicyRegistry = CameraModesKit.CameraModePolicyRegistry
 
 typealias MicrophoneAuthorizationReadiness = CameraHardwareKit.MicrophoneAuthorizationReadiness
 typealias MicrophoneRouteRole = CameraHardwareKit.MicrophoneRouteRole
@@ -73,51 +73,12 @@ extension CaptureGraphSignature {
         _ settings: ShotGuideCaptureSettings,
         dualAspectUsesIndependentLenses: Bool
     ) -> CaptureGraphSignature {
-        let family: CaptureGraphFamily
-        if settings.mode == .multiPhoto {
-            family = .multiPhoto
-        } else if settings.mode == .dualAspect && dualAspectUsesIndependentLenses {
-            family = .dualAspect
-        } else if settings.mode.usesMultiCamSession {
-            family = .multiCam
-        } else {
-            family = .single
-        }
-        return CaptureGraphSignature(
-            family: family,
-            primaryPosition: settings.position.contractPosition,
-            primaryLensID: settings.lensID,
-            secondaryLensID: family == .multiCam ? settings.dualBackLensID : nil
-        )
-    }
-}
-
-struct CaptureTransitionOperation: Equatable, Sendable {
-    let id: UInt64
-    let expectedStartupGeneration: Int
-    let source: CaptureGraphSignature?
-    let target: CaptureGraphSignature
-}
-
-struct CaptureTransitionCoordinator: Sendable {
-    private(set) var latestOperationID: UInt64 = 0
-
-    mutating func begin(
-        source: CaptureGraphSignature?,
-        target: CaptureGraphSignature,
-        currentLifecycleGeneration: Int
-    ) -> CaptureTransitionOperation {
-        latestOperationID &+= 1
-        return CaptureTransitionOperation(
-            id: latestOperationID,
-            expectedStartupGeneration: currentLifecycleGeneration &+ 1,
-            source: source,
-            target: target
-        )
-    }
-
-    func isCurrent(_ operation: CaptureTransitionOperation) -> Bool {
-        operation.id == latestOperationID
+        CameraModePolicyRegistry.standard.graphPlan(
+            settings: settings.contractSettings,
+            generation: .initial,
+            secondaryLensID: settings.dualBackLensID,
+            dualAspectUsesIndependentLenses: dualAspectUsesIndependentLenses
+        ).signature
     }
 }
 
@@ -343,39 +304,44 @@ struct CaptureCapability: Equatable, Sendable {
     static let unavailable = CaptureCapability()
 
     var availableModes: [CameraMode] {
-        guard hasBackCamera || hasFrontCamera else { return [] }
-        var modes: [CameraMode] = [.timeLapse]
-        if supportsSlowMotion { modes.append(.slowMotion) }
-        if supportsCinematic { modes.append(.cinematic) }
-        modes.append(.video)
-        if supportsDualCapture { modes.append(.dualCapture) }
-        if supportsMultiPhoto { modes.append(.multiPhoto) }
-        if supportsDualAspect { modes.append(.dualAspect) }
-        if supportsCreator { modes.append(.creator) }
-        modes.append(.photo)
-        if supportsDepth { modes.append(.portrait) }
-        if supportsSpatialPhoto { modes.append(.spatialPhoto) }
-        if supportsSpatialVideo { modes.append(.spatialVideo) }
-        if supportsPano { modes.append(.pano) }
-        return modes
+        CameraModePolicyRegistry.standard.availableModes(for: modePolicyCapability)
     }
 
     func supports(_ mode: CameraMode) -> Bool {
-        switch mode {
-        case .photo: return hasBackCamera || hasFrontCamera
-        case .portrait: return supportsDepth
-        case .pano: return supportsPano
-        case .spatialPhoto: return supportsSpatialPhoto
-        case .video: return hasBackCamera || hasFrontCamera
-        case .cinematic: return supportsCinematic
-        case .slowMotion: return supportsSlowMotion
-        case .timeLapse: return hasBackCamera || hasFrontCamera
-        case .spatialVideo: return supportsSpatialVideo
-        case .dualCapture: return supportsDualCapture
-        case .multiPhoto: return supportsMultiPhoto
-        case .dualAspect: return supportsDualAspect
-        case .creator: return supportsCreator
-        }
+        CameraModePolicyRegistry.standard.supports(mode, capability: modePolicyCapability)
+    }
+
+    private var modePolicyCapability: CameraCore.CaptureCapability {
+        CameraCore.CaptureCapability(
+            formats: formats.map {
+                CameraCore.VideoFormat(
+                    id: $0.id,
+                    width: $0.width,
+                    height: $0.height,
+                    minimumFrameRate: $0.minimumFrameRate,
+                    maximumFrameRate: $0.maximumFrameRate,
+                    supportsHDR: $0.supportsHDR
+                )
+            },
+            hasFrontCamera: hasFrontCamera,
+            hasBackCamera: hasBackCamera,
+            supportsDepth: supportsDepth,
+            supportsRAW: supportsRAW,
+            supportsLivePhoto: supportsLivePhoto,
+            supportsProRes: supportsProRes,
+            supportsHDR: supportsHDR,
+            supportsCinematic: supportsCinematic,
+            supportsSlowMotion: supportsSlowMotion,
+            supportsDualCapture: supportsDualCapture,
+            supportsMultiPhoto: supportsMultiPhoto,
+            supportsDualAspect: supportsDualAspect,
+            supportsCreator: supportsCreator,
+            supportsPano: supportsPano,
+            supportsSpatialPhoto: supportsSpatialPhoto,
+            supportsSpatialVideo: supportsSpatialVideo,
+            supportsAudio: supportsAudio,
+            supportsVideoStabilization: supportsVideoStabilization
+        )
     }
 }
 
@@ -1112,6 +1078,34 @@ extension ShotGuideCaptureSettings {
             includeAudio: includeAudio,
             saveToPhotos: saveToPhotos
         )
+    }
+
+    mutating func applyModeSelection(_ selection: CaptureSettings) {
+        mode = selection.mode
+        position = switch selection.position {
+        case .front: .front
+        case .back: .back
+        }
+        frameRate = selection.frameRate
+        if selection.mode.requiresVideoRecording {
+            videoResolution = CaptureVideoResolution(
+                width: selection.width,
+                height: selection.height
+            )
+        }
+        videoCodec = switch selection.videoCodec {
+        case .h264: .h264
+        case .hevc: .hevc
+        case .proRes422: .proRes422
+        }
+        aspectRatio = CameraAspectRatio(rawValue: selection.aspectRatio.rawValue) ?? .fourByThree
+        hdrEnabled = selection.hdrEnabled
+        includeAudio = selection.includeAudio
+        if selection.mode == .cinematic || selection.mode == .spatialVideo {
+            stabilization = .cinematic
+        } else if !selection.stabilizationEnabled {
+            stabilization = .off
+        }
     }
 }
 

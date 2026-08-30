@@ -14,6 +14,8 @@ let package = Package(
         .library(name: "CameraQualityKit", targets: ["CameraQualityKit"]),
         .library(name: "CameraLUTKit", targets: ["CameraLUTKit"]),
         .library(name: "CameraImageKit", targets: ["CameraImageKit"]),
+        .library(name: "CameraModesKit", targets: ["CameraModesKit"]),
+        .library(name: "CameraInteractionKit", targets: ["CameraInteractionKit"]),
         .library(name: "PhotoCameraModeBridge", targets: ["PhotoCameraModeBridge"]),
         .library(name: "VideoCameraModeBridge", targets: ["VideoCameraModeBridge"]),
         .library(name: "PortraitCameraModeBridge", targets: ["PortraitCameraModeBridge"]),
@@ -96,6 +98,14 @@ let package = Package(
             ]
         ),
         .target(
+            name: "CameraModesKit",
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
+            name: "CameraInteractionKit",
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
             name: "PhotoCameraModeBridge",
             dependencies: [.product(name: "PhotoCameraMode", package: "PhotoCameraMode")],
             path: "Sources/PhotoCameraMode"
@@ -171,6 +181,20 @@ let package = Package(
             ]
         ),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),
+        .testTarget(
+            name: "CameraModesKitTests",
+            dependencies: [
+                "CameraModesKit",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "CameraInteractionKitTests",
+            dependencies: [
+                "CameraInteractionKit",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
         .testTarget(
             name: "CameraHardwareKitTests",

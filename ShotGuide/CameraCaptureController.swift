@@ -1305,36 +1305,12 @@ final class CameraCaptureController: ObservableObject {
         var updated = settings
         updated.mode = mode
         if mode != .cinematic { cinematicSubjects = [] }
-        switch mode {
-        case .slowMotion:
-            updated.videoResolution = .hd1080
-            updated.frameRate = max(updated.frameRate, 120)
-        case .spatialVideo:
-            updated.videoResolution = .hd1080
-            updated.frameRate = 30
-            updated.stabilization = .cinematic
-        case .cinematic:
-            updated.frameRate = 30
-            updated.stabilization = .cinematic
-        case .timeLapse:
-            updated.videoCodec = .hevc
-            updated.includeAudio = false
-            updated.frameRate = 30
-        case .video, .dualCapture, .dualAspect, .creator:
-            if updated.frameRate > 60 { updated.frameRate = 30 }
-        case .portrait:
-            updated.aspectRatio = .fourByThree
-        case .pano:
-            updated.position = .back
-            updated.aspectRatio = .fourByThree
-            updated.livePhotoEnabled = false
-        case .multiPhoto:
-            updated.position = .back
-            updated.aspectRatio = .fourByThree
-            updated.livePhotoEnabled = false
-        default:
-            break
-        }
+        let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            mode,
+            from: updated.contractSettings
+        )
+        updated.applyModeSelection(selection)
+        if mode == .pano || mode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
         if mode == .dualAspect,
            !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {

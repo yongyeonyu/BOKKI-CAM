@@ -19,14 +19,22 @@ for manifest in "${package_manifests[@]}"; do
 done
 swift package --package-path ShotGuideCameraKit show-dependencies --format json >/dev/null
 
-typeset -a contract_roots mode_roots ui_roots hardware_roots health_roots runtime_roots
+typeset -a contract_roots mode_roots interaction_roots ui_roots hardware_roots health_roots runtime_roots
 contract_roots=(Packages/CameraContracts/Sources)
 
 while IFS= read -r source_root; do
   mode_roots+=("$source_root")
 done < <(
   find Packages -mindepth 2 -maxdepth 2 -type d -path '*CameraMode/Sources' -print
-  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name '*CameraMode' -print
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d \
+    \( -name '*CameraMode' -o -name CameraModesKit \) -print
+)
+
+while IFS= read -r source_root; do
+  interaction_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d \
+    -name CameraInteractionKit -print
 )
 
 while IFS= read -r source_root; do
@@ -92,6 +100,16 @@ check_sources \
   "${mode_roots[@]}"
 
 check_sources \
+  'CameraInteractionKit must remain platform and UI independent' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(AVFoundation|UIKit|SwiftUI|CoreImage|Metal|MetalKit)([[:space:]]|$)' \
+  "${interaction_roots[@]}"
+
+check_sources \
+  'CameraInteractionKit must not own capture services or sessions' \
+  'CameraCaptureService|MultiCamCaptureService|DualAspectLensCaptureService|MultiPhotoCaptureService|AVCapture(Session|MultiCamSession)' \
+  "${interaction_roots[@]}"
+
+check_sources \
   'CameraUI must not import AVFoundation' \
   '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+AVFoundation([[:space:]]|$)' \
   "${ui_roots[@]}"
@@ -125,6 +143,13 @@ check_sources \
   'CameraCaptureController must route backend lifecycle through CaptureSessionCoordinator' \
   '(captureService|multiCamService|dualAspectLensService|multiPhotoCaptureService)\.(start|reconfigure|reset|stop|preparePreview)[[:space:]]*\(' \
   ShotGuide/CameraCaptureController.swift
+
+for module_name in CameraModesKit CameraInteractionKit; do
+  if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" ShotGuide; then
+    print -u2 "Boundary violation: production app must import ${module_name}"
+    (( failure_count += 1 ))
+  fi
+done
 
 if (( failure_count > 0 )); then
   print -u2 "Camera package boundary audit failed with $failure_count rule violation(s)."
