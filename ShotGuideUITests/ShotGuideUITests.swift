@@ -652,6 +652,96 @@ final class ShotGuideUITests: XCTestCase {
         )
     }
 
+    func testModeDragCoordinateFallbackOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "좌표 기반 모드 드래그는 실제 iPhone에서 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        func drag(
+            from start: CGVector,
+            to end: CGVector,
+            screenshotName: String
+        ) {
+            let source = app.coordinate(withNormalizedOffset: start)
+            let destination = app.coordinate(withNormalizedOffset: end)
+            source.press(
+                forDuration: 0.05,
+                thenDragTo: destination,
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+            keepScreenshot(screenshotName)
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        keepScreenshot("CAM30SNP01 coordinate initial photo")
+        drag(
+            from: CGVector(dx: 0.12, dy: 0.95),
+            to: CGVector(dx: 0.01, dy: 0.95),
+            screenshotName: "CAM30SNP01 coordinate drag from recent"
+        )
+        drag(
+            from: CGVector(dx: 0.88, dy: 0.95),
+            to: CGVector(dx: 0.99, dy: 0.95),
+            screenshotName: "CAM30SNP01 coordinate drag from flip"
+        )
+        drag(
+            from: CGVector(dx: 0.50, dy: 0.90),
+            to: CGVector(dx: 0.37, dy: 0.90),
+            screenshotName: "CAM30SNP01 coordinate drag from capture"
+        )
+    }
+
+    func testLiveSensorPreviewAndSingleCameraTransitionsOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 센서 프리뷰와 camera graph 전환은 실제 iPhone에서 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        func drag(from start: CGVector, to end: CGVector, screenshotName: String) {
+            app.coordinate(withNormalizedOffset: start).press(
+                forDuration: 0.05,
+                thenDragTo: app.coordinate(withNormalizedOffset: end),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+            RunLoop.current.run(until: Date().addingTimeInterval(5))
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+            keepScreenshot(screenshotName)
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        keepScreenshot("CAM30LIBR1 Stage3 live sensor photo")
+
+        drag(
+            from: CGVector(dx: 0.12, dy: 0.95),
+            to: CGVector(dx: 0.01, dy: 0.95),
+            screenshotName: "CAM30LIBR1 Stage3 live sensor portrait"
+        )
+        drag(
+            from: CGVector(dx: 0.88, dy: 0.95),
+            to: CGVector(dx: 0.99, dy: 0.95),
+            screenshotName: "CAM30LIBR1 Stage3 live sensor photo restored"
+        )
+    }
+
     func testLUTSelectionKeepsSingleCameraOrientationOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "LUT pixel-buffer 방향은 실기기 센서 화면으로 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
