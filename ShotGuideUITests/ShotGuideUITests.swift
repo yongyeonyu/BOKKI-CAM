@@ -34,6 +34,39 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30AUD01-video-settings-without-audio-toggle")
     }
 
+    func testTopControlsShareOneAlignedRowOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "Top control geometry check is simulator-only.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let status = app.buttons["shotguide.resource.status"]
+        let exposure = app.staticTexts["shotguide.camera.exposureStatus"]
+        let format = app.buttons["shotguide.camera.videoFormatControl"]
+        let actions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions")
+            .firstMatch
+
+        for control in [status, exposure, format, actions] {
+            XCTAssertTrue(control.waitForExistence(timeout: 10))
+        }
+        XCTAssertEqual(status.frame.height, 38, accuracy: 1)
+        XCTAssertEqual(format.frame.height, 38, accuracy: 1)
+        XCTAssertEqual(actions.frame.height, 38, accuracy: 1)
+        XCTAssertLessThan(abs(status.frame.midY - exposure.frame.midY), 2)
+        XCTAssertLessThan(abs(status.frame.midY - format.frame.midY), 2)
+        XCTAssertLessThan(abs(status.frame.midY - actions.frame.midY), 2)
+        XCTAssertLessThan(status.frame.midX, exposure.frame.midX)
+        XCTAssertLessThan(exposure.frame.midX, format.frame.midX)
+        XCTAssertLessThan(format.frame.midX, actions.frame.midX)
+        keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
+    }
+
     func testPhotoIdlePreviewThermalBaselineOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Photo idle thermal baseline은 실제 iPhone에서 확인합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }

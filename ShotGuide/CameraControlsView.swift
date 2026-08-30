@@ -225,6 +225,7 @@ struct CameraControlsView: View {
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
     let isCaptureReady: Bool
+    let resourceHealth: CameraResourceHealth
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -237,6 +238,7 @@ struct CameraControlsView: View {
     let onAdvancedSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
+    let onResourceStatus: () -> Void
     let onSettingsChanged: (CaptureSettings) -> Void
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
@@ -263,6 +265,7 @@ struct CameraControlsView: View {
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
         isCaptureReady: Bool = false,
+        resourceHealth: CameraResourceHealth = .unavailable,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -275,6 +278,7 @@ struct CameraControlsView: View {
         onAdvancedSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
+        onResourceStatus: @escaping () -> Void = {},
         onSettingsChanged: @escaping (CaptureSettings) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
@@ -296,6 +300,7 @@ struct CameraControlsView: View {
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
         self.isCaptureReady = isCaptureReady
+        self.resourceHealth = resourceHealth
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -308,6 +313,7 @@ struct CameraControlsView: View {
         self.onAdvancedSettings = onAdvancedSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
+        self.onResourceStatus = onResourceStatus
         self.onSettingsChanged = onSettingsChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
@@ -332,29 +338,63 @@ struct CameraControlsView: View {
     }
 
     private var topBar: some View {
-        VStack(spacing: 2) {
-            HStack(alignment: .center, spacing: 2) {
-                Spacer(minLength: 0)
-                topFormatControl
-                topActionCapsule
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 8)
-            HStack(alignment: .center, spacing: 12) {
-                exposureStatus
-                if isCaptureReady {
-                    captureReadyIndicator
-                }
-                if mode == .portrait {
-                    portraitDepthBadge
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 18)
+        HStack(alignment: .center, spacing: 2) {
+            topLeadingStatusGroup
+            Spacer(minLength: 2)
+            topFormatControl
+            topActionCapsule
         }
+        .frame(height: 38)
+        .padding(.leading, 7)
+        .padding(.trailing, 8)
         .padding(.top, 12)
         .padding(.bottom, 18)
         .offset(y: -21)
+    }
+
+    private var topLeadingStatusGroup: some View {
+        HStack(alignment: .center, spacing: 4) {
+            resourceStatusButton
+            exposureStatus
+            if isCaptureReady {
+                captureReadyIndicator
+            }
+            if mode == .portrait {
+                portraitDepthBadge
+            }
+        }
+        .frame(height: 38)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var topFormatControlWidth: CGFloat {
+        mode == .portrait ? 124 : 144
+    }
+
+    private var resourceStatusButton: some View {
+        Button(action: onResourceStatus) {
+            Image(systemName: resourceHealth.statusSymbolName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(resourceStatusColor)
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.resource.status")
+        .accessibilityLabel("기기 상태")
+        .accessibilityValue(resourceHealth.accessibilityValue)
+    }
+
+    private var resourceStatusColor: Color {
+        if resourceHealth.thermalState == "unknown", resourceHealth.level != .critical {
+            return .white.opacity(0.7)
+        }
+        switch resourceHealth.level {
+        case .stable: return .green
+        case .attention: return .yellow
+        case .highLoad, .limiting: return .orange
+        case .critical: return .red
+        }
     }
 
     private var captureReadyIndicator: some View {
@@ -362,7 +402,9 @@ struct CameraControlsView: View {
             .fill(Color.green)
             .frame(width: 8, height: 8)
             .overlay(Circle().stroke(.black.opacity(0.35), lineWidth: 1))
+            .frame(width: 8, height: 38)
             .accessibilityLabel("카메라 사용 중")
+            .accessibilityIdentifier("shotguide.camera.captureReady")
     }
 
     @ViewBuilder
@@ -390,8 +432,8 @@ struct CameraControlsView: View {
             .font(.caption2.weight(.semibold).monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.72)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 38, alignment: .leading)
+            .padding(.horizontal, 8)
+            .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
@@ -420,7 +462,9 @@ struct CameraControlsView: View {
             .font(.system(size: 14, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.88))
             .lineLimit(1)
+            .frame(height: 38)
             .accessibilityLabel("\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)")
+            .accessibilityIdentifier("shotguide.camera.exposureStatus")
     }
 
     private var portraitDepthBadge: some View {
@@ -441,16 +485,12 @@ struct CameraControlsView: View {
             symbol = "person.crop.circle"
             isWarning = false
         }
-        return Label(
-            cameraUIString(key),
-            systemImage: symbol
-        )
-        .font(.system(size: 16, weight: .semibold))
-        .foregroundStyle(isWarning ? .orange : .white.opacity(0.88))
-        .padding(.horizontal, 9)
-        .frame(height: 38)
-        .background(.black.opacity(0.4), in: Capsule())
-        .accessibilityLabel(cameraUIString(key))
+        return Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(isWarning ? .orange : .white.opacity(0.88))
+            .frame(width: 16, height: 38)
+            .accessibilityLabel(cameraUIString(key))
+            .accessibilityIdentifier("shotguide.camera.portraitDepth")
     }
 
     private var photoFormatControl: some View {
@@ -484,8 +524,8 @@ struct CameraControlsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .allowsTightening(true)
-                .padding(.horizontal, 14)
-                .frame(width: 171, height: 38)
+                .padding(.horizontal, 8)
+                .frame(width: topFormatControlWidth, height: 38)
                 .background(.black.opacity(0.42), in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
@@ -502,8 +542,8 @@ struct CameraControlsView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsTightening(true)
-            .padding(.horizontal, 12)
-            .frame(width: 171, height: 38)
+            .padding(.horizontal, 8)
+            .frame(width: topFormatControlWidth, height: 38)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }

@@ -348,6 +348,7 @@ struct GuideEditorView: View {
                         || (camera.settings.mode == .multiPhoto
                             && !camera.multiPhotoCaptureEnabled),
                     isCaptureReady: camera.accessState == .ready,
+                    resourceHealth: camera.resourceHealth,
                     onCapture: camera.capture,
                     onFlipCamera: camera.flipCamera,
                     onRecentCapture: openPhotoLibrary,
@@ -362,16 +363,12 @@ struct GuideEditorView: View {
                     onAdvancedSettings: { showingAdvancedSettings = true },
                     onGuides: {},
                     onEdit: { isWaveformEditing.toggle() },
+                    onResourceStatus: { showingResourceStatus = true },
                     orientationLock: camera.orientationLock,
                     onOrientationLockChanged: camera.setOrientationLock
                 )
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .ignoresSafeArea(edges: .bottom)
-
-                CameraResourceStatusOverlay(
-                    health: camera.resourceHealth,
-                    onTap: { showingResourceStatus = true }
-                )
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
                     VStack(spacing: 0) {
@@ -1973,42 +1970,6 @@ private final class SceneOrientationReaderView: UIView {
               orientation != lastOrientation else { return }
         lastOrientation = orientation
         onChange?(orientation)
-    }
-}
-
-private struct CameraResourceStatusOverlay: View {
-    let health: CameraResourceHealth
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            Image(systemName: health.statusSymbolName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(statusColor)
-                .frame(width: 38, height: 38)
-                .background(.black.opacity(0.72), in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("shotguide.resource.status")
-        .accessibilityLabel("기기 상태")
-        .accessibilityValue(health.accessibilityValue)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 12)
-        .padding(.leading, 7)
-        .offset(y: -18.5)
-    }
-
-    private var statusColor: Color {
-        if health.thermalState == "unknown", health.level != .critical {
-            return .white.opacity(0.7)
-        }
-        switch health.level {
-        case .stable: return .green
-        case .attention: return .yellow
-        case .highLoad: return .orange
-        case .limiting: return .orange
-        case .critical: return .red
-        }
     }
 }
 
