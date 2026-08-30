@@ -70,6 +70,7 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
     let audioInput: Bool
 
     static func forSettings(_ settings: CaptureSettings) -> CaptureGraphDescriptor {
+        let settings = settings.enforcingAudioPolicy()
         let recordsVideo = settings.mode.requiresVideoRecording
         let usesDirectTimeLapseWriter = settings.mode == .timeLapse
         return CaptureGraphDescriptor(
@@ -82,6 +83,165 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
                 ? settings.includeAudio
                 : settings.mode.isPhotoMode && settings.livePhotoEnabled
         )
+    }
+}
+
+enum CaptureGraphFamily: String, Equatable, Hashable, Sendable {
+    case single
+    case multiCam
+    case dualAspect
+    case multiPhoto
+}
+
+struct CaptureGraphSignature: Equatable, Sendable {
+    let family: CaptureGraphFamily
+    let primaryPosition: CameraLensPosition
+    let primaryLensID: String?
+    let secondaryLensID: String?
+
+    static func forSettings(
+        _ settings: CaptureSettings,
+        dualAspectUsesIndependentLenses: Bool
+    ) -> CaptureGraphSignature {
+        let family: CaptureGraphFamily
+        if settings.mode == .multiPhoto {
+            family = .multiPhoto
+        } else if settings.mode == .dualAspect && dualAspectUsesIndependentLenses {
+            family = .dualAspect
+        } else if settings.mode.usesMultiCamSession {
+            family = .multiCam
+        } else {
+            family = .single
+        }
+        return CaptureGraphSignature(
+            family: family,
+            primaryPosition: settings.position,
+            primaryLensID: settings.lensID,
+            secondaryLensID: family == .multiCam ? settings.dualBackLensID : nil
+        )
+    }
+
+    func canReconfigureInPlace(to target: CaptureGraphSignature) -> Bool {
+        guard family == target.family else { return false }
+        switch family {
+        case .single:
+            return true
+        case .multiCam:
+            return secondaryLensID == target.secondaryLensID
+        case .dualAspect, .multiPhoto:
+            return false
+        }
+    }
+}
+
+struct CaptureTransitionOperation: Equatable, Sendable {
+    let id: UInt64
+    let expectedStartupGeneration: Int
+    let source: CaptureGraphSignature?
+    let target: CaptureGraphSignature
+}
+
+struct CaptureTransitionCoordinator: Sendable {
+    private(set) var latestOperationID: UInt64 = 0
+
+    mutating func begin(
+        source: CaptureGraphSignature?,
+        target: CaptureGraphSignature,
+        currentLifecycleGeneration: Int
+    ) -> CaptureTransitionOperation {
+        latestOperationID &+= 1
+        return CaptureTransitionOperation(
+            id: latestOperationID,
+            expectedStartupGeneration: currentLifecycleGeneration &+ 1,
+            source: source,
+            target: target
+        )
+    }
+
+    func isCurrent(_ operation: CaptureTransitionOperation) -> Bool {
+        operation.id == latestOperationID
+    }
+}
+
+enum MicrophoneAuthorizationReadiness: String, Equatable, Sendable {
+    case authorized
+    case notDetermined
+    case denied
+    case restricted
+    case unavailable
+}
+
+enum MicrophoneRouteRole: String, CaseIterable, Equatable, Sendable {
+    case front
+    case back
+    case omnidirectional
+}
+
+enum MicrophoneRouteReadiness: String, Equatable, Sendable {
+    case ready
+    case degraded
+    case unavailable
+}
+
+struct MicrophoneRouteStatus: Equatable, Sendable {
+    let role: MicrophoneRouteRole
+    let readiness: MicrophoneRouteReadiness
+    let portCount: Int
+}
+
+struct MicrophoneReadinessReport: Equatable, Sendable {
+    let authorization: MicrophoneAuthorizationReadiness
+    let inputPrepared: Bool
+    let routes: [MicrophoneRouteStatus]
+
+    static let unavailable = make(
+        authorization: .unavailable,
+        inputPrepared: false,
+        portCounts: [:]
+    )
+
+    static func make(
+        authorization: MicrophoneAuthorizationReadiness,
+        inputPrepared: Bool,
+        portCounts: [MicrophoneRouteRole: Int]
+    ) -> MicrophoneReadinessReport {
+        let routes = MicrophoneRouteRole.allCases.map { role in
+            let count = max(0, portCounts[role, default: 0])
+            let readiness: MicrophoneRouteReadiness
+            if authorization != .authorized || !inputPrepared {
+                readiness = .unavailable
+            } else if count > 0 {
+                readiness = .ready
+            } else {
+                readiness = .unavailable
+            }
+            return MicrophoneRouteStatus(
+                role: role,
+                readiness: readiness,
+                portCount: count
+            )
+        }
+        return MicrophoneReadinessReport(
+            authorization: authorization,
+            inputPrepared: inputPrepared,
+            routes: routes
+        )
+    }
+
+    var overallReadiness: MicrophoneRouteReadiness {
+        guard authorization == .authorized, inputPrepared else { return .unavailable }
+        return routes.contains(where: { $0.readiness == .ready }) ? .ready : .degraded
+    }
+
+    var readbackValue: String {
+        let routeValues = routes.map {
+            "\($0.role.rawValue)=\($0.readiness.rawValue):\($0.portCount)"
+        }
+        return ([
+            "state=\(overallReadiness.rawValue)",
+            "authorization=\(authorization.rawValue)",
+            "input_prepared=\(inputPrepared)"
+        ] + routeValues).joined(separator: ";")
     }
 }
 
@@ -880,6 +1040,22 @@ struct CaptureSettings: Equatable, Sendable {
         saveToPhotos: true,
         outputStoragePolicy: .processedOnly
     )
+}
+
+extension CaptureSettings {
+    mutating func enforceAudioPolicy() {
+        if mode == .timeLapse {
+            includeAudio = false
+        } else if mode.requiresVideoRecording {
+            includeAudio = true
+        }
+    }
+
+    func enforcingAudioPolicy() -> CaptureSettings {
+        var result = self
+        result.enforceAudioPolicy()
+        return result
+    }
 }
 
 enum CaptureResultKind: String, Sendable {

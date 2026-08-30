@@ -32,6 +32,8 @@ actor CameraCaptureService {
 
     private var currentVideoInput: AVCaptureDeviceInput?
     private var currentAudioInput: AVCaptureDeviceInput?
+    private var preparedAudioInput: AVCaptureDeviceInput?
+    private var microphoneReadinessReport = MicrophoneReadinessReport.unavailable
     private var currentSettings = CaptureSettings.default
     private var capability = CaptureCapability.unavailable
     private var lifecycle: CaptureLifecycle = .idle
@@ -322,6 +324,7 @@ actor CameraCaptureService {
     // MARK: Session lifecycle
 
     func start(settings: CaptureSettings = .default) async throws -> CaptureCapability {
+        let settings = settings.enforcingAudioPolicy()
         lifecycle = .configuring
         CameraDiagnostics.shared.record("single_session_start_begin", fields: [
             "mode": settings.mode.rawValue,
@@ -373,6 +376,7 @@ actor CameraCaptureService {
     /// physical-device discovery were already completed by `start`, so normal
     /// mode and lens transitions keep the same session and frame sink alive.
     func reconfigure(settings: CaptureSettings) throws -> CaptureCapability {
+        let settings = settings.enforcingAudioPolicy()
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
         }
@@ -531,6 +535,64 @@ actor CameraCaptureService {
 
     func requestAudioAuthorization() async -> Bool {
         await requestMicrophoneAuthorization()
+    }
+
+    func prepareMicrophoneRoutes() async -> MicrophoneReadinessReport {
+        let granted = await requestMicrophoneAuthorization()
+        let authorization = Self.microphoneAuthorizationReadiness(
+            AVCaptureDevice.authorizationStatus(for: .audio)
+        )
+        guard granted,
+              let device = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: device) else {
+            preparedAudioInput = nil
+            microphoneReadinessReport = .make(
+                authorization: authorization,
+                inputPrepared: false,
+                portCounts: [:]
+            )
+            CameraDiagnostics.shared.record("microphone_routes_prepared", fields: [
+                "readback": microphoneReadinessReport.readbackValue
+            ])
+            return microphoneReadinessReport
+        }
+
+        preparedAudioInput = input
+        let positions: [(MicrophoneRouteRole, AVCaptureDevice.Position)] = [
+            (.front, .front),
+            (.back, .back),
+            (.omnidirectional, .unspecified)
+        ]
+        var portCounts: [MicrophoneRouteRole: Int] = [:]
+        for (role, position) in positions {
+            let ports = input.ports(
+                for: .audio,
+                sourceDeviceType: .microphone,
+                sourceDevicePosition: position
+            )
+            portCounts[role] = Set(ports.map(ObjectIdentifier.init)).count
+        }
+        if portCounts[.omnidirectional, default: 0] == 0 {
+            portCounts[.omnidirectional] = Set(
+                input.ports
+                    .filter { $0.mediaType == .audio }
+                    .map(ObjectIdentifier.init)
+            ).count
+        }
+        microphoneReadinessReport = .make(
+            authorization: authorization,
+            inputPrepared: true,
+            portCounts: portCounts
+        )
+        CameraDiagnostics.shared.record("microphone_routes_prepared", fields: [
+            "device": device.localizedName,
+            "readback": microphoneReadinessReport.readbackValue
+        ])
+        return microphoneReadinessReport
+    }
+
+    func currentMicrophoneReadiness() -> MicrophoneReadinessReport {
+        microphoneReadinessReport
     }
 
     func currentCapability() -> CaptureCapability {
@@ -1150,8 +1212,8 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws {
         var requested = settings ?? currentSettings
+        requested.enforceAudioPolicy()
         if requested.mode == .timeLapse {
-            requested.includeAudio = false
             requested.videoCodec = .hevc
         }
         guard authorizationState() == .authorized else {
@@ -1792,6 +1854,7 @@ actor CameraCaptureService {
     // MARK: Private configuration
 
     private func configureSession(for settings: CaptureSettings) throws {
+        let settings = settings.enforcingAudioPolicy()
         guard let device = resolveDevice(for: settings) else {
             throw CaptureError.cameraUnavailable
         }
@@ -1838,8 +1901,7 @@ actor CameraCaptureService {
             }
         } else if currentAudioInput == nil,
                   AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                  let audioDevice = AVCaptureDevice.default(for: .audio),
-                  let input = try? AVCaptureDeviceInput(device: audioDevice),
+                  let input = preparedAudioInput ?? Self.makeDefaultAudioInput(),
                   session.canAddInput(input) {
             session.addInput(input)
             currentAudioInput = input
@@ -1871,6 +1933,7 @@ actor CameraCaptureService {
         )
 
         try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "시네마틱 메타데이터 출력")
+        configureDeferredStartPolicy(hasVideoDataConsumer: hasVideoDataConsumer)
 
         let preset = settings.mode == .slowMotion || settings.mode == .cinematic
             ? AVCaptureSession.Preset.inputPriority
@@ -2798,8 +2861,7 @@ actor CameraCaptureService {
             configureAudioWaveformDelegate()
             return
         }
-        guard let device = AVCaptureDevice.default(for: .audio),
-              let input = try? AVCaptureDeviceInput(device: device),
+        guard let input = preparedAudioInput ?? Self.makeDefaultAudioInput(),
               session.canAddInput(input) else {
             throw CaptureError.configurationFailed("마이크 입력")
         }
@@ -2968,6 +3030,48 @@ actor CameraCaptureService {
             }
         default: return false
         }
+    }
+
+    private static func makeDefaultAudioInput() -> AVCaptureDeviceInput? {
+        guard let device = AVCaptureDevice.default(for: .audio) else { return nil }
+        return try? AVCaptureDeviceInput(device: device)
+    }
+
+    private static func microphoneAuthorizationReadiness(
+        _ status: AVAuthorizationStatus
+    ) -> MicrophoneAuthorizationReadiness {
+        switch status {
+        case .authorized: .authorized
+        case .notDetermined: .notDetermined
+        case .denied: .denied
+        case .restricted: .restricted
+        @unknown default: .unavailable
+        }
+    }
+
+    private func configureDeferredStartPolicy(hasVideoDataConsumer: Bool) {
+        session.automaticallyRunsDeferredStart = true
+        let policies: [(String, AVCaptureOutput, Bool)] = [
+            ("photo", photoOutput, true),
+            ("movie", movieOutput, true),
+            ("metadata", metadataOutput, true),
+            ("audio", audioDataOutput, true),
+            ("video_data", videoDataOutput, false)
+        ]
+        var readback: [String] = []
+        for (name, output, shouldDefer) in policies {
+            guard output.isDeferredStartSupported else {
+                readback.append("\(name)=unsupported")
+                continue
+            }
+            output.isDeferredStartEnabled = shouldDefer
+            readback.append("\(name)=\(shouldDefer ? "deferred" : "immediate")")
+        }
+        CameraDiagnostics.shared.record("single_session_deferred_start_policy", fields: [
+            "automatic": String(session.automaticallyRunsDeferredStart),
+            "video_data_consumer": String(hasVideoDataConsumer),
+            "outputs": readback.joined(separator: ",")
+        ])
     }
 
     private func finishRecording(url: URL?, error: Error?) {

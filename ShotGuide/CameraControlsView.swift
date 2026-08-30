@@ -1120,10 +1120,7 @@ struct CameraControlsView: View {
                         .disabled(mode.usesMultiCamSession && codec == .proRes422)
                     }
                 }
-                if mode != .timeLapse {
-                    compactToggle(title: cameraUIString("camera.control.audio"), symbol: "mic", isOn: audioBinding)
-                        .disabled(!capability.supportsAudio)
-                } else {
+                if mode == .timeLapse {
                     settingMenu(title: "간격", value: timeLapseIntervalTitle) {
                         ForEach([0.5, 1, 2, 5, 10], id: \.self) { interval in
                             Button(timeLapseIntervalTitle(interval)) {
@@ -2526,16 +2523,6 @@ struct CameraControlsView: View {
                     settings.aspectRatio = .fourByThree
                     if settings.photoCodec == .raw { settings.photoCodec = .heif }
                 }
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var audioBinding: Binding<Bool> {
-        Binding(
-            get: { settings.includeAudio },
-            set: {
-                settings.includeAudio = $0
                 notifySettingsChanged()
             }
         )

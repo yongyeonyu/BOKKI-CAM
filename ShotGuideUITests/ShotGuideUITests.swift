@@ -18,6 +18,22 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testVideoSettingsDoNotExposeAudioOffControl() throws {
+        try XCTSkipUnless(isSimulator, "오디오 메뉴 제거 UI 검증은 simulator demo에서 실행합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        XCTAssertFalse(app.buttons["오디오"].exists)
+        XCTAssertFalse(app.switches["Record Audio"].exists)
+        keepScreenshot("CAM30AUD01-video-settings-without-audio-toggle")
+    }
+
     func testPhotoIdlePreviewThermalBaselineOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Photo idle thermal baseline은 실제 iPhone에서 확인합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }

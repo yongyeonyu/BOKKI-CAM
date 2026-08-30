@@ -9,7 +9,7 @@ public struct SpatialVideoModePolicy: Sendable {
         var result = settings
         result.mode = .spatialVideo
         result.position = .back
-        result.includeAudio = settings.includeAudio && capability.supportsAudio
+        result.includeAudio = capability.supportsAudio
         result.stabilizationEnabled = settings.stabilizationEnabled && capability.supportsVideoStabilization
         return result
     }

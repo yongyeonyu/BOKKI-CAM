@@ -28,7 +28,7 @@ public struct VideoModePolicy: Sendable {
         result.height = min(settings.height, format.height)
         result.hdrEnabled = settings.hdrEnabled && capability.supportsHDR && format.supportsHDR
         result.stabilizationEnabled = settings.stabilizationEnabled && capability.supportsVideoStabilization
-        result.includeAudio = settings.includeAudio && capability.supportsAudio
+        result.includeAudio = capability.supportsAudio
         return result
     }
 }

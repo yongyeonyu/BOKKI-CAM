@@ -236,6 +236,111 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(timeLapseGraph.audioInput)
     }
 
+    func testVideoAudioPolicyOverridesLegacyOffAndKeepsTimeLapseSilent() {
+        var legacyVideo = CaptureSettings.default
+        legacyVideo.mode = .video
+        legacyVideo.includeAudio = false
+        XCTAssertTrue(legacyVideo.enforcingAudioPolicy().includeAudio)
+        XCTAssertTrue(CaptureGraphDescriptor.forSettings(legacyVideo).audioInput)
+
+        var timeLapse = legacyVideo
+        timeLapse.mode = .timeLapse
+        timeLapse.includeAudio = true
+        XCTAssertFalse(timeLapse.enforcingAudioPolicy().includeAudio)
+        XCTAssertFalse(CaptureGraphDescriptor.forSettings(timeLapse).audioInput)
+    }
+
+    func testCaptureGraphSignatureReusesSingleAndMatchingMultiCamFamilies() {
+        var photo = CaptureSettings.default
+        photo.mode = .photo
+        var video = photo
+        video.mode = .video
+        let photoSignature = CaptureGraphSignature.forSettings(
+            photo,
+            dualAspectUsesIndependentLenses: false
+        )
+        let videoSignature = CaptureGraphSignature.forSettings(
+            video,
+            dualAspectUsesIndependentLenses: false
+        )
+        XCTAssertTrue(photoSignature.canReconfigureInPlace(to: videoSignature))
+
+        var dual = video
+        dual.mode = .dualCapture
+        dual.dualBackLensID = "back-wide"
+        var creator = dual
+        creator.mode = .creator
+        let dualSignature = CaptureGraphSignature.forSettings(
+            dual,
+            dualAspectUsesIndependentLenses: false
+        )
+        let creatorSignature = CaptureGraphSignature.forSettings(
+            creator,
+            dualAspectUsesIndependentLenses: false
+        )
+        XCTAssertTrue(dualSignature.canReconfigureInPlace(to: creatorSignature))
+        XCTAssertFalse(videoSignature.canReconfigureInPlace(to: dualSignature))
+
+        creator.dualBackLensID = "back-telephoto"
+        XCTAssertFalse(
+            dualSignature.canReconfigureInPlace(
+                to: .forSettings(creator, dualAspectUsesIndependentLenses: false)
+            )
+        )
+    }
+
+    func testCaptureTransitionCoordinatorAcceptsOnlyLatestRequest() {
+        let settings = CaptureSettings.default
+        let source = CaptureGraphSignature.forSettings(
+            settings,
+            dualAspectUsesIndependentLenses: false
+        )
+        var targetSettings = settings
+        targetSettings.mode = .video
+        let target = CaptureGraphSignature.forSettings(
+            targetSettings,
+            dualAspectUsesIndependentLenses: false
+        )
+        var coordinator = CaptureTransitionCoordinator()
+        var operations: [CaptureTransitionOperation] = []
+        var generation = 40
+        for _ in 0..<100 {
+            let operation = coordinator.begin(
+                source: source,
+                target: target,
+                currentLifecycleGeneration: generation
+            )
+            operations.append(operation)
+            generation = operation.expectedStartupGeneration
+        }
+        XCTAssertEqual(operations.filter(coordinator.isCurrent).count, 1)
+        XCTAssertTrue(operations.last.map(coordinator.isCurrent) == true)
+        XCTAssertEqual(operations.first?.expectedStartupGeneration, 41)
+        XCTAssertEqual(operations.last?.expectedStartupGeneration, 140)
+    }
+
+    func testMicrophoneReadinessNeverReportsMissingOrDeniedRoutesAsReady() {
+        let denied = MicrophoneReadinessReport.make(
+            authorization: .denied,
+            inputPrepared: false,
+            portCounts: [.front: 1, .back: 1, .omnidirectional: 1]
+        )
+        XCTAssertEqual(denied.overallReadiness, .unavailable)
+        XCTAssertTrue(denied.routes.allSatisfy { $0.readiness == .unavailable })
+
+        let authorized = MicrophoneReadinessReport.make(
+            authorization: .authorized,
+            inputPrepared: true,
+            portCounts: [.front: 1, .omnidirectional: 1]
+        )
+        XCTAssertEqual(authorized.overallReadiness, .ready)
+        XCTAssertEqual(
+            authorized.routes.first { $0.role == .back }?.readiness,
+            .unavailable
+        )
+        XCTAssertTrue(authorized.readbackValue.contains("front=ready:1"))
+    }
+
     func testNativeCameraPolicyHidesShotGuideSurfaces() {
         let policy = CameraFeaturePolicy.nativeCameraParity
         XCTAssertFalse(policy.showsGuideOverlay)

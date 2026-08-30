@@ -312,8 +312,7 @@ struct GuideEditorView: View {
                 }
 
                 if camera.settings.mode.requiresVideoRecording,
-                   camera.settings.mode != .timeLapse,
-                   camera.settings.includeAudio {
+                   camera.settings.mode != .timeLapse {
                     AdjustableAudioWaveformOverlay(
                         snapshots: camera.audioWaveforms,
                         isGlobalEditing: isWaveformEditing
@@ -1542,8 +1541,6 @@ private struct CameraAdvancedSettingsView: View {
                     Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
                     Toggle("Automatic Macro", isOn: settingBinding(\.autoMacroEnabled))
                         .disabled(!camera.capability.supportsAutoMacro)
-                    Toggle("Record Audio", isOn: settingBinding(\.includeAudio))
-                        .disabled(!camera.capability.supportsAudio)
                     Toggle("위치 태그", isOn: settingBinding(\.locationTaggingEnabled))
                     Text(camera.locationTaggingStatus)
                         .font(.footnote)

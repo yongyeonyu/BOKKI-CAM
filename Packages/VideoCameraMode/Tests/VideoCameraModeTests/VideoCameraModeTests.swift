@@ -10,10 +10,12 @@ import Testing
         supportsVideoStabilization: true
     )
     var settings = CaptureSettings.default
+    settings.includeAudio = false
     settings.width = 3840
     settings.height = 2160
     settings.hdrEnabled = true
     let result = try VideoModePolicy().validated(settings, capability: capability)
     #expect(result.mode == .video)
     #expect(result.hdrEnabled == false)
+    #expect(result.includeAudio)
 }

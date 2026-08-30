@@ -5,8 +5,14 @@ import Testing
 @Test func spatialVideoForcesRearCamera() throws {
     var settings = CaptureSettings.default
     settings.position = .front
-    let capability = CaptureCapability(hasBackCamera: true, supportsSpatialVideo: true)
+    settings.includeAudio = false
+    let capability = CaptureCapability(
+        hasBackCamera: true,
+        supportsSpatialVideo: true,
+        supportsAudio: true
+    )
     let result = try SpatialVideoModePolicy().validated(settings, capability: capability)
     #expect(result.mode == .spatialVideo)
     #expect(result.position == .back)
+    #expect(result.includeAudio)
 }

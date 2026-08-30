@@ -36,7 +36,7 @@ enum CameraAccessState: Equatable {
     case unavailable
 }
 
-enum ActiveCaptureGraph: String, Equatable, Sendable {
+enum ActiveCaptureGraph: String, Equatable, Hashable, Sendable {
     case none
     case single
     case multiCam
@@ -434,6 +434,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
     @Published private(set) var sensorRegistryReadbackValue = "state=uninitialized"
     @Published private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
+    @Published private(set) var microphoneReadiness = MicrophoneReadinessReport.unavailable
     @Published private(set) var dualHighCostPreviewEnabled = true
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
@@ -489,6 +490,9 @@ final class CameraCaptureController: ObservableObject {
     private var runtimeRecoveryAttempts = 0
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
+    private var activeCaptureSignature: CaptureGraphSignature?
+    private var preparingCaptureGraph: ActiveCaptureGraph?
+    private var transitionCoordinator = CaptureTransitionCoordinator()
     private var lastRideTrackLocation: CLLocation?
     private var audioWaveformSeenRoles: Set<String> = []
     private var audioWaveformTelemetryStartedUptime = 0.0
@@ -648,16 +652,19 @@ final class CameraCaptureController: ObservableObject {
         }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
+        settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
         if let testInitialMode {
             settings.mode = testInitialMode
+            settings.enforceAudioPolicy()
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
         }
         let soakProfile = CameraReliabilitySoakProfile.requested(arguments: launchArguments)
         if let soakProfile {
             soakProfile.apply(to: &settings)
+            settings.enforceAudioPolicy()
             CameraDiagnostics.shared.record("reliability_soak_profile_requested", fields: [
                 "profile": soakProfile.rawValue,
                 "front_resolution": soakProfile.resolution.rawValue,
@@ -1245,7 +1252,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
-        if (isBusy || isModeTransitioning),
+        if isBusy,
+           !isModeTransitioning,
            !isRecording,
            !isPanoramaCapturing,
            availableModes.contains(mode) {
@@ -1303,6 +1311,7 @@ final class CameraCaptureController: ObservableObject {
         default:
             break
         }
+        updated.enforceAudioPolicy()
         if mode == .dualAspect,
            !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {
             let options = dualAspectLensOptions
@@ -1319,6 +1328,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func applySettings(_ updated: CaptureSettings) {
+        let updated = updated.enforcingAudioPolicy()
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
             || previous.manualISO != updated.manualISO
@@ -1352,7 +1362,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
-        if (isBusy || isModeTransitioning) && needsReconfiguration {
+        if isBusy && !isModeTransitioning && needsReconfiguration {
             deferCameraControl(.settings(updated))
             return
         }
@@ -2781,15 +2791,42 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
-    private func startCapture() {
+    private func captureGraphSignature(for settings: CaptureSettings) -> CaptureGraphSignature {
+        CaptureGraphSignature.forSettings(
+            settings,
+            dualAspectUsesIndependentLenses: settings.mode == .dualAspect
+                && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+        )
+    }
+
+    private func activeGraph(for signature: CaptureGraphSignature) -> ActiveCaptureGraph {
+        switch signature.family {
+        case .single: .single
+        case .multiCam: .multiCam
+        case .dualAspect: .dualAspect
+        case .multiPhoto: .multiPhoto
+        }
+    }
+
+    private func startCapture(
+        resourcesAlreadyReset: Bool = false,
+        transitionOperation: CaptureTransitionOperation? = nil
+    ) {
         guard isLifecycleActive else { return }
         guard startupTask == nil, !hasActiveCaptureSession else { return }
-        lifecycleGeneration &+= 1
+        if let transitionOperation {
+            guard transitionCoordinator.isCurrent(transitionOperation) else { return }
+            lifecycleGeneration = transitionOperation.expectedStartupGeneration
+        } else {
+            lifecycleGeneration &+= 1
+        }
         let generation = lifecycleGeneration
         if !isModeTransitioning { activeCaptureGraph = .none }
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
-            "position": settings.position.rawValue
+            "position": settings.position.rawValue,
+            "operation_id": transitionOperation.map { String($0.id) } ?? "lifecycle",
+            "resources_already_reset": String(resourcesAlreadyReset)
         ])
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
@@ -2799,6 +2836,7 @@ final class CameraCaptureController: ObservableObject {
             activeCaptureGraph = .single
             levelMonitor.start()
             if !availableModes.contains(settings.mode) { settings.mode = .photo }
+            activeCaptureSignature = captureGraphSignature(for: settings)
             return
         }
 #endif
@@ -2813,20 +2851,60 @@ final class CameraCaptureController: ObservableObject {
             }
             await pendingShutdown?.value
             guard !Task.isCancelled else { return }
+            var initialMicrophonePreparation: Task<MicrophoneReadinessReport, Never>?
             do {
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                if settings.mode.requiresVideoRecording,
-                   settings.mode != .timeLapse,
-                   settings.includeAudio {
-                    _ = await captureService.requestAudioAuthorization()
+                if let transitionOperation,
+                   !transitionCoordinator.isCurrent(transitionOperation) {
+                    return
                 }
-                await resetAllCaptureResources(
-                    reason: "startup",
-                    preservePresentationGraph: isModeTransitioning
-                )
+                if !hasCompletedInitialCameraCheck {
+                    switch await captureService.requestAuthorization() {
+                    case .authorized:
+                        break
+                    case .restricted:
+                        throw CaptureError.cameraRestricted
+                    case .denied:
+                        throw CaptureError.cameraDenied
+                    case .checking, .unavailable:
+                        throw CaptureError.cameraUnavailable
+                    }
+                    initialMicrophonePreparation = Task { [captureService] in
+                        await captureService.prepareMicrophoneRoutes()
+                    }
+                    if settings.mode.requiresVideoRecording,
+                       settings.mode != .timeLapse,
+                       let initialMicrophonePreparation {
+                        microphoneReadiness = await initialMicrophonePreparation.value
+                    }
+                } else if settings.mode.requiresVideoRecording,
+                          settings.mode != .timeLapse,
+                          microphoneReadiness.overallReadiness != .ready {
+                    microphoneReadiness = await captureService.prepareMicrophoneRoutes()
+                }
+                if !resourcesAlreadyReset {
+                    let graphs = Set(
+                        [activeCaptureGraph, preparingCaptureGraph]
+                            .compactMap { $0 }
+                            .filter { $0 != .none }
+                    )
+                    if !graphs.isEmpty {
+                        await resetCaptureResources(
+                            graphs: graphs,
+                            reason: "startup",
+                            preservePresentationGraph: isModeTransitioning
+                        )
+                    } else {
+                        CameraDiagnostics.shared.record("camera_startup_reset_skipped", fields: [
+                            "reason": hasCompletedInitialCameraCheck ? "no_active_graph" : "cold_launch"
+                        ])
+                    }
+                }
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
                 let requestedMode = settings.mode
+                let targetSignature = captureGraphSignature(for: settings)
+                preparingCaptureGraph = activeGraph(for: targetSignature)
                 applyPreviewFrameDeliveryPolicy(for: settings)
                 let singlePreviewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
                 await captureService.setVideoFrameSink(
@@ -2880,7 +2958,11 @@ final class CameraCaptureController: ObservableObject {
                 }
                 sensorRegistryReadbackValue = await captureService.sensorRegistryReadback()
                 guard isLifecycleActive, lifecycleGeneration == generation else {
-                    await resetAllCaptureResources(reason: "stale_startup")
+                    CameraDiagnostics.shared.record("camera_stale_startup_discarded", fields: [
+                        "stale_generation": String(generation),
+                        "current_generation": String(lifecycleGeneration),
+                        "target_graph": targetSignature.family.rawValue
+                    ])
                     return
                 }
                 let dualReport = await multiCamService.capabilityReport()
@@ -2905,6 +2987,9 @@ final class CameraCaptureController: ObservableObject {
                 multiPhotoPlan = availableMultiPhotoPlan
                 multiPhotoPreviewPlan = multiPhotoCaptureService.previewPlan(for: multiPhotoRoles)
                 capability = discovered
+                if let initialMicrophonePreparation {
+                    microphoneReadiness = await initialMicrophonePreparation.value
+                }
                 ensureDualAspectLensSelection(from: discovered)
                 if requestedMultiPhoto {
                     guard discovered.supportsMultiPhoto else {
@@ -3089,6 +3174,8 @@ final class CameraCaptureController: ObservableObject {
             throw CancellationError()
         }
         hasActiveCaptureSession = true
+        activeCaptureSignature = captureGraphSignature(for: settings)
+        preparingCaptureGraph = nil
         if graph == .single || graph == .dualAspect {
             let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
             applyPreviewFrameDeliveryPolicy(for: settings)
@@ -3108,7 +3195,8 @@ final class CameraCaptureController: ObservableObject {
             "generation": String(generation),
             "mode": settings.mode.rawValue,
             "selected_lut": selectedLUTIdentifier,
-            "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings))
+            "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings)),
+            "microphone_readiness": microphoneReadiness.readbackValue
         ])
     }
 
@@ -3175,16 +3263,36 @@ final class CameraCaptureController: ObservableObject {
         reason: String,
         preservePresentationGraph: Bool = false
     ) async {
+        await resetCaptureResources(
+            graphs: [.single, .multiCam, .dualAspect, .multiPhoto],
+            reason: reason,
+            preservePresentationGraph: preservePresentationGraph
+        )
+    }
+
+    private func resetCaptureResources(
+        graphs: Set<ActiveCaptureGraph>,
+        reason: String,
+        preservePresentationGraph: Bool
+    ) async {
         if !preservePresentationGraph { activeCaptureGraph = .none }
         hasActiveCaptureSession = false
         sensorDriver.setFrameDeliveryEnabled(false)
         dualFrontSensorDriver.setFrameDeliveryEnabled(false)
         dualBackSensorDriver.setFrameDeliveryEnabled(false)
         levelMonitor.stop()
-        try? await multiPhotoCaptureService.stop()
-        try? await dualAspectLensService.stop()
-        try? await multiCamService.reset()
-        await captureService.reset()
+        if graphs.contains(.multiPhoto) {
+            try? await multiPhotoCaptureService.stop()
+        }
+        if graphs.contains(.dualAspect) {
+            try? await dualAspectLensService.stop()
+        }
+        if graphs.contains(.multiCam) {
+            try? await multiCamService.reset()
+        }
+        if graphs.contains(.single) || graphs.contains(.dualAspect) {
+            await captureService.reset()
+        }
         sensorDriver.discardBufferedFrames()
         dualFrontSensorDriver.discardBufferedFrames()
         dualBackSensorDriver.discardBufferedFrames()
@@ -3195,9 +3303,16 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoTransitionReadbackValue = "state=idle"
         cinematicSubjects = []
         audioWaveformMeter.reset()
-        CameraDiagnostics.shared.record("camera_all_capture_resources_reset", fields: [
+        activeCaptureSignature = nil
+        preparingCaptureGraph = nil
+        let allGraphs: Set<ActiveCaptureGraph> = [.single, .multiCam, .dualAspect, .multiPhoto]
+        let resetEvent = graphs == allGraphs
+            ? "camera_all_capture_resources_reset"
+            : "camera_capture_resources_reset"
+        CameraDiagnostics.shared.record(resetEvent, fields: [
             "reason": reason,
-            "generation": String(lifecycleGeneration)
+            "generation": String(lifecycleGeneration),
+            "graphs": graphs.map(\.rawValue).sorted().joined(separator: ",")
         ])
     }
 
@@ -3278,8 +3393,8 @@ final class CameraCaptureController: ObservableObject {
         pendingRecoverySettings = nil
         recoveryModeAvailable = nil
         CameraLaunchJournal.clearRecovery()
-        settings = recovered
-        Self.saveSettings(recovered)
+        settings = recovered.enforcingAudioPolicy()
+        Self.saveSettings(settings)
         retryCameraStart()
     }
 
@@ -3304,8 +3419,24 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applySettings(_ updated: CaptureSettings, requiresReconfiguration: Bool) {
-        guard !((isBusy || isModeTransitioning) && requiresReconfiguration) else { return }
+        let updated = updated.enforcingAudioPolicy()
+        guard !(isBusy && !isModeTransitioning && requiresReconfiguration) else { return }
         let previousSettings = settings
+        let sourceSignature = activeCaptureSignature ?? captureGraphSignature(for: previousSettings)
+        let targetSignature = captureGraphSignature(for: updated)
+        let operation = requiresReconfiguration
+            ? transitionCoordinator.begin(
+                source: sourceSignature,
+                target: targetSignature,
+                currentLifecycleGeneration: lifecycleGeneration
+            )
+            : nil
+        let interruptedStartup = isModeTransitioning ? startupTask : nil
+        if let interruptedStartup {
+            interruptedStartup.cancel()
+            startupTask = nil
+            isBusy = false
+        }
         if requiresReconfiguration {
             appliedDualVideoConfiguration = nil
         }
@@ -3319,53 +3450,77 @@ final class CameraCaptureController: ObservableObject {
         }
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
+        guard let operation else { return }
 
-        if canWarmReconfigureSingleCapture(updated) {
-            warmReconfigureSingleCapture(updated)
+        if canWarmReconfigureCapture(from: sourceSignature, to: targetSignature) {
+            switch targetSignature.family {
+            case .single:
+                warmReconfigureSingleCapture(updated, operation: operation)
+            case .multiCam:
+                warmReconfigureMultiCamCapture(updated, operation: operation)
+            case .dualAspect, .multiPhoto:
+                break
+            }
             return
         }
 
         isModeTransitioning = true
         hasActiveCaptureSession = false
-        lifecycleGeneration &+= 1
-        let previousStartup = startupTask
-        previousStartup?.cancel()
-        startupTask = nil
+        let graphsToReset = Set(
+            [activeCaptureGraph, preparingCaptureGraph]
+                .compactMap { $0 }
+                .filter { $0 != .none }
+        )
         let previousShutdown = shutdownTask
         shutdownTask = Task { [weak self] in
             await previousShutdown?.value
-            await previousStartup?.value
-            guard let self else { return }
-            await resetAllCaptureResources(
-                reason: "settings_reconfiguration",
-                preservePresentationGraph: true
-            )
+            await interruptedStartup?.value
+            guard let self,
+                  lifecycleGeneration == operation.expectedStartupGeneration,
+                  transitionCoordinator.isCurrent(operation) else { return }
+            if !graphsToReset.isEmpty {
+                await resetCaptureResources(
+                    graphs: graphsToReset,
+                    reason: "settings_reconfiguration",
+                    preservePresentationGraph: true
+                )
+            }
         }
-        startCapture()
+        CameraDiagnostics.shared.record("camera_transition_cold_started", fields: [
+            "operation_id": String(operation.id),
+            "source_family": operation.source?.family.rawValue ?? "none",
+            "target_family": operation.target.family.rawValue,
+            "reset_graphs": graphsToReset.map(\.rawValue).sorted().joined(separator: ",")
+        ])
+        startCapture(resourcesAlreadyReset: true, transitionOperation: operation)
     }
 
-    private func canWarmReconfigureSingleCapture(_ updated: CaptureSettings) -> Bool {
+    private func canWarmReconfigureCapture(
+        from source: CaptureGraphSignature,
+        to target: CaptureGraphSignature
+    ) -> Bool {
         guard isLifecycleActive,
               hasActiveCaptureSession,
-              activeCaptureGraph == .single,
               startupTask == nil,
-              !updated.mode.usesMultiCamSession,
-              updated.mode != .multiPhoto else { return false }
-        if updated.mode == .dualAspect {
-            return !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
-        }
-        return true
+              source.canReconfigureInPlace(to: target) else { return false }
+        return (source.family == .single && activeCaptureGraph == .single)
+            || (source.family == .multiCam && activeCaptureGraph == .multiCam)
     }
 
-    private func warmReconfigureSingleCapture(_ updated: CaptureSettings) {
-        lifecycleGeneration &+= 1
+    private func warmReconfigureSingleCapture(
+        _ updated: CaptureSettings,
+        operation: CaptureTransitionOperation
+    ) {
+        lifecycleGeneration = operation.expectedStartupGeneration
         let generation = lifecycleGeneration
         isModeTransitioning = true
         isBusy = true
+        preparingCaptureGraph = .single
         CameraDiagnostics.shared.record("camera_warm_reconfiguration_started", fields: [
             "mode": updated.mode.rawValue,
             "lens": updated.lensID ?? "automatic",
-            "generation": String(generation)
+            "generation": String(generation),
+            "operation_id": String(operation.id)
         ])
         startupTask = Task { [weak self] in
             guard let self else { return }
@@ -3404,13 +3559,16 @@ final class CameraCaptureController: ObservableObject {
                     throw CaptureError.cameraUnavailable
                 }
                 activeCaptureGraph = .single
+                activeCaptureSignature = operation.target
+                preparingCaptureGraph = nil
                 hasActiveCaptureSession = true
                 isModeTransitioning = false
                 accessState = .ready
                 updateVideoRotation()
                 CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
-                    "generation": String(generation)
+                    "generation": String(generation),
+                    "operation_id": String(operation.id)
                 ])
             } catch is CancellationError {
                 return
@@ -3453,13 +3611,16 @@ final class CameraCaptureController: ObservableObject {
                         throw CaptureError.cameraUnavailable
                     }
                     activeCaptureGraph = .single
+                    activeCaptureSignature = operation.target
+                    preparingCaptureGraph = nil
                     hasActiveCaptureSession = true
                     isModeTransitioning = false
                     accessState = .ready
                     updateVideoRotation()
                     CameraDiagnostics.shared.record("camera_warm_reconfiguration_cold_fallback_ready", fields: [
                         "mode": updated.mode.rawValue,
-                        "generation": String(generation)
+                        "generation": String(generation),
+                        "operation_id": String(operation.id)
                     ])
                 } catch is CancellationError {
                     return
@@ -3470,6 +3631,107 @@ final class CameraCaptureController: ObservableObject {
                     isModeTransitioning = false
                     hasActiveCaptureSession = false
                     activeCaptureGraph = .none
+                    activeCaptureSignature = nil
+                    preparingCaptureGraph = nil
+                    await recoverFromStartFailure(error, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func warmReconfigureMultiCamCapture(
+        _ updated: CaptureSettings,
+        operation: CaptureTransitionOperation
+    ) {
+        lifecycleGeneration = operation.expectedStartupGeneration
+        let generation = lifecycleGeneration
+        isModeTransitioning = true
+        isBusy = true
+        preparingCaptureGraph = .multiCam
+        CameraDiagnostics.shared.record("multicam_warm_reconfiguration_started", fields: [
+            "mode": updated.mode.rawValue,
+            "generation": String(generation),
+            "operation_id": String(operation.id)
+        ])
+        startupTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if lifecycleGeneration == generation {
+                    startupTask = nil
+                    isBusy = false
+                }
+            }
+            do {
+                if microphoneReadiness.overallReadiness != .ready {
+                    microphoneReadiness = await captureService.prepareMicrophoneRoutes()
+                }
+                let report = try await multiCamService.start(
+                    configuration: dualVideoConfiguration(for: updated),
+                    backDeviceID: updated.dualBackLensID
+                )
+                try Task.checkCancellation()
+                guard isLifecycleActive,
+                      lifecycleGeneration == generation,
+                      transitionCoordinator.isCurrent(operation) else { return }
+                capability.supportsDualCapture = report.isSupported
+                capability.supportsCreator = report.isSupported
+                CameraDiagnostics.shared.recordRuntimeCaptureMetrics(
+                    hardwareCost: report.hardwareCost,
+                    systemPressureCost: report.systemPressureCost
+                )
+                await reconcileDualVideoConfiguration()
+                dualPreviewGeneration &+= 1
+                try await finishStartup(graph: .multiCam, generation: generation)
+                CameraDiagnostics.shared.record("multicam_warm_reconfiguration_ready", fields: [
+                    "mode": updated.mode.rawValue,
+                    "generation": String(generation),
+                    "operation_id": String(operation.id)
+                ])
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled,
+                      isLifecycleActive,
+                      lifecycleGeneration == generation,
+                      transitionCoordinator.isCurrent(operation) else { return }
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "multicam_warm_reconfiguration_failed",
+                    fields: ["operation_id": String(operation.id)]
+                )
+                try? await multiCamService.reset()
+                guard !Task.isCancelled,
+                      isLifecycleActive,
+                      lifecycleGeneration == generation else { return }
+                do {
+                    let report = try await multiCamService.start(
+                        configuration: dualVideoConfiguration(for: updated),
+                        backDeviceID: updated.dualBackLensID
+                    )
+                    capability.supportsDualCapture = report.isSupported
+                    capability.supportsCreator = report.isSupported
+                    await reconcileDualVideoConfiguration()
+                    dualPreviewGeneration &+= 1
+                    try await finishStartup(graph: .multiCam, generation: generation)
+                    CameraDiagnostics.shared.record(
+                        "multicam_warm_reconfiguration_cold_fallback_ready",
+                        fields: [
+                            "mode": updated.mode.rawValue,
+                            "generation": String(generation),
+                            "operation_id": String(operation.id)
+                        ]
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled,
+                          isLifecycleActive,
+                          lifecycleGeneration == generation else { return }
+                    isModeTransitioning = false
+                    hasActiveCaptureSession = false
+                    activeCaptureGraph = .none
+                    activeCaptureSignature = nil
+                    preparingCaptureGraph = nil
                     await recoverFromStartFailure(error, generation: generation)
                 }
             }
@@ -3704,13 +3966,13 @@ final class CameraCaptureController: ObservableObject {
         isBusy = true
         updateVideoRotation()
         var captureSettings = requestedSettings ?? settings
+        captureSettings.enforceAudioPolicy()
         if skipsPhotoSaveForUITesting { captureSettings.saveToPhotos = false }
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
         recordingLUTSnapshot = colorEffectSnapshot
         let shouldDeferVideoSave = captureSettings.saveToPhotos
             && (colorEffectSnapshot.usesCreativeEffect || captureSettings.mode == .dualAspect)
         if shouldDeferVideoSave { captureSettings.saveToPhotos = false }
-        if captureSettings.mode == .timeLapse { captureSettings.includeAudio = false }
         if captureSettings.videoCodec == .av1Experimental {
             captureSettings.videoCodec = .hevc
             CameraDiagnostics.shared.record("av1_preflight_fallback", fields: [
@@ -5920,10 +6182,15 @@ final class CameraCaptureController: ObservableObject {
             settings.outputStoragePolicy = policy
         }
         settings.aspectRatio = .fourByThree
+        settings.enforceAudioPolicy()
+        defaults.removeObject(forKey: "camera.video.includeAudio")
+        defaults.removeObject(forKey: "camera.includeAudio")
         return settings
     }
 
     private static func saveSettings(_ settings: CaptureSettings, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: "camera.video.includeAudio")
+        defaults.removeObject(forKey: "camera.includeAudio")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
         defaults.set(settings.position.rawValue, forKey: "camera.position")
         defaults.set(settings.gridEnabled, forKey: "camera.grid")
