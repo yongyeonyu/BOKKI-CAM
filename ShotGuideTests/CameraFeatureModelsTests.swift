@@ -88,13 +88,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
-    func testModePickerSwipeResolverSelectsAdjacentModeFromEitherDirection() {
+    func testModePickerSwipeResolverSnapsToNearestReleasedPosition() {
         XCTAssertEqual(
             ModePickerSwipeResolver.targetIndex(
                 currentIndex: 1,
                 count: 4,
-                translation: -32,
-                predictedEndTranslation: -88
+                translation: -40
             ),
             2
         )
@@ -102,18 +101,25 @@ final class CameraFeatureModelsTests: XCTestCase {
             ModePickerSwipeResolver.targetIndex(
                 currentIndex: 2,
                 count: 4,
-                translation: 32,
-                predictedEndTranslation: 0
+                translation: 40
             ),
             1
         )
-        XCTAssertNil(
+        XCTAssertEqual(
             ModePickerSwipeResolver.targetIndex(
                 currentIndex: 0,
                 count: 4,
-                translation: 32,
-                predictedEndTranslation: 64
-            )
+                translation: 64
+            ),
+            0
+        )
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 1,
+                count: 5,
+                translation: -160
+            ),
+            3
         )
     }
 

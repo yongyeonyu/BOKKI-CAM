@@ -156,12 +156,28 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(modePicker.value as? String, "photo")
         XCTAssertLessThan(lensStrip.frame.midY, modePicker.frame.midY)
         XCTAssertLessThan(abs(lensStrip.frame.midX - modePicker.frame.midX), 30)
-        XCTAssertLessThan(abs(capture.frame.midY - modePicker.frame.midY), 60)
+        XCTAssertGreaterThan(modePicker.frame.width, app.frame.width - 4)
+        XCTAssertLessThan(abs(capture.frame.midY - modePicker.frame.midY), 4)
         XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
         XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
 
+        for modeID in simulatorDemoModeIDs {
+            XCTAssertTrue(
+                app.buttons["shotguide.camera.mode.\(modeID)"].exists,
+                "전체 폭 모드 레일에 \(modeID)가 없습니다."
+            )
+        }
+        dismissDeviceStatusAlertIfNeeded()
+        keepScreenshot("CAM30LIST1-full-width-mode-rail-preview")
+
         let previousMode = modePicker.value as? String ?? ""
-        modePicker.swipeLeft()
+        let start = modePicker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: -40, dy: 0)),
+            withVelocity: .fast,
+            thenHoldForDuration: 0
+        )
         XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
         XCTAssertEqual(modeLabel.value as? String, "portrait")
     }
@@ -169,11 +185,17 @@ final class ShotGuideUITests: XCTestCase {
     func testModeDragStartsFromLeftShutterAndRightControlsOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "Mode drag hit-area check is simulator-only.")
 
-        func drag(_ source: XCUIElement, horizontalOffset: CGFloat) {
+        func drag(
+            _ source: XCUIElement,
+            horizontalOffset: CGFloat,
+            verticalOffset: CGFloat = 0
+        ) {
             let start = source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             start.press(
                 forDuration: 0.05,
-                thenDragTo: start.withOffset(CGVector(dx: horizontalOffset, dy: 0)),
+                thenDragTo: start.withOffset(
+                    CGVector(dx: horizontalOffset, dy: verticalOffset)
+                ),
                 withVelocity: .fast,
                 thenHoldForDuration: 0
             )
@@ -204,6 +226,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(recent.waitForExistence(timeout: 10))
             XCTAssertTrue(capture.waitForExistence(timeout: 10))
             XCTAssertTrue(flip.waitForExistence(timeout: 10))
+            dismissDeviceStatusAlertIfNeeded()
             return (modePicker, recent, capture, flip)
         }
 
@@ -221,6 +244,14 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(controls.modePicker.value as? String, "photo")
         drag(controls.capture, horizontalOffset: -40)
         XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 10), "portrait")
+
+        controls = launch(mode: "photo")
+        drag(controls.capture, horizontalOffset: -60, verticalOffset: -70)
+        XCTAssertEqual(
+            waitForValueChange(in: controls.modePicker, from: "photo", timeout: 10),
+            "portrait",
+            "모드 영역 밖에서 release한 마지막 위치가 snap되지 않았습니다."
+        )
     }
 
     func testVisualAuditScreensOnRealDevice() throws {
@@ -299,14 +330,11 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
 
-        let photo = app.buttons["shotguide.camera.mode.photo"]
-        XCTAssertTrue(photo.waitForExistence(timeout: 5))
-        photo.tap()
-
-        let video = app.buttons["shotguide.camera.mode.video"]
-        XCTAssertTrue(video.waitForExistence(timeout: 2))
-        video.tap()
-        XCTAssertTrue(video.waitForExistence(timeout: 2))
+        let portrait = app.buttons["shotguide.camera.mode.portrait"]
+        XCTAssertTrue(portrait.waitForExistence(timeout: 5))
+        dismissDeviceStatusAlertIfNeeded()
+        portrait.tap()
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: "photo", timeout: 5), "portrait")
     }
 
     func testAllAvailableCameraModesRemainReadyOnRealDevice() throws {
@@ -1711,6 +1739,19 @@ final class ShotGuideUITests: XCTestCase {
             "spatialVideo",
             "pano"
         ]
+    }
+
+    private var simulatorDemoModeIDs: [String] {
+        cameraModeIDs.filter {
+            !["multiPhoto", "spatialPhoto", "spatialVideo"].contains($0)
+        }
+    }
+
+    private func dismissDeviceStatusAlertIfNeeded() {
+        let alert = app.alerts["기기 상태 경고"]
+        if alert.waitForExistence(timeout: 2) {
+            alert.buttons["확인"].tap()
+        }
     }
 
     private var multiPhotoRollingIterationCount: Int {
