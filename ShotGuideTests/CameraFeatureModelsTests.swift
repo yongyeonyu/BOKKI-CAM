@@ -22,6 +22,21 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testPersistedCreativeLUTRequestsFramesBeforeLibraryLoad() {
+        XCTAssertFalse(CameraCaptureController.requiresLUTPreviewFrames(
+            identifier: "identity",
+            intensity: 1
+        ))
+        XCTAssertFalse(CameraCaptureController.requiresLUTPreviewFrames(
+            identifier: "shotguide-warm",
+            intensity: 0
+        ))
+        XCTAssertTrue(CameraCaptureController.requiresLUTPreviewFrames(
+            identifier: "shotguide-warm",
+            intensity: 0.5
+        ))
+    }
+
     func testGridPresetsProvideStablePreviewGeometry() {
         XCTAssertEqual(CameraGridPreset.off.normalizedSegments.count, 0)
         XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)

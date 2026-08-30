@@ -852,6 +852,20 @@ final class CameraCaptureController: ObservableObject {
         dualHighCostPreviewEnabled ? activePreviewLUT : nil
     }
 
+    nonisolated static func requiresLUTPreviewFrames(
+        identifier: String,
+        intensity: Double
+    ) -> Bool {
+        identifier != "identity" && intensity > 0
+    }
+
+    private var selectedLUTRequiresPreviewFrames: Bool {
+        Self.requiresLUTPreviewFrames(
+            identifier: selectedLUTIdentifier,
+            intensity: lutIntensity
+        )
+    }
+
     private func singlePreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         guard !configuration.mode.usesMultiCamSession,
               configuration.mode != .multiPhoto else { return false }
@@ -865,14 +879,17 @@ final class CameraCaptureController: ObservableObject {
             || configuration.rgbParadeEnabled
             || configuration.vectorscopeEnabled
         return configuration.mode == .pano
-            || activePreviewLUT != nil
+            || selectedLUTRequiresPreviewFrames
             || qualityLabEnabled
             || analysisEnabled
     }
 
     private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         configuration.mode.usesMultiCamSession
-            && (activeDualPreviewLUT != nil || configuration.multiCamProcessingMode == .softwareAndHardware)
+            && (
+                (dualHighCostPreviewEnabled && selectedLUTRequiresPreviewFrames)
+                    || configuration.multiCamProcessingMode == .softwareAndHardware
+            )
     }
 
     private func applyPreviewFrameDeliveryPolicy(for configuration: ShotGuideCaptureSettings) {
