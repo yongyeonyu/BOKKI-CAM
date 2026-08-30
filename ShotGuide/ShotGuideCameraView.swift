@@ -584,7 +584,7 @@ struct GuideEditorView: View {
         } message: {
             Text(camera.lastError ?? "")
         }
-        .alert("스로틀링 경고", isPresented: thermalWarningPresented) {
+        .alert("기기 상태 경고", isPresented: thermalWarningPresented) {
             Button("확인", role: .cancel) { camera.dismissThermalWarning() }
         } message: {
             Text(camera.thermalWarningMessage ?? "")
@@ -1987,13 +1987,9 @@ private struct CameraResourceStatusOverlay: View {
         Button(action: onTap) {
             Image(systemName: health.statusSymbolName)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(statusColor)
                 .frame(width: 38, height: 38)
                 .background(.black.opacity(0.72), in: Capsule())
-                .overlay {
-                    Capsule()
-                        .stroke(statusColor.opacity(0.9), lineWidth: 1.5)
-                }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("shotguide.resource.status")
@@ -2006,11 +2002,15 @@ private struct CameraResourceStatusOverlay: View {
     }
 
     private var statusColor: Color {
+        if health.thermalState == "unknown", health.level != .critical {
+            return .white.opacity(0.7)
+        }
         switch health.level {
-        case .stable: .green
-        case .attention: .yellow
-        case .highLoad: .orange
-        case .limiting, .critical: .red
+        case .stable: return .green
+        case .attention: return .yellow
+        case .highLoad: return .orange
+        case .limiting: return .orange
+        case .critical: return .red
         }
     }
 }

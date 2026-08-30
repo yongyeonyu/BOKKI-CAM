@@ -81,10 +81,10 @@ enum CameraResourceHealthLevel: String, CaseIterable, Sendable {
     var symbolName: String {
         switch self {
         case .stable: "checkmark.circle.fill"
-        case .attention: "exclamationmark.circle.fill"
+        case .attention: "gauge.with.dots.needle.33percent"
         case .highLoad: "gauge.with.dots.needle.67percent"
         case .limiting: "arrow.down.right.circle.fill"
-        case .critical: "xmark.octagon.fill"
+        case .critical: "exclamationmark.triangle.fill"
         }
     }
 }
@@ -145,22 +145,31 @@ struct CameraResourceHealth: Equatable, Sendable {
         )
     }
 
-    var isThrottlingWarning: Bool {
-        thermalState == "serious" || thermalState == "critical"
+    var shouldPresentWarning: Bool {
+        thermalState == "critical" || memoryPressure.lowercased() == "critical"
     }
 
     var statusTitle: String {
-        if thermalState == "unknown" { return "확인 중" }
-        return thermalState == "serious" ? "스로틀링 경고" : level.title
+        if thermalState == "unknown", level != .critical { return "확인 중" }
+        return level.title
     }
 
     var statusSymbolName: String {
-        if thermalState == "unknown" { return "questionmark.circle.fill" }
-        return thermalState == "serious" ? "exclamationmark.triangle.fill" : level.symbolName
+        if thermalState == "unknown", level != .critical { return "questionmark.circle.fill" }
+        return level.symbolName
     }
 
     var accessibilityValue: String {
         "상태 \(statusTitle), 열 \(thermalState), 메모리 \(memoryPressure), 리소스 \(tier)"
+    }
+}
+
+struct CameraResourcePressureToken: Equatable, Sendable {
+    let lifecycleGeneration: Int
+    let recordingEpoch: UInt64
+
+    func matches(lifecycleGeneration: Int, recordingEpoch: UInt64) -> Bool {
+        self.lifecycleGeneration == lifecycleGeneration && self.recordingEpoch == recordingEpoch
     }
 }
 
@@ -470,6 +479,7 @@ final class CameraCaptureController: ObservableObject {
     private var isLifecycleActive = false
     private var hasActiveCaptureSession = false
     private var lifecycleGeneration = 0
+    private var recordingEpoch: UInt64 = 0
     private var latestInterfaceOrientation: CameraInterfaceOrientation?
     private var lastValidInterfaceOrientation: CameraInterfaceOrientation = .portrait
     private var orientationEpoch: UInt64 = 0
@@ -3769,6 +3779,7 @@ final class CameraCaptureController: ObservableObject {
                 guard isLifecycleActive, lifecycleGeneration == generation else {
                     throw CancellationError()
                 }
+                recordingEpoch &+= 1
                 isRecording = true
                 isRecordingPaused = false
                 isBusy = false
@@ -3841,6 +3852,7 @@ final class CameraCaptureController: ObservableObject {
         deferPhotoLibrarySave: Bool = false
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
+        recordingEpoch &+= 1
         isBusy = true
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
         recordingLUTSnapshot = nil
@@ -4333,11 +4345,21 @@ final class CameraCaptureController: ObservableObject {
 
     private func startDualResourceMonitor() {
         dualResourceMonitorTask?.cancel()
+        let pressureToken = CameraResourcePressureToken(
+            lifecycleGeneration: lifecycleGeneration,
+            recordingEpoch: recordingEpoch
+        )
         dualResourceMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled, isRecording else { return }
                 let decision = await multiCamService.handleResourcePressure()
+                guard !Task.isCancelled,
+                      pressureToken.matches(
+                          lifecycleGeneration: lifecycleGeneration,
+                          recordingEpoch: recordingEpoch
+                      ),
+                      isRecording else { return }
                 dualHighCostPreviewEnabled = decision.usesHighCostPreview
                 let thermalWarning = decision.reasons.contains("thermal_critical")
                 guard decision.shouldSafelyFinishRecording, !isBusy else { continue }
@@ -5444,13 +5466,20 @@ final class CameraCaptureController: ObservableObject {
             thermalStateOverride: Self.thermalStateName(ProcessInfo.processInfo.thermalState)
         )
         resourceHealth = health
-        let warningState = health.thermalState == "critical" ? health.thermalState : nil
+        let warningState: String?
+        if health.thermalState == "critical" {
+            warningState = "thermal_critical"
+        } else if health.memoryPressure.lowercased() == "critical" {
+            warningState = "memory_critical"
+        } else {
+            warningState = nil
+        }
         if warningState != lastThermalWarningState {
             lastThermalWarningState = warningState
             thermalWarningMessage = warningState.map { state in
-                state == "critical"
-                    ? "기기 온도가 위험 수준입니다. 지금까지의 녹화 원본을 먼저 저장합니다."
-                    : "기기 온도가 스로틀링 단계에 진입했습니다. 지금까지의 녹화를 정상 종료하고 원본을 저장합니다."
+                state == "memory_critical"
+                    ? "기기 메모리 압력이 위험 수준입니다. 지금까지의 녹화 원본을 먼저 저장합니다."
+                    : "기기 온도가 위험 수준입니다. 지금까지의 녹화 원본을 먼저 저장합니다."
             }
         }
         let now = Date()
@@ -5463,7 +5492,11 @@ final class CameraCaptureController: ObservableObject {
 
     private func handleDualResourcePressure(memoryWarning: Bool) {
         refreshResourceHealth()
-        let thermalWarning = resourceHealth.isThrottlingWarning
+        let criticalWarning = resourceHealth.shouldPresentWarning
+        let pressureToken = CameraResourcePressureToken(
+            lifecycleGeneration: lifecycleGeneration,
+            recordingEpoch: recordingEpoch
+        )
         if settings.mode == .multiPhoto {
             // Keep the persistent rear preview alive through the warning band.
             // Disabling every preview delegate as soon as the health level leaves
@@ -5482,6 +5515,10 @@ final class CameraCaptureController: ObservableObject {
             ])
             Task { [weak self] in
                 guard let self else { return }
+                guard pressureToken.matches(
+                    lifecycleGeneration: lifecycleGeneration,
+                    recordingEpoch: recordingEpoch
+                ), settings.mode == .multiPhoto else { return }
                 await multiPhotoCaptureService.setPreviewResourceThrottled(
                     shouldThrottlePreview,
                     reason: reason
@@ -5489,27 +5526,40 @@ final class CameraCaptureController: ObservableObject {
             }
         }
         guard settings.mode.usesMultiCamSession else {
-            if thermalWarning, isRecording, !isBusy {
+            if criticalWarning, isRecording, !isBusy {
                 CameraDiagnostics.shared.record("recording_thermal_warning_finalize_requested", fields: [
                     "mode": settings.mode.rawValue,
                     "thermal_state": resourceHealth.thermalState,
                     "recording_elapsed_seconds": String(format: "%.1f", recordingDuration)
                 ])
-                stopRecording()
+                stopRecording(deferPhotoLibrarySave: true)
             }
             return
         }
         Task { [weak self] in
             guard let self else { return }
             let decision = await multiCamService.handleResourcePressure(memoryWarning: memoryWarning)
+            guard !Task.isCancelled,
+                  pressureToken.matches(
+                      lifecycleGeneration: lifecycleGeneration,
+                      recordingEpoch: recordingEpoch
+                  ),
+                  settings.mode.usesMultiCamSession else {
+                CameraDiagnostics.shared.record("resource_pressure_decision_stale_ignored", fields: [
+                    "event_lifecycle_generation": String(pressureToken.lifecycleGeneration),
+                    "current_lifecycle_generation": String(lifecycleGeneration),
+                    "event_recording_epoch": String(pressureToken.recordingEpoch),
+                    "current_recording_epoch": String(recordingEpoch)
+                ])
+                return
+            }
             dualHighCostPreviewEnabled = decision.usesHighCostPreview
             applyPreviewFrameDeliveryPolicy(for: settings)
-            let decisionThermalWarning = decision.reasons.contains("thermal_serious")
-                || decision.reasons.contains("thermal_critical")
+            let decisionThermalWarning = decision.reasons.contains("thermal_critical")
             if isRecording,
                !isBusy,
-               decision.shouldSafelyFinishRecording || thermalWarning || decisionThermalWarning {
-                let shouldDeferPhotoLibrarySave = thermalWarning || decisionThermalWarning
+               decision.shouldSafelyFinishRecording || criticalWarning || decisionThermalWarning {
+                let shouldDeferPhotoLibrarySave = criticalWarning || decisionThermalWarning
                 CameraDiagnostics.shared.record(
                     shouldDeferPhotoLibrarySave
                         ? "multicam_recording_thermal_warning_finalize_requested"

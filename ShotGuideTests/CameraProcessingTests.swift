@@ -114,7 +114,8 @@ final class CameraProcessingTests: XCTestCase {
             thermalStateOverride: "fair"
         )
         XCTAssertEqual(fair.level, .attention)
-        XCTAssertFalse(fair.isThrottlingWarning)
+        XCTAssertFalse(fair.shouldPresentWarning)
+        XCTAssertEqual(fair.statusSymbolName, "gauge.with.dots.needle.33percent")
 
         let serious = CameraResourceHealth.evaluate(
             snapshot: nominal,
@@ -122,8 +123,55 @@ final class CameraProcessingTests: XCTestCase {
             thermalStateOverride: "serious"
         )
         XCTAssertEqual(serious.level, .limiting)
-        XCTAssertTrue(serious.isThrottlingWarning)
-        XCTAssertEqual(serious.statusTitle, "스로틀링 경고")
+        XCTAssertFalse(serious.shouldPresentWarning)
+        XCTAssertEqual(serious.statusTitle, "제한 중")
+        XCTAssertEqual(serious.statusSymbolName, "arrow.down.right.circle.fill")
+
+        let criticalHealth = CameraResourceHealth.evaluate(
+            snapshot: nominal,
+            plan: nominalPlan,
+            thermalStateOverride: "critical"
+        )
+        XCTAssertTrue(criticalHealth.shouldPresentWarning)
+        XCTAssertEqual(criticalHealth.statusTitle, "위험")
+        XCTAssertEqual(criticalHealth.statusSymbolName, "exclamationmark.triangle.fill")
+
+        let criticalMemory = RuntimeResourceSnapshot(
+            machineIdentifier: "test",
+            processorCount: 6,
+            activeProcessorCount: 6,
+            physicalMemoryBytes: 8_000_000_000,
+            availableMemoryBytes: 100_000_000,
+            residentMemoryBytes: 7_000_000_000,
+            availableStorageBytes: 10_000_000_000,
+            thermalState: "nominal",
+            memoryPressure: "critical"
+        )
+        XCTAssertTrue(
+            CameraResourceHealth.evaluate(
+                snapshot: criticalMemory,
+                plan: ResourceFeatureGate.plan(snapshot: criticalMemory, profile: .unknown)
+            ).shouldPresentWarning
+        )
+
+        let unknownThermalCriticalMemory = CameraResourceHealth.evaluate(
+            snapshot: criticalMemory,
+            plan: ResourceFeatureGate.plan(snapshot: criticalMemory, profile: .unknown),
+            thermalStateOverride: "unknown"
+        )
+        XCTAssertEqual(unknownThermalCriticalMemory.statusTitle, "위험")
+        XCTAssertEqual(
+            unknownThermalCriticalMemory.statusSymbolName,
+            "exclamationmark.triangle.fill"
+        )
+
+        let pressureToken = CameraResourcePressureToken(
+            lifecycleGeneration: 7,
+            recordingEpoch: 11
+        )
+        XCTAssertTrue(pressureToken.matches(lifecycleGeneration: 7, recordingEpoch: 11))
+        XCTAssertFalse(pressureToken.matches(lifecycleGeneration: 8, recordingEpoch: 11))
+        XCTAssertFalse(pressureToken.matches(lifecycleGeneration: 7, recordingEpoch: 12))
     }
 
     func testDNGMetadataBuildsCalibrationProfile() throws {
