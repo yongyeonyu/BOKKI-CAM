@@ -2246,7 +2246,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     ) -> CGPoint {
         MultiPhotoFocusPointMapper.devicePoint(
             fromDisplayPoint: point,
-            videoRotationDegrees: Double(previewRotationAngle(for: role)),
+            videoRotationDegrees: Double(videoRotationAngle),
             isMirrored: role == .front
         )
     }

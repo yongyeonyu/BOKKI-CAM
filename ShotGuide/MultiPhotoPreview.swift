@@ -288,6 +288,7 @@ struct MultiPhotoPreview: View {
         ZStack(alignment: .topLeading) {
             MultiPhotoTextureView(
                 role: role,
+                rotationAngle: videoRotationAngle,
                 coordinator: surfaces
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -601,6 +602,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     private struct SurfaceSlot {
         var front: SurfaceFrame?
         var back: SurfaceFrame?
+        var rotationAngle: CGFloat = 0
         var swapGate = MultiPhotoPreviewFrameSwapGate()
         var latestSourceGeneration: UInt64?
         var inputFrameCount = 0
@@ -726,7 +728,11 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
-    func register(_ view: MTKView, for role: MultiCameraRole) {
+    func register(
+        _ view: MTKView,
+        for role: MultiCameraRole,
+        rotationAngle: CGFloat
+    ) {
         view.device = device
         view.delegate = self
         view.framebufferOnly = false
@@ -735,11 +741,23 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.isPaused = true
         view.autoResizeDrawable = true
         view.backgroundColor = .black
+        let normalizedRotationAngle = Self.normalizedRotationAngle(rotationAngle)
+        var rotationChanged = false
         stateLock.withLock {
             views[ObjectIdentifier(view)] = WeakMetalView(view: view, role: role)
             var slot = slots[role] ?? SurfaceSlot()
+            if slot.rotationAngle != normalizedRotationAngle {
+                slot.rotationAngle = normalizedRotationAngle
+                rotationChanged = true
+            }
             slot.needsDraw = slot.front != nil
             slots[role] = slot
+        }
+        if rotationChanged {
+            CameraDiagnostics.shared.record("multi_photo_renderer_rotation_changed", fields: [
+                "role": role.rawValue,
+                "rotation_angle": String(format: "%.1f", normalizedRotationAngle)
+            ])
         }
     }
 
@@ -890,8 +908,11 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             }
             if let front = slot.front {
                 newAvailableRoles.insert(role)
-                newAspectRatios[role] = CGFloat(front.texture.width)
-                    / CGFloat(max(front.texture.height, 1))
+                newAspectRatios[role] = Self.displayAspectRatio(
+                    width: front.texture.width,
+                    height: front.texture.height,
+                    rotationAngle: slot.rotationAngle
+                )
                 if slot.needsDraw {
                     rolesToDraw.insert(role)
                     slot.needsDraw = false
@@ -1039,11 +1060,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     }
 
     func draw(in view: MTKView) {
-        let frame: SurfaceFrame? = stateLock.withLock {
+        let renderState: (frame: SurfaceFrame, rotationAngle: CGFloat)? = stateLock.withLock {
             guard let role = views[ObjectIdentifier(view)]?.role else { return nil }
-            return slots[role]?.front
+            guard let slot = slots[role], let frame = slot.front else { return nil }
+            return (frame, slot.rotationAngle)
         }
-        guard let frame else { return }
+        guard let renderState else { return }
+        let frame = renderState.frame
         guard let imageContext,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -1063,10 +1086,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             }
             return
         }
-        // AVCaptureConnection already applies the requested video rotation and
-        // front-camera mirroring. This flip only reconciles Metal and Core Image
-        // texture coordinates, so every role keeps the same display transform.
-        let source = textureImage.oriented(.downMirrored)
+        // Keep frame delivery in the sensor's native orientation to avoid three
+        // hardware rotation passes. The existing GPU render applies the shared
+        // source-to-display rotation after reconciling Metal texture coordinates.
+        let source = Self.orientedImage(
+            textureImage.oriented(.downMirrored),
+            rotationAngle: renderState.rotationAngle
+        )
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let normalized = source.transformed(by: CGAffineTransform(
             translationX: -source.extent.minX,
@@ -1109,6 +1135,42 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         }
         commandBuffer.commit()
     }
+
+    private static func orientedImage(
+        _ image: CIImage,
+        rotationAngle: CGFloat
+    ) -> CIImage {
+        let rotated = image.transformed(by: CGAffineTransform(
+            rotationAngle: -normalizedRotationAngle(rotationAngle) * .pi / 180
+        ))
+        return rotated.transformed(by: CGAffineTransform(
+            translationX: -rotated.extent.minX,
+            y: -rotated.extent.minY
+        ))
+    }
+
+    private static func displayAspectRatio(
+        width: Int,
+        height: Int,
+        rotationAngle: CGFloat
+    ) -> CGFloat {
+        let sourceBounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(max(width, 1)),
+            height: CGFloat(max(height, 1))
+        )
+        let displayBounds = sourceBounds.applying(CGAffineTransform(
+            rotationAngle: normalizedRotationAngle(rotationAngle) * .pi / 180
+        ))
+        return abs(displayBounds.width) / max(abs(displayBounds.height), 1)
+    }
+
+    private static func normalizedRotationAngle(_ angle: CGFloat) -> CGFloat {
+        guard angle.isFinite else { return 0 }
+        let normalized = angle.truncatingRemainder(dividingBy: 360)
+        return normalized >= 0 ? normalized : normalized + 360
+    }
 }
 
 private final class MultiPhotoMetalView: MTKView {
@@ -1117,17 +1179,18 @@ private final class MultiPhotoMetalView: MTKView {
 
 private struct MultiPhotoTextureView: UIViewRepresentable {
     let role: MultiCameraRole
+    let rotationAngle: CGFloat
     let coordinator: MultiPhotoPreviewSurfaceCoordinator
 
     func makeUIView(context: Context) -> MultiPhotoMetalView {
         let view = MultiPhotoMetalView()
         view.surfaceCoordinator = coordinator
-        coordinator.register(view, for: role)
+        coordinator.register(view, for: role, rotationAngle: rotationAngle)
         return view
     }
 
     func updateUIView(_ view: MultiPhotoMetalView, context: Context) {
-        coordinator.register(view, for: role)
+        coordinator.register(view, for: role, rotationAngle: rotationAngle)
     }
 
     static func dismantleUIView(_ view: MultiPhotoMetalView, coordinator: ()) {
