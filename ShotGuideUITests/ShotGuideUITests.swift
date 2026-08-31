@@ -774,6 +774,20 @@ final class ShotGuideUITests: XCTestCase {
             return
         }
 
+        func dragToAdjacentMode(forward: Bool) {
+            let start = modePicker.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
+            )
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(
+                    CGVector(dx: forward ? -50 : 50, dy: 0)
+                ),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+        }
+
         var passed: [String] = []
         for targetIndex in available.indices {
             while currentIndex != targetIndex {
@@ -781,11 +795,7 @@ final class ShotGuideUITests: XCTestCase {
                 let nextIndex = currentIndex + (movingForward ? 1 : -1)
                 let expectedMode = available[nextIndex]
                 let previous = modePicker.value as? String ?? ""
-                if movingForward {
-                    modePicker.swipeLeft()
-                } else {
-                    modePicker.swipeRight()
-                }
+                dragToAdjacentMode(forward: movingForward)
                 XCTAssertEqual(
                     waitForValueChange(in: modePicker, from: previous, timeout: 45),
                     expectedMode,
