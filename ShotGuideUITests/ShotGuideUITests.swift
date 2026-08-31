@@ -1090,6 +1090,49 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testAudioInputMetersUseVerticalNonOverlappingLayoutOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "세로 마이크 레벨 미터 geometry 검증은 simulator에서 실행합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestAudioLevelMeters"
+        ]
+        launchAndAssertSurface()
+        allowPhotoLibraryPromptIfNeeded()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let front = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.front")
+            .firstMatch
+        let back = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.back")
+            .firstMatch
+        let unused = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.unused")
+            .firstMatch
+        for meter in [front, back, unused] {
+            XCTAssertTrue(meter.waitForExistence(timeout: 10))
+            XCTAssertGreaterThan(meter.frame.height, meter.frame.width * 2)
+        }
+
+        XCTAssertLessThan(front.frame.midX, back.frame.midX)
+        XCTAssertLessThan(back.frame.midX, unused.frame.midX)
+        XCTAssertFalse(front.frame.intersects(back.frame))
+        XCTAssertFalse(back.frame.intersects(unused.frame))
+        XCTAssertLessThan(abs(front.frame.midY - back.frame.midY), 2)
+        XCTAssertLessThan(abs(back.frame.midY - unused.frame.midY), 2)
+
+        let liveMeters = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertEqual(liveMeters.count, 3)
+        XCTAssertTrue(liveMeters.allElementsBoundByIndex.allSatisfy {
+            ($0.value as? String)?.contains(" update ") == true
+        })
+        keepScreenshot("CAM30MIC01 vertical audio level meters")
+    }
+
     func testDualCaptureShowsThreeAudioInputLanes() throws {
         try XCTSkipIf(isSimulator, "멀티캠 마이크 route는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
@@ -2178,6 +2221,20 @@ final class ShotGuideUITests: XCTestCase {
         let alert = app.alerts["기기 상태 경고"]
         if alert.waitForExistence(timeout: 2) {
             alert.buttons["확인"].tap()
+        }
+    }
+
+    private func allowPhotoLibraryPromptIfNeeded() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alert = springboard.alerts.firstMatch
+        guard alert.waitForExistence(timeout: 2) else { return }
+        for label in ["전체 접근 허용", "Allow Full Access", "Allow Access to All Photos"] {
+            let button = alert.buttons[label]
+            if button.exists {
+                button.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+                return
+            }
         }
     }
 

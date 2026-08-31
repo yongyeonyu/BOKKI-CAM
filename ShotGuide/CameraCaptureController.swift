@@ -2954,6 +2954,9 @@ final class CameraCaptureController: ObservableObject {
                     activeCaptureGraph = .single
                     activeCaptureSignature = plan.signature
                     levelMonitor.start()
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAudioLevelMeters") {
+                        audioWaveforms = Self.simulatorAudioLevelMeterSnapshots
+                    }
                 } catch {
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     accessState = .unavailable
@@ -6601,6 +6604,47 @@ final class CameraCaptureController: ObservableObject {
     }
 
 #if targetEnvironment(simulator)
+    private static var simulatorAudioLevelMeterSnapshots: [AudioWaveformSnapshot] {
+        [
+            AudioWaveformSnapshot(
+                routeID: "front",
+                label: "전면 마이크",
+                samples: Array(repeating: 0.12, count: 48),
+                rmsDecibels: -18,
+                peakDecibels: -8,
+                peakHoldDecibels: -4,
+                isClipping: false,
+                isShared: false,
+                presentationTime: 0,
+                updateSequence: 1
+            ),
+            AudioWaveformSnapshot(
+                routeID: "back",
+                label: "후면 마이크",
+                samples: Array(repeating: 0.07, count: 48),
+                rmsDecibels: -24,
+                peakDecibels: -14,
+                peakHoldDecibels: -10,
+                isClipping: false,
+                isShared: false,
+                presentationTime: 0,
+                updateSequence: 1
+            ),
+            AudioWaveformSnapshot(
+                routeID: "unused",
+                label: "미사용 마이크",
+                samples: Array(repeating: 0.03, count: 48),
+                rmsDecibels: -32,
+                peakDecibels: -22,
+                peakHoldDecibels: -18,
+                isClipping: false,
+                isShared: false,
+                presentationTime: 0,
+                updateSequence: 1
+            )
+        ]
+    }
+
     private static var simulatorDemoCapability: CaptureCapability {
         var capability = CaptureCapability()
         capability.lenses = [

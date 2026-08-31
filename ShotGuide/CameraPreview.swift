@@ -545,10 +545,11 @@ struct AdjustableAudioWaveformOverlay: View {
                     .frame(width: min(max(240, proxy.size.width - 36), 360))
                     .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
             } else {
-                ForEach(Array(snapshots.prefix(3).enumerated()), id: \.element.id) { index, snapshot in
+                ForEach(Array(visibleSnapshots.enumerated()), id: \.element.id) { index, snapshot in
                     AdjustableAudioWaveformCard(
                         snapshot: snapshot,
                         index: index,
+                        slotCount: visibleSnapshots.count,
                         containerSize: proxy.size,
                         isGlobalEditing: isGlobalEditing
                     )
@@ -558,6 +559,17 @@ struct AdjustableAudioWaveformOverlay: View {
         .ignoresSafeArea()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.audio.waveform")
+    }
+
+    private var visibleSnapshots: [AudioWaveformSnapshot] {
+        Array(snapshots.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) }
+    }
+
+    private func routeRank(_ routeID: String) -> Int {
+        if routeID.localizedCaseInsensitiveContains("front") { return 0 }
+        if routeID.localizedCaseInsensitiveContains("back") { return 1 }
+        if routeID.localizedCaseInsensitiveContains("unused") { return 2 }
+        return 3
     }
 }
 
@@ -577,6 +589,7 @@ private struct AdjustableAudioWaveformCard: View {
     init(
         snapshot: AudioWaveformSnapshot,
         index: Int,
+        slotCount: Int,
         containerSize: CGSize,
         isGlobalEditing: Bool
     ) {
@@ -585,19 +598,25 @@ private struct AdjustableAudioWaveformCard: View {
         self.containerSize = containerSize
         self.isGlobalEditing = isGlobalEditing
         let key = Self.storageKey(for: snapshot.routeID)
-        _normalizedX = AppStorage(wrappedValue: 0.5, "camera.waveform.route.\(key).x")
-        _normalizedY = AppStorage(
-            wrappedValue: Self.defaultY(for: snapshot.routeID, index: index),
-            "camera.waveform.route.\(key).y"
+        _normalizedX = AppStorage(
+            wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
+            "camera.waveform.route.\(key).vertical.v1.x"
         )
-        _scale = AppStorage(wrappedValue: 1, "camera.waveform.route.\(key).scale")
+        _normalizedY = AppStorage(
+            wrappedValue: 0.60,
+            "camera.waveform.route.\(key).vertical.v1.y"
+        )
+        _scale = AppStorage(
+            wrappedValue: 1,
+            "camera.waveform.route.\(key).vertical.v1.scale"
+        )
     }
 
     private var isEditing: Bool { isGlobalEditing || isIndividuallyEditing }
 
     var body: some View {
-        let baseWidth = min(max(200, containerSize.width - 36), 320)
-        let baseHeight: CGFloat = 50
+        let baseWidth = min(76, max(62, containerSize.width * 0.18))
+        let baseHeight = min(216, max(168, containerSize.height * 0.26))
         let width = baseWidth * scale
         let height = baseHeight * scale
         let x = min(max(normalizedX * containerSize.width, width / 2 + 12), containerSize.width - width / 2 - 12)
@@ -608,11 +627,11 @@ private struct AdjustableAudioWaveformCard: View {
             .scaleEffect(scale)
             .overlay {
                 if isEditing {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .onLongPressGesture(minimumDuration: 0.45) {
                 isIndividuallyEditing.toggle()
                 CameraDiagnostics.shared.record("audio_waveform_edit_toggled", fields: [
@@ -663,7 +682,8 @@ private struct AdjustableAudioWaveformCard: View {
             "orientation": UIDevice.current.orientation.rawValue.description,
             "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
             "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
-            "scale": scale.formatted(.number.precision(.fractionLength(2)))
+            "scale": scale.formatted(.number.precision(.fractionLength(2))),
+            "layout": "vertical_level_meter"
         ])
     }
 
@@ -684,11 +704,15 @@ private struct AdjustableAudioWaveformCard: View {
         return "shotguide.audio.waveform.shared"
     }
 
-    private static func defaultY(for routeID: String, index: Int) -> Double {
-        if routeID.localizedCaseInsensitiveContains("front") { return 0.62 }
-        if routeID.localizedCaseInsensitiveContains("back") { return 0.70 }
-        if routeID.localizedCaseInsensitiveContains("unused") { return 0.78 }
-        return min(0.82, 0.66 + Double(index) * 0.08)
+    private static func defaultX(index: Int, slotCount: Int) -> Double {
+        switch slotCount {
+        case ...1:
+            return 0.50
+        case 2:
+            return index == 0 ? 0.39 : 0.61
+        default:
+            return [0.30, 0.50, 0.70][min(index, 2)]
+        }
     }
 }
 
@@ -697,45 +721,46 @@ struct AudioWaveformCard: View {
     var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
-            HStack(spacing: 5) {
-                Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
-                Text(snapshot.label)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
+        VStack(spacing: compact ? 5 : 7) {
+            Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
+                .font(.caption.weight(.semibold))
+
+            Text(snapshot.label)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.72)
+                .multilineTextAlignment(.center)
+
+            VerticalAudioLevelMeter(
+                rmsDecibels: snapshot.rmsDecibels,
+                peakDecibels: snapshot.peakDecibels,
+                peakHoldDecibels: snapshot.peakHoldDecibels,
+                isClipping: snapshot.isClipping,
+                color: waveformColor,
+                updateSequence: snapshot.updateSequence
+            )
+            .frame(width: compact ? 22 : 26)
+
+            VStack(spacing: 1) {
                 Text(levelText)
-                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.78))
-                    .monospacedDigit()
+                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
+                Text("H \(Int(snapshot.peakHoldDecibels.rounded()))")
+                    .foregroundStyle(.white.opacity(0.56))
             }
             .font(.caption2.weight(.semibold))
-
-            GeometryReader { proxy in
-                ZStack {
-                    Path { path in
-                        guard snapshot.samples.count > 1 else { return }
-                        let centerY = proxy.size.height / 2
-                        let step = proxy.size.width / CGFloat(snapshot.samples.count - 1)
-                        for (index, sample) in snapshot.samples.enumerated() {
-                            let x = CGFloat(index) * step
-                            let height = max(2, normalizedHeight(sample) * proxy.size.height)
-                            path.move(to: CGPoint(x: x, y: centerY - height / 2))
-                            path.addLine(to: CGPoint(x: x, y: centerY + height / 2))
-                        }
-                    }
-                    .stroke(waveformColor, lineWidth: 1.5)
-
-                    PeakHoldLines(decibels: snapshot.peakHoldDecibels)
-                }
-            }
-            .frame(height: compact ? 18 : 32)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, compact ? 7 : 9)
-        .padding(.vertical, compact ? 4 : 7)
-        .frame(maxWidth: .infinity)
-        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, compact ? 8 : 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(snapshot.label), 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨")
+        .accessibilityLabel(
+            "\(snapshot.label), 현재 \(Int(snapshot.rmsDecibels.rounded())) 데시벨, 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨"
+        )
         .accessibilityValue(
             "\(snapshot.isClipping ? "clipping" : "live") update \(snapshot.updateSequence)"
         )
@@ -753,31 +778,59 @@ struct AudioWaveformCard: View {
     private var levelText: String {
         if snapshot.isClipping { return "CLIP" }
         if snapshot.rmsDecibels <= -75 { return "무음" }
-        return "\(Int(snapshot.peakDecibels.rounded())) dB · H \(Int(snapshot.peakHoldDecibels.rounded()))"
-    }
-
-    private func normalizedHeight(_ amplitude: Float) -> CGFloat {
-        let decibels = 20 * log10(max(CGFloat(amplitude), 0.001))
-        return min(1, max(0, (decibels + 60) / 60))
+        return "\(Int(snapshot.rmsDecibels.rounded())) dB"
     }
 }
 
-private struct PeakHoldLines: View {
-    let decibels: Float
+private struct VerticalAudioLevelMeter: View {
+    let rmsDecibels: Float
+    let peakDecibels: Float
+    let peakHoldDecibels: Float
+    let isClipping: Bool
+    let color: Color
+    let updateSequence: UInt64
 
     var body: some View {
         GeometryReader { proxy in
-            let normalized = min(1, max(0, (CGFloat(decibels) + 60) / 60))
-            let offset = normalized * proxy.size.height / 2
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: proxy.size.height / 2 - offset))
-                path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height / 2 - offset))
-                path.move(to: CGPoint(x: 0, y: proxy.size.height / 2 + offset))
-                path.addLine(to: CGPoint(x: proxy.size.width, y: proxy.size.height / 2 + offset))
+            let rmsHeight = max(2, proxy.size.height * normalized(rmsDecibels))
+            let peakY = proxy.size.height * (1 - normalized(peakDecibels))
+            let holdY = proxy.size.height * (1 - normalized(peakHoldDecibels))
+
+            ZStack(alignment: .bottom) {
+                Capsule()
+                    .fill(.white.opacity(0.12))
+
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(.red.opacity(0.22))
+                        .frame(height: proxy.size.height * 0.10)
+                    Spacer(minLength: 0)
+                }
+                .clipShape(Capsule())
+
+                Capsule()
+                    .fill(isClipping ? Color.red : color)
+                    .frame(height: rmsHeight)
+                    .animation(.linear(duration: 0.06), value: updateSequence)
+
+                Path { path in
+                    path.move(to: CGPoint(x: -4, y: peakY))
+                    path.addLine(to: CGPoint(x: proxy.size.width + 4, y: peakY))
+                }
+                .stroke(.white.opacity(0.92), lineWidth: 1.4)
+
+                Path { path in
+                    path.move(to: CGPoint(x: -4, y: holdY))
+                    path.addLine(to: CGPoint(x: proxy.size.width + 4, y: holdY))
+                }
+                .stroke(.white.opacity(0.56), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
             }
-            .stroke(.white.opacity(0.42), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
         }
         .accessibilityHidden(true)
+    }
+
+    private func normalized(_ decibels: Float) -> CGFloat {
+        min(1, max(0, (CGFloat(decibels) + 60) / 60))
     }
 }
 
