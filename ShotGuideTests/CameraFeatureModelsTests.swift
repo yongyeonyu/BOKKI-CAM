@@ -1063,7 +1063,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(overBudget.isSupported)
     }
 
-    func testDualCaptureManifestReportsNonNegativeOffsetsFromSharedEpoch() {
+    func testDualCaptureManifestReportsNonNegativeOffsetsFromSharedEpoch() throws {
         let manifest = DualCaptureSyncManifest(
             commonStartSeconds: 4,
             frontFirstSampleSeconds: 4,
@@ -1078,6 +1078,81 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(manifest.frontOffsetSeconds, 0, accuracy: 0.0001)
         XCTAssertEqual(manifest.backOffsetSeconds, 0.033, accuracy: 0.0001)
+        let legacyRoundTrip = try JSONDecoder().decode(
+            DualCaptureSyncManifest.self,
+            from: JSONEncoder().encode(manifest)
+        )
+        XCTAssertNil(legacyRoundTrip.recordingConfiguration)
+    }
+
+    func testAppliedDualConfigurationProducesImmutableCaptureContract() throws {
+        let requested = DualCaptureVideoConfiguration(
+            resolution: .uhd4K,
+            frameRate: 60,
+            frontResolution: .hd1080,
+            frontFrameRate: 30,
+            backResolution: .uhd4K,
+            backFrameRate: 60,
+            codec: .hevc,
+            hdrEnabled: true
+        )
+        let applied = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            frontResolution: .hd1080,
+            frontFrameRate: 30,
+            backResolution: .hd1080,
+            backFrameRate: 24,
+            codec: .hevc,
+            hdrEnabled: true
+        )
+        let readback = DualCaptureAppliedVideoConfiguration(
+            requested: requested,
+            applied: applied,
+            frontWidth: 1_920,
+            frontHeight: 1_080,
+            backWidth: 1_920,
+            backHeight: 1_080,
+            didFallback: true,
+            frontFrameRate: 29.97,
+            backFrameRate: 23.976,
+            fallbackReasons: ["hardware_cost"]
+        )
+
+        let contract = readback.captureContract(
+            assignedAudioRouteIDs: ["front-route", "back-route", "front-route"],
+            savesPerRouteWAV: true,
+            storagePolicy: .originalAndProcessed
+        )
+
+        XCTAssertEqual(contract.front?.width, 1_920)
+        XCTAssertEqual(contract.front?.frameRate, 29.97)
+        XCTAssertEqual(contract.back?.height, 1_080)
+        XCTAssertEqual(contract.back?.frameRate, 23.976)
+        XCTAssertEqual(contract.front?.codec, CaptureVideoCodec.hevc.rawValue)
+        XCTAssertEqual(contract.front?.colorSpace, "ITU-R BT.2020 HLG")
+        XCTAssertEqual(contract.audio.assignedRouteIDs, ["front-route", "back-route"])
+        XCTAssertTrue(contract.audio.savePerRouteWAV)
+        XCTAssertEqual(contract.storagePolicy, .originalAndProcessed)
+
+        let manifest = DualCaptureSyncManifest(
+            commonStartSeconds: 1,
+            frontFirstSampleSeconds: 1,
+            backFirstSampleSeconds: 1,
+            audioFirstSampleSeconds: 1,
+            frontFrameCount: 1,
+            backFrameCount: 1,
+            audioSampleCount: 1,
+            frontVideoURL: URL(fileURLWithPath: "/tmp/front.mov"),
+            backVideoURL: URL(fileURLWithPath: "/tmp/back.mov"),
+            audioURL: nil,
+            recordingConfiguration: contract
+        )
+        let decoded = try JSONDecoder().decode(
+            DualCaptureSyncManifest.self,
+            from: JSONEncoder().encode(manifest)
+        )
+        XCTAssertEqual(decoded.recordingConfiguration, contract)
     }
 
     func testDualAspectLensConfigurationRequiresTwoDistinctLenses() {

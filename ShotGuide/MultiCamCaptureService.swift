@@ -131,6 +131,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     let backVideoURL: URL
     let audioURL: URL?
     let audioStems: [DualCaptureAudioStem]
+    let recordingConfiguration: DualRecordingConfiguration?
 
     init(
         commonStartSeconds: Double,
@@ -143,7 +144,8 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         frontVideoURL: URL,
         backVideoURL: URL,
         audioURL: URL?,
-        audioStems: [DualCaptureAudioStem] = []
+        audioStems: [DualCaptureAudioStem] = [],
+        recordingConfiguration: DualRecordingConfiguration? = nil
     ) {
         self.commonStartSeconds = commonStartSeconds
         self.frontFirstSampleSeconds = frontFirstSampleSeconds
@@ -156,6 +158,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         self.backVideoURL = backVideoURL
         self.audioURL = audioURL
         self.audioStems = audioStems
+        self.recordingConfiguration = recordingConfiguration
     }
 
     var frontOffsetSeconds: Double {
@@ -424,6 +427,38 @@ struct DualCaptureAppliedVideoConfiguration: Codable, Equatable, Sendable {
         self.frontFrameRate = frontFrameRate
         self.backFrameRate = backFrameRate
         self.fallbackReasons = fallbackReasons
+    }
+
+    func captureContract(
+        assignedAudioRouteIDs: [String],
+        finalMixRouteIDs: [String] = [],
+        savesPerRouteWAV: Bool,
+        storagePolicy: CaptureOutputStoragePolicy
+    ) -> DualRecordingConfiguration {
+        let colorSpace = applied.hdrEnabled ? "ITU-R BT.2020 HLG" : nil
+        return DualRecordingConfiguration(
+            front: CaptureFormatDescriptor(
+                width: frontWidth,
+                height: frontHeight,
+                frameRate: frontFrameRate ?? applied.frameRate(for: .front),
+                codec: applied.codec.rawValue,
+                colorSpace: colorSpace
+            ),
+            back: CaptureFormatDescriptor(
+                width: backWidth,
+                height: backHeight,
+                frameRate: backFrameRate ?? applied.frameRate(for: .back),
+                codec: applied.codec.rawValue,
+                colorSpace: colorSpace
+            ),
+            audio: AudioMixProfile(
+                assignedRouteIDs: assignedAudioRouteIDs,
+                finalMixRouteIDs: finalMixRouteIDs,
+                savePerRouteWAV: savesPerRouteWAV,
+                preserveAllSpeech: true
+            ),
+            storagePolicy: storagePolicy
+        )
     }
 }
 
@@ -906,6 +941,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let backVideoRotationAngle: CGFloat
     private let frontMetadataSnapshot: CaptureMetadataSnapshot?
     private let backMetadataSnapshot: CaptureMetadataSnapshot?
+    private let recordingConfiguration: DualRecordingConfiguration?
     private var frontWriter: AVAssetWriter?
     private var backWriter: AVAssetWriter?
     private var stemWriters: [String: AVAssetWriter] = [:]
@@ -981,6 +1017,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         frontMetadataFields: [String: String] = [:],
         backMetadataFields: [String: String] = [:],
+        recordingConfiguration: DualRecordingConfiguration? = nil,
         storageBudget: DualCaptureStorageBudget? = nil
     ) {
         self.frontURL = frontURL
@@ -1003,6 +1040,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         self.videoRotationAngle = videoRotationAngle
         self.frontVideoRotationAngle = frontVideoRotationAngle ?? videoRotationAngle
         self.backVideoRotationAngle = backVideoRotationAngle ?? videoRotationAngle
+        self.recordingConfiguration = recordingConfiguration
         frontMetadataSnapshot = metadataSnapshot?.addingMediaFields(
             frontMetadataFields.merging(["cameraRole": "front"]) { current, _ in current }
         )
@@ -1273,7 +1311,8 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             frontVideoURL: frontURL,
             backVideoURL: backURL,
             audioURL: compatibilityAudioURL,
-            audioStems: audioStems
+            audioStems: audioStems,
+            recordingConfiguration: recordingConfiguration
         )
     }
 
@@ -3449,7 +3488,8 @@ actor MultiCamCaptureService {
 
     func startRecording(
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        previewFrameDelivery: Bool = true
+        previewFrameDelivery: Bool = true,
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly
     ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
@@ -3469,6 +3509,11 @@ actor MultiCamCaptureService {
         let writerCodec: AVVideoCodecType = appliedVideoConfiguration.applied.codec == .h264
             ? .h264
             : .hevc
+        let recordingConfiguration = appliedVideoConfiguration.captureContract(
+            assignedAudioRouteIDs: [frontAudioRouteID, backAudioRouteID].compactMap { $0 },
+            savesPerRouteWAV: !unusedRoutes.isEmpty,
+            storagePolicy: storagePolicy
+        )
         let recorder = DualCaptureRecordingCoordinator(
             frontURL: frontURL,
             backURL: backURL,
@@ -3493,6 +3538,7 @@ actor MultiCamCaptureService {
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: frontInput?.device),
             backMetadataFields: publicCameraMetadataFields(for: backInput?.device),
+            recordingConfiguration: recordingConfiguration,
             storageBudget: currentStorageBudget()
         )
         self.recorder = recorder
@@ -3541,6 +3587,8 @@ actor MultiCamCaptureService {
             "back_resolution": appliedVideoConfiguration.applied.resolution(for: .back).rawValue,
             "back_frame_rate": String(appliedVideoConfiguration.applied.frameRate(for: .back)),
             "codec": appliedVideoConfiguration.applied.codec.rawValue,
+            "output_storage_policy": storagePolicy.rawValue,
+            "recording_contract": "DualRecordingConfiguration",
             "video_sink": "direct_append",
             "preview_frame_delivery": String(previewFrameDelivery),
             "rotation_angle": String(describing: recordingRotationAngle)
@@ -5418,7 +5466,8 @@ actor DualAspectLensCaptureService {
             frontVideoURL: derivatives.vertical.fileURL,
             backVideoURL: derivatives.horizontal.fileURL,
             audioURL: manifest.audioURL,
-            audioStems: manifest.audioStems
+            audioStems: manifest.audioStems,
+            recordingConfiguration: manifest.recordingConfiguration
         )
         let manifestURL = derivatives.vertical.fileURL.deletingLastPathComponent().appendingPathComponent("sync.json")
         try CameraPrivacySanitizer.sanitizedJSONData(processedManifest).write(

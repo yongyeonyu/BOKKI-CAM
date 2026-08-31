@@ -4212,7 +4212,8 @@ final class CameraCaptureController: ObservableObject {
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
-                        previewFrameDelivery: activeDualPreviewLUT != nil
+                        previewFrameDelivery: activeDualPreviewLUT != nil,
+                        storagePolicy: captureSettings.outputStoragePolicy
                     )
                 } else {
                     await captureService.setVideoFrameSink(
