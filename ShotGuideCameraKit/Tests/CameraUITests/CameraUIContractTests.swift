@@ -55,4 +55,38 @@ final class CameraUIContractTests: XCTestCase {
             CameraGridSelectionState(preset: .fourByFour, overlaySlot: nil)
         )
     }
+
+    func testGridLayersSupportClampedDynamicDimensions() {
+        let fiveByFive = CameraGridLayer.nByN(5, id: "five")
+        XCTAssertEqual(fiveByFive.resolvedDimension, 5)
+        XCTAssertEqual(fiveByFive.segments(in: CGSize(width: 300, height: 600)).count, 8)
+
+        let belowMinimum = CameraGridLayer(id: "minimum", dimension: 1)
+        XCTAssertEqual(belowMinimum.resolvedDimension, CameraGridLayerKind.minimumDimension)
+
+        let aboveMaximum = CameraGridLayer(id: "maximum", dimension: 100)
+        XCTAssertEqual(aboveMaximum.resolvedDimension, CameraGridLayerKind.maximumDimension)
+        XCTAssertEqual(
+            aboveMaximum.segments(in: CGSize(width: 300, height: 600)).count,
+            (CameraGridLayerKind.maximumDimension - 1) * 2
+        )
+    }
+
+    func testGridAndPathStylesRoundTripAsAdditiveUIConfiguration() throws {
+        let style = CameraOverlayStrokeStyle(
+            color: CameraOverlayColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 0.7),
+            lineWidth: 3.5,
+            dash: [7, 2]
+        )
+        let layers = [
+            CameraGridLayer(id: "thirds", preset: .thirds, strokeStyle: style),
+            CameraGridLayer(id: "dynamic", dimension: 6, strokeStyle: .defaultGrid)
+        ]
+        let encoded = try JSONEncoder().encode(layers)
+        let decoded = try JSONDecoder().decode([CameraGridLayer].self, from: encoded)
+
+        XCTAssertEqual(decoded, layers)
+        XCTAssertEqual(style.dash, [7, 2])
+        XCTAssertEqual(style.lineWidth, 3.5)
+    }
 }

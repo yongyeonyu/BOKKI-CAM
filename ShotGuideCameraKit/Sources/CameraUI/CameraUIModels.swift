@@ -1,6 +1,59 @@
 import CoreGraphics
 import Foundation
 
+public struct CameraOverlayColor: Codable, Equatable, Sendable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+    public let alpha: Double
+
+    public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
+        self.red = Self.clamp(red)
+        self.green = Self.clamp(green)
+        self.blue = Self.clamp(blue)
+        self.alpha = Self.clamp(alpha)
+    }
+
+    public static let white = CameraOverlayColor(red: 1, green: 1, blue: 1)
+    public static let gridWhite = CameraOverlayColor(red: 1, green: 1, blue: 1, alpha: 0.62)
+    public static let pathYellow = CameraOverlayColor(red: 1, green: 1, blue: 0, alpha: 0.88)
+
+    private static func clamp(_ value: Double) -> Double {
+        min(max(value.isFinite ? value : 0, 0), 1)
+    }
+}
+
+public struct CameraOverlayStrokeStyle: Codable, Equatable, Sendable {
+    public let color: CameraOverlayColor
+    public let lineWidth: Double?
+    public let dash: [Double]
+
+    public init(
+        color: CameraOverlayColor,
+        lineWidth: Double? = nil,
+        dash: [Double] = []
+    ) {
+        self.color = color
+        self.lineWidth = lineWidth.map { min(max($0.isFinite ? $0 : 0, 0), 100) }
+        self.dash = dash.compactMap { value in
+            guard value.isFinite, value > 0 else { return nil }
+            return min(value, 100)
+        }
+    }
+
+    public static let defaultGrid = CameraOverlayStrokeStyle(
+        color: .gridWhite,
+        lineWidth: 1,
+        dash: [5, 5]
+    )
+
+    public static let defaultPath = CameraOverlayStrokeStyle(
+        color: .pathYellow
+    )
+}
+
+public typealias CameraOverlayPathStrokeOverrides = [Int: CameraOverlayStrokeStyle]
+
 public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case off
     case thirds
@@ -128,6 +181,115 @@ public enum CameraGridSelectionMigration {
         return CameraGridSelectionState(
             preset: legacyEnabled == true ? .thirds : .off,
             overlaySlot: nil
+        )
+    }
+}
+
+public enum CameraGridLayerKind: Codable, Equatable, Sendable {
+    case preset(CameraGridPreset)
+    case nByN(Int)
+
+    public static let minimumDimension = 3
+    public static let maximumDimension = 32
+
+    public var resolvedDimension: Int? {
+        guard case let .nByN(dimension) = self else { return nil }
+        return min(max(dimension, Self.minimumDimension), Self.maximumDimension)
+    }
+
+    public func segments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        switch self {
+        case let .preset(preset):
+            return preset.segments(in: size)
+        case let .nByN(dimension):
+            let resolvedDimension = min(
+                max(dimension, Self.minimumDimension),
+                Self.maximumDimension
+            )
+            let fractions = (1..<resolvedDimension).map { CGFloat($0) / CGFloat(resolvedDimension) }
+            return fractions.flatMap { fraction in
+                [
+                    (CGPoint(x: fraction * size.width, y: 0), CGPoint(x: fraction * size.width, y: size.height)),
+                    (CGPoint(x: 0, y: fraction * size.height), CGPoint(x: size.width, y: fraction * size.height))
+                ]
+            }
+        }
+    }
+}
+
+public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let kind: CameraGridLayerKind
+    public let strokeStyle: CameraOverlayStrokeStyle
+    public let isVisible: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: CameraGridLayerKind,
+        strokeStyle: CameraOverlayStrokeStyle = .defaultGrid,
+        isVisible: Bool = true
+    ) {
+        self.id = id
+        self.kind = kind
+        self.strokeStyle = strokeStyle
+        self.isVisible = isVisible
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        preset: CameraGridPreset,
+        strokeStyle: CameraOverlayStrokeStyle = .defaultGrid,
+        isVisible: Bool = true
+    ) {
+        self.init(
+            id: id,
+            kind: .preset(preset),
+            strokeStyle: strokeStyle,
+            isVisible: isVisible
+        )
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        dimension: Int,
+        strokeStyle: CameraOverlayStrokeStyle = .defaultGrid,
+        isVisible: Bool = true
+    ) {
+        self.init(
+            id: id,
+            kind: .nByN(dimension),
+            strokeStyle: strokeStyle,
+            isVisible: isVisible
+        )
+    }
+
+    public var resolvedDimension: Int? { kind.resolvedDimension }
+
+    public var isRenderable: Bool {
+        guard isVisible else { return false }
+        switch kind {
+        case let .preset(preset):
+            return preset.isVisible
+        case .nByN:
+            return true
+        }
+    }
+
+    public func segments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        kind.segments(in: size)
+    }
+
+    public static func nByN(
+        _ dimension: Int,
+        id: String = UUID().uuidString,
+        strokeStyle: CameraOverlayStrokeStyle = .defaultGrid,
+        isVisible: Bool = true
+    ) -> CameraGridLayer {
+        CameraGridLayer(
+            id: id,
+            dimension: dimension,
+            strokeStyle: strokeStyle,
+            isVisible: isVisible
         )
     }
 }

@@ -6,6 +6,9 @@ import SwiftUI
 public struct CameraFramingOverlay: View {
     private let gridPreset: CameraGridPreset
     private let overlayDocument: OverlayVectorDocument?
+    private let gridLayers: [CameraGridLayer]
+    private let pathStrokeStyles: CameraOverlayPathStrokeOverrides
+    private let usesLayerComposition: Bool
     private let levelEnabled: Bool
     private var levelAngle: Angle
     private var visibleAspectRatio: CGFloat?
@@ -19,6 +22,27 @@ public struct CameraFramingOverlay: View {
     ) {
         self.gridPreset = gridPreset
         self.overlayDocument = overlayDocument
+        self.gridLayers = []
+        self.pathStrokeStyles = [:]
+        self.usesLayerComposition = false
+        self.levelEnabled = levelEnabled
+        self.levelAngle = levelAngle
+        self.visibleAspectRatio = visibleAspectRatio
+    }
+
+    public init(
+        gridLayers: [CameraGridLayer],
+        overlayDocument: OverlayVectorDocument? = nil,
+        levelEnabled: Bool,
+        levelAngle: Angle = .zero,
+        visibleAspectRatio: CGFloat? = nil,
+        pathStrokeStyles: CameraOverlayPathStrokeOverrides = [:]
+    ) {
+        self.gridPreset = .off
+        self.overlayDocument = overlayDocument
+        self.gridLayers = gridLayers
+        self.pathStrokeStyles = pathStrokeStyles
+        self.usesLayerComposition = true
         self.levelEnabled = levelEnabled
         self.levelAngle = levelAngle
         self.visibleAspectRatio = visibleAspectRatio
@@ -37,7 +61,18 @@ public struct CameraFramingOverlay: View {
         GeometryReader { proxy in
             let visibleRect = aspectFitRect(in: proxy.size)
             ZStack {
-                if let overlayDocument, !overlayDocument.isEmpty {
+                if usesLayerComposition {
+                    if !visibleGridLayers.isEmpty {
+                        composedGridLayers(in: visibleRect)
+                    }
+                    if let overlayDocument, !overlayDocument.isEmpty {
+                        vectorOverlay(
+                            overlayDocument,
+                            in: visibleRect,
+                            pathStrokeStyles: pathStrokeStyles
+                        )
+                    }
+                } else if let overlayDocument, !overlayDocument.isEmpty {
                     vectorOverlay(overlayDocument, in: visibleRect)
                 } else if gridPreset.isVisible {
                     grid(in: visibleRect)
@@ -55,11 +90,33 @@ public struct CameraFramingOverlay: View {
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(localized(gridPreset.isVisible || overlayDocument?.isEmpty == false || levelEnabled
+        .accessibilityLabel(localized(hasVisibleFraming
             ? "camera.accessibility.framingVisible"
             : "camera.accessibility.framingHidden"))
-        .accessibilityValue(overlayDocument.map { "사용자 오버레이 경로 \($0.paths.count)개" } ?? "")
+        .accessibilityValue(accessibilityValue)
         .accessibilityIdentifier(CameraUIAccessibilityID.overlayGridPreview)
+    }
+
+    private var visibleGridLayers: [CameraGridLayer] {
+        gridLayers.filter(\.isRenderable)
+    }
+
+    private var hasVisibleFraming: Bool {
+        if usesLayerComposition {
+            return !visibleGridLayers.isEmpty || overlayDocument?.isEmpty == false || levelEnabled
+        }
+        return gridPreset.isVisible || overlayDocument?.isEmpty == false || levelEnabled
+    }
+
+    private var accessibilityValue: String {
+        var values: [String] = []
+        if usesLayerComposition, !visibleGridLayers.isEmpty {
+            values.append("그리드 레이어 \(visibleGridLayers.count)개")
+        }
+        if let overlayDocument {
+            values.append("사용자 오버레이 경로 \(overlayDocument.paths.count)개")
+        }
+        return values.joined(separator: ", ")
     }
 
     private func grid(in rect: CGRect) -> some View {
@@ -72,9 +129,28 @@ public struct CameraFramingOverlay: View {
         .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
     }
 
+    private func composedGridLayers(in rect: CGRect) -> some View {
+        Canvas { context, _ in
+            for layer in visibleGridLayers {
+                var path = Path()
+                for (start, end) in layer.segments(in: rect.size) {
+                    path.move(to: CGPoint(x: rect.minX + start.x, y: rect.minY + start.y))
+                    path.addLine(to: CGPoint(x: rect.minX + end.x, y: rect.minY + end.y))
+                }
+                context.stroke(
+                    path,
+                    with: .color(layer.strokeStyle.color.swiftUIColor),
+                    style: strokeStyle(layer.strokeStyle, fallbackLineWidth: 1)
+                )
+            }
+        }
+        .mask(Rectangle().path(in: rect))
+    }
+
     private func vectorOverlay(
         _ document: OverlayVectorDocument,
-        in rect: CGRect
+        in rect: CGRect,
+        pathStrokeStyles: CameraOverlayPathStrokeOverrides = [:]
     ) -> some View {
         Canvas { context, _ in
             let projected = OverlayVectorProjector().project(
@@ -86,7 +162,11 @@ public struct CameraFramingOverlay: View {
                     height: rect.height
                 )
             )
-            for projectedPath in projected {
+            var projectedIndex = 0
+            for (pathIndex, sourcePath) in document.paths.enumerated() {
+                guard sourcePath.isRenderable, projectedIndex < projected.count else { continue }
+                let projectedPath = projected[projectedIndex]
+                projectedIndex += 1
                 var path = Path()
                 guard let first = projectedPath.points.first else { continue }
                 path.move(to: CGPoint(x: first.x, y: first.y))
@@ -102,18 +182,27 @@ public struct CameraFramingOverlay: View {
                     }
                 }
                 if projectedPath.closed { path.closeSubpath() }
+                let style = pathStrokeStyles[pathIndex] ?? .defaultPath
                 context.stroke(
                     path,
-                    with: .color(.yellow.opacity(0.88)),
-                    style: StrokeStyle(
-                        lineWidth: max(0.75, projectedPath.lineWidth),
-                        lineCap: .round,
-                        lineJoin: .round
-                    )
+                    with: .color(style.color.swiftUIColor),
+                    style: strokeStyle(style, fallbackLineWidth: projectedPath.lineWidth)
                 )
             }
         }
         .mask(Rectangle().path(in: rect))
+    }
+
+    private func strokeStyle(
+        _ style: CameraOverlayStrokeStyle,
+        fallbackLineWidth: Double
+    ) -> StrokeStyle {
+        StrokeStyle(
+            lineWidth: CGFloat(max(0.75, style.lineWidth ?? fallbackLineWidth)),
+            lineCap: .round,
+            lineJoin: .round,
+            dash: style.dash.map { CGFloat($0) }
+        )
     }
 
     private func aspectFitRect(in size: CGSize) -> CGRect {
@@ -135,5 +224,11 @@ public struct CameraFramingOverlay: View {
 
     private func localized(_ key: String) -> String {
         String(localized: String.LocalizationValue(key), bundle: .module)
+    }
+}
+
+private extension CameraOverlayColor {
+    var swiftUIColor: Color {
+        Color(red: red, green: green, blue: blue, opacity: alpha)
     }
 }
