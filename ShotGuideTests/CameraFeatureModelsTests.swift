@@ -83,6 +83,33 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
+    func testMultiPhotoProductionPolicyAllowsOnlyExactRequestedRearRoles() {
+        XCTAssertEqual(
+            CameraCaptureController.multiPhotoProductionRoles,
+            [.backUltraWide, .backWide, .backTelephoto]
+        )
+        XCTAssertTrue(CameraCaptureController.isValidMultiPhotoProductionResult(
+            requestedRoles: [.backWide],
+            capturedRoles: [.backWide]
+        ))
+        XCTAssertTrue(CameraCaptureController.isValidMultiPhotoProductionResult(
+            requestedRoles: [.backUltraWide, .backWide, .backTelephoto],
+            capturedRoles: [.backTelephoto, .backUltraWide, .backWide]
+        ))
+        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
+            requestedRoles: [.backWide, .front],
+            capturedRoles: [.backWide, .front]
+        ))
+        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
+            requestedRoles: [.backWide],
+            capturedRoles: [.backWide, .front]
+        ))
+        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
+            requestedRoles: [.backUltraWide, .backWide],
+            capturedRoles: [.backWide]
+        ))
+    }
+
     func testGridPresetsProvideStablePreviewGeometry() {
         XCTAssertEqual(CameraGridPreset.off.normalizedSegments.count, 0)
         XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)

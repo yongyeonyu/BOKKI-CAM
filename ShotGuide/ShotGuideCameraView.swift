@@ -97,7 +97,6 @@ struct GuideEditorView: View {
                             thumbnails: camera.multiPhotoThumbnails,
                             appliedPhotoDimensions: camera.multiPhotoAppliedPhotoDimensions,
                             previewPlan: camera.multiPhotoPreviewPlan,
-                            isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
                             gridPreset: camera.settings.gridPreset,
@@ -322,10 +321,7 @@ struct GuideEditorView: View {
                 if camera.settings.mode == .multiPhoto {
                     MultiPhotoPreviewLayoutBar(
                         selected: camera.multiPhotoPreviewLayout,
-                        onSelect: camera.setMultiPhotoPreviewLayout,
-                        canRefreshFrontPreview: camera.multiPhotoPreviewPlan?.canRefreshFrontPreview == true,
-                        isFrontPreviewRefreshing: camera.isMultiPhotoFrontPreviewRefreshing,
-                        onRefreshFrontPreview: camera.refreshMultiPhotoFrontPreview
+                        onSelect: camera.setMultiPhotoPreviewLayout
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, multiPhotoLayoutBarTop)

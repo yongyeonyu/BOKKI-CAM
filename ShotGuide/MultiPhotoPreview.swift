@@ -28,7 +28,6 @@ struct MultiPhotoPreview: View {
     let thumbnails: [MultiCameraRole: UIImage]
     let appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions]
     let previewPlan: MultiPhotoPreviewPlan?
-    let isFrontPreviewRefreshing: Bool
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
     let gridPreset: CameraGridPreset
@@ -49,8 +48,7 @@ struct MultiPhotoPreview: View {
         thumbnails: [MultiCameraRole: UIImage] = [:],
         appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
-        isFrontPreviewRefreshing: Bool = false,
-        selectedRoles: Set<MultiCameraRole> = Set(MultiCameraRole.allCases),
+        selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
         gridPreset: CameraGridPreset = .off,
         overlayDocument: OverlayVectorDocument? = nil,
@@ -61,13 +59,16 @@ struct MultiPhotoPreview: View {
         onPreviewError: ((Error) -> Void)? = nil
     ) {
         self.service = service
-        self.roles = Self.orderedUnique(roles)
+        self.roles = Self.orderedUnique(roles).filter {
+            CameraCaptureController.multiPhotoProductionRoles.contains($0)
+        }
         self.layout = layout
         self.thumbnails = thumbnails
         self.appliedPhotoDimensions = appliedPhotoDimensions
         self.previewPlan = previewPlan
-        self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
-        self.selectedRoles = selectedRoles
+        self.selectedRoles = selectedRoles.intersection(
+            Set(CameraCaptureController.multiPhotoProductionRoles)
+        )
         self.focusStates = focusStates
         self.gridPreset = gridPreset
         self.overlayDocument = overlayDocument
@@ -495,16 +496,6 @@ struct MultiPhotoPreview: View {
         guard let feed = previewPlan?.feeds.first(where: { $0.role == role }) else {
             return .unavailable
         }
-        if isFrontPreviewRefreshing,
-           previewPlan?.isRearPinned == true,
-           role == .front {
-            return .refreshing
-        }
-        if isFrontPreviewRefreshing,
-           previewPlan?.isRearPinned == true,
-           previewPlan?.pinnedRoles.contains(role) == true {
-            return .cached
-        }
         switch feed.mode {
         case .live:
             return .live
@@ -548,22 +539,13 @@ private enum PreviewAvailability: Equatable {
 struct MultiPhotoPreviewLayoutBar: View {
     let selected: MultiPhotoPreviewLayout
     let onSelect: (MultiPhotoPreviewLayout) -> Void
-    let canRefreshFrontPreview: Bool
-    let isFrontPreviewRefreshing: Bool
-    let onRefreshFrontPreview: () -> Void
 
     init(
         selected: MultiPhotoPreviewLayout,
-        onSelect: @escaping (MultiPhotoPreviewLayout) -> Void,
-        canRefreshFrontPreview: Bool = false,
-        isFrontPreviewRefreshing: Bool = false,
-        onRefreshFrontPreview: @escaping () -> Void = {}
+        onSelect: @escaping (MultiPhotoPreviewLayout) -> Void
     ) {
         self.selected = selected
         self.onSelect = onSelect
-        self.canRefreshFrontPreview = canRefreshFrontPreview
-        self.isFrontPreviewRefreshing = isFrontPreviewRefreshing
-        self.onRefreshFrontPreview = onRefreshFrontPreview
     }
 
     var body: some View {
@@ -584,23 +566,6 @@ struct MultiPhotoPreviewLayoutBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(layout.localizedTitle)
                 .accessibilityAddTraits(layout == selected ? .isSelected : [])
-            }
-            if canRefreshFrontPreview {
-                Button {
-                    onRefreshFrontPreview()
-                } label: {
-                    Image(systemName: isFrontPreviewRefreshing ? "arrow.trianglehead.2.clockwise.rotate.90" : "arrow.clockwise")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(isFrontPreviewRefreshing ? Color.gray : Color.white)
-                        .frame(width: 42, height: 38)
-                }
-                .disabled(isFrontPreviewRefreshing)
-                .accessibilityLabel(cameraUIString("camera.multiPhoto.refreshFront"))
-                .accessibilityValue(
-                    isFrontPreviewRefreshing
-                        ? cameraUIString("camera.multiPhoto.previewRefreshing")
-                        : cameraUIString("camera.multiPhoto.previewCached")
-                )
             }
         }
         .padding(5)

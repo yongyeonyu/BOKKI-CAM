@@ -325,11 +325,23 @@ private struct PendingDualCapturePhotoSave: Codable, Sendable {
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
 final class CameraCaptureController: ObservableObject {
-    private static let rearMultiPhotoRoles: [MultiCameraRole] = [
+    nonisolated static let multiPhotoProductionRoles: [MultiCameraRole] = [
         .backUltraWide,
         .backWide,
         .backTelephoto
     ]
+
+    nonisolated static func isValidMultiPhotoProductionResult(
+        requestedRoles: [MultiCameraRole],
+        capturedRoles: [MultiCameraRole]
+    ) -> Bool {
+        let allowedRoles = Set(multiPhotoProductionRoles)
+        let requested = Set(requestedRoles)
+        return !requested.isEmpty
+            && requested.isSubset(of: allowedRoles)
+            && capturedRoles.count == requestedRoles.count
+            && Set(capturedRoles) == requested
+    }
 
     let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
@@ -430,7 +442,6 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
-    @Published private(set) var isMultiPhotoFrontPreviewRefreshing = false
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
@@ -558,7 +569,7 @@ final class CameraCaptureController: ObservableObject {
             && dualAspectLensSupport.isSupported
     }
 
-    var multiPhotoRoles: [MultiCameraRole] { Self.rearMultiPhotoRoles }
+    var multiPhotoRoles: [MultiCameraRole] { Self.multiPhotoProductionRoles }
 
     var multiPhotoCaptureRoles: [MultiCameraRole] {
         multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
@@ -704,7 +715,7 @@ final class CameraCaptureController: ObservableObject {
         }
         let storedRoles = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.selectedRoles")?
             .compactMap(MultiCameraRole.init(rawValue:)) ?? []
-        let rearRoles = Set(Self.rearMultiPhotoRoles)
+        let rearRoles = Set(Self.multiPhotoProductionRoles)
         let restoredRoles = Set(storedRoles).intersection(rearRoles)
         selectedMultiPhotoRoles = restoredRoles.isEmpty ? rearRoles : restoredRoles
         if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
@@ -1618,26 +1629,6 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
-    func refreshMultiPhotoFrontPreview() {
-        guard settings.mode == .multiPhoto,
-              !isBusy,
-              !isMultiPhotoFrontPreviewRefreshing,
-              multiPhotoPreviewPlan?.canRefreshFrontPreview == true else { return }
-        isMultiPhotoFrontPreviewRefreshing = true
-        Task { [weak self] in
-            guard let self else { return }
-            defer { isMultiPhotoFrontPreviewRefreshing = false }
-            do {
-                try await multiPhotoCaptureService.refreshFrontPreview()
-            } catch is CancellationError {
-                return
-            } catch {
-                CameraDiagnostics.shared.record(error: error, event: "multi_photo_front_preview_refresh_failed")
-                publishError(error)
-            }
-        }
-    }
-
     func reportMultiPhotoPreviewError(_ error: Error) {
         CameraDiagnostics.shared.record(error: error, event: "multi_photo_preview_failed")
         guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto else {
@@ -2138,6 +2129,12 @@ final class CameraCaptureController: ObservableObject {
                     requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                     maximumPhotoPixelCount: maximumPhotoPixelCount
                 )
+                guard Self.isValidMultiPhotoProductionResult(
+                    requestedRoles: captureRoles,
+                    capturedRoles: staged.take.assets.map(\.role)
+                ) else {
+                    throw CaptureError.captureFailed("후면 멀티사진 촬영 결과가 요청한 카메라 구성과 일치하지 않습니다.")
+                }
                 captureOrientationState = nil
                 updateVideoRotation()
                 try validateMultiPhotoCapture(generation: generation)
@@ -3170,19 +3167,6 @@ final class CameraCaptureController: ObservableObject {
                     }
                     multiPhotoPlan = preparation.capturePlan
                     multiPhotoPreviewPlan = preparation.previewPlan
-                    do {
-                        try await multiPhotoCaptureService
-                            .prewarmFrontPreviewAfterRearInitialization(
-                                rearRoles: multiPhotoRoles
-                            )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        CameraDiagnostics.shared.record(
-                            error: error,
-                            event: "multi_photo_startup_front_prewarm_failed"
-                        )
-                    }
                     multiPhotoPreviewGeneration &+= 1
                     try await finishStartup(graph: .multiPhoto, generation: generation)
                     CameraDiagnostics.shared.record("multi_photo_preview_started", fields: [
@@ -3491,7 +3475,6 @@ final class CameraCaptureController: ObservableObject {
         dualBackSensorDriver.discardBufferedFrames()
         multiPhotoThumbnails.removeAll(keepingCapacity: false)
         multiPhotoFocusStates.removeAll(keepingCapacity: false)
-        isMultiPhotoFrontPreviewRefreshing = false
         multiPhotoPreviewPlan = nil
         multiPhotoTransitionReadbackValue = "state=idle"
         cinematicSubjects = []
