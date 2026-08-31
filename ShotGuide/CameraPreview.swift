@@ -10,6 +10,12 @@ import MetalKit
 import SwiftUI
 import UIKit
 
+enum AudioWaveformInputReadiness: Equatable {
+    case preparing
+    case routePrepared
+    case live
+}
+
 private func overlayVectorBezierPath(
     _ document: OverlayVectorDocument,
     in rect: CGRect
@@ -304,6 +310,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
 
 struct CameraAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
+    let readiness: AudioWaveformInputReadiness
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -314,9 +321,14 @@ struct CameraAudioWaveformOverlay: View {
 
             if snapshots.isEmpty {
                 HStack(spacing: 7) {
-                    ProgressView()
-                        .tint(.white)
-                    Text("마이크 입력 대기")
+                    if readiness == .routePrepared {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        ProgressView()
+                            .tint(.white)
+                    }
+                    Text(readiness == .routePrepared ? "마이크 준비 완료 · 신호 대기" : "마이크 준비 중")
                         .font(.caption.weight(.semibold))
                     Spacer(minLength: 0)
                 }
@@ -327,7 +339,11 @@ struct CameraAudioWaveformOverlay: View {
                     .black.opacity(0.68),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
-                .accessibilityIdentifier("shotguide.audio.waveform.waiting")
+                .accessibilityIdentifier(
+                    readiness == .routePrepared
+                        ? "shotguide.audio.waveform.sample-pending"
+                        : "shotguide.audio.waveform.waiting"
+                )
             } else {
                 ForEach(snapshots.prefix(3)) { snapshot in
                     AudioWaveformCard(snapshot: snapshot)
@@ -518,12 +534,13 @@ struct DualAspectAudioWaveformOverlay: View {
 
 struct AdjustableAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
+    let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
 
     var body: some View {
         GeometryReader { proxy in
             if snapshots.isEmpty {
-                CameraAudioWaveformOverlay(snapshots: [])
+                CameraAudioWaveformOverlay(snapshots: [], readiness: readiness)
                     .frame(width: min(max(240, proxy.size.width - 36), 360))
                     .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
             } else {

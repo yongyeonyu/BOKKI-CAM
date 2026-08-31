@@ -451,6 +451,11 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var reliabilitySoakFinalResultValue = "pending"
     @Published private(set) var reliabilitySoakWaveformValue = "pending"
 
+    var audioWaveformInputReadiness: AudioWaveformInputReadiness {
+        if !audioWaveforms.isEmpty { return .live }
+        return microphoneReadiness.overallReadiness == .ready ? .routePrepared : .preparing
+    }
+
     private let captureService = CameraCaptureService()
     private let multiCamService = MultiCamCaptureService()
     private let dualAspectLensService = DualAspectLensCaptureService()
@@ -1195,6 +1200,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
+        let hadLiveSample = !audioWaveforms.isEmpty
         audioWaveforms = snapshots
         guard !snapshots.isEmpty else {
             audioWaveformSeenRoles.removeAll()
@@ -1202,6 +1208,14 @@ final class CameraCaptureController: ObservableObject {
             audioWaveformTelemetrySnapshotCount = 0
             reliabilitySoakWaveformValue = "pending"
             return
+        }
+
+        if !hadLiveSample {
+            CameraDiagnostics.shared.record("audio_waveform_first_sample_ready", fields: [
+                "mode": settings.mode.rawValue,
+                "route_count": String(snapshots.count),
+                "route_prepared": String(microphoneReadiness.overallReadiness == .ready)
+            ])
         }
 
         for snapshot in snapshots {
@@ -2860,6 +2874,14 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    private func recordCreatorAudioRoutePrepared(for settings: ShotGuideCaptureSettings) {
+        guard settings.mode == .creator else { return }
+        CameraDiagnostics.shared.record("creator_audio_route_prepared", fields: [
+            "readiness": microphoneReadiness.readbackValue,
+            "first_sample_pending": String(audioWaveforms.isEmpty)
+        ])
+    }
+
     private func activeGraph(for signature: CaptureGraphSignature) -> ActiveCaptureGraph {
         switch signature.family {
         case .single: .single
@@ -3217,6 +3239,7 @@ final class CameraCaptureController: ObservableObject {
                     let service = multiCamService
                     let configuration = dualVideoConfiguration(for: settings)
                     let backDeviceID = settings.dualBackLensID
+                    recordCreatorAudioRoutePrepared(for: settings)
                     _ = try await captureSessionCoordinator.start(
                         generation: plan.generation
                     ) { lease in
@@ -3793,6 +3816,7 @@ final class CameraCaptureController: ObservableObject {
                 let service = multiCamService
                 let configuration = dualVideoConfiguration(for: updated)
                 let backDeviceID = updated.dualBackLensID
+                recordCreatorAudioRoutePrepared(for: updated)
                 let report = try await captureSessionCoordinator.reconfigure(plan) { lease in
                     try await service.start(
                         configuration: configuration,
@@ -3841,6 +3865,7 @@ final class CameraCaptureController: ObservableObject {
                     let service = multiCamService
                     let configuration = dualVideoConfiguration(for: updated)
                     let backDeviceID = updated.dualBackLensID
+                    recordCreatorAudioRoutePrepared(for: updated)
                     let report = try await captureSessionCoordinator.start(
                         generation: plan.generation
                     ) { lease in

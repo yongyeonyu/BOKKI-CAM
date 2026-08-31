@@ -348,6 +348,7 @@ struct GuideEditorView: View {
                    camera.settings.mode != .timeLapse {
                     AdjustableAudioWaveformOverlay(
                         snapshots: camera.audioWaveforms,
+                        readiness: camera.audioWaveformInputReadiness,
                         isGlobalEditing: isWaveformEditing
                     )
                 }

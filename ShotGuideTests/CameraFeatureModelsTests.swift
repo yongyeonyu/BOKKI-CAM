@@ -603,6 +603,91 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.processingMode, .hardwareOnly)
     }
 
+    func testMultiCamFormatPlanKeyReusesCameraFormatsAcrossEncodingQualityChanges() {
+        let high = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            codec: .hevc,
+            encodingQuality: .high,
+            processingMode: .hardwareOnly
+        )
+        let economy = DualCaptureVideoConfiguration(
+            resolution: .hd1080,
+            frameRate: 30,
+            codec: .hevc,
+            encodingQuality: .economy,
+            processingMode: .hardwareOnly
+        )
+        let highKey = MultiCamFormatPlanKey(
+            frontDeviceID: "front",
+            backDeviceID: "back",
+            frontSensorGeneration: 1,
+            backSensorGeneration: 2,
+            configuration: high
+        )
+        let economyKey = MultiCamFormatPlanKey(
+            frontDeviceID: "front",
+            backDeviceID: "back",
+            frontSensorGeneration: 1,
+            backSensorGeneration: 2,
+            configuration: economy
+        )
+
+        XCTAssertEqual(highKey, economyKey)
+
+        let hdrKey = MultiCamFormatPlanKey(
+            frontDeviceID: "front",
+            backDeviceID: "back",
+            frontSensorGeneration: 1,
+            backSensorGeneration: 2,
+            configuration: DualCaptureVideoConfiguration(
+                resolution: .hd1080,
+                frameRate: 30,
+                codec: .hevc,
+                hdrEnabled: true,
+                processingMode: .hardwareOnly
+            )
+        )
+        XCTAssertNotEqual(highKey, hdrKey)
+    }
+
+    func testMultiCamFormatPlanCacheEvictsOldestPlanAndSupportsInvalidation() {
+        func key(_ generation: UInt64) -> MultiCamFormatPlanKey {
+            MultiCamFormatPlanKey(
+                frontDeviceID: "front",
+                backDeviceID: "back",
+                frontSensorGeneration: generation,
+                backSensorGeneration: generation,
+                configuration: .default1080p30
+            )
+        }
+        let option = DualCaptureVideoOption(
+            resolution: .hd1080,
+            frameRate: 30,
+            width: 1_920,
+            height: 1_080
+        )
+        let plan = ValidatedMultiCamFormatPlan(
+            frontOption: option,
+            backOption: option,
+            frontFormatID: "front-format",
+            backFormatID: "back-format",
+            hdrApplied: false
+        )
+        var cache = MultiCamFormatPlanCache(capacity: 2)
+
+        cache.insert(plan, for: key(1))
+        cache.insert(plan, for: key(2))
+        cache.insert(plan, for: key(3))
+
+        XCTAssertNil(cache.plan(for: key(1)))
+        XCTAssertEqual(cache.plan(for: key(2)), plan)
+        XCTAssertEqual(cache.plan(for: key(3)), plan)
+
+        cache.removePlan(for: key(2))
+        XCTAssertNil(cache.plan(for: key(2)))
+    }
+
     func testVideoCodecCapabilityDoesNotAdvertiseUngatedAV1() {
         var capability = CaptureCapability.unavailable
         capability.supportedVideoCodecs = [.h264, .hevc]

@@ -309,6 +309,79 @@ struct DualCaptureVideoOption: Hashable, Sendable {
     let height: Int
 }
 
+struct MultiCamFormatPlanKey: Hashable, Sendable {
+    let frontDeviceID: String
+    let backDeviceID: String
+    let frontSensorGeneration: UInt64
+    let backSensorGeneration: UInt64
+    let frontResolution: CaptureVideoResolution
+    let frontFrameRate: Double
+    let backResolution: CaptureVideoResolution
+    let backFrameRate: Double
+    let codec: CaptureVideoCodec
+    let hdrEnabled: Bool
+    let processingMode: MultiCamProcessingMode
+
+    init(
+        frontDeviceID: String,
+        backDeviceID: String,
+        frontSensorGeneration: UInt64,
+        backSensorGeneration: UInt64,
+        configuration: DualCaptureVideoConfiguration
+    ) {
+        self.frontDeviceID = frontDeviceID
+        self.backDeviceID = backDeviceID
+        self.frontSensorGeneration = frontSensorGeneration
+        self.backSensorGeneration = backSensorGeneration
+        self.frontResolution = configuration.resolution(for: .front)
+        self.frontFrameRate = configuration.frameRate(for: .front)
+        self.backResolution = configuration.resolution(for: .back)
+        self.backFrameRate = configuration.frameRate(for: .back)
+        self.codec = configuration.codec
+        self.hdrEnabled = configuration.hdrEnabled
+        self.processingMode = configuration.processingMode
+    }
+}
+
+struct ValidatedMultiCamFormatPlan: Equatable, Sendable {
+    let frontOption: DualCaptureVideoOption
+    let backOption: DualCaptureVideoOption
+    let frontFormatID: String
+    let backFormatID: String
+    let hdrApplied: Bool
+}
+
+struct MultiCamFormatPlanCache: Sendable {
+    private let capacity: Int
+    private var plans: [MultiCamFormatPlanKey: ValidatedMultiCamFormatPlan] = [:]
+    private var insertionOrder: [MultiCamFormatPlanKey] = []
+
+    init(capacity: Int = 24) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func plan(for key: MultiCamFormatPlanKey) -> ValidatedMultiCamFormatPlan? {
+        plans[key]
+    }
+
+    mutating func insert(
+        _ plan: ValidatedMultiCamFormatPlan,
+        for key: MultiCamFormatPlanKey
+    ) {
+        insertionOrder.removeAll { $0 == key }
+        plans[key] = plan
+        insertionOrder.append(key)
+        while insertionOrder.count > capacity {
+            plans.removeValue(forKey: insertionOrder.removeFirst())
+        }
+    }
+
+    mutating func removePlan(for key: MultiCamFormatPlanKey) {
+        plans.removeValue(forKey: key)
+        insertionOrder.removeAll { $0 == key }
+    }
+}
+
 struct DualCaptureAppliedVideoConfiguration: Codable, Equatable, Sendable {
     let requested: DualCaptureVideoConfiguration
     let applied: DualCaptureVideoConfiguration
@@ -2751,7 +2824,8 @@ actor MultiCamCaptureService {
     private var isRecording = false
     private var requestedVideoConfiguration = DualCaptureVideoConfiguration.default1080p30
     private var appliedVideoConfiguration: DualCaptureAppliedVideoConfiguration?
-    private var validatedVideoOptions: [DualCaptureVideoOption]?
+    private var formatPlanCache = MultiCamFormatPlanCache()
+    private var lastFormatPlanCacheHit = false
     private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
     private var receivedMemoryWarning = false
@@ -2834,6 +2908,8 @@ actor MultiCamCaptureService {
         checkpoint: MultiCamOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualCaptureCapabilityReport {
         try await checkpoint()
+        let startupBeganAt = ProcessInfo.processInfo.systemUptime
+        lastFormatPlanCacheHit = false
         CameraDiagnostics.shared.record("multicam_start_requested", fields: [
             "is_multicam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported),
             "requested_resolution": configuration.resolution.rawValue,
@@ -2876,10 +2952,6 @@ actor MultiCamCaptureService {
             try await checkpoint()
             requestedBackDeviceID = backDeviceID
             try configureIfNeeded(backDeviceID: backDeviceID)
-            try await checkpoint()
-            if validatedVideoOptions == nil {
-                validatedVideoOptions = try await validateVideoOptions(checkpoint: checkpoint)
-            }
             try await checkpoint()
             requestedVideoConfiguration = configuration
             var decision = resourceDecision()
@@ -2949,18 +3021,27 @@ actor MultiCamCaptureService {
                 .joined(separator: ","),
             "processing_mode": requestedVideoConfiguration.processingMode.rawValue,
             "hardware_cost": String(session.hardwareCost),
-            "system_pressure_cost": String(session.systemPressureCost)
+            "system_pressure_cost": String(session.systemPressureCost),
+            "format_plan_cache_hit": String(lastFormatPlanCacheHit),
+            "startup_milliseconds": String(
+                format: "%.3f",
+                max(0, ProcessInfo.processInfo.systemUptime - startupBeganAt) * 1_000
+            )
         ])
         try await checkpoint()
         return report
     }
 
     func supportedVideoOptions() -> [DualCaptureVideoOption] {
-        if let validatedVideoOptions { return validatedVideoOptions }
         let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
         guard let front = frontInput?.device ?? discovery.front,
               let back = backInput?.device ?? discovery.back else { return [] }
-        return Self.commonVideoOptions(front: front, back: back)
+        let options = Self.commonVideoOptions(front: front, back: back)
+        CameraDiagnostics.shared.record("multicam_video_options_enumerated", fields: [
+            "option_count": String(options.count),
+            "configuration_scan_count": "0"
+        ])
+        return options
     }
 
     func supportedVideoOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
@@ -3135,7 +3216,6 @@ actor MultiCamCaptureService {
         delegates.removeAll(keepingCapacity: false)
         recorder = nil
         appliedVideoConfiguration = nil
-        validatedVideoOptions = nil
         requestedBackDeviceID = nil
         configured = false
         frontSensorDriver.discardBufferedFrames()
@@ -4204,6 +4284,51 @@ actor MultiCamCaptureService {
         return "format-\(index)-\(dimensions.width)x\(dimensions.height)-\(maxFPS)"
     }
 
+    private static func sensorGeneration(for device: AVCaptureDevice) -> UInt64 {
+        var value: UInt64 = 14_695_981_039_346_656_037
+        func mix(_ text: String) {
+            for byte in text.utf8 {
+                value ^= UInt64(byte)
+                value &*= 1_099_511_628_211
+            }
+        }
+        mix(device.uniqueID)
+        for (index, format) in device.formats.enumerated() where format.isMultiCamSupported {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let ranges = format.videoSupportedFrameRateRanges.map {
+                "\($0.minFrameRate)-\($0.maxFrameRate)"
+            }.joined(separator: ",")
+            mix(
+                "\(index)|\(dimensions.width)x\(dimensions.height)|\(ranges)|"
+                    + "\(format.isVideoHDRSupported)|\(format.isVideoBinned)"
+            )
+        }
+        return value
+    }
+
+    private static func formatPlanKey(
+        front: AVCaptureDevice,
+        back: AVCaptureDevice,
+        configuration: DualCaptureVideoConfiguration
+    ) -> MultiCamFormatPlanKey {
+        MultiCamFormatPlanKey(
+            frontDeviceID: front.uniqueID,
+            backDeviceID: back.uniqueID,
+            frontSensorGeneration: sensorGeneration(for: front),
+            backSensorGeneration: sensorGeneration(for: back),
+            configuration: configuration
+        )
+    }
+
+    private static func format(
+        on device: AVCaptureDevice,
+        matching formatID: String
+    ) -> AVCaptureDevice.Format? {
+        device.formats.enumerated().first {
+            Self.formatID(for: $0.element, index: $0.offset) == formatID
+        }?.element
+    }
+
     private static func frameRate(from duration: CMTime) -> Double? {
         guard duration.isValid, duration.isNumeric, duration.seconds > 0 else { return nil }
         let value = 1 / duration.seconds
@@ -4256,147 +4381,6 @@ actor MultiCamCaptureService {
             .map(\.element)
     }
 
-    private func validateVideoOptions(
-        checkpoint: MultiCamOperationCheckpoint
-    ) async throws -> [DualCaptureVideoOption] {
-        try await checkpoint()
-        guard let front = frontInput?.device, let back = backInput?.device else {
-            throw CaptureError.notConfigured
-        }
-        let candidates = Self.commonVideoOptions(front: front, back: back)
-        // A common preset is optional now that each stream negotiates its own
-        // format. Keep the shared-options cache empty when the sensors expose
-        // disjoint dimensions; applyVideoConfiguration still validates both
-        // requested streams independently.
-        guard !candidates.isEmpty else { return [] }
-        let frontFormat = front.activeFormat
-        let backFormat = back.activeFormat
-        let frontMinDuration = front.activeVideoMinFrameDuration
-        let frontMaxDuration = front.activeVideoMaxFrameDuration
-        let backMinDuration = back.activeVideoMinFrameDuration
-        let backMaxDuration = back.activeVideoMaxFrameDuration
-        let frontMinimumFrameDurationOverride = frontInput?.videoMinFrameDurationOverride
-        let backMinimumFrameDurationOverride = backInput?.videoMinFrameDurationOverride
-        defer {
-            session.beginConfiguration()
-            try? restoreFormat(
-                frontFormat,
-                minimumDuration: frontMinDuration,
-                maximumDuration: frontMaxDuration,
-                on: front
-            )
-            try? restoreFormat(
-                backFormat,
-                minimumDuration: backMinDuration,
-                maximumDuration: backMaxDuration,
-                on: back
-            )
-            if let frontMinimumFrameDurationOverride {
-                frontInput?.videoMinFrameDurationOverride = frontMinimumFrameDurationOverride
-            }
-            if let backMinimumFrameDurationOverride {
-                backInput?.videoMinFrameDurationOverride = backMinimumFrameDurationOverride
-            }
-            session.commitConfiguration()
-        }
-
-        var validated: [DualCaptureVideoOption] = []
-        for option in candidates {
-            try await checkpoint()
-            let frontCandidates = Self.matchingMultiCamFormats(
-                on: front,
-                width: option.width,
-                height: option.height,
-                frameRate: option.frameRate
-            )
-            let backCandidates = Self.matchingMultiCamFormats(
-                on: back,
-                width: option.width,
-                height: option.height,
-                frameRate: option.frameRate
-            )
-            var best: (
-                front: AVCaptureDevice.Format,
-                back: AVCaptureDevice.Format,
-                hardwareCost: Float,
-                pressureCost: Float,
-                accepted: Bool
-            )?
-            for frontCandidate in frontCandidates {
-                for backCandidate in backCandidates {
-                    try await checkpoint()
-                    do {
-                        try applyFormats(
-                            front: frontCandidate,
-                            back: backCandidate,
-                            frontFrameRate: option.frameRate,
-                            backFrameRate: option.frameRate,
-                            frontDevice: front,
-                            backDevice: back,
-                            hdrEnabled: nil
-                        )
-                    } catch {
-                        CameraDiagnostics.shared.record(
-                            error: error,
-                            event: "multicam_video_option_format_candidate_failed"
-                        )
-                        continue
-                    }
-                    try await checkpoint()
-                    let hardwareCost = session.hardwareCost
-                    let pressureCost = session.systemPressureCost
-                    let accepted = hardwareCost <= 1 && pressureCost <= 1
-                    let shouldSelect = best == nil
-                        || (accepted && best?.accepted == false)
-                        || (accepted == best?.accepted && pressureCost < (best?.pressureCost ?? .greatestFiniteMagnitude))
-                        || (accepted == best?.accepted
-                            && pressureCost == best?.pressureCost
-                            && hardwareCost < (best?.hardwareCost ?? .greatestFiniteMagnitude))
-                    if shouldSelect {
-                        best = (frontCandidate, backCandidate, hardwareCost, pressureCost, accepted)
-                    }
-                    CameraDiagnostics.shared.record("multicam_video_option_format_preflight", fields: [
-                        "resolution": option.resolution.rawValue,
-                        "frame_rate": String(option.frameRate),
-                        "front_format_id": Self.formatID(
-                            for: frontCandidate,
-                            index: front.formats.firstIndex { $0 === frontCandidate } ?? -1
-                        ),
-                        "back_format_id": Self.formatID(
-                            for: backCandidate,
-                            index: back.formats.firstIndex { $0 === backCandidate } ?? -1
-                        ),
-                        "front_binned": String(frontCandidate.isVideoBinned),
-                        "back_binned": String(backCandidate.isVideoBinned),
-                        "hardware_cost": String(hardwareCost),
-                        "system_pressure_cost": String(pressureCost),
-                        "accepted": String(accepted)
-                    ])
-                }
-            }
-            guard let best else { continue }
-            if best.accepted { validated.append(option) }
-            CameraDiagnostics.shared.record("multicam_video_option_preflight", fields: [
-                "resolution": option.resolution.rawValue,
-                "frame_rate": String(option.frameRate),
-                "front_format_id": Self.formatID(
-                    for: best.front,
-                    index: front.formats.firstIndex { $0 === best.front } ?? -1
-                ),
-                "back_format_id": Self.formatID(
-                    for: best.back,
-                    index: back.formats.firstIndex { $0 === best.back } ?? -1
-                ),
-                "format_pair_count": String(frontCandidates.count * backCandidates.count),
-                "hardware_cost": String(best.hardwareCost),
-                "system_pressure_cost": String(best.pressureCost),
-                "accepted": String(best.accepted)
-            ])
-        }
-        try await checkpoint()
-        return validated
-    }
-
     private func applyVideoConfiguration(
         _ requested: DualCaptureVideoConfiguration,
         checkpoint: MultiCamOperationCheckpoint
@@ -4427,6 +4411,14 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported("요청한 전·후면 MultiCam 해상도와 FPS를 적용할 수 없습니다.")
         }
         let codec: CaptureVideoCodec = requested.codec == .proRes422 ? .hevc : requested.codec
+        let planKey = Self.formatPlanKey(
+            front: front,
+            back: back,
+            configuration: requested
+        )
+        var formatApplicationCount = 0
+        var formatScanApplicationCount = 0
+        var usedCachedPlan = false
         var selected: (
             frontOption: DualCaptureVideoOption,
             backOption: DualCaptureVideoOption,
@@ -4471,6 +4463,63 @@ actor MultiCamCaptureService {
                 session.commitConfiguration()
             }
         }
+
+        if let cached = formatPlanCache.plan(for: planKey),
+           let frontFormat = Self.format(on: front, matching: cached.frontFormatID),
+           let backFormat = Self.format(on: back, matching: cached.backFormatID) {
+            do {
+                try await checkpoint()
+                formatApplicationCount += 1
+                try applyFormats(
+                    front: frontFormat,
+                    back: backFormat,
+                    frontFrameRate: cached.frontOption.frameRate,
+                    backFrameRate: cached.backOption.frameRate,
+                    frontDevice: front,
+                    backDevice: back,
+                    hdrEnabled: cached.hdrApplied
+                )
+                try await checkpoint()
+                if session.hardwareCost <= 1, session.systemPressureCost <= 1 {
+                    selected = (
+                        cached.frontOption,
+                        cached.backOption,
+                        frontFormat,
+                        backFormat,
+                        cached.hdrApplied
+                    )
+                    usedCachedPlan = true
+                    lastFormatPlanCacheHit = true
+                    CameraDiagnostics.shared.record("multicam_format_plan_cache_hit", fields: [
+                        "front_format_id": cached.frontFormatID,
+                        "back_format_id": cached.backFormatID,
+                        "configuration_scan_count": "0",
+                        "format_application_count": "1",
+                        "hardware_cost": String(session.hardwareCost),
+                        "system_pressure_cost": String(session.systemPressureCost)
+                    ])
+                } else {
+                    formatPlanCache.removePlan(for: planKey)
+                    CameraDiagnostics.shared.record("multicam_format_plan_cache_rejected", fields: [
+                        "reason": "resource_cost_changed",
+                        "hardware_cost": String(session.hardwareCost),
+                        "system_pressure_cost": String(session.systemPressureCost)
+                    ])
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                formatPlanCache.removePlan(for: planKey)
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "multicam_format_plan_cache_rejected",
+                    fields: ["reason": "format_apply_failed"]
+                )
+            }
+        } else {
+            formatPlanCache.removePlan(for: planKey)
+        }
+
         let candidatePairs = frontOptions.enumerated().flatMap { frontIndex, frontOption in
             backOptions.enumerated().map { backIndex, backOption in
                 (frontIndex + backIndex, frontIndex, backIndex, frontOption, backOption)
@@ -4480,7 +4529,7 @@ actor MultiCamCaptureService {
             if $0.1 != $1.1 { return $0.1 < $1.1 }
             return $0.2 < $1.2
         }
-        for (_, _, _, frontOption, backOption) in candidatePairs {
+        for (_, _, _, frontOption, backOption) in candidatePairs where selected == nil {
             try await checkpoint()
             let frontFormats = Self.matchingMultiCamFormats(
                 on: front,
@@ -4516,6 +4565,8 @@ actor MultiCamCaptureService {
                             kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                         )
                     do {
+                        formatApplicationCount += 1
+                        formatScanApplicationCount += 1
                         try applyFormats(
                             front: frontFormat,
                             back: backFormat,
@@ -4604,6 +4655,7 @@ actor MultiCamCaptureService {
             guard best.accepted else { continue }
             try await checkpoint()
             do {
+                formatApplicationCount += 1
                 try applyFormats(
                     front: best.front,
                     back: best.back,
@@ -4633,6 +4685,32 @@ actor MultiCamCaptureService {
         }
         guard let selected else {
             throw CaptureError.unsupported("MultiCam 비용 한도 안에서 전·후면 독립 포맷 조합을 적용할 수 없습니다.")
+        }
+        let selectedFrontFormatID = Self.formatID(
+            for: selected.frontFormat,
+            index: front.formats.firstIndex { $0 === selected.frontFormat } ?? -1
+        )
+        let selectedBackFormatID = Self.formatID(
+            for: selected.backFormat,
+            index: back.formats.firstIndex { $0 === selected.backFormat } ?? -1
+        )
+        if !usedCachedPlan {
+            formatPlanCache.insert(
+                ValidatedMultiCamFormatPlan(
+                    frontOption: selected.frontOption,
+                    backOption: selected.backOption,
+                    frontFormatID: selectedFrontFormatID,
+                    backFormatID: selectedBackFormatID,
+                    hdrApplied: selected.hdrApplied
+                ),
+                for: planKey
+            )
+            CameraDiagnostics.shared.record("multicam_format_plan_cached", fields: [
+                "front_format_id": selectedFrontFormatID,
+                "back_format_id": selectedBackFormatID,
+                "configuration_scan_count": String(formatScanApplicationCount),
+                "format_application_count": String(formatApplicationCount)
+            ])
         }
         let pixelFormat: OSType
         if selected.hdrApplied {
@@ -4689,8 +4767,8 @@ actor MultiCamCaptureService {
             backWidth: Int(backDimensions.width),
             backHeight: Int(backDimensions.height),
             didFallback: !fallbackReasons.isEmpty,
-            frontFormatID: Self.formatID(for: selected.frontFormat, index: front.formats.firstIndex { $0 === selected.frontFormat } ?? -1),
-            backFormatID: Self.formatID(for: selected.backFormat, index: back.formats.firstIndex { $0 === selected.backFormat } ?? -1),
+            frontFormatID: selectedFrontFormatID,
+            backFormatID: selectedBackFormatID,
             frontFrameRate: Self.frameRate(from: front.activeVideoMinFrameDuration),
             backFrameRate: Self.frameRate(from: back.activeVideoMinFrameDuration),
             fallbackReasons: fallbackReasons
@@ -4732,6 +4810,7 @@ actor MultiCamCaptureService {
             "system_pressure_cost": String(session.systemPressureCost)
         ])
         try await checkpoint()
+        lastFormatPlanCacheHit = usedCachedPlan
         shouldRestoreConfiguration = false
         return result
     }
