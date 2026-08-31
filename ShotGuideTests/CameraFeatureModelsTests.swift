@@ -1571,6 +1571,34 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(publications, [[]])
     }
 
+    func testAudioWaveformDisplayIsRetainedOnlyAcrossAudioModeTransitions() {
+        XCTAssertTrue(CameraCaptureController.shouldRetainAudioWaveforms(
+            duringModeTransition: true,
+            targetMode: .cinematic,
+            hasDisplayedWaveforms: true
+        ))
+        XCTAssertFalse(CameraCaptureController.shouldRetainAudioWaveforms(
+            duringModeTransition: false,
+            targetMode: .cinematic,
+            hasDisplayedWaveforms: true
+        ))
+        XCTAssertFalse(CameraCaptureController.shouldRetainAudioWaveforms(
+            duringModeTransition: true,
+            targetMode: .photo,
+            hasDisplayedWaveforms: true
+        ))
+        XCTAssertFalse(CameraCaptureController.shouldRetainAudioWaveforms(
+            duringModeTransition: true,
+            targetMode: .timeLapse,
+            hasDisplayedWaveforms: true
+        ))
+        XCTAssertFalse(CameraCaptureController.shouldRetainAudioWaveforms(
+            duringModeTransition: true,
+            targetMode: .video,
+            hasDisplayedWaveforms: false
+        ))
+    }
+
     func testAudioWaveformMeterCapsRouteCardinality() throws {
         let meter = AudioWaveformMeter()
         let boundedPublication = expectation(description: "bounded route publication")

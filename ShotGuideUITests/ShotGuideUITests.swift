@@ -1169,6 +1169,41 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30MIC01 vertical audio level meters")
     }
 
+    func testAudioInputMetersRemainVisibleAcrossVideoModeTransitionOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "마이크 위젯 전환 안정성 검증은 simulator에서 실행합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestAudioLevelMeters"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let liveMeters = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        let cinematic = app.buttons["shotguide.camera.mode.cinematic"]
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertTrue(cinematic.waitForExistence(timeout: 10))
+        XCTAssertEqual(liveMeters.count, 3)
+
+        cinematic.tap()
+        let deadline = Date().addingTimeInterval(2)
+        var reachedCinematic = false
+        repeat {
+            XCTAssertEqual(liveMeters.count, 3, "모드 전환 중 마이크 위젯이 사라졌습니다.")
+            reachedCinematic = reachedCinematic || modePicker.value as? String == "cinematic"
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        } while Date() < deadline
+
+        XCTAssertTrue(reachedCinematic)
+        keepScreenshot("MICFLK8311 audio meters retained during mode transition")
+    }
+
     func testDualCaptureShowsThreeAudioInputLanes() throws {
         try XCTSkipIf(isSimulator, "멀티캠 마이크 route는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait

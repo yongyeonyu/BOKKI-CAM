@@ -498,6 +498,17 @@ final class CameraCaptureController: ObservableObject {
             && Set(capturedRoles) == requested
     }
 
+    nonisolated static func shouldRetainAudioWaveforms(
+        duringModeTransition: Bool,
+        targetMode: CameraMode,
+        hasDisplayedWaveforms: Bool
+    ) -> Bool {
+        duringModeTransition
+            && targetMode.requiresVideoRecording
+            && targetMode != .timeLapse
+            && hasDisplayedWaveforms
+    }
+
     let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
@@ -1384,9 +1395,14 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
-        let hadLiveSample = !audioWaveforms.isEmpty
-        audioWaveforms = snapshots
         guard !snapshots.isEmpty else {
+            if !Self.shouldRetainAudioWaveforms(
+                duringModeTransition: isModeTransitioning,
+                targetMode: settings.mode,
+                hasDisplayedWaveforms: !audioWaveforms.isEmpty
+            ) {
+                audioWaveforms = []
+            }
             audioWaveformSeenRoles.removeAll()
             audioWaveformTelemetryStartedUptime = 0
             audioWaveformTelemetrySnapshotCount = 0
@@ -1394,7 +1410,9 @@ final class CameraCaptureController: ObservableObject {
             return
         }
 
-        if !hadLiveSample {
+        let isFirstSampleForGeneration = audioWaveformSeenRoles.isEmpty
+        audioWaveforms = snapshots
+        if isFirstSampleForGeneration {
             CameraDiagnostics.shared.record("audio_waveform_first_sample_ready", fields: [
                 "mode": settings.mode.rawValue,
                 "route_count": String(snapshots.count),
