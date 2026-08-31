@@ -525,6 +525,7 @@ final class CameraCaptureController: ObservableObject {
     }
     private var deferredCameraControl: DeferredCameraControl?
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
+    private var recordingOutputStoragePolicySnapshot: CaptureOutputStoragePolicy?
     private var latestMultiPhotoPreviewPlanSequence: UInt64 = 0
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
 
@@ -868,6 +869,18 @@ final class CameraCaptureController: ObservableObject {
         intensity: Double
     ) -> Bool {
         identifier != "identity" && intensity > 0
+    }
+
+    nonisolated static func videoOutputURLs(
+        processed: [URL],
+        processingOriginals: [URL],
+        storagePolicy: CaptureOutputStoragePolicy
+    ) -> [URL] {
+        let candidates = storagePolicy == .originalAndProcessed
+            ? processed + processingOriginals
+            : processed
+        var seen = Set<URL>()
+        return candidates.filter { seen.insert($0.standardizedFileURL).inserted }
     }
 
     private var selectedLUTRequiresPreviewFrames: Bool {
@@ -4153,6 +4166,7 @@ final class CameraCaptureController: ObservableObject {
         if skipsPhotoSaveForUITesting { captureSettings.saveToPhotos = false }
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
         recordingLUTSnapshot = colorEffectSnapshot
+        recordingOutputStoragePolicySnapshot = captureSettings.outputStoragePolicy
         let shouldDeferVideoSave = captureSettings.saveToPhotos
             && (colorEffectSnapshot.usesCreativeEffect || captureSettings.mode == .dualAspect)
         if shouldDeferVideoSave { captureSettings.saveToPhotos = false }
@@ -4266,6 +4280,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
+                recordingOutputStoragePolicySnapshot = nil
                 recordingMetadataSnapshot = nil
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
@@ -4292,6 +4307,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
+                recordingOutputStoragePolicySnapshot = nil
                 recordingMetadataSnapshot = nil
             }
         }
@@ -4321,6 +4337,9 @@ final class CameraCaptureController: ObservableObject {
         isBusy = true
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
         recordingLUTSnapshot = nil
+        let outputStoragePolicySnapshot = recordingOutputStoragePolicySnapshot
+            ?? settings.outputStoragePolicy
+        recordingOutputStoragePolicySnapshot = nil
         let metadataSnapshot = recordingMetadataSnapshot
         recordingMetadataSnapshot = nil
         dualResourceMonitorTask?.cancel()
@@ -4408,7 +4427,6 @@ final class CameraCaptureController: ObservableObject {
                             metadata["horizontal16x9URL"] = horizontalURL.path
                             metadata["lutIdentifier"] = item.id
                             metadata["lutIntensity"] = String(colorEffectSnapshot.intensity)
-                            metadata["nativeOriginalPreserved"] = "false"
                         } catch {
                             CameraDiagnostics.shared.record(
                                 error: error,
@@ -4417,9 +4435,24 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
+                    let processedVideoURLs = Self.videoOutputURLs(
+                        processed: [verticalURL, horizontalURL],
+                        processingOriginals: [],
+                        storagePolicy: .processedOnly
+                    )
+                    let photoLibraryVideoURLs = Self.videoOutputURLs(
+                        processed: processedVideoURLs,
+                        processingOriginals: [take.frontVideoURL, take.backVideoURL],
+                        storagePolicy: outputStoragePolicySnapshot
+                    )
+                    let processingOriginalAssetCount = photoLibraryVideoURLs.count
+                        - processedVideoURLs.count
+                    metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
+                    metadata["processingOriginalAssetCount"] = String(processingOriginalAssetCount)
+                    metadata["nativeOriginalPreserved"] = String(processingOriginalAssetCount > 0)
                     if shouldSaveToPhotos {
                         try await saveVideosToPhotoLibrary(
-                            [verticalURL, horizontalURL],
+                            photoLibraryVideoURLs,
                             metadataSnapshot: metadataSnapshot
                         )
                     }
@@ -4459,13 +4492,16 @@ final class CameraCaptureController: ObservableObject {
                     }
                     var preferredURL = take.backVideoURL
                     var pairedURL = take.frontVideoURL
+                    let takeOutputStoragePolicy = take.manifest.recordingConfiguration?.storagePolicy
+                        ?? outputStoragePolicySnapshot
                     var metadata: [String: String] = [
                         "frontVideoURL": take.frontVideoURL.path,
                         "backVideoURL": take.backVideoURL.path,
                         "audioURL": take.audioURL?.path ?? "",
                         "audioStemURLs": take.audioStemURLs.map(\.path).joined(separator: ";"),
                         "syncManifestURL": takeDirectory.appendingPathComponent("sync.json").path,
-                        "guideComposited": "false"
+                        "guideComposited": "false",
+                        "outputStoragePolicy": takeOutputStoragePolicy.rawValue
                     ]
                     if let appliedConfiguration {
                         metadata["appliedResolution"] = appliedConfiguration.applied.resolution.rawValue
@@ -4482,7 +4518,6 @@ final class CameraCaptureController: ObservableObject {
                     }
 
                     if prioritizeDurableSave {
-                        metadata["nativeOriginalPreserved"] = "true"
                         metadata["postProcessingDeferred"] = "thermal_or_background"
                     } else if let item = colorEffectSnapshot.item {
                         do {
@@ -4513,7 +4548,6 @@ final class CameraCaptureController: ObservableObject {
                             metadata["backLUTVideoURL"] = derivatives.1.derivativeURL.path
                             metadata["lutIdentifier"] = item.id
                             metadata["lutIntensity"] = String(colorEffectSnapshot.intensity)
-                            metadata["nativeOriginalPreserved"] = "true"
                         } catch {
                             CameraDiagnostics.shared.record(
                                 error: error,
@@ -4522,6 +4556,21 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
+
+                    let processedVideoURLs = Self.videoOutputURLs(
+                        processed: [preferredURL, pairedURL],
+                        processingOriginals: [],
+                        storagePolicy: .processedOnly
+                    )
+                    let primaryVideoURLs = Self.videoOutputURLs(
+                        processed: processedVideoURLs,
+                        processingOriginals: [take.backVideoURL, take.frontVideoURL],
+                        storagePolicy: takeOutputStoragePolicy
+                    )
+                    let processingOriginalAssetCount = primaryVideoURLs.count
+                        - processedVideoURLs.count
+                    metadata["processingOriginalAssetCount"] = String(processingOriginalAssetCount)
+                    metadata["nativeOriginalPreserved"] = String(processingOriginalAssetCount > 0)
 
                     var unusedAudioCompanions: [UnusedAudioCompanionMovie] = []
                     if !prioritizeDurableSave {
@@ -4547,7 +4596,7 @@ final class CameraCaptureController: ObservableObject {
 
                     var videoIdentifiers: [String] = []
                     if wantsPhotoLibrarySave {
-                        let videoURLs = [preferredURL, pairedURL]
+                        let videoURLs = primaryVideoURLs
                             + unusedAudioCompanions.map(\.movieURL)
                         videoIdentifiers = await saveDualCaptureVideos(
                             videoURLs,
@@ -4577,7 +4626,8 @@ final class CameraCaptureController: ObservableObject {
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
                         savedToPhotos: wantsPhotoLibrarySave
-                            && videoIdentifiers.count == 2 + unusedAudioCompanions.count
+                            && videoIdentifiers.count
+                                == primaryVideoURLs.count + unusedAudioCompanions.count
                     )
                 } else {
                     result = try await captureService.stopRecording()
@@ -4644,7 +4694,6 @@ final class CameraCaptureController: ObservableObject {
                                     horizontalURL = derivatives.1.derivativeURL
                                     metadata["lutIdentifier"] = item.id
                                     metadata["lutIntensity"] = String(colorEffectSnapshot.intensity)
-                                    metadata["nativeOriginalPreserved"] = "false"
                                 } catch {
                                     CameraDiagnostics.shared.record(
                                         error: error,
@@ -4653,11 +4702,30 @@ final class CameraCaptureController: ObservableObject {
                                     metadata["lutFallback"] = "apple_default_color"
                                 }
                             }
+                            let processedVideoURLs = Self.videoOutputURLs(
+                                processed: [verticalURL, horizontalURL],
+                                processingOriginals: [],
+                                storagePolicy: .processedOnly
+                            )
+                            let photoLibraryVideoURLs = Self.videoOutputURLs(
+                                processed: processedVideoURLs,
+                                processingOriginals: [sourceURL],
+                                storagePolicy: outputStoragePolicySnapshot
+                            )
+                            let processingOriginalAssetCount = photoLibraryVideoURLs.count
+                                - processedVideoURLs.count
+                            metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
+                            metadata["processingOriginalAssetCount"] = String(
+                                processingOriginalAssetCount
+                            )
+                            metadata["nativeOriginalPreserved"] = String(
+                                processingOriginalAssetCount > 0
+                            )
                             metadata["vertical9x16URL"] = verticalURL.path
                             metadata["horizontal16x9URL"] = horizontalURL.path
                             if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
-                                    [verticalURL, horizontalURL],
+                                    photoLibraryVideoURLs,
                                     metadataSnapshot: metadataSnapshot
                                 )
                             }
@@ -4698,18 +4766,36 @@ final class CameraCaptureController: ObservableObject {
                                 metadataSnapshot: metadataSnapshot
                             )
                             stagingFiles.insert(derivative.derivativeURL)
+                            let processedVideoURLs = Self.videoOutputURLs(
+                                processed: [derivative.derivativeURL],
+                                processingOriginals: [],
+                                storagePolicy: .processedOnly
+                            )
+                            let photoLibraryVideoURLs = Self.videoOutputURLs(
+                                processed: processedVideoURLs,
+                                processingOriginals: [sourceURL],
+                                storagePolicy: outputStoragePolicySnapshot
+                            )
                             if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
-                                    [derivative.derivativeURL],
+                                    photoLibraryVideoURLs,
                                     metadataSnapshot: metadataSnapshot
                                 )
                             }
                             var metadata = result.metadata
+                            let processingOriginalAssetCount = photoLibraryVideoURLs.count
+                                - processedVideoURLs.count
                             metadata["nativeVideoURL"] = sourceURL.path
                             metadata["lutVideoURL"] = derivative.derivativeURL.path
                             metadata["lutIdentifier"] = item.id
                             metadata["lutIntensity"] = String(colorEffectSnapshot.intensity)
-                            metadata["nativeOriginalPreserved"] = "false"
+                            metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
+                            metadata["processingOriginalAssetCount"] = String(
+                                processingOriginalAssetCount
+                            )
+                            metadata["nativeOriginalPreserved"] = String(
+                                processingOriginalAssetCount > 0
+                            )
                             result = CaptureResult(
                                 kind: .video,
                                 fileURL: derivative.derivativeURL,

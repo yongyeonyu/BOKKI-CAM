@@ -51,6 +51,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
+    func testVideoOutputStoragePolicyAddsOnlyDistinctProcessingOriginals() {
+        let frontProcessed = URL(fileURLWithPath: "/tmp/front-processed.mov")
+        let backProcessed = URL(fileURLWithPath: "/tmp/back-processed.mov")
+        let frontOriginal = URL(fileURLWithPath: "/tmp/front-original.mov")
+        let backOriginal = URL(fileURLWithPath: "/tmp/back-original.mov")
+
+        XCTAssertEqual(
+            CameraCaptureController.videoOutputURLs(
+                processed: [frontProcessed, backProcessed],
+                processingOriginals: [frontOriginal, backOriginal],
+                storagePolicy: .processedOnly
+            ),
+            [frontProcessed, backProcessed]
+        )
+        XCTAssertEqual(
+            CameraCaptureController.videoOutputURLs(
+                processed: [frontProcessed, backProcessed],
+                processingOriginals: [frontOriginal, backOriginal],
+                storagePolicy: .originalAndProcessed
+            ),
+            [frontProcessed, backProcessed, frontOriginal, backOriginal]
+        )
+        XCTAssertEqual(
+            CameraCaptureController.videoOutputURLs(
+                processed: [frontProcessed, backProcessed],
+                processingOriginals: [frontProcessed, backOriginal, backOriginal],
+                storagePolicy: .originalAndProcessed
+            ),
+            [frontProcessed, backProcessed, backOriginal]
+        )
+    }
+
     func testGridPresetsProvideStablePreviewGeometry() {
         XCTAssertEqual(CameraGridPreset.off.normalizedSegments.count, 0)
         XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)
