@@ -3,6 +3,7 @@ import CameraCore
 import CameraHardwareKit
 import CoreImage
 import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import Photos
@@ -1294,9 +1295,22 @@ actor CameraCaptureService {
         }
         if let url = result.fileURL {
             do {
-                try await Self.validateRecordingTrackReadback(
+                let readbackMetadata = try await Self.validateRecordingTrackReadback(
                     at: url,
                     expectsAudio: expectsAudio
+                )
+                var metadata = result.metadata
+                metadata.merge(readbackMetadata) { _, new in new }
+                result = CaptureResult(
+                    kind: result.kind,
+                    data: result.data,
+                    fileURL: result.fileURL,
+                    pairedVideoURL: result.pairedVideoURL,
+                    mode: result.mode,
+                    capturedAt: result.capturedAt,
+                    metadata: metadata,
+                    photoPayload: result.photoPayload,
+                    savedToPhotos: result.savedToPhotos
                 )
             } catch {
                 Self.removeFailedRecording(at: url, stage: "readback")
@@ -1339,15 +1353,40 @@ actor CameraCaptureService {
     private static func validateRecordingTrackReadback(
         at url: URL,
         expectsAudio: Bool
-    ) async throws {
+    ) async throws -> [String: String] {
         do {
             let readback = try await MediaTrackReadback.validateMovie(
                 at: url,
                 expectsAudio: expectsAudio,
                 label: "녹화"
             )
+            try await validateVideoFrameDecode(at: url)
             let videoStart = readback.video.minimumPresentationSeconds
             let audioStart = readback.firstAudioPresentationSeconds
+            let metadata: [String: String] = [
+                "recordingFileExtension": url.pathExtension.lowercased(),
+                "recordingTrackReadback": "valid",
+                "recordingVideoDecode": "true",
+                "recordingDurationSeconds": String(format: "%.6f", readback.durationSeconds),
+                "recordingVideoSampleCount": String(readback.video.sampleCount),
+                "recordingAudioSampleCount": String(readback.audioSampleCount),
+                "recordingAudioTrackCount": String(readback.audio.count),
+                "recordingVideoStartPTS": String(format: "%.6f", videoStart),
+                "recordingVideoLastPTS": String(
+                    format: "%.6f",
+                    readback.video.lastPresentationSeconds
+                ),
+                "recordingVideoEndPTS": String(format: "%.6f", readback.video.maximumEndSeconds),
+                "recordingAudioStartPTS": audioStart.map {
+                    String(format: "%.6f", $0)
+                } ?? "none",
+                "recordingAudioEndPTS": readback.lastAudioEndSeconds.map {
+                    String(format: "%.6f", $0)
+                } ?? "none",
+                "recordingAVStartSkewMs": audioStart.map {
+                    String(format: "%.3f", abs($0 - videoStart) * 1_000)
+                } ?? "none"
+            ]
             CameraDiagnostics.shared.record("recording_track_readback", fields: [
                 "file_extension": url.pathExtension.lowercased(),
                 "duration_seconds": String(readback.durationSeconds),
@@ -1370,8 +1409,10 @@ actor CameraCaptureService {
                 } ?? "none",
                 "audio_video_start_skew_ms": audioStart.map {
                     String(format: "%.3f", abs($0 - videoStart) * 1_000)
-                } ?? "none"
+                } ?? "none",
+                "video_decode": "true"
             ])
+            return metadata
         } catch {
             CameraDiagnostics.shared.record(
                 error: error,
@@ -1380,6 +1421,32 @@ actor CameraCaptureService {
             )
             throw error
         }
+    }
+
+    private static func validateVideoFrameDecode(at url: URL) async throws {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("녹화 영상 트랙을 디코드할 수 없습니다.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("녹화 영상 디코더를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading(),
+              let sample = output.copyNextSampleBuffer(),
+              CMSampleBufferGetNumSamples(sample) > 0,
+              CMSampleBufferGetImageBuffer(sample) != nil else {
+            throw reader.error ?? CaptureError.captureFailed("녹화 첫 영상 frame 디코드에 실패했습니다.")
+        }
+        reader.cancelReading()
     }
 
     private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {

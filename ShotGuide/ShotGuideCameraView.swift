@@ -395,7 +395,8 @@ struct GuideEditorView: View {
                     physicalOrientation: camera.physicalDeviceOrientation,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
-                    isCaptureDisabled: camera.isBusy
+                    isCaptureDisabled: camera.accessState != .ready
+                        || camera.isBusy
                         || camera.isModeTransitioning
                         || (camera.settings.mode == .dualAspect
                         && !camera.dualAspectLensCaptureEnabled)
@@ -474,6 +475,16 @@ struct GuideEditorView: View {
                     .foregroundStyle(.clear)
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
+                }
+
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCaptureReliability") {
+                    Text("capture reliability readback")
+                        .accessibilityIdentifier("shotguide.capture.reliabilityReadback")
+                        .accessibilityValue(camera.captureReliabilityReadbackValue)
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
                 }
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCameraCapabilityProbe") {

@@ -17,6 +17,10 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIAccessibilityID.modePicker, "shotguide.camera.modePicker")
         XCTAssertEqual(CameraUIAccessibilityID.capture, "shotguide.capture")
         XCTAssertEqual(
+            CameraUIAccessibilityID.photoDuringRecording,
+            "shotguide.capture.photoDuringRecording"
+        )
+        XCTAssertEqual(
             CameraUIAccessibilityID.modeButton(modeID: "photo"),
             "shotguide.camera.mode.photo"
         )

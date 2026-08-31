@@ -317,6 +317,7 @@ public enum CameraUIAccessibilityID {
     public static let controls = "shotguide.camera.controls"
     public static let modePicker = "shotguide.camera.modePicker"
     public static let capture = "shotguide.capture"
+    public static let photoDuringRecording = "shotguide.capture.photoDuringRecording"
     public static let captureModeLabel = "shotguide.camera.capture.modeLabel"
     public static let overlayGridPreview = "shotguide.camera.overlayGrid.preview"
 

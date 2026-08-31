@@ -1735,6 +1735,23 @@ struct CameraControlsView: View {
                             .background(.black.opacity(0.42), in: Circle())
                     }
                     .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
+                    .accessibilityValue(
+                        mode.supportsPhotoDuringRecording
+                            ? ""
+                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                    )
+                    .accessibilityHint(
+                        mode.supportsPhotoDuringRecording
+                            ? ""
+                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                    )
+                    .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
+                    .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
+                    .opacity(
+                        isCaptureDisabled || !mode.supportsPhotoDuringRecording
+                            ? 0.45
+                            : 1
+                    )
                 }
                 .frame(maxWidth: .infinity)
             }

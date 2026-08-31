@@ -452,6 +452,57 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
     }
 
+    func testPhotoShutterCapturesAndSavesOriginalOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 사진 촬영·Photos 저장은 iPhone에서만 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestCaptureReliability"
+        ]
+        launchAndAssertSurface()
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertTrue(capture.isEnabled && capture.isHittable)
+
+        capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("busy", capture: capture, timeout: 2),
+            "사진 중앙 셔터가 busy 상태로 진입하지 않았습니다."
+        )
+        allowPhotoLibraryPromptIfNeeded()
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 45),
+            "사진 저장 후 셔터가 idle로 복귀하지 않았습니다."
+        )
+        allowPhotoLibraryPromptIfNeeded()
+
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=photo",
+            in: readback,
+            timeout: 10
+        ) else {
+            XCTFail("사진 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
+            return
+        }
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+        XCTAssertGreaterThan(captureIntegerField("dataBytes", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("nativeOriginalBytes", in: value) ?? 0, 0)
+        XCTAssertEqual(captureField("nativeOriginalSavedToPhotos", in: value), "true")
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+    }
+
     func testPhotoModePickerSwipeAndLowerShutterLayoutOnSimulatorPreview() throws {
         try XCTSkipUnless(isSimulator, "Photo UI preview layout check is simulator-only.")
 
@@ -871,6 +922,16 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(
             waitForCaptureState("idle", capture: controls.capture, timeout: 45),
             "촬영 버튼이 모드 재초기화 완료 후 idle로 복귀해야 합니다."
+        )
+        XCTAssertTrue(controls.capture.isEnabled && controls.capture.isHittable)
+        controls.capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("busy", capture: controls.capture, timeout: 5),
+            "모드 드래그 직후 중앙 셔터 탭이 busy 상태로 진입하지 않았습니다."
+        )
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: controls.capture, timeout: 45),
+            "모드 드래그 직후 촬영 결과가 idle로 복귀하지 않았습니다."
         )
     }
 
@@ -1336,6 +1397,111 @@ final class ShotGuideUITests: XCTestCase {
         ]
         launchAndAssertSurface()
         assertShortRecording(modeName: "비디오", minimumWaveformCount: 1)
+    }
+
+    func testVideoShutterCapturesValidatedMovieOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestCaptureReliability"
+        ]
+        launchAndAssertSurface()
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertTrue(capture.isEnabled && capture.isHittable)
+
+        capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("recording", capture: capture, timeout: 15),
+            "비디오 중앙 셔터가 recording 상태로 진입하지 않았습니다."
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertEqual(capture.value as? String, "recording")
+
+        capture.tap()
+        allowPhotoLibraryPromptIfNeeded()
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 60),
+            "MOV 저장·검증 후 셔터가 idle로 복귀하지 않았습니다."
+        )
+        allowPhotoLibraryPromptIfNeeded()
+
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=video",
+            in: readback,
+            timeout: 10
+        ) else {
+            XCTFail("비디오 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
+            return
+        }
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+        XCTAssertEqual(captureField("mov", in: value), "true")
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertGreaterThan(captureDoubleField("durationSeconds", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("videoSamples", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("audioSamples", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("audioTrackCount", in: value) ?? 0, 0)
+        XCTAssertNotNil(captureDoubleField("videoStartPTS", in: value))
+        XCTAssertNotNil(captureDoubleField("videoLastPTS", in: value))
+        XCTAssertNotNil(captureDoubleField("videoEndPTS", in: value))
+        XCTAssertNotEqual(captureField("audioStartPTS", in: value), "none")
+        XCTAssertNotEqual(captureField("audioEndPTS", in: value), "none")
+        XCTAssertLessThanOrEqual(captureDoubleField("avStartSkewMs", in: value) ?? .greatestFiniteMagnitude, 120)
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+    }
+
+    func testMultiCamPhotoDuringRecordingIsExplicitlyDisabledOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "MultiCam 녹화 중 사진 정책은 iPhone에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-AppleLanguages",
+            "(ko)",
+            "-AppleLocale",
+            "ko_KR"
+        ]
+        launchAndAssertSurface()
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 15))
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+
+        capture.tap()
+        XCTAssertTrue(
+            waitForCaptureState("recording", capture: capture, timeout: 20),
+            "MultiCam이 recording 상태로 진입하지 않았습니다."
+        )
+        let photoDuringRecording = app.buttons["shotguide.capture.photoDuringRecording"]
+        XCTAssertTrue(photoDuringRecording.waitForExistence(timeout: 10))
+        XCTAssertFalse(photoDuringRecording.isEnabled)
+        XCTAssertTrue(
+            (photoDuringRecording.value as? String ?? "").contains("지원하지 않습니다"),
+            "MultiCam 녹화 중 사진 버튼이 미지원 정책을 안내하지 않습니다: \(photoDuringRecording.value as? String ?? "missing")"
+        )
+
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
     }
 
     func testVideoRecordingRecoversAfterBackgroundInterruption() throws {
@@ -2488,6 +2654,33 @@ final class ShotGuideUITests: XCTestCase {
         let predicate = NSPredicate(format: "value == %@", expectedValue)
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForAccessibilityValuePrefix(
+        _ prefix: String,
+        in element: XCUIElement,
+        timeout: TimeInterval
+    ) -> String? {
+        let predicate = NSPredicate(format: "value BEGINSWITH %@", prefix)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else {
+            return nil
+        }
+        return element.value as? String
+    }
+
+    private func captureField(_ name: String, in value: String) -> String? {
+        let marker = name + "="
+        guard let range = value.range(of: marker) else { return nil }
+        return String(value[range.upperBound...].split(separator: ";", maxSplits: 1).first ?? "")
+    }
+
+    private func captureIntegerField(_ name: String, in value: String) -> Int? {
+        captureField(name, in: value).flatMap(Int.init)
+    }
+
+    private func captureDoubleField(_ name: String, in value: String) -> Double? {
+        captureField(name, in: value).flatMap(Double.init)
     }
 
     private var worstCaseIterationCount: Int {

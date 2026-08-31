@@ -30,6 +30,17 @@ import Testing
     ])
 }
 
+@Test func cameraModePhotoDuringRecordingPolicyIsExplicit() {
+    #expect(CameraMode.video.supportsPhotoDuringRecording)
+    #expect(CameraMode.cinematic.supportsPhotoDuringRecording)
+    #expect(CameraMode.slowMotion.supportsPhotoDuringRecording)
+    #expect(CameraMode.spatialVideo.supportsPhotoDuringRecording)
+    #expect(!CameraMode.dualCapture.supportsPhotoDuringRecording)
+    #expect(!CameraMode.creator.supportsPhotoDuringRecording)
+    #expect(!CameraMode.dualAspect.supportsPhotoDuringRecording)
+    #expect(!CameraMode.timeLapse.supportsPhotoDuringRecording)
+}
+
 @Test func captureSettingsMigratesLegacyAudioAndWritesCurrentSchema() throws {
     let legacyVideo = Data("""
     {

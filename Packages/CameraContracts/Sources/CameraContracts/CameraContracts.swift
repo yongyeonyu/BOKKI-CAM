@@ -34,6 +34,16 @@ public enum CameraMode: String, CaseIterable, Codable, Hashable, Identifiable, S
     public var usesMultiCamSession: Bool {
         self == .dualCapture || self == .creator
     }
+
+    public var supportsPhotoDuringRecording: Bool {
+        switch self {
+        case .video, .cinematic, .slowMotion, .spatialVideo:
+            true
+        case .photo, .portrait, .pano, .spatialPhoto, .timeLapse,
+             .dualCapture, .multiPhoto, .dualAspect, .creator:
+            false
+        }
+    }
 }
 
 public enum CameraEngineLifecycle: String, Codable, Sendable {

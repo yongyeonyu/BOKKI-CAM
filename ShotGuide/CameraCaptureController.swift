@@ -637,6 +637,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
     @Published private(set) var reliabilitySoakFinalResultValue = "pending"
     @Published private(set) var reliabilitySoakWaveformValue = "pending"
+    @Published private(set) var captureReliabilityReadbackValue = "state=idle"
 
     var audioWaveformInputReadiness: AudioWaveformInputReadiness {
         if !audioWaveforms.isEmpty { return .live }
@@ -792,6 +793,81 @@ final class CameraCaptureController: ObservableObject {
         let plan = CameraDiagnostics.shared.resourceAllocationPlan
         let reasons = plan?.reasons.joined(separator: ",") ?? "runtime_probe_pending"
         return "\(feature.rawValue):\(reasons)"
+    }
+
+    private func setCaptureReliabilityState(_ state: String, mode: CameraMode) {
+        captureReliabilityReadbackValue = [
+            "state=\(state)",
+            "kind=\(mode.isPhotoMode ? "photo" : "video")",
+            "mode=\(mode.rawValue)"
+        ].joined(separator: ";")
+    }
+
+    private func setCaptureReliabilityFailure(for mode: CameraMode) {
+        captureReliabilityReadbackValue = [
+            "state=failed",
+            "kind=\(mode.isPhotoMode ? "photo" : "video")",
+            "mode=\(mode.rawValue)",
+            "errorCount=1"
+        ].joined(separator: ";")
+    }
+
+    private func rejectCapture(for mode: CameraMode, reason: String) {
+        CameraDiagnostics.shared.record("capture_rejected", fields: [
+            "mode": mode.rawValue,
+            "reason": reason,
+            "access_state": String(describing: accessState),
+            "is_busy": String(isBusy),
+            "is_mode_transitioning": String(isModeTransitioning)
+        ])
+        setCaptureReliabilityState("rejected", mode: mode)
+    }
+
+    private func updateCaptureReliabilityReadback(for result: CaptureResult) {
+        let previewRestored = hasActiveCaptureSession && activeCaptureGraph != .none
+        if result.kind == .photo {
+            let nativeOriginalSaved = result.metadata["nativeOriginalSavedToPhotos"]
+                ?? (result.metadata["nativeOriginalPreserved"] == "false"
+                    ? "false"
+                    : String(result.savedToPhotos))
+            captureReliabilityReadbackValue = [
+                "state=completed",
+                "kind=photo",
+                "mode=\(result.mode.rawValue)",
+                "savedToPhotos=\(result.savedToPhotos)",
+                "dataBytes=\(result.data?.count ?? 0)",
+                "nativeOriginalBytes=\(result.photoPayload?.imageData.count ?? 0)",
+                "nativeOriginalSavedToPhotos=\(nativeOriginalSaved)",
+                "previewRestored=\(previewRestored)",
+                "errorCount=0"
+            ].joined(separator: ";")
+            return
+        }
+
+        func metadata(_ key: String) -> String {
+            result.metadata[key] ?? "missing"
+        }
+        captureReliabilityReadbackValue = [
+            "state=completed",
+            "kind=video",
+            "mode=\(result.mode.rawValue)",
+            "savedToPhotos=\(result.savedToPhotos)",
+            "mov=\(metadata("recordingFileExtension") == "mov")",
+            "trackReadback=\(metadata("recordingTrackReadback"))",
+            "videoDecode=\(metadata("recordingVideoDecode"))",
+            "durationSeconds=\(metadata("recordingDurationSeconds"))",
+            "videoSamples=\(metadata("recordingVideoSampleCount"))",
+            "audioSamples=\(metadata("recordingAudioSampleCount"))",
+            "audioTrackCount=\(metadata("recordingAudioTrackCount"))",
+            "videoStartPTS=\(metadata("recordingVideoStartPTS"))",
+            "videoLastPTS=\(metadata("recordingVideoLastPTS"))",
+            "videoEndPTS=\(metadata("recordingVideoEndPTS"))",
+            "audioStartPTS=\(metadata("recordingAudioStartPTS"))",
+            "audioEndPTS=\(metadata("recordingAudioEndPTS"))",
+            "avStartSkewMs=\(metadata("recordingAVStartSkewMs"))",
+            "previewRestored=\(previewRestored)",
+            "errorCount=0"
+        ].joined(separator: ";")
     }
 
     var multiPhotoCapabilityReadbackValue: String {
@@ -2196,7 +2272,18 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func capture(source: String) {
-        guard !isModeTransitioning else { return }
+        guard !isModeTransitioning else {
+            rejectCapture(for: settings.mode, reason: "mode_transitioning")
+            return
+        }
+        guard accessState == .ready else {
+            rejectCapture(for: settings.mode, reason: "access_not_ready")
+            return
+        }
+        guard !isBusy else {
+            rejectCapture(for: settings.mode, reason: "capture_busy")
+            return
+        }
         if settings.mode == .multiPhoto {
             guard resourceAllows(.multiPhotoCapture) else {
                 publishError(CaptureError.unsupported(resourceBlockReason(.multiPhotoCapture)))
@@ -2229,8 +2316,13 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capturePhoto() {
-        guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
+        guard accessState == .ready, !isBusy, !isModeTransitioning else {
+            rejectCapture(for: settings.mode, reason: "photo_gate_not_ready")
+            return
+        }
+        setCaptureReliabilityState("busy", mode: settings.mode)
         captureTask?.cancel()
+        isBusy = true
         let colorEffectSnapshot = currentLUTSelectionSnapshot(
             allowsCreativeEffect: settings.photoCodec != .raw
         )
@@ -2245,7 +2337,7 @@ final class CameraCaptureController: ObservableObject {
         ])
         captureTask = Task { [weak self] in
             guard let self else { return }
-            isBusy = true
+            await Task.yield()
             defer {
                 captureOrientationState = nil
                 isBusy = false
@@ -2337,11 +2429,13 @@ final class CameraCaptureController: ObservableObject {
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
                 }
+                updateCaptureReliabilityReadback(for: result)
                 photoLibrarySync.refresh()
                 recordQualitySampleIfEnabled()
             } catch is CancellationError {
                 return
             } catch {
+                setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
         }
@@ -3011,7 +3105,16 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func capturePhotoDuringRecording() {
-        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession, settings.mode != .timeLapse else { return }
+        guard settings.mode.supportsPhotoDuringRecording else {
+            let error = CaptureError.unsupported("현재 모드에서는 녹화 중 사진 촬영을 지원하지 않습니다.")
+            CameraDiagnostics.shared.record(error: error, event: "photo_during_recording_rejected", fields: [
+                "mode": settings.mode.rawValue,
+                "is_recording": String(isRecording)
+            ])
+            publishError(error)
+            return
+        }
+        guard isRecording, !isBusy else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -4443,8 +4546,13 @@ final class CameraCaptureController: ObservableObject {
                 "source": source,
                 "reason": recordingStartTask != nil ? "start_already_pending" : "mode_transitioning"
             ])
+            rejectCapture(
+                for: (requestedSettings ?? settings).mode,
+                reason: recordingStartTask != nil ? "start_already_pending" : "mode_transitioning"
+            )
             return
         }
+        setCaptureReliabilityState("starting", mode: (requestedSettings ?? settings).mode)
         if pendingVideoSaveTask != nil {
             pendingVideoSaveTask?.cancel()
             CameraDiagnostics.shared.record("multicam_pending_output_paused", fields: [
@@ -4557,6 +4665,7 @@ final class CameraCaptureController: ObservableObject {
                 isRecordingPaused = false
                 isBusy = false
                 recordingDuration = 0
+                setCaptureReliabilityState("recording", mode: captureSettings.mode)
                 if requestedReliabilitySoakProfile != nil {
                     reliabilitySoakFinalResultValue = "recording"
                 }
@@ -4592,6 +4701,7 @@ final class CameraCaptureController: ObservableObject {
                 recordingRideTelemetryTimeline = RideTelemetryTimeline()
                 isRecordingRideTelemetry = false
                 recordingMetadataSnapshot = nil
+                setCaptureReliabilityState("cancelled", mode: captureSettings.mode)
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
@@ -4610,6 +4720,7 @@ final class CameraCaptureController: ObservableObject {
                     isBusy = false
                     if requestedSettings != nil { isQuickTake = false }
                     recordingStartTask = nil
+                    setCaptureReliabilityFailure(for: captureSettings.mode)
                     publishError(error)
                 }
                 if requestedReliabilitySoakProfile != nil {
@@ -4647,8 +4758,10 @@ final class CameraCaptureController: ObservableObject {
         deferPhotoLibrarySave: Bool = false
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
+        let recordingMode = settings.mode
         recordingEpoch &+= 1
         isBusy = true
+        setCaptureReliabilityState("finalizing", mode: recordingMode)
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
         recordingLUTSnapshot = nil
         let outputStoragePolicySnapshot = recordingOutputStoragePolicySnapshot
@@ -5273,6 +5386,7 @@ final class CameraCaptureController: ObservableObject {
                     throw CaptureError.captureFailed("soak 미디어 readback 완료값이 없습니다.")
                 }
                 recentResult = result
+                updateCaptureReliabilityReadback(for: result)
                 if isLifecycleActive {
                     photoLibrarySync.refresh()
                 }
@@ -5314,6 +5428,7 @@ final class CameraCaptureController: ObservableObject {
                     ))
                 }
                 if isLifecycleActive {
+                    setCaptureReliabilityFailure(for: recordingMode)
                     publishError(error)
                 } else {
                     CameraDiagnostics.shared.record(
