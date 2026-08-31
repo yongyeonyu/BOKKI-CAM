@@ -385,16 +385,10 @@ public enum MultiPhotoFocusPointMapper {
         videoRotationDegrees: Double,
         isMirrored: Bool
     ) -> CGPoint {
-        var x = min(max(point.x, 0), 1)
-        let y = min(max(point.y, 0), 1)
-        if isMirrored { x = 1 - x }
-        let quarterTurns = ((Int((videoRotationDegrees / 90).rounded()) % 4) + 4) % 4
-        switch quarterTurns {
-        case 1: return CGPoint(x: y, y: 1 - x)
-        case 2: return CGPoint(x: 1 - x, y: 1 - y)
-        case 3: return CGPoint(x: 1 - y, y: x)
-        default: return CGPoint(x: x, y: y)
-        }
+        CameraSourceToDisplayTransform(
+            rotationDegrees: videoRotationDegrees,
+            mirrorsHorizontally: isMirrored
+        ).sourcePoint(fromDisplayPoint: point)
     }
 }
 

@@ -2828,6 +2828,10 @@ actor MultiCamCaptureService {
     private var lastFormatPlanCacheHit = false
     private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
+    private var physicalOrientation = CameraPhysicalOrientation.portrait
+    private var usesHorizonLevelRotation = true
+    private var orientationEpoch: UInt64 = 0
+    private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var receivedMemoryWarning = false
     private let resourceGovernor = DeviceHealthPolicy()
     private let formatRecoveryPolicy = DualCaptureFormatRecoveryPolicy()
@@ -3142,11 +3146,20 @@ actor MultiCamCaptureService {
         }
     }
 
-    func setRecordingRotationAngle(_ angle: CGFloat) {
+    func setRecordingRotationAngle(
+        _ angle: CGFloat,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        usesHorizonLevelRotation: Bool = true
+    ) {
         guard !isRecording, [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
+        self.physicalOrientation = physicalOrientation
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        refreshSensorOrientationResolutions()
         CameraDiagnostics.shared.record("multicam_recording_rotation_changed", fields: [
-            "angle": String(describing: angle)
+            "angle": String(describing: angle),
+            "physical_orientation": physicalOrientation.rawValue,
+            "orientation_epoch": String(orientationEpoch)
         ])
     }
 
@@ -3218,6 +3231,8 @@ actor MultiCamCaptureService {
         appliedVideoConfiguration = nil
         requestedBackDeviceID = nil
         configured = false
+        frontSensorDriver.setOrientationResolution(nil)
+        backSensorDriver.setOrientationResolution(nil)
         frontSensorDriver.discardBufferedFrames()
         backSensorDriver.discardBufferedFrames()
         CameraDiagnostics.shared.record("multicam_graph_reset")
@@ -3467,6 +3482,14 @@ actor MultiCamCaptureService {
             backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
             bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier,
             videoRotationAngle: recordingRotationAngle,
+            frontVideoRotationAngle: CGFloat(
+                frontSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+                    ?? Double(recordingRotationAngle)
+            ),
+            backVideoRotationAngle: CGFloat(
+                backSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+                    ?? Double(recordingRotationAngle)
+            ),
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: frontInput?.device),
             backMetadataFields: publicCameraMetadataFields(for: backInput?.device),
@@ -3924,6 +3947,7 @@ actor MultiCamCaptureService {
         }
         self.frontInput = frontInput
         self.backInput = backInput
+        refreshSensorOrientationResolutions()
         frontOutput.alwaysDiscardsLateVideoFrames = true
         backOutput.alwaysDiscardsLateVideoFrames = true
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
@@ -4133,6 +4157,52 @@ actor MultiCamCaptureService {
             "device": Self.deviceSummary(input.device),
             "port_count": String(input.ports.count)
         ])
+    }
+
+    private func refreshSensorOrientationResolutions() {
+        orientationEpoch &+= 1
+        if let device = frontInput?.device {
+            let sensor = sensorOrientationRegistry.snapshot(
+                device: device,
+                role: .front,
+                orientationEpoch: orientationEpoch,
+                supportsMirroring: true,
+                mirrorsByDefault: true
+            )
+            frontSensorDriver.setOrientationResolution(CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .followDevice,
+                mirror: true,
+                physicalOrientation: physicalOrientation,
+                previewRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.previewAngle
+                    : Double(recordingRotationAngle),
+                captureRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.captureAngle
+                    : Double(recordingRotationAngle),
+                orientationEpoch: orientationEpoch
+            ))
+        }
+        if let device = backInput?.device {
+            let sensor = sensorOrientationRegistry.snapshot(
+                device: device,
+                role: .backWide,
+                orientationEpoch: orientationEpoch
+            )
+            backSensorDriver.setOrientationResolution(CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .followDevice,
+                mirror: false,
+                physicalOrientation: physicalOrientation,
+                previewRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.previewAngle
+                    : Double(recordingRotationAngle),
+                captureRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.captureAngle
+                    : Double(recordingRotationAngle),
+                orientationEpoch: orientationEpoch
+            ))
+        }
     }
 
     private struct CameraPairDiscovery {
@@ -5081,6 +5151,10 @@ actor DualAspectLensCaptureService {
     private var verticalCropCenter = CGPoint(x: 0.5, y: 0.5)
     private var horizontalCropCenter = CGPoint(x: 0.5, y: 0.5)
     private var rotationAngle: CGFloat = 90
+    private var physicalOrientation = CameraPhysicalOrientation.portrait
+    private var usesHorizonLevelRotation = true
+    private var orientationEpoch: UInt64 = 0
+    private let sensorOrientationRegistry = SensorOrientationRegistry()
 
     init() {
         session = AVCaptureMultiCamSession()
@@ -5095,11 +5169,20 @@ actor DualAspectLensCaptureService {
         }
     }
 
-    func setRotationAngle(_ angle: CGFloat) {
+    func setRotationAngle(
+        _ angle: CGFloat,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        usesHorizonLevelRotation: Bool = true
+    ) {
         rotationAngle = angle
+        self.physicalOrientation = physicalOrientation
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        refreshSensorOrientationResolutions()
         CameraDiagnostics.shared.record("dual_aspect_rotation_changed", fields: [
             "angle": String(describing: angle),
-            "connections_remain_sensor_native": "true"
+            "connections_remain_sensor_native": "true",
+            "physical_orientation": physicalOrientation.rawValue,
+            "orientation_epoch": String(orientationEpoch)
         ])
     }
 
@@ -5246,8 +5329,14 @@ actor DualAspectLensCaptureService {
             frontFrameRate: verticalFrameRate,
             backFrameRate: horizontalFrameRate,
             videoRotationAngle: rotationAngle,
-            frontVideoRotationAngle: rotationAngle,
-            backVideoRotationAngle: rotationAngle,
+            frontVideoRotationAngle: CGFloat(
+                verticalSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+                    ?? Double(rotationAngle)
+            ),
+            backVideoRotationAngle: CGFloat(
+                horizontalSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+                    ?? Double(rotationAngle)
+            ),
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: verticalInput?.device),
             backMetadataFields: publicCameraMetadataFields(for: horizontalInput?.device)
@@ -5371,6 +5460,8 @@ actor DualAspectLensCaptureService {
         audioConnection = nil
         recordingMetadataSnapshot = nil
         configured = false
+        verticalSensorDriver.setOrientationResolution(nil)
+        horizontalSensorDriver.setOrientationResolution(nil)
         CameraDiagnostics.shared.record("dual_aspect_lens_graph_stopped")
     }
 
@@ -5450,6 +5541,7 @@ actor DualAspectLensCaptureService {
         self.horizontalInput = horizontalInput
         self.verticalConnection = verticalConnection
         self.horizontalConnection = horizontalConnection
+        refreshSensorOrientationResolutions()
         succeeded = true
     }
 
@@ -5508,6 +5600,48 @@ actor DualAspectLensCaptureService {
         }
         session.addConnection(connection)
         return connection
+    }
+
+    private func refreshSensorOrientationResolutions() {
+        orientationEpoch &+= 1
+        if let device = verticalInput?.device {
+            let sensor = sensorOrientationRegistry.snapshot(
+                device: device,
+                orientationEpoch: orientationEpoch
+            )
+            verticalSensorDriver.setOrientationResolution(CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .portrait,
+                mirror: false,
+                physicalOrientation: physicalOrientation,
+                previewRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.previewAngle
+                    : Double(rotationAngle),
+                captureRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.captureAngle
+                    : Double(rotationAngle),
+                orientationEpoch: orientationEpoch
+            ))
+        }
+        if let device = horizontalInput?.device {
+            let sensor = sensorOrientationRegistry.snapshot(
+                device: device,
+                orientationEpoch: orientationEpoch
+            )
+            horizontalSensorDriver.setOrientationResolution(CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .landscape,
+                mirror: false,
+                physicalOrientation: physicalOrientation,
+                previewRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.previewAngle
+                    : Double(rotationAngle),
+                captureRotationDegrees: usesHorizonLevelRotation
+                    ? sensor.captureAngle
+                    : Double(rotationAngle),
+                orientationEpoch: orientationEpoch
+            ))
+        }
     }
 
     private func configureFormat(

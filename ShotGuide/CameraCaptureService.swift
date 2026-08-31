@@ -54,6 +54,9 @@ actor CameraCaptureService {
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
     private var videoRotationAngle: CGFloat = 90
+    private var physicalOrientation = CameraPhysicalOrientation.portrait
+    private var usesHorizonLevelRotation = true
+    private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var sensorOrientationSnapshot: SensorUprightSnapshot?
     private var sensorRegistrySnapshot: SensorRegistrySnapshot?
@@ -485,6 +488,12 @@ actor CameraCaptureService {
     ) {
         videoFrameSink = sink
         videoFrameQueue = queue
+        if let driver = sink as? CameraSensorDriver,
+           let sensorOrientationSnapshot {
+            driver.setOrientationResolution(orientationResolution(
+                for: sensorOrientationSnapshot
+            ))
+        }
         videoDataMultiplexer.setSink(sink)
         updateVideoDataDelegate()
     }
@@ -1743,17 +1752,29 @@ actor CameraCaptureService {
         return result
     }
 
-    func setVideoRotationAngle(_ angle: CGFloat) {
+    func setVideoRotationAngle(
+        _ angle: CGFloat,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        usesHorizonLevelRotation: Bool = true
+    ) {
         guard angle.isFinite, timeLapseRecorder == nil else { return }
         videoRotationAngle = angle
-        for output in session.outputs {
-            guard let connection = output.connection(with: .video),
-                  connection.isVideoRotationAngleSupported(angle) else { continue }
-            connection.videoRotationAngle = angle
-        }
+        self.physicalOrientation = physicalOrientation
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        orientationEpoch &+= 1
+        refreshSensorOrientationSnapshot()
+        configureVideoConnections(
+            mirrorFrontCamera: currentSettings.mirrorFrontCamera
+                && currentSettings.position == .front,
+            stabilization: currentSettings.mode == .timeLapse
+                ? currentSettings.stabilization
+                : nil
+        )
         CameraDiagnostics.shared.record("capture_rotation_applied", fields: [
             "angle": String(describing: angle),
-            "output_count": String(session.outputs.count)
+            "output_count": String(session.outputs.count),
+            "physical_orientation": physicalOrientation.rawValue,
+            "orientation_epoch": String(orientationEpoch)
         ])
     }
 
@@ -1883,9 +1904,10 @@ actor CameraCaptureService {
         try configureDevice(device, for: settings)
         let orientation = sensorOrientationRegistry.register(
             device: device,
-            orientationEpoch: sensorRegistryGeneration
+            orientationEpoch: orientationEpoch
         )
         sensorOrientationSnapshot = orientation
+        publishSensorOrientationResolution(orientation)
         CameraDiagnostics.shared.record("sensor_orientation_registered", fields: [
             "position": orientation.position.rawValue,
             "device_type": orientation.deviceType,
@@ -2674,11 +2696,15 @@ actor CameraCaptureService {
             let rotationAngle: CGFloat
             if output === videoDataOutput {
                 rotationAngle = CGFloat(
-                    sensorOrientationSnapshot?.previewAngle ?? Double(videoRotationAngle)
+                    sensorOrientationSnapshot.map {
+                        orientationResolution(for: $0).previewRotationDegrees
+                    } ?? Double(videoRotationAngle)
                 )
             } else {
                 rotationAngle = CGFloat(
-                    sensorOrientationSnapshot?.captureAngle ?? Double(videoRotationAngle)
+                    sensorOrientationSnapshot.map {
+                        orientationResolution(for: $0).captureRotationDegrees
+                    } ?? Double(videoRotationAngle)
                 )
             }
             if connection.isVideoRotationAngleSupported(rotationAngle) {
@@ -2695,6 +2721,39 @@ actor CameraCaptureService {
             case .auto: connection.preferredVideoStabilizationMode = .auto
             }
         }
+    }
+
+    private func refreshSensorOrientationSnapshot() {
+        guard let device = currentVideoInput?.device else { return }
+        let orientation = sensorOrientationRegistry.snapshot(
+            device: device,
+            orientationEpoch: orientationEpoch
+        )
+        sensorOrientationSnapshot = orientation
+        publishSensorOrientationResolution(orientation)
+    }
+
+    private func publishSensorOrientationResolution(_ sensor: SensorUprightSnapshot) {
+        guard let driver = videoFrameSink as? CameraSensorDriver else { return }
+        driver.setOrientationResolution(orientationResolution(for: sensor))
+    }
+
+    private func orientationResolution(
+        for sensor: SensorUprightSnapshot
+    ) -> CameraOrientationResolution {
+        CameraOrientationResolution(
+            sensor: sensor,
+            canvas: .followDevice,
+            mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
+            physicalOrientation: physicalOrientation,
+            previewRotationDegrees: usesHorizonLevelRotation
+                ? sensor.previewAngle
+                : Double(videoRotationAngle),
+            captureRotationDegrees: usesHorizonLevelRotation
+                ? sensor.captureAngle
+                : Double(videoRotationAngle),
+            orientationEpoch: orientationEpoch
+        )
     }
 
     private func configureVideoDataOutputBufferPolicy(

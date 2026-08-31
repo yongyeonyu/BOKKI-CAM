@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum CameraMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
@@ -117,24 +118,173 @@ public enum CameraModeOutputCanvas: String, Codable, CaseIterable, Sendable {
     case landscape
 }
 
+public enum CameraPhysicalOrientation: String, Codable, CaseIterable, Sendable {
+    case portrait
+    case portraitUpsideDown
+    case landscapeLeft
+    case landscapeRight
+
+    public var modeTextRotationAngle: Double {
+        switch self {
+        case .portrait: 0
+        case .portraitUpsideDown: 180
+        case .landscapeLeft: 90
+        case .landscapeRight: -90
+        }
+    }
+}
+
+/// A normalized source-to-display transform. Rotation and front-camera
+/// mirroring stay independent so focus coordinates can apply the exact inverse
+/// of the transform used by the preview.
+public struct CameraSourceToDisplayTransform: Codable, Equatable, Sendable {
+    public let rotationDegrees: Double
+    public let mirrorsHorizontally: Bool
+
+    public init(rotationDegrees: Double, mirrorsHorizontally: Bool) {
+        self.rotationDegrees = Self.normalizedAngle(rotationDegrees)
+        self.mirrorsHorizontally = mirrorsHorizontally
+    }
+
+    public func sourcePoint(fromDisplayPoint point: CGPoint) -> CGPoint {
+        var x = min(max(point.x, 0), 1)
+        let y = min(max(point.y, 0), 1)
+        if mirrorsHorizontally { x = 1 - x }
+        if isQuarterTurn {
+            switch quarterTurns {
+            case 1: return CGPoint(x: y, y: 1 - x)
+            case 2: return CGPoint(x: 1 - x, y: 1 - y)
+            case 3: return CGPoint(x: 1 - y, y: x)
+            default: return CGPoint(x: x, y: y)
+            }
+        }
+        let radians = CGFloat(rotationDegrees * .pi / 180)
+        let cosine = cos(radians)
+        let sine = sin(radians)
+        let translatedX = x - 0.5
+        let translatedY = y - 0.5
+        return CGPoint(
+            x: min(max(cosine * translatedX + sine * translatedY + 0.5, 0), 1),
+            y: min(max(-sine * translatedX + cosine * translatedY + 0.5, 0), 1)
+        )
+    }
+
+    private var quarterTurns: Int {
+        ((Int((rotationDegrees / 90).rounded()) % 4) + 4) % 4
+    }
+
+    private var isQuarterTurn: Bool {
+        abs(rotationDegrees - Double(quarterTurns) * 90) < 0.0001
+    }
+
+    private static func normalizedAngle(_ angle: Double) -> Double {
+        guard angle.isFinite else { return 0 }
+        let normalized = angle.truncatingRemainder(dividingBy: 360)
+        return normalized >= 0 ? normalized : normalized + 360
+    }
+}
+
 /// Resolves a sensor snapshot for a mode without conflating the physical
 /// sensor's upright direction with the final portrait/landscape raster.
 public struct CameraOrientationResolution: Codable, Equatable, Sendable {
     public let sensor: SensorUprightSnapshot
     public let canvas: CameraModeOutputCanvas
     public let mirror: Bool
+    public let physicalOrientation: CameraPhysicalOrientation
+    public let previewRotationDegrees: Double
+    public let captureRotationDegrees: Double
     public let orientationEpoch: UInt64
 
     public init(
         sensor: SensorUprightSnapshot,
         canvas: CameraModeOutputCanvas,
         mirror: Bool,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        previewRotationDegrees: Double? = nil,
+        captureRotationDegrees: Double? = nil,
         orientationEpoch: UInt64? = nil
     ) {
         self.sensor = sensor
         self.canvas = canvas
         self.mirror = mirror
+        self.physicalOrientation = physicalOrientation
+        self.previewRotationDegrees = CameraSourceToDisplayTransform(
+            rotationDegrees: previewRotationDegrees ?? sensor.previewAngle,
+            mirrorsHorizontally: false
+        ).rotationDegrees
+        self.captureRotationDegrees = CameraSourceToDisplayTransform(
+            rotationDegrees: captureRotationDegrees ?? sensor.captureAngle,
+            mirrorsHorizontally: false
+        ).rotationDegrees
         self.orientationEpoch = orientationEpoch ?? sensor.orientationEpoch
+    }
+
+    public var previewTransform: CameraSourceToDisplayTransform {
+        CameraSourceToDisplayTransform(
+            rotationDegrees: previewRotationDegrees,
+            mirrorsHorizontally: mirror
+        )
+    }
+
+    public var captureTransform: CameraSourceToDisplayTransform {
+        CameraSourceToDisplayTransform(
+            rotationDegrees: captureRotationDegrees,
+            mirrorsHorizontally: false
+        )
+    }
+
+    public var modeTextRotationAngle: Double {
+        physicalOrientation.modeTextRotationAngle
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sensor
+        case canvas
+        case mirror
+        case physicalOrientation
+        case previewRotationDegrees
+        case captureRotationDegrees
+        case orientationEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sensor = try values.decode(SensorUprightSnapshot.self, forKey: .sensor)
+        canvas = try values.decode(CameraModeOutputCanvas.self, forKey: .canvas)
+        mirror = try values.decode(Bool.self, forKey: .mirror)
+        physicalOrientation = try values.decodeIfPresent(
+            CameraPhysicalOrientation.self,
+            forKey: .physicalOrientation
+        ) ?? .portrait
+        previewRotationDegrees = CameraSourceToDisplayTransform(
+            rotationDegrees: try values.decodeIfPresent(
+                Double.self,
+                forKey: .previewRotationDegrees
+            ) ?? sensor.previewAngle,
+            mirrorsHorizontally: false
+        ).rotationDegrees
+        captureRotationDegrees = CameraSourceToDisplayTransform(
+            rotationDegrees: try values.decodeIfPresent(
+                Double.self,
+                forKey: .captureRotationDegrees
+            ) ?? sensor.captureAngle,
+            mirrorsHorizontally: false
+        ).rotationDegrees
+        orientationEpoch = try values.decodeIfPresent(
+            UInt64.self,
+            forKey: .orientationEpoch
+        ) ?? sensor.orientationEpoch
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(sensor, forKey: .sensor)
+        try values.encode(canvas, forKey: .canvas)
+        try values.encode(mirror, forKey: .mirror)
+        try values.encode(physicalOrientation, forKey: .physicalOrientation)
+        try values.encode(previewRotationDegrees, forKey: .previewRotationDegrees)
+        try values.encode(captureRotationDegrees, forKey: .captureRotationDegrees)
+        try values.encode(orientationEpoch, forKey: .orientationEpoch)
     }
 }
 

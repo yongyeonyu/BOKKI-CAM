@@ -22,15 +22,40 @@ public final class SensorOrientationRegistry: @unchecked Sendable {
         supportsMirroring: Bool = false,
         mirrorsByDefault: Bool = false
     ) -> SensorUprightSnapshot {
-        let coordinator = AVCaptureDevice.RotationCoordinator(
+        snapshot(
             device: device,
-            previewLayer: previewLayer
+            role: role,
+            previewLayer: previewLayer,
+            orientationEpoch: orientationEpoch,
+            supportsMirroring: supportsMirroring,
+            mirrorsByDefault: mirrorsByDefault
         )
+    }
+
+    public func snapshot(
+        device: AVCaptureDevice,
+        role: MultiCameraRole? = nil,
+        previewLayer: CALayer? = nil,
+        orientationEpoch: UInt64 = 0,
+        supportsMirroring: Bool = false,
+        mirrorsByDefault: Bool = false
+    ) -> SensorUprightSnapshot {
         let sourceDimensions = CMVideoFormatDescriptionGetDimensions(
             device.activeFormat.formatDescription
         )
         lock.lock()
-        coordinators[device.uniqueID] = coordinator
+        let coordinator: AVCaptureDevice.RotationCoordinator
+        if let current = coordinators[device.uniqueID],
+           current.device === device,
+           current.previewLayer === previewLayer {
+            coordinator = current
+        } else {
+            coordinator = AVCaptureDevice.RotationCoordinator(
+                device: device,
+                previewLayer: previewLayer
+            )
+            coordinators[device.uniqueID] = coordinator
+        }
         let revision = (revisions[device.uniqueID] ?? 0) &+ 1
         revisions[device.uniqueID] = revision
         lock.unlock()

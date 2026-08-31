@@ -67,6 +67,68 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
     }
 
+    func testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "방향 UI geometry 검증은 simulator에서 실행합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "photo",
+            "-ShotGuideUITestOrientation"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let controls = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.controls")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions")
+            .firstMatch
+        let readback = app.staticTexts["shotguide.camera.orientationReadback"]
+        for element in [controls, capture, modePicker, topActions, readback] {
+            XCTAssertTrue(element.waitForExistence(timeout: 10))
+        }
+
+        XCTAssertTrue(waitForAccessibilityValue(
+            "portrait|0|portrait",
+            in: readback,
+            timeout: 10
+        ))
+        let referenceFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
+        keepScreenshot("ORI31TXT01 portrait fixed UI")
+
+        let cases: [(UIDeviceOrientation, String, Int, String)] = [
+            (.landscapeLeft, "landscapeLeft", 90, "landscapeRight"),
+            (.landscapeRight, "landscapeRight", -90, "landscapeLeft"),
+            (.portraitUpsideDown, "portraitUpsideDown", 180, "portraitUpsideDown")
+        ]
+        for (orientation, physical, modeTextAngle, captureOrientation) in cases {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(waitForAccessibilityValue(
+                "\(physical)|\(modeTextAngle)|\(captureOrientation)",
+                in: readback,
+                timeout: 10
+            ))
+            let currentFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
+            for (current, reference) in zip(currentFrames, referenceFrames) {
+                XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
+                XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
+                XCTAssertEqual(current.width, reference.width, accuracy: 1)
+                XCTAssertEqual(current.height, reference.height, accuracy: 1)
+            }
+            XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
+            keepScreenshot("ORI31TXT01 \(physical) fixed UI")
+        }
+    }
+
     func testDualFormatSummaryUsesCompactKoreanCameraLabelsOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "듀얼 포맷 라벨 UI 검증은 simulator demo에서 실행합니다.")
         app.launchArguments = [

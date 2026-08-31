@@ -1,4 +1,5 @@
 import enum CameraCore.CameraMode
+import enum CameraCore.CameraPhysicalOrientation
 import enum CameraCore.CaptureOutputStoragePolicy
 import CameraUI
 import enum DualCameraEngine.DualEncoderTopology
@@ -125,6 +126,7 @@ struct CameraControlsView: View {
     let dualBackVideoOptions: [DualCaptureVideoOption]
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     let outputIsPortrait: Bool
+    let physicalOrientation: CameraPhysicalOrientation
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
@@ -167,6 +169,7 @@ struct CameraControlsView: View {
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
         outputIsPortrait: Bool = false,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
@@ -204,6 +207,7 @@ struct CameraControlsView: View {
         self.dualBackVideoOptions = dualBackVideoOptions
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
         self.outputIsPortrait = outputIsPortrait
+        self.physicalOrientation = physicalOrientation
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
@@ -1504,7 +1508,8 @@ struct CameraControlsView: View {
         CameraModePill(
             title: modeDisplayTitle(candidate),
             selectionProgress: selectionProgress,
-            selectedUsesLightText: candidate.usesVideoShutter
+            selectedUsesLightText: candidate.usesVideoShutter,
+            contentRotationDegrees: physicalOrientation.modeTextRotationAngle
         )
     }
 

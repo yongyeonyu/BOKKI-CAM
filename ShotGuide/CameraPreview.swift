@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import struct CameraCore.CameraOrientationResolution
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
 import CameraUI
@@ -790,6 +791,7 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let lock = NSLock()
     private var latestBuffer: CVPixelBuffer?
     private var latestPresentationTimestamp: CMTime?
+    private var orientationResolution: CameraOrientationResolution?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
     private var frameSequence: UInt64 = 0
@@ -806,6 +808,19 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         recentBufferLimit = max(1, min(bufferLimit, 12))
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
+    }
+
+    func setOrientationResolution(_ resolution: CameraOrientationResolution?) {
+        lock.lock()
+        orientationResolution = resolution
+        lock.unlock()
+    }
+
+    var orientationResolutionSnapshot: CameraOrientationResolution? {
+        lock.lock()
+        let resolution = orientationResolution
+        lock.unlock()
+        return resolution
     }
 
     func setFrameDeliveryEnabled(_ enabled: Bool) {
@@ -1125,29 +1140,42 @@ struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let mirrored: Bool
     let rotationAngle: CGFloat
+    let usesHorizonLevelRotation: Bool
     let coordinateConverter: CameraPreviewCoordinateConverter?
 
     init(
         session: AVCaptureSession,
         mirrored: Bool = false,
         rotationAngle: CGFloat = 90,
+        usesHorizonLevelRotation: Bool = true,
         coordinateConverter: CameraPreviewCoordinateConverter? = nil
     ) {
         self.session = session
         self.mirrored = mirrored
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.coordinateConverter = coordinateConverter
     }
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView(frame: .zero)
-        view.configure(session: session, mirrored: mirrored, rotationAngle: rotationAngle)
+        view.configure(
+            session: session,
+            mirrored: mirrored,
+            rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation
+        )
         coordinateConverter?.attach(view)
         return view
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
-        uiView.configure(session: session, mirrored: mirrored, rotationAngle: rotationAngle)
+        uiView.configure(
+            session: session,
+            mirrored: mirrored,
+            rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation
+        )
         coordinateConverter?.attach(uiView)
     }
 
@@ -1187,6 +1215,10 @@ final class CameraPreviewView: UIView {
 
     private var isMirrored = false
     private var rotationAngle: CGFloat = 90
+    private var usesHorizonLevelRotation = true
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
+    private var rotationDeviceID: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1200,12 +1232,20 @@ final class CameraPreviewView: UIView {
         previewLayer.videoGravity = .resizeAspect
     }
 
-    func configure(session: AVCaptureSession, mirrored: Bool, rotationAngle: CGFloat) {
+    func configure(
+        session: AVCaptureSession,
+        mirrored: Bool,
+        rotationAngle: CGFloat,
+        usesHorizonLevelRotation: Bool
+    ) {
         if previewLayer.session !== session {
+            invalidateRotationCoordinator()
             previewLayer.session = session
         }
         isMirrored = mirrored
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        configureRotationCoordinator(for: session)
         updateConnection()
     }
 
@@ -1224,18 +1264,51 @@ final class CameraPreviewView: UIView {
     }
 
     func disconnect() {
+        invalidateRotationCoordinator()
         previewLayer.session = nil
     }
 
     private func updateConnection() {
         guard let connection = previewLayer.connection else { return }
-        if connection.isVideoRotationAngleSupported(rotationAngle) {
-            connection.videoRotationAngle = rotationAngle
+        let resolvedAngle = usesHorizonLevelRotation
+            ? rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? rotationAngle
+            : rotationAngle
+        if connection.isVideoRotationAngleSupported(resolvedAngle) {
+            connection.videoRotationAngle = resolvedAngle
         }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = isMirrored
         }
+    }
+
+    private func configureRotationCoordinator(for session: AVCaptureSession) {
+        guard let device = session.inputs
+            .compactMap({ $0 as? AVCaptureDeviceInput })
+            .first?.device else { return }
+        guard rotationDeviceID != device.uniqueID || rotationCoordinator?.previewLayer !== previewLayer else {
+            return
+        }
+        invalidateRotationCoordinator()
+        let coordinator = AVCaptureDevice.RotationCoordinator(
+            device: device,
+            previewLayer: previewLayer
+        )
+        rotationCoordinator = coordinator
+        rotationDeviceID = device.uniqueID
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.initial, .new]
+        ) { [weak self] _, _ in
+            self?.updateConnection()
+        }
+    }
+
+    private func invalidateRotationCoordinator() {
+        rotationObservation?.invalidate()
+        rotationObservation = nil
+        rotationCoordinator = nil
+        rotationDeviceID = nil
     }
 }
 
@@ -2554,8 +2627,20 @@ final class DualAspectPreviewView: UIView {
 
     private func display(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime, in pane: PreviewPane) {
         let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let sensorRotationAngle: CGFloat = switch pane {
+        case .vertical:
+            CGFloat(
+                verticalSensorDriver?.orientationResolutionSnapshot?.previewRotationDegrees
+                    ?? Double(rotationAngle)
+            )
+        case .horizontal:
+            CGFloat(
+                horizontalSensorDriver?.orientationResolutionSnapshot?.previewRotationDegrees
+                    ?? Double(rotationAngle)
+            )
+        }
         let displayedImage = sourceFramesNeedOrientation
-            ? Self.orientedImage(image, rotationAngle: rotationAngle)
+            ? Self.orientedImage(image, rotationAngle: sensorRotationAngle)
             : image
         switch pane {
         case .vertical:
@@ -3019,6 +3104,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let session: AVCaptureMultiCamSession
     let graphGeneration: Int
     let rotationAngle: CGFloat
+    let usesHorizonLevelRotation: Bool
     let processingMode: MultiCamProcessingMode
     let layout: DualCapturePreviewLayout
     let gridEnabled: Bool
@@ -3040,6 +3126,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.session = session
         self.graphGeneration = 0
         self.rotationAngle = 90
+        self.usesHorizonLevelRotation = true
         self.processingMode = .hardwareOnly
         self.layout = layout
         self.gridEnabled = gridEnabled
@@ -3058,6 +3145,7 @@ struct MultiCamPreview: UIViewRepresentable {
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
+        usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
         overlayDocument: OverlayVectorDocument? = nil,
@@ -3072,6 +3160,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.session = session
         self.graphGeneration = graphGeneration
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.processingMode = processingMode
         self.layout = configuration.mainPane == .front ? .frontMain : .backMain
         self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
@@ -3095,6 +3184,7 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
             configuration: configuration,
             overlayDocument: overlayDocument,
@@ -3114,6 +3204,7 @@ struct MultiCamPreview: UIViewRepresentable {
             session: session,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
             configuration: configuration,
             overlayDocument: overlayDocument,
@@ -3140,6 +3231,7 @@ final class MultiCamPreviewView: UIView {
     private let backLayer: AVCaptureVideoPreviewLayer
     private weak var session: AVCaptureMultiCamSession?
     private var rotationAngle: CGFloat = 90
+    private var usesHorizonLevelRotation = true
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
     private var configuration = MultiCamPreviewConfiguration.backMain
     private var lastConfiguredConfiguration: MultiCamPreviewConfiguration?
@@ -3151,6 +3243,10 @@ final class MultiCamPreviewView: UIView {
     private var pipPanStartRect: MultiCamPreviewNormalizedRect?
     private var pipPinchStartRect: MultiCamPreviewNormalizedRect?
     private var previewConnectionStates: [AVCaptureDevice.Position: PreviewConnectionState] = [:]
+    private var rotationCoordinators: [AVCaptureDevice.Position: AVCaptureDevice.RotationCoordinator] = [:]
+    private var rotationObservations: [AVCaptureDevice.Position: NSKeyValueObservation] = [:]
+    private weak var frontSensorDriver: CameraSensorDriver?
+    private weak var backSensorDriver: CameraSensorDriver?
     private var frontLUTView: LUTCameraPreviewView?
     private var backLUTView: LUTCameraPreviewView?
     private lazy var paneTapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handlePaneTap(_:)))
@@ -3190,6 +3286,7 @@ final class MultiCamPreviewView: UIView {
         session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
+        usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
         overlayDocument: OverlayVectorDocument? = nil,
@@ -3206,9 +3303,13 @@ final class MultiCamPreviewView: UIView {
             ])
         }
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.processingMode = processingMode
+        self.frontSensorDriver = frontSensorDriver
+        self.backSensorDriver = backSensorDriver
         if self.session !== session {
             disconnectPreviewLayers()
+            invalidateRotationCoordinators()
             self.session = session
             frontLayer.setSessionWithNoConnection(session)
             backLayer.setSessionWithNoConnection(session)
@@ -3226,8 +3327,8 @@ final class MultiCamPreviewView: UIView {
             to: session,
             graphGeneration: graphGeneration
         )
-        updateConnection(frontLayer)
-        updateConnection(backLayer)
+        updateConnection(frontLayer, position: .front)
+        updateConnection(backLayer, position: .back)
         if lastConfiguredConfiguration != configuration {
             self.configuration = configuration
             activePane = configuration.mainPane
@@ -3279,8 +3380,11 @@ final class MultiCamPreviewView: UIView {
             sensorDriver: frontSensorDriver,
             item: item,
             intensity: intensity,
-            rotationAngle: rotationAngle,
-            mirrored: true,
+            rotationAngle: CGFloat(
+                frontSensorDriver.orientationResolutionSnapshot?.previewRotationDegrees
+                    ?? Double(rotationAngle)
+            ),
+            mirrored: frontSensorDriver.orientationResolutionSnapshot?.mirror ?? true,
             fillsBounds: configuration.mode == .pictureInPicture
                 && configuration.mainPane == .back
         )
@@ -3288,7 +3392,10 @@ final class MultiCamPreviewView: UIView {
             sensorDriver: backSensorDriver,
             item: item,
             intensity: intensity,
-            rotationAngle: rotationAngle,
+            rotationAngle: CGFloat(
+                backSensorDriver.orientationResolutionSnapshot?.previewRotationDegrees
+                    ?? Double(rotationAngle)
+            ),
             fillsBounds: configuration.mode == .pictureInPicture
                 && configuration.mainPane == .front
         )
@@ -3330,8 +3437,8 @@ final class MultiCamPreviewView: UIView {
         if configuration.mode == .pictureInPicture {
             bringSubviewToFront(container(for: configuration.mainPane.opposite))
         }
-        updateConnection(frontLayer)
-        updateConnection(backLayer)
+        updateConnection(frontLayer, position: .front)
+        updateConnection(backLayer, position: .back)
         frontLayerView.setFocusPoint(focusPoints[.front])
         backLayerView.setFocusPoint(focusPoints[.back])
         frontLayerView.isAccessibilityElement = true
@@ -3568,7 +3675,15 @@ final class MultiCamPreviewView: UIView {
         graphGeneration: Int
     ) {
         layer.videoGravity = .resizeAspect
+        let input = session.inputs
+            .compactMap { $0 as? AVCaptureDeviceInput }
+            .first { $0.device.position == position }
         guard layer.connection == nil else {
+            configureRotationCoordinator(
+                device: input?.device,
+                layer: layer,
+                position: position
+            )
             reportPreviewConnection(
                 .connected,
                 position: position,
@@ -3577,9 +3692,6 @@ final class MultiCamPreviewView: UIView {
             )
             return
         }
-        let input = session.inputs
-            .compactMap { $0 as? AVCaptureDeviceInput }
-            .first { $0.device.position == position }
         guard let port = input?.ports.first(where: { $0.mediaType == .video }) else {
             reportPreviewConnection(
                 .waitingForInput,
@@ -3600,6 +3712,11 @@ final class MultiCamPreviewView: UIView {
             return
         }
         session.addConnection(connection)
+        configureRotationCoordinator(
+            device: input?.device,
+            layer: layer,
+            position: position
+        )
         reportPreviewConnection(
             .connected,
             position: position,
@@ -3622,6 +3739,7 @@ final class MultiCamPreviewView: UIView {
 
     func disconnect() {
         disconnectPreviewLayers()
+        invalidateRotationCoordinators()
         frontLUTView?.disconnect()
         backLUTView?.disconnect()
         frontLUTView?.removeFromSuperview()
@@ -3655,13 +3773,24 @@ final class MultiCamPreviewView: UIView {
         ])
     }
 
-    private func updateConnection(_ layer: AVCaptureVideoPreviewLayer) {
+    private func updateConnection(
+        _ layer: AVCaptureVideoPreviewLayer,
+        position: AVCaptureDevice.Position
+    ) {
         guard let connection = layer.connection else { return }
-        if connection.isVideoRotationAngleSupported(rotationAngle) {
-            connection.videoRotationAngle = rotationAngle
-            return
+        let driver = position == .front ? frontSensorDriver : backSensorDriver
+        let resolvedAngle = usesHorizonLevelRotation
+            ? rotationCoordinators[position]?.videoRotationAngleForHorizonLevelPreview
+                ?? CGFloat(driver?.orientationResolutionSnapshot?.previewRotationDegrees ?? Double(rotationAngle))
+            : rotationAngle
+        if connection.isVideoRotationAngleSupported(resolvedAngle) {
+            connection.videoRotationAngle = resolvedAngle
         }
-
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = position == .front
+        }
+        guard !connection.isVideoRotationAngleSupported(resolvedAngle) else { return }
         let fallbackAngle: CGFloat = bounds.height > bounds.width ? 90 : 0
         guard connection.isVideoRotationAngleSupported(fallbackAngle) else {
             CameraDiagnostics.shared.record("multicam_preview_rotation_unsupported", fields: [
@@ -3679,6 +3808,38 @@ final class MultiCamPreviewView: UIView {
             "preview_width": String(describing: bounds.width),
             "preview_height": String(describing: bounds.height)
         ])
+    }
+
+    private func configureRotationCoordinator(
+        device: AVCaptureDevice?,
+        layer: AVCaptureVideoPreviewLayer,
+        position: AVCaptureDevice.Position
+    ) {
+        guard let device else { return }
+        if let current = rotationCoordinators[position],
+           current.device === device,
+           current.previewLayer === layer {
+            return
+        }
+        rotationObservations[position]?.invalidate()
+        let coordinator = AVCaptureDevice.RotationCoordinator(
+            device: device,
+            previewLayer: layer
+        )
+        rotationCoordinators[position] = coordinator
+        rotationObservations[position] = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.initial, .new]
+        ) { [weak self, weak layer] _, _ in
+            guard let self, let layer else { return }
+            self.updateConnection(layer, position: position)
+        }
+    }
+
+    private func invalidateRotationCoordinators() {
+        rotationObservations.values.forEach { $0.invalidate() }
+        rotationObservations.removeAll(keepingCapacity: false)
+        rotationCoordinators.removeAll(keepingCapacity: false)
     }
 
     private final class PreviewLayerContainer: UIView {

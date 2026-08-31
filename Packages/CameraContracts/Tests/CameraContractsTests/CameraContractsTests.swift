@@ -190,16 +190,92 @@ import Testing
     let resolution = CameraOrientationResolution(
         sensor: sensor,
         canvas: .landscape,
-        mirror: true
+        mirror: true,
+        physicalOrientation: .landscapeLeft
     )
 
     #expect(sensor.previewAngle == 270)
     #expect(sensor.captureAngle == 90)
     #expect(sensor.sourceWidth == 0)
     #expect(resolution.canvas == .landscape)
+    #expect(resolution.physicalOrientation == .landscapeLeft)
+    #expect(resolution.modeTextRotationAngle == 90)
+    #expect(resolution.previewTransform.rotationDegrees == 270)
+    #expect(resolution.previewTransform.mirrorsHorizontally)
+    #expect(resolution.captureTransform.rotationDegrees == 90)
     #expect(resolution.orientationEpoch == 4)
     let data = try JSONEncoder().encode(resolution)
     #expect(try JSONDecoder().decode(CameraOrientationResolution.self, from: data) == resolution)
+}
+
+@Test func orientationResolutionMigratesPayloadWithoutPhysicalOrientation() throws {
+    let payload = """
+    {
+      "sensor": {
+        "position": "back",
+        "deviceType": "wide",
+        "previewAngle": 90,
+        "captureAngle": 90,
+        "supportsMirroring": false,
+        "mirrorsByDefault": false,
+        "orientationEpoch": 7,
+        "revision": 1,
+        "source": "rotationCoordinator"
+      },
+      "canvas": "portrait",
+      "mirror": false
+    }
+    """.data(using: .utf8)!
+    let resolution = try JSONDecoder().decode(CameraOrientationResolution.self, from: payload)
+    #expect(resolution.physicalOrientation == .portrait)
+    #expect(resolution.previewRotationDegrees == 90)
+    #expect(resolution.captureRotationDegrees == 90)
+    #expect(resolution.orientationEpoch == 7)
+}
+
+@Test func orientationResolutionKeepsFixedCanvasAnglesSeparateFromSensorAngles() {
+    let sensor = SensorUprightSnapshot(
+        position: .back,
+        deviceType: "wide",
+        previewAngle: 0,
+        captureAngle: 0
+    )
+    let resolution = CameraOrientationResolution(
+        sensor: sensor,
+        canvas: .portrait,
+        mirror: false,
+        physicalOrientation: .landscapeLeft,
+        previewRotationDegrees: 90,
+        captureRotationDegrees: 90
+    )
+    #expect(resolution.sensor.previewAngle == 0)
+    #expect(resolution.previewTransform.rotationDegrees == 90)
+    #expect(resolution.captureTransform.rotationDegrees == 90)
+}
+
+@Test func sourceToDisplayTransformKeepsFocusInverseStableAcrossRotationAndMirror() {
+    #expect(CameraPhysicalOrientation.allCases.map(\.modeTextRotationAngle) == [0, 180, 90, -90])
+    let point = CGPoint(x: 0.2, y: 0.3)
+    #expect(CameraSourceToDisplayTransform(
+        rotationDegrees: 90,
+        mirrorsHorizontally: false
+    ).sourcePoint(fromDisplayPoint: point) == CGPoint(x: 0.3, y: 0.8))
+    let mirrored = CameraSourceToDisplayTransform(
+        rotationDegrees: 90,
+        mirrorsHorizontally: true
+    ).sourcePoint(fromDisplayPoint: point)
+    #expect(abs(mirrored.x - 0.3) < 0.0001)
+    #expect(abs(mirrored.y - 0.2) < 0.0001)
+    #expect(CameraSourceToDisplayTransform(
+        rotationDegrees: -90,
+        mirrorsHorizontally: false
+    ).sourcePoint(fromDisplayPoint: point) == CGPoint(x: 0.7, y: 0.2))
+    let arbitrary = CameraSourceToDisplayTransform(
+        rotationDegrees: 37.5,
+        mirrorsHorizontally: true
+    ).sourcePoint(fromDisplayPoint: point)
+    #expect((0 ... 1).contains(arbitrary.x))
+    #expect((0 ... 1).contains(arbitrary.y))
 }
 
 @Test func rollingMultiPhotoPreviewUsesCapabilityQualifiedWindowsInCanonicalOrder() {

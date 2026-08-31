@@ -141,6 +141,7 @@ struct GuideEditorView: View {
                             session: camera.dualPreviewSession,
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
+                            usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             processingMode: camera.settings.multiCamProcessingMode,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             overlayDocument: activeOverlayDocument,
@@ -167,6 +168,7 @@ struct GuideEditorView: View {
                                 session: camera.previewSession,
                                 mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                                 rotationAngle: camera.videoRotationAngle,
+                                usesHorizonLevelRotation: camera.orientationLock == .automatic,
                                 coordinateConverter: camera.previewCoordinateConverter
                             )
                         }
@@ -372,7 +374,8 @@ struct GuideEditorView: View {
                     dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
                     dualBackVideoOptions: camera.availableDualBackVideoOptions,
                     appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
-                    outputIsPortrait: !camera.cameraOrientationState.interfaceOrientation.isLandscape,
+                    outputIsPortrait: portraitLayout,
+                    physicalOrientation: camera.physicalDeviceOrientation,
                     recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
                     recentResult: camera.recentResult,
                     isCaptureDisabled: camera.isBusy
@@ -489,6 +492,20 @@ struct GuideEditorView: View {
                     .foregroundStyle(.clear)
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)
+                }
+
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestOrientation") {
+                    Text("camera orientation readback")
+                        .accessibilityIdentifier("shotguide.camera.orientationReadback")
+                        .accessibilityValue(
+                            "\(camera.physicalDeviceOrientation.rawValue)|"
+                                + "\(Int(camera.physicalDeviceOrientation.modeTextRotationAngle))|"
+                                + camera.cameraOrientationState.interfaceOrientation.rawValue
+                        )
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
                 }
 
                 captureStatusOverlay

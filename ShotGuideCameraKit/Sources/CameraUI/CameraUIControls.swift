@@ -4,21 +4,27 @@ public struct CameraModePill: View {
     private let title: String
     private let selectionProgress: CGFloat
     private let selectedUsesLightText: Bool
+    private let contentRotationDegrees: Double
 
     public init(title: String, isCentered: Bool) {
         self.title = title
         self.selectionProgress = isCentered ? 1 : 0
         self.selectedUsesLightText = false
+        self.contentRotationDegrees = 0
     }
 
     public init(
         title: String,
         selectionProgress: CGFloat,
-        selectedUsesLightText: Bool
+        selectedUsesLightText: Bool,
+        contentRotationDegrees: Double = 0
     ) {
         self.title = title
         self.selectionProgress = min(max(selectionProgress, 0), 1)
         self.selectedUsesLightText = selectedUsesLightText
+        self.contentRotationDegrees = contentRotationDegrees.isFinite
+            ? contentRotationDegrees
+            : 0
     }
 
     public var body: some View {
@@ -29,6 +35,7 @@ public struct CameraModePill: View {
             .allowsTightening(true)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+            .rotationEffect(.degrees(contentRotationDegrees * Double(selectionProgress)))
             .foregroundStyle(
                 Color(
                     white: selectedUsesLightText
@@ -48,6 +55,7 @@ public struct CameraModePill: View {
                 width: CameraUIControlMetrics.modeItemWidth,
                 height: CameraUIControlMetrics.modeItemHeight
             )
+            .animation(.easeInOut(duration: 0.18), value: contentRotationDegrees)
     }
 }
 
