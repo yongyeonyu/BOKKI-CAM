@@ -791,6 +791,37 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(timeline.state(atMediaSeconds: 20, commonStartSeconds: 100))
     }
 
+    func testRacingHUDMapStyleUsesOpenFreeMapWithRequiredAttribution() throws {
+        let data = try XCTUnwrap(RacingHUDMapStyle.data())
+        XCTAssertTrue(RacingHUDMapStyle.isValid(data))
+
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        let sources = try XCTUnwrap(object["sources"] as? [String: Any])
+        let source = try XCTUnwrap(sources["openmaptiles"] as? [String: Any])
+        XCTAssertEqual(source["url"] as? String, "https://tiles.openfreemap.org/planet")
+        XCTAssertTrue(RacingHUDMapStyle.attribution.contains("OpenFreeMap"))
+        XCTAssertTrue(RacingHUDMapStyle.attribution.contains("OpenStreetMap"))
+
+        let noticesURL = try XCTUnwrap(
+            Bundle.main.url(forResource: "OpenSourceNotices", withExtension: "txt")
+        )
+        let notices = try String(contentsOf: noticesURL, encoding: .utf8)
+        XCTAssertTrue(notices.contains("BSD 2-Clause License"))
+        XCTAssertTrue(notices.contains("OpenStreetMap contributors"))
+    }
+
+    func testRacingHUDMapZoomPullsBackAsSpeedIncreases() {
+        let walking = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 1)
+        let cycling = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 7)
+        let driving = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 22)
+
+        XCTAssertGreaterThan(walking, cycling)
+        XCTAssertGreaterThan(cycling, driving)
+        XCTAssertEqual(RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: nil), 16.2)
+    }
+
     func testMultiCamProcessingModeRoundTripsAndKeepsExplicitSelection() throws {
         let configuration = DualCaptureVideoConfiguration(
             resolution: .hd1080,

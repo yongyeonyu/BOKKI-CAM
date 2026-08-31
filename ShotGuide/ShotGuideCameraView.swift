@@ -9,7 +9,6 @@ import enum CameraCore.OverlayVectorPathKind
 import CameraUI
 import CoreImage
 import CoreLocation
-import MapKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -295,6 +294,9 @@ struct GuideEditorView: View {
                                 track: camera.rideTrack,
                                 authorization: camera.rideLocationAuthorization,
                                 measurementSystem: .resolved(),
+                                forceMapRadar: camera.resourceHealth.thermalState == "serious"
+                                    || camera.resourceHealth.thermalState == "critical"
+                                    || camera.resourceHealth.memoryPressure == "critical",
                                 opacity: rideHUDOpacity
                             )
                             .frame(width: hudProxy.size.width, height: hudProxy.size.height)
@@ -2552,6 +2554,7 @@ private struct RideDashboardHUD: View {
     let track: [RideCoordinate]
     let authorization: CLAuthorizationStatus
     let measurementSystem: RideMeasurementSystem
+    let forceMapRadar: Bool
     let opacity: Double
 
     var body: some View {
@@ -2588,7 +2591,12 @@ private struct RideDashboardHUD: View {
                 .padding(.trailing, 18)
                 .padding(.bottom, 330)
 
-                RideMapCard(location: location, track: track, width: proxy.size.width - 32)
+                RideMapCard(
+                    location: location,
+                    track: track,
+                    width: proxy.size.width - 32,
+                    forceRadar: forceMapRadar
+                )
                     .frame(width: proxy.size.width - 32, height: min(150, proxy.size.height * 0.18))
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(210, proxy.size.height * 0.22))
@@ -2690,55 +2698,16 @@ private struct RideMapCard: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let width: CGFloat
-
-    @State private var position: MapCameraPosition = .automatic
+    let forceRadar: Bool
 
     var body: some View {
-        ZStack {
-            Map(position: $position, interactionModes: []) {
-                if track.count > 1 {
-                    MapPolyline(coordinates: track.map { $0.coordinate })
-                        .stroke(.yellow, lineWidth: 3)
-                }
-                if let location {
-                    Annotation("현재 위치", coordinate: location.coordinate) {
-                        Circle()
-                            .fill(.red)
-                            .frame(width: 13, height: 13)
-                            .overlay {
-                                Circle().stroke(.white, lineWidth: 2)
-                            }
-                    }
-                }
-            }
-            .mapStyle(.standard(elevation: .flat))
-
-            if location == nil {
-                Text("GPS 대기")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.62), in: Capsule())
-            }
-        }
+        RacingHUDMapSurface(
+            location: location,
+            track: track,
+            forceRadar: forceRadar
+        )
         .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 200)
         .frame(height: max(90, min(200, width * 0.5)))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onAppear { updateCamera(for: location) }
-        .onChange(of: location) { _, newLocation in
-            updateCamera(for: newLocation)
-        }
-    }
-
-    private func updateCamera(for location: RideLocationSnapshot?) {
-        guard let location else { return }
-        position = .region(
-            MKCoordinateRegion(
-                center: location.coordinate,
-                span: MKCoordinateSpan(latitudeDelta: 0.004, longitudeDelta: 0.004)
-            )
-        )
     }
 }
 
