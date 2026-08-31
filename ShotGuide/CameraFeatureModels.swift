@@ -849,6 +849,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var rideHUDEnabled: Bool
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
+    var savePerRouteWAV: Bool
 
     static let `default` = ShotGuideCaptureSettings(
         mode: .photo,
@@ -907,7 +908,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         locationTaggingEnabled: false,
         rideHUDEnabled: false,
         saveToPhotos: true,
-        outputStoragePolicy: .processedOnly
+        outputStoragePolicy: .processedOnly,
+        savePerRouteWAV: false
     )
 }
 

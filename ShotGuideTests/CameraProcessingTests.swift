@@ -576,10 +576,9 @@ final class CameraProcessingTests: XCTestCase {
         let wavURL = rootURL.appendingPathComponent("microphone-unused-01.wav")
         try makeWAV(at: wavURL, duration: 0.2)
 
-        let result = try await UnusedAudioCompanionMovieProcessor().process(
+        let result = try await AudioCompanionMovieProcessor().process(
             wavURL: wavURL,
-            frontVideoURL: rootURL.appendingPathComponent("front-1920x1080.mov"),
-            backVideoURL: rootURL.appendingPathComponent("back-3840x2160.mov")
+            metadataSnapshot: nil
         )
         let asset = AVURLAsset(url: result.movieURL)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -589,11 +588,111 @@ final class CameraProcessingTests: XCTestCase {
         let audioTrack = try XCTUnwrap(audioTracks.first)
         let descriptions = try await audioTrack.load(.formatDescriptions)
         let description = try XCTUnwrap(descriptions.first)
-        XCTAssertEqual(
-            CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee.mFormatID,
-            kAudioFormatLinearPCM
+        let stream = try XCTUnwrap(
+            CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
         )
+        XCTAssertEqual(stream.mFormatID, kAudioFormatLinearPCM)
+        XCTAssertEqual(stream.mBitsPerChannel, 24)
         XCTAssertGreaterThan(loadedDuration.seconds, 0.15)
+
+        let timeline = try await MediaTrackReadback.validateAudio(
+            at: result.movieURL,
+            expectedDurationSeconds: loadedDuration.seconds,
+            label: "미사용 route MOV"
+        )
+        XCTAssertEqual(timeline.minimumPresentationSeconds, 0, accuracy: 0.001)
+
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: try XCTUnwrap(videoTracks.first),
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        reader.add(videoOutput)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(videoOutput.copyNextSampleBuffer())
+        let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
+        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
+        XCTAssertLessThan(base[offset], 8)
+        XCTAssertLessThan(base[offset + 1], 8)
+        XCTAssertLessThan(base[offset + 2], 8)
+    }
+
+    func testFinalMixCompanionCombinesRoutesIntoWhiteLosslessMovie() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideFinalMixTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let frontWAV = rootURL.appendingPathComponent("front.wav")
+        let backWAV = rootURL.appendingPathComponent("back.wav")
+        let outputURL = rootURL.appendingPathComponent("final-mix-white.mov")
+        try makeWAV(at: frontWAV, duration: 0.2)
+        try makeWAV(at: backWAV, duration: 0.2)
+
+        let renderedURL = try await AudioCompanionMovieProcessor().processFinalMix(
+            sources: [
+                DualCaptureAudioOutputSource(
+                    routeID: "front",
+                    role: .frontCamera,
+                    sourceURL: frontWAV
+                ),
+                DualCaptureAudioOutputSource(
+                    routeID: "back",
+                    role: .backCamera,
+                    sourceURL: backWAV
+                )
+            ],
+            outputURL: outputURL
+        )
+        XCTAssertEqual(renderedURL, outputURL)
+        let asset = AVURLAsset(url: renderedURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTrack = try XCTUnwrap(videoTracks.first)
+        let audioTrack = try XCTUnwrap(audioTracks.first)
+        let audioDescriptions = try await audioTrack.load(.formatDescriptions)
+        let audioDescription = try XCTUnwrap(audioDescriptions.first)
+        let stream = try XCTUnwrap(
+            CMAudioFormatDescriptionGetStreamBasicDescription(audioDescription)?.pointee
+        )
+        XCTAssertEqual(stream.mFormatID, kAudioFormatLinearPCM)
+        XCTAssertEqual(stream.mBitsPerChannel, 24)
+        let loadedDuration = try await asset.load(.duration)
+        let timeline = try await MediaTrackReadback.validateAudio(
+            at: renderedURL,
+            expectedDurationSeconds: loadedDuration.seconds,
+            label: "최종 믹스 MOV"
+        )
+        XCTAssertEqual(timeline.minimumPresentationSeconds, 0, accuracy: 0.001)
+
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        reader.add(videoOutput)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(videoOutput.copyNextSampleBuffer())
+        let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
+        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
+        XCTAssertGreaterThan(base[offset], 240)
+        XCTAssertGreaterThan(base[offset + 1], 240)
+        XCTAssertGreaterThan(base[offset + 2], 240)
     }
 
     func testUnusedAudioCompanionCancellationRemovesPartialMovie() async throws {
@@ -606,10 +705,9 @@ final class CameraProcessingTests: XCTestCase {
         try makeWAV(at: wavURL, duration: 0.2)
 
         let task = Task {
-            try await UnusedAudioCompanionMovieProcessor().process(
+            try await AudioCompanionMovieProcessor().process(
                 wavURL: wavURL,
-                frontVideoURL: rootURL.appendingPathComponent("front.mov"),
-                backVideoURL: rootURL.appendingPathComponent("back.mov")
+                metadataSnapshot: nil
             )
         }
         task.cancel()

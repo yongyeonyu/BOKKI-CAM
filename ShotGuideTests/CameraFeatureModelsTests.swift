@@ -7,6 +7,8 @@ import enum CameraCore.CameraMode
 import struct CameraCore.CaptureClock
 import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureSettings
+import struct CameraCore.AudioMixProfile
+import struct CameraCore.DualRecordingConfiguration
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import CameraUI
@@ -610,6 +612,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.photoCodec, .heif)
         XCTAssertTrue(settings.saveToPhotos)
         XCTAssertEqual(settings.outputStoragePolicy, .processedOnly)
+        XCTAssertFalse(settings.savePerRouteWAV)
         XCTAssertTrue(settings.autoMacroEnabled)
         XCTAssertFalse(settings.focusExposureLocked)
         XCTAssertEqual(settings.cinematicFocusBehavior, .automatic)
@@ -1180,6 +1183,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         let contract = readback.captureContract(
             assignedAudioRouteIDs: ["front-route", "back-route", "front-route"],
+            finalMixRouteIDs: ["front-route", "back-route"],
             savesPerRouteWAV: true,
             storagePolicy: .originalAndProcessed
         )
@@ -1191,6 +1195,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(contract.front?.codec, CaptureVideoCodec.hevc.rawValue)
         XCTAssertEqual(contract.front?.colorSpace, "ITU-R BT.2020 HLG")
         XCTAssertEqual(contract.audio.assignedRouteIDs, ["front-route", "back-route"])
+        XCTAssertEqual(contract.audio.finalMixRouteIDs, ["front-route", "back-route"])
         XCTAssertTrue(contract.audio.savePerRouteWAV)
         XCTAssertEqual(contract.storagePolicy, .originalAndProcessed)
 
@@ -1212,6 +1217,171 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONEncoder().encode(manifest)
         )
         XCTAssertEqual(decoded.recordingConfiguration, contract)
+    }
+
+    func testDualCaptureAudioStoragePlanSeparatesStagingFromExportedWAVs() {
+        let movOnly = DualCaptureAudioStoragePlan.make(
+            routeIDs: ["front", "back", "unused", "front", ""],
+            assignedRouteIDs: ["front", "back", "missing", "front"],
+            savePerRouteWAV: false
+        )
+        XCTAssertEqual(movOnly.routeIDs, ["front", "back", "unused"])
+        XCTAssertEqual(movOnly.assignedRouteIDs, ["front", "back"])
+        XCTAssertEqual(movOnly.unusedRouteIDs, ["unused"])
+        XCTAssertEqual(movOnly.finalMixRouteIDs, ["front", "back", "unused"])
+        XCTAssertEqual(movOnly.stagingWAVRouteIDs, ["unused"])
+        XCTAssertTrue(movOnly.exportedWAVRouteIDs.isEmpty)
+
+        let movAndWAV = DualCaptureAudioStoragePlan.make(
+            routeIDs: ["front", "back", "unused"],
+            assignedRouteIDs: ["front", "back"],
+            savePerRouteWAV: true
+        )
+        XCTAssertEqual(movAndWAV.stagingWAVRouteIDs, ["front", "back", "unused"])
+        XCTAssertEqual(movAndWAV.exportedWAVRouteIDs, ["front", "back", "unused"])
+    }
+
+    func testDualCaptureTakeMapsEveryActualRouteToOneFinalMixSource() throws {
+        let frontURL = URL(fileURLWithPath: "/tmp/front.mov")
+        let backURL = URL(fileURLWithPath: "/tmp/back.mov")
+        let unusedURL = URL(fileURLWithPath: "/tmp/unused.wav")
+        let audio = AudioMixProfile(
+            assignedRouteIDs: ["front", "back"],
+            finalMixRouteIDs: ["front", "back", "unused"],
+            savePerRouteWAV: false
+        )
+        let manifest = DualCaptureSyncManifest(
+            commonStartSeconds: 1,
+            frontFirstSampleSeconds: 1,
+            backFirstSampleSeconds: 1,
+            audioFirstSampleSeconds: 1,
+            frontFrameCount: 1,
+            backFrameCount: 1,
+            audioSampleCount: 3,
+            frontVideoURL: frontURL,
+            backVideoURL: backURL,
+            audioURL: nil,
+            audioStems: [
+                DualCaptureAudioStem(
+                    routeID: "front",
+                    role: .frontCamera,
+                    sourcePosition: "front",
+                    firstSampleSeconds: 1,
+                    sampleCount: 1,
+                    fileURL: nil
+                ),
+                DualCaptureAudioStem(
+                    routeID: "back",
+                    role: .backCamera,
+                    sourcePosition: "back",
+                    firstSampleSeconds: 1,
+                    sampleCount: 1,
+                    fileURL: nil
+                ),
+                DualCaptureAudioStem(
+                    routeID: "unused",
+                    role: .unused,
+                    sourcePosition: "unspecified",
+                    firstSampleSeconds: 1,
+                    sampleCount: 1,
+                    fileURL: nil
+                )
+            ],
+            recordingConfiguration: DualRecordingConfiguration(audio: audio)
+        )
+        let take = DualCaptureTake(
+            frontVideoURL: frontURL,
+            backVideoURL: backURL,
+            audioURL: nil,
+            audioStemURLs: [],
+            stagingAudioFilesByRouteID: ["unused": unusedURL],
+            manifest: manifest,
+            readback: nil
+        )
+
+        XCTAssertEqual(take.finalMixAudioSources.map { $0.routeID }, ["front", "back", "unused"])
+        XCTAssertEqual(take.finalMixAudioSources.map { $0.sourceURL }, [frontURL, backURL, unusedURL])
+        XCTAssertTrue(take.exportedPerRouteWAVURLs.isEmpty)
+        XCTAssertEqual(take.audioRenderPlan.unusedRouteSources.map { $0.routeID }, ["unused"])
+        XCTAssertEqual(take.audioRenderPlan.plannedRouteIDs, ["front", "back", "unused"])
+        XCTAssertEqual(take.audioRenderPlan.deliveredRouteIDs, ["front", "back", "unused"])
+        let encodedMOVOnlyManifest = try JSONEncoder().encode(manifest)
+        XCTAssertFalse(String(decoding: encodedMOVOnlyManifest, as: UTF8.self).contains(unusedURL.path))
+
+        let outputs = DualCaptureAudioOutputManifest(
+            commonStartSeconds: 1,
+            unusedRouteMovieURLs: ["unused": URL(fileURLWithPath: "/tmp/unused.mov")],
+            finalMixRouteIDs: ["front", "back", "unused"],
+            finalMixMovieURL: URL(fileURLWithPath: "/tmp/final.mov"),
+            exportedWAVURLs: [:],
+            failures: [:]
+        )
+        let decoded = try JSONDecoder().decode(
+            DualCaptureSyncManifest.self,
+            from: JSONEncoder().encode(manifest.includingAudioOutputs(outputs))
+        )
+        XCTAssertEqual(decoded.audioOutputs, outputs)
+    }
+
+    func testPendingDualCapturePhotoSaveKeepsPartialFailuresAndMigratesLegacyJournal() throws {
+        let videoURL = URL(fileURLWithPath: "/tmp/front.mov")
+        let audioURL = URL(fileURLWithPath: "/tmp/front.wav")
+        let pending = PendingDualCapturePhotoSave(
+            videoURLs: [videoURL],
+            audioURLs: [audioURL],
+            metadataSnapshot: nil
+        )
+        let partial = pending
+            .recording(identifier: "video-id", for: videoURL, kind: .video)
+            .recording(error: "denied", for: audioURL, kind: .audio)
+        XCTAssertTrue(partial.pendingVideoURLs.isEmpty)
+        XCTAssertEqual(partial.pendingAudioURLs, [audioURL])
+        XCTAssertFalse(partial.isComplete)
+        XCTAssertEqual(partial.videoIdentifiers[videoURL.path], "video-id")
+        XCTAssertEqual(partial.failures["audio:front.wav"], "denied")
+
+        let recovered = partial.recording(
+            identifier: "audio-id",
+            for: audioURL,
+            kind: .audio
+        )
+        XCTAssertTrue(recovered.isComplete)
+        XCTAssertTrue(recovered.failures.isEmpty)
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                PendingDualCapturePhotoSave.self,
+                from: JSONEncoder().encode(recovered)
+            ).audioIdentifiers[audioURL.path],
+            "audio-id"
+        )
+
+        let legacyData = try JSONSerialization.data(withJSONObject: [
+            "videoURLs": [videoURL.absoluteString]
+        ])
+        let legacy = try JSONDecoder().decode(
+            PendingDualCapturePhotoSave.self,
+            from: legacyData
+        )
+        XCTAssertEqual(legacy.videoURLs, [videoURL])
+        XCTAssertTrue(legacy.audioURLs.isEmpty)
+        XCTAssertEqual(legacy.pendingVideoURLs, [videoURL])
+    }
+
+    func testPhotoLibraryArtifactFilenameIsStableAndUniquePerStagingPath() {
+        let first = URL(fileURLWithPath: "/tmp/Take-A/front.mov")
+        let second = URL(fileURLWithPath: "/tmp/Take-B/front.mov")
+
+        let firstName = CameraCaptureController.photoLibraryOriginalFilename(for: first)
+
+        XCTAssertEqual(
+            firstName,
+            CameraCaptureController.photoLibraryOriginalFilename(for: first)
+        )
+        XCTAssertNotEqual(
+            firstName,
+            CameraCaptureController.photoLibraryOriginalFilename(for: second)
+        )
+        XCTAssertTrue(firstName.hasSuffix("-front.mov"))
     }
 
     func testDualAspectLensConfigurationRequiresTwoDistinctLenses() {

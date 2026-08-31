@@ -842,6 +842,22 @@ struct CameraControlsView: View {
                     }
                 }
                 .disabled(isRecording)
+                if mode.usesMultiCamSession {
+                    settingMenu(
+                        title: cameraUIString("camera.output.audioFiles"),
+                        value: audioFileStorageTitle
+                    ) {
+                        Button(cameraUIString("camera.output.movOnly")) {
+                            settings.savePerRouteWAV = false
+                            notifySettingsChanged()
+                        }
+                        Button(cameraUIString("camera.output.movAndWAV")) {
+                            settings.savePerRouteWAV = true
+                            notifySettingsChanged()
+                        }
+                    }
+                    .disabled(isRecording)
+                }
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
@@ -2288,6 +2304,14 @@ struct CameraControlsView: View {
         case .originalAndProcessed:
             return cameraUIString("camera.output.originalAndProcessed")
         }
+    }
+
+    private var audioFileStorageTitle: String {
+        cameraUIString(
+            settings.savePerRouteWAV
+                ? "camera.output.movAndWAV"
+                : "camera.output.movOnly"
+        )
     }
 
     private var photoCodecTitle: String {

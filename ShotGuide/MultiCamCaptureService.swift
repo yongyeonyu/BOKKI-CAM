@@ -116,6 +116,15 @@ struct DualCaptureAudioStem: Codable, Equatable, Sendable {
     let fileURL: URL?
 }
 
+struct DualCaptureAudioOutputManifest: Codable, Equatable, Sendable {
+    let commonStartSeconds: Double
+    let unusedRouteMovieURLs: [String: URL]
+    let finalMixRouteIDs: [String]
+    let finalMixMovieURL: URL?
+    let exportedWAVURLs: [String: URL]
+    let failures: [String: String]
+}
+
 /// Every stream is trimmed against one AVAssetWriter epoch. Directional audio
 /// is embedded in its matching camera movie. Publicly exposed audio routes not
 /// used by either movie are preserved as synchronized linear-PCM WAV stems.
@@ -132,6 +141,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     let audioURL: URL?
     let audioStems: [DualCaptureAudioStem]
     let recordingConfiguration: DualRecordingConfiguration?
+    let audioOutputs: DualCaptureAudioOutputManifest?
 
     init(
         commonStartSeconds: Double,
@@ -145,7 +155,8 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         backVideoURL: URL,
         audioURL: URL?,
         audioStems: [DualCaptureAudioStem] = [],
-        recordingConfiguration: DualRecordingConfiguration? = nil
+        recordingConfiguration: DualRecordingConfiguration? = nil,
+        audioOutputs: DualCaptureAudioOutputManifest? = nil
     ) {
         self.commonStartSeconds = commonStartSeconds
         self.frontFirstSampleSeconds = frontFirstSampleSeconds
@@ -159,6 +170,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         self.audioURL = audioURL
         self.audioStems = audioStems
         self.recordingConfiguration = recordingConfiguration
+        self.audioOutputs = audioOutputs
     }
 
     var frontOffsetSeconds: Double {
@@ -168,6 +180,26 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     var backOffsetSeconds: Double {
         backFirstSampleSeconds - commonStartSeconds
     }
+
+    func includingAudioOutputs(
+        _ audioOutputs: DualCaptureAudioOutputManifest
+    ) -> DualCaptureSyncManifest {
+        DualCaptureSyncManifest(
+            commonStartSeconds: commonStartSeconds,
+            frontFirstSampleSeconds: frontFirstSampleSeconds,
+            backFirstSampleSeconds: backFirstSampleSeconds,
+            audioFirstSampleSeconds: audioFirstSampleSeconds,
+            frontFrameCount: frontFrameCount,
+            backFrameCount: backFrameCount,
+            audioSampleCount: audioSampleCount,
+            frontVideoURL: frontVideoURL,
+            backVideoURL: backVideoURL,
+            audioURL: audioURL,
+            audioStems: audioStems,
+            recordingConfiguration: recordingConfiguration,
+            audioOutputs: audioOutputs
+        )
+    }
 }
 
 struct DualCaptureTake: Equatable, Sendable {
@@ -175,8 +207,108 @@ struct DualCaptureTake: Equatable, Sendable {
     let backVideoURL: URL
     let audioURL: URL?
     let audioStemURLs: [URL]
+    let stagingAudioFilesByRouteID: [String: URL]
     let manifest: DualCaptureSyncManifest
     let readback: DualCaptureTakeReadback?
+}
+
+struct DualCaptureAudioOutputSource: Codable, Equatable, Sendable {
+    let routeID: String
+    let role: DualCaptureAudioRole
+    let sourceURL: URL
+}
+
+struct DualCaptureAudioRenderPlan: Codable, Equatable, Sendable {
+    let baseManifest: DualCaptureSyncManifest
+    let plannedRouteIDs: [String]
+    let deliveredRouteIDs: [String]
+    let unusedRouteSources: [DualCaptureAudioOutputSource]
+    let finalMixSources: [DualCaptureAudioOutputSource]
+    let finalMixMovieURL: URL
+    let exportedWAVURLs: [String: URL]
+}
+
+extension DualCaptureTake {
+    var finalMixAudioSources: [DualCaptureAudioOutputSource] {
+        let configuredRouteIDs = manifest.recordingConfiguration?.audio.finalMixRouteIDs ?? []
+        let desiredRouteIDs = configuredRouteIDs.isEmpty
+            ? manifest.audioStems.map(\.routeID)
+            : configuredRouteIDs
+        let stemByRouteID = Dictionary(uniqueKeysWithValues: manifest.audioStems.map {
+            ($0.routeID, $0)
+        })
+        var seenURLs = Set<URL>()
+        return desiredRouteIDs.compactMap { routeID in
+            guard let stem = stemByRouteID[routeID] else { return nil }
+            let sourceURL: URL? = if let stagingURL = stagingAudioFilesByRouteID[routeID] {
+                stagingURL
+            } else if let fileURL = stem.fileURL {
+                fileURL
+            } else {
+                switch stem.role {
+                case .frontCamera, .aggregate: frontVideoURL
+                case .backCamera: backVideoURL
+                case .unused: nil
+                }
+            }
+            guard let sourceURL, seenURLs.insert(sourceURL).inserted else { return nil }
+            return DualCaptureAudioOutputSource(
+                routeID: routeID,
+                role: stem.role,
+                sourceURL: sourceURL
+            )
+        }
+    }
+
+    var exportedPerRouteWAVURLs: [URL] {
+        Array(exportedPerRouteWAVs.values).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    var exportedPerRouteWAVs: [String: URL] {
+        guard manifest.recordingConfiguration?.audio.savePerRouteWAV == true else { return [:] }
+        let routeOrder = manifest.recordingConfiguration?.audio.finalMixRouteIDs ?? []
+        let stemByRouteID = Dictionary(uniqueKeysWithValues: manifest.audioStems.map {
+            ($0.routeID, $0)
+        })
+        let orderedStems = routeOrder.isEmpty
+            ? manifest.audioStems
+            : routeOrder.compactMap { stemByRouteID[$0] }
+        return Dictionary(uniqueKeysWithValues: orderedStems.compactMap { stem in
+            stem.fileURL.map { (stem.routeID, $0) }
+        })
+    }
+
+    var audioRenderPlan: DualCaptureAudioRenderPlan {
+        let deliveredRouteIDs = Self.uniqueRouteIDs(manifest.audioStems.map(\.routeID))
+        let configuredRouteIDs = manifest.recordingConfiguration?.audio.finalMixRouteIDs ?? []
+        let plannedRouteIDs = configuredRouteIDs.isEmpty
+            ? deliveredRouteIDs
+            : Self.uniqueRouteIDs(configuredRouteIDs)
+        let unusedRouteSources: [DualCaptureAudioOutputSource] = manifest.audioStems.compactMap { stem in
+            guard stem.role == .unused,
+                  let sourceURL = stagingAudioFilesByRouteID[stem.routeID] else { return nil }
+            return DualCaptureAudioOutputSource(
+                routeID: stem.routeID,
+                role: stem.role,
+                sourceURL: sourceURL
+            )
+        }
+        return DualCaptureAudioRenderPlan(
+            baseManifest: manifest,
+            plannedRouteIDs: plannedRouteIDs,
+            deliveredRouteIDs: deliveredRouteIDs,
+            unusedRouteSources: unusedRouteSources,
+            finalMixSources: finalMixAudioSources,
+            finalMixMovieURL: frontVideoURL.deletingLastPathComponent()
+                .appendingPathComponent("final-mix-white.mov"),
+            exportedWAVURLs: exportedPerRouteWAVs
+        )
+    }
+
+    private static func uniqueRouteIDs(_ routeIDs: [String]) -> [String] {
+        var seen = Set<String>()
+        return routeIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
 }
 
 struct DualCaptureTrackReadback: Equatable, Sendable {
@@ -578,6 +710,40 @@ private struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
     let sourcePosition: String
 }
 
+struct DualCaptureAudioStoragePlan: Equatable, Sendable {
+    let routeIDs: [String]
+    let assignedRouteIDs: [String]
+    let unusedRouteIDs: [String]
+    let finalMixRouteIDs: [String]
+    let stagingWAVRouteIDs: [String]
+    let exportedWAVRouteIDs: [String]
+
+    static func make(
+        routeIDs: [String],
+        assignedRouteIDs: [String],
+        savePerRouteWAV: Bool
+    ) -> DualCaptureAudioStoragePlan {
+        let routes = unique(routeIDs)
+        let routeSet = Set(routes)
+        let assigned = unique(assignedRouteIDs).filter(routeSet.contains)
+        let assignedSet = Set(assigned)
+        let unused = routes.filter { !assignedSet.contains($0) }
+        return DualCaptureAudioStoragePlan(
+            routeIDs: routes,
+            assignedRouteIDs: assigned,
+            unusedRouteIDs: unused,
+            finalMixRouteIDs: routes,
+            stagingWAVRouteIDs: savePerRouteWAV ? routes : unused,
+            exportedWAVRouteIDs: savePerRouteWAV ? routes : []
+        )
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+}
+
 private enum DualCaptureAudioAppendResult: String {
     case queued
     case accepted
@@ -910,7 +1076,7 @@ enum DualCaptureBitratePlanner {
 
 /// The recorder waits until each configured stream has produced a first sample
 /// and then trims every writer to the latest first PTS. That gives both movies
-/// and every unused-microphone WAV the same media epoch without manufacturing
+/// and every route staging WAV the same media epoch without manufacturing
 /// timestamps or relying on private sensor APIs.
 private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private enum VideoAppendResult {
@@ -1047,6 +1213,10 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         backMetadataSnapshot = metadataSnapshot?.addingMediaFields(
             backMetadataFields.merging(["cameraRole": "back"]) { current, _ in current }
         )
+    }
+
+    func stagingAudioFilesByRouteID() -> [String: URL] {
+        stemURLs
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
@@ -1288,6 +1458,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             "video_append_drain_ms": String(format: "%.3f", videoDrainMilliseconds),
             "video_append_failures": videoAppendFailures
         ])
+        let exportsPerRouteWAV = recordingConfiguration?.audio.savePerRouteWAV == true
         let audioStems = audioRoutes.compactMap { route -> DualCaptureAudioStem? in
             guard let first = statistics.audioFirstByRoute[route.routeID] else { return nil }
             return DualCaptureAudioStem(
@@ -1296,7 +1467,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 sourcePosition: route.sourcePosition,
                 firstSampleSeconds: first.seconds,
                 sampleCount: statistics.audioCounts[route.routeID, default: 0],
-                fileURL: stemURLs[route.routeID]
+                fileURL: exportsPerRouteWAV ? stemURLs[route.routeID] : nil
             )
         }
         let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
@@ -1516,7 +1687,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
             var stemWriters: [String: AVAssetWriter] = [:]
             var stemInputs: [String: AVAssetWriterInput] = [:]
-            for route in audioRoutes where route.role == .unused {
+            for route in audioRoutes where stemURLs[route.routeID] != nil {
                 guard let url = stemURLs[route.routeID],
                       let sample = audioPendingByRoute[route.routeID]?.first,
                       let format = CMSampleBufferGetFormatDescription(sample) else { continue }
@@ -1529,7 +1700,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 input.expectsMediaDataInRealTime = true
                 guard writer.canAdd(input) else {
-                    throw CaptureError.captureFailed("미사용 마이크 WAV 입력을 추가할 수 없습니다.")
+                    throw CaptureError.captureFailed("마이크 WAV 입력을 추가할 수 없습니다.")
                 }
                 writer.add(input)
                 stemWriters[route.routeID] = writer
@@ -1545,7 +1716,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             }
             for writer in stemWriters.values {
                 guard writer.startWriting() else {
-                    throw writer.error ?? CaptureError.captureFailed("미사용 마이크 writer를 시작할 수 없습니다.")
+                    throw writer.error ?? CaptureError.captureFailed("마이크 WAV writer를 시작할 수 없습니다.")
                 }
             }
             frontWriter.startSession(atSourceTime: epoch)
@@ -3489,7 +3660,8 @@ actor MultiCamCaptureService {
     func startRecording(
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         previewFrameDelivery: Bool = true,
-        storagePolicy: CaptureOutputStoragePolicy = .processedOnly
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        savePerRouteWAV: Bool = false
     ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
@@ -3497,21 +3669,31 @@ actor MultiCamCaptureService {
         let takeDirectory = try makeTakeDirectory()
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
         let backURL = takeDirectory.appendingPathComponent("back.mov")
-        let unusedRoutes = audioRoutes.filter { $0.descriptor.role == .unused }
-        let stemURLs = Dictionary(uniqueKeysWithValues: unusedRoutes.enumerated().map { index, route in
-            (
-                route.descriptor.routeID,
-                takeDirectory.appendingPathComponent(
-                    "microphone-unused-\(String(format: "%02d", index + 1)).wav"
-                )
-            )
+        let audioStoragePlan = DualCaptureAudioStoragePlan.make(
+            routeIDs: audioRoutes.map(\.descriptor.routeID),
+            assignedRouteIDs: [frontAudioRouteID, backAudioRouteID].compactMap { $0 },
+            savePerRouteWAV: savePerRouteWAV
+        )
+        let routeByID = Dictionary(uniqueKeysWithValues: audioRoutes.map {
+            ($0.descriptor.routeID, $0.descriptor)
         })
+        let stemURLs = Dictionary(uniqueKeysWithValues: audioStoragePlan.stagingWAVRouteIDs
+            .enumerated().map { index, routeID in
+                let role = routeByID[routeID]?.role.rawValue ?? "route"
+                return (
+                    routeID,
+                    takeDirectory.appendingPathComponent(
+                        "microphone-\(role)-\(String(format: "%02d", index + 1)).wav"
+                    )
+                )
+            })
         let writerCodec: AVVideoCodecType = appliedVideoConfiguration.applied.codec == .h264
             ? .h264
             : .hevc
         let recordingConfiguration = appliedVideoConfiguration.captureContract(
-            assignedAudioRouteIDs: [frontAudioRouteID, backAudioRouteID].compactMap { $0 },
-            savesPerRouteWAV: !unusedRoutes.isEmpty,
+            assignedAudioRouteIDs: audioStoragePlan.assignedRouteIDs,
+            finalMixRouteIDs: audioStoragePlan.finalMixRouteIDs,
+            savesPerRouteWAV: savePerRouteWAV,
             storagePolicy: storagePolicy
         )
         let recorder = DualCaptureRecordingCoordinator(
@@ -3579,7 +3761,9 @@ actor MultiCamCaptureService {
             "audio_enabled": String(!audioRoutes.isEmpty),
             "front_audio_route": frontAudioRouteID ?? "none",
             "back_audio_route": backAudioRouteID ?? "none",
-            "unused_audio_routes": unusedRoutes.map(\.descriptor.routeID).joined(separator: ","),
+            "unused_audio_routes": audioStoragePlan.unusedRouteIDs.joined(separator: ","),
+            "final_mix_routes": audioStoragePlan.finalMixRouteIDs.joined(separator: ","),
+            "wav_export_routes": audioStoragePlan.exportedWAVRouteIDs.joined(separator: ","),
             "front_camera_id": frontInput?.device.uniqueID ?? "none",
             "back_camera_id": backInput?.device.uniqueID ?? "none",
             "front_resolution": appliedVideoConfiguration.applied.resolution(for: .front).rawValue,
@@ -3594,7 +3778,10 @@ actor MultiCamCaptureService {
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
         CameraDiagnostics.shared.record("multicam_recording_started", fields: startedFields)
-        return (frontURL, backURL, stemURLs.values.sorted { $0.lastPathComponent < $1.lastPathComponent }.first)
+        let exportedAudioURL = savePerRouteWAV
+            ? stemURLs.values.sorted { $0.lastPathComponent < $1.lastPathComponent }.first
+            : nil
+        return (frontURL, backURL, exportedAudioURL)
     }
 
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
@@ -3613,6 +3800,7 @@ actor MultiCamCaptureService {
             installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
+        let stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
         let manifest = try await recorder.finish()
         let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
         do {
@@ -3626,6 +3814,7 @@ actor MultiCamCaptureService {
                 backVideoURL: manifest.backVideoURL,
                 audioURL: manifest.audioURL,
                 audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+                stagingAudioFilesByRouteID: stagingAudioFilesByRouteID,
                 manifest: manifest,
                 readback: nil
             )
@@ -3660,7 +3849,8 @@ actor MultiCamCaptureService {
             var audioStemReadbackCount = 0
             var audioStemSampleCount = 0
             for stem in manifest.audioStems {
-                guard let fileURL = stem.fileURL else { continue }
+                guard let fileURL = stagingAudioFilesByRouteID[stem.routeID]
+                    ?? stem.fileURL else { continue }
                 let readback = try await MediaTrackReadback.validateAudio(
                     at: fileURL,
                     expectedDurationSeconds: expectedStemDuration,
@@ -3727,6 +3917,7 @@ actor MultiCamCaptureService {
                 backVideoURL: manifest.backVideoURL,
                 audioURL: manifest.audioURL,
                 audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+                stagingAudioFilesByRouteID: stagingAudioFilesByRouteID,
                 manifest: manifest,
                 readback: takeReadback
             )
@@ -5467,7 +5658,8 @@ actor DualAspectLensCaptureService {
             backVideoURL: derivatives.horizontal.fileURL,
             audioURL: manifest.audioURL,
             audioStems: manifest.audioStems,
-            recordingConfiguration: manifest.recordingConfiguration
+            recordingConfiguration: manifest.recordingConfiguration,
+            audioOutputs: manifest.audioOutputs
         )
         let manifestURL = derivatives.vertical.fileURL.deletingLastPathComponent().appendingPathComponent("sync.json")
         try CameraPrivacySanitizer.sanitizedJSONData(processedManifest).write(
@@ -5479,6 +5671,7 @@ actor DualAspectLensCaptureService {
             backVideoURL: derivatives.horizontal.fileURL,
             audioURL: manifest.audioURL,
             audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+            stagingAudioFilesByRouteID: recorder.stagingAudioFilesByRouteID(),
             manifest: processedManifest,
             readback: nil
         )

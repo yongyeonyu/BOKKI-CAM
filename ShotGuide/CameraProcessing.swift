@@ -2,7 +2,6 @@
 import CameraCore
 import CameraOverlayKit
 import CoreImage
-import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
@@ -241,40 +240,225 @@ enum MediaTrackReadback {
     }
 }
 
-actor UnusedAudioCompanionMovieProcessor {
+enum AudioCompanionMovieBackground: Sendable {
+    case black
+    case white
+}
+
+struct AudioCompanionMovieReadback: Equatable, Sendable {
+    let durationSeconds: Double
+    let audioStartSeconds: Double
+    let videoStartSeconds: Double
+    let bitsPerChannel: UInt32
+}
+
+enum AudioCompanionMovieReadbackValidator {
+    static func validate(
+        at url: URL,
+        background: AudioCompanionMovieBackground
+    ) async throws -> AudioCompanionMovieReadback {
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard videoTracks.count == 1, audioTracks.count == 1,
+              let videoTrack = videoTracks.first,
+              let audioTrack = audioTracks.first else {
+            throw CaptureError.captureFailed("오디오 동반 MOV의 track 구성이 올바르지 않습니다.")
+        }
+        let audioDescriptions = try await audioTrack.load(.formatDescriptions)
+        guard let audioDescription = audioDescriptions.first,
+              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(
+                audioDescription
+              )?.pointee,
+              stream.mFormatID == kAudioFormatLinearPCM,
+              stream.mBitsPerChannel == 24 else {
+            throw CaptureError.captureFailed("오디오 동반 MOV가 24-bit PCM이 아닙니다.")
+        }
+        let audioRange = try await audioTrack.load(.timeRange)
+        let videoRange = try await videoTrack.load(.timeRange)
+        guard audioRange.start.isNumeric,
+              videoRange.start.isNumeric,
+              abs(audioRange.start.seconds) <= 0.005,
+              abs(videoRange.start.seconds) <= 0.005,
+              audioRange.duration.isNumeric,
+              videoRange.duration.isNumeric,
+              audioRange.duration.seconds > 0,
+              abs(audioRange.duration.seconds - videoRange.duration.seconds) <= 0.35 else {
+            throw CaptureError.captureFailed("오디오 동반 MOV의 공통 PTS 또는 길이가 올바르지 않습니다.")
+        }
+
+        let audioReader = try AVAssetReader(asset: asset)
+        let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+        guard audioReader.canAdd(audioOutput) else {
+            throw CaptureError.captureFailed("오디오 동반 MOV의 audio readback을 구성할 수 없습니다.")
+        }
+        audioReader.add(audioOutput)
+        guard audioReader.startReading(),
+              let firstAudioSample = audioOutput.copyNextSampleBuffer(),
+              abs(CMSampleBufferGetPresentationTimeStamp(firstAudioSample).seconds) <= 0.005 else {
+            throw audioReader.error
+                ?? CaptureError.captureFailed("오디오 동반 MOV의 첫 audio sample을 확인할 수 없습니다.")
+        }
+        audioReader.cancelReading()
+
+        let videoReader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        guard videoReader.canAdd(videoOutput) else {
+            throw CaptureError.captureFailed("오디오 동반 MOV의 video readback을 구성할 수 없습니다.")
+        }
+        videoReader.add(videoOutput)
+        guard videoReader.startReading(),
+              let firstVideoSample = videoOutput.copyNextSampleBuffer(),
+              let pixelBuffer = CMSampleBufferGetImageBuffer(firstVideoSample) else {
+            throw videoReader.error
+                ?? CaptureError.captureFailed("오디오 동반 MOV의 첫 video frame을 확인할 수 없습니다.")
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            videoReader.cancelReading()
+        }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            throw CaptureError.captureFailed("오디오 동반 MOV의 pixel을 읽을 수 없습니다.")
+        }
+        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
+        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
+        let channels = [bytes[offset], bytes[offset + 1], bytes[offset + 2]]
+        switch background {
+        case .black:
+            guard channels.allSatisfy({ $0 < 16 }) else {
+                throw CaptureError.captureFailed("미배정 route MOV가 순수 검정 화면이 아닙니다.")
+            }
+        case .white:
+            guard channels.allSatisfy({ $0 > 235 }) else {
+                throw CaptureError.captureFailed("최종 mix MOV가 순수 흰 화면이 아닙니다.")
+            }
+        }
+        return AudioCompanionMovieReadback(
+            durationSeconds: audioRange.duration.seconds,
+            audioStartSeconds: audioRange.start.seconds,
+            videoStartSeconds: videoRange.start.seconds,
+            bitsPerChannel: stream.mBitsPerChannel
+        )
+    }
+}
+
+actor AudioCompanionMovieProcessor {
     func process(
         wavURL: URL,
-        frontVideoURL: URL,
-        backVideoURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> UnusedAudioCompanionMovie {
-        try Task.checkCancellation()
-        let asset = AVURLAsset(url: wavURL)
-        guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw CaptureError.captureFailed("미사용 마이크 WAV의 오디오 트랙을 찾을 수 없습니다.")
-        }
-        try Task.checkCancellation()
-        let duration = try await asset.load(.duration)
-        guard duration.isNumeric, duration.seconds > 0 else {
-            throw CaptureError.captureFailed("미사용 마이크 WAV의 길이가 올바르지 않습니다.")
-        }
-        let formatDescriptions = try await audioTrack.load(.formatDescriptions)
-        try Task.checkCancellation()
-        guard let audioFormat = formatDescriptions.first else {
-            throw CaptureError.captureFailed("미사용 마이크 WAV 형식을 확인할 수 없습니다.")
-        }
         let outputURL = wavURL.deletingPathExtension()
             .appendingPathExtension("audio.mov")
-        try? FileManager.default.removeItem(at: outputURL)
+        try await render(
+            sourceURLs: [wavURL],
+            outputURL: outputURL,
+            backgroundGray: 0,
+            metadataSnapshot: metadataSnapshot,
+            context: "미사용 마이크 동반 MOV"
+        )
+        _ = try await AudioCompanionMovieReadbackValidator.validate(
+            at: outputURL,
+            background: .black
+        )
+        return UnusedAudioCompanionMovie(wavURL: wavURL, movieURL: outputURL)
+    }
 
-        let reader = try AVAssetReader(asset: asset)
-        let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+    func processFinalMix(
+        sources: [DualCaptureAudioOutputSource],
+        outputURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws -> URL {
+        guard !sources.isEmpty else {
+            throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
+        }
+        try await render(
+            sourceURLs: sources.map(\.sourceURL),
+            outputURL: outputURL,
+            backgroundGray: 1,
+            metadataSnapshot: metadataSnapshot,
+            context: "최종 믹스 동반 MOV"
+        )
+        _ = try await AudioCompanionMovieReadbackValidator.validate(
+            at: outputURL,
+            background: .white
+        )
+        return outputURL
+    }
+
+    private func render(
+        sourceURLs: [URL],
+        outputURL: URL,
+        backgroundGray: CGFloat,
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        context: String
+    ) async throws {
+        try Task.checkCancellation()
+        var seenURLs = Set<URL>()
+        let uniqueSourceURLs = sourceURLs.filter { seenURLs.insert($0).inserted }
+        let composition = AVMutableComposition()
+        var compositionTracks: [AVMutableCompositionTrack] = []
+        var duration = CMTime.zero
+        for sourceURL in uniqueSourceURLs {
+            let asset = AVURLAsset(url: sourceURL)
+            guard let sourceTrack = try await asset.loadTracks(withMediaType: .audio).first else {
+                throw CaptureError.captureFailed("\(context)의 오디오 트랙을 찾을 수 없습니다.")
+            }
+            let sourceRange = try await sourceTrack.load(.timeRange)
+            guard sourceRange.duration.isNumeric, sourceRange.duration.seconds > 0,
+                  let compositionTrack = composition.addMutableTrack(
+                    withMediaType: .audio,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                  ) else {
+                throw CaptureError.captureFailed("\(context)의 오디오 길이가 올바르지 않습니다.")
+            }
+            try compositionTrack.insertTimeRange(sourceRange, of: sourceTrack, at: .zero)
+            compositionTracks.append(compositionTrack)
+            if CMTimeCompare(sourceRange.duration, duration) > 0 {
+                duration = sourceRange.duration
+            }
+        }
+        guard !compositionTracks.isEmpty, duration.isNumeric, duration.seconds > 0 else {
+            throw CaptureError.captureFailed("\(context)의 유효한 오디오 입력이 없습니다.")
+        }
+
+        let audioMix = AVMutableAudioMix()
+        let volume = Float(1) / Float(compositionTracks.count)
+        audioMix.inputParameters = compositionTracks.map { track in
+            let parameters = AVMutableAudioMixInputParameters(track: track)
+            parameters.setVolume(volume, at: .zero)
+            return parameters
+        }
+        let reader = try AVAssetReader(asset: composition)
+        let readerAudioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let audioOutput = AVAssetReaderAudioMixOutput(
+            audioTracks: compositionTracks,
+            audioSettings: readerAudioSettings
+        )
+        audioOutput.audioMix = audioMix
         audioOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(audioOutput) else {
-            throw CaptureError.captureFailed("미사용 마이크 WAV reader를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("\(context) reader를 구성할 수 없습니다.")
         }
         reader.add(audioOutput)
 
+        try? FileManager.default.removeItem(at: outputURL)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
         let videoInput = AVAssetWriterInput(
@@ -300,32 +484,31 @@ actor UnusedAudioCompanionMovieProcessor {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:]
             ]
         )
-        let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(audioFormat)?.pointee
+        let writerAudioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
         let audioInput = AVAssetWriterInput(
             mediaType: .audio,
-            outputSettings: [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
-                AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
-                AVLinearPCMBitDepthKey: 24,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false
-            ],
-            sourceFormatHint: audioFormat
+            outputSettings: writerAudioSettings
         )
         audioInput.expectsMediaDataInRealTime = false
         guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
-            throw CaptureError.captureFailed("미사용 마이크 동반 MOV writer를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("\(context) writer를 구성할 수 없습니다.")
         }
         writer.add(videoInput)
         writer.add(audioInput)
         guard writer.startWriting() else {
-            throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV writer를 시작할 수 없습니다.")
+            throw writer.error ?? CaptureError.captureFailed("\(context) writer를 시작할 수 없습니다.")
         }
         guard reader.startReading() else {
             writer.cancelWriting()
-            throw reader.error ?? CaptureError.captureFailed("미사용 마이크 WAV reader를 시작할 수 없습니다.")
+            throw reader.error ?? CaptureError.captureFailed("\(context) reader를 시작할 수 없습니다.")
         }
         writer.startSession(atSourceTime: .zero)
         var didComplete = false
@@ -337,18 +520,15 @@ actor UnusedAudioCompanionMovieProcessor {
             }
         }
 
-        let frame = try makeReferenceFrame(
-            frontFilename: frontVideoURL.lastPathComponent,
-            backFilename: backVideoURL.lastPathComponent,
-            audioFilename: wavURL.lastPathComponent
-        )
+        let frame = try makeSolidFrame(gray: backgroundGray, context: context)
         try await append(
             frame,
             to: adaptor,
             input: videoInput,
             writer: writer,
             reader: reader,
-            at: .zero
+            at: .zero,
+            context: context
         )
         let lastFrameTime = CMTime(
             seconds: max(duration.seconds - 1.0 / 30.0, 1.0 / 30.0),
@@ -360,7 +540,8 @@ actor UnusedAudioCompanionMovieProcessor {
             input: videoInput,
             writer: writer,
             reader: reader,
-            at: lastFrameTime
+            at: lastFrameTime,
+            context: context
         )
         videoInput.markAsFinished()
 
@@ -370,25 +551,23 @@ actor UnusedAudioCompanionMovieProcessor {
                 audioInput,
                 writer: writer,
                 reader: reader,
-                context: "오디오"
+                context: "\(context) 오디오"
             )
             guard audioInput.append(sampleBuffer) else {
-                throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV에 오디오를 기록할 수 없습니다.")
+                throw writer.error ?? CaptureError.captureFailed("\(context)에 오디오를 기록할 수 없습니다.")
             }
         }
         guard reader.status == .completed else {
-            throw reader.error ?? CaptureError.captureFailed("미사용 마이크 WAV 읽기가 완료되지 않았습니다.")
+            throw reader.error ?? CaptureError.captureFailed("\(context) 읽기가 완료되지 않았습니다.")
         }
         audioInput.markAsFinished()
         writer.endSession(atSourceTime: duration)
         try Task.checkCancellation()
         await writer.finishWriting()
         guard writer.status == .completed else {
-            throw writer.error ?? CaptureError.captureFailed("미사용 마이크 동반 MOV가 완료되지 않았습니다.")
+            throw writer.error ?? CaptureError.captureFailed("\(context)가 완료되지 않았습니다.")
         }
-
         didComplete = true
-        return UnusedAudioCompanionMovie(wavURL: wavURL, movieURL: outputURL)
     }
 
     private func append(
@@ -397,7 +576,8 @@ actor UnusedAudioCompanionMovieProcessor {
         input: AVAssetWriterInput,
         writer: AVAssetWriter,
         reader: AVAssetReader,
-        at time: CMTime
+        at time: CMTime,
+        context: String
     ) async throws {
         try await waitUntilReadyForMediaData(
             input,
@@ -406,7 +586,7 @@ actor UnusedAudioCompanionMovieProcessor {
             context: "영상"
         )
         guard adaptor.append(buffer, withPresentationTime: time) else {
-            throw CaptureError.captureFailed("미사용 마이크 동반 MOV의 검은 화면을 기록할 수 없습니다.")
+            throw CaptureError.captureFailed("\(context)의 단색 화면을 기록할 수 없습니다.")
         }
     }
 
@@ -423,22 +603,18 @@ actor UnusedAudioCompanionMovieProcessor {
             if writer?.status == .failed || writer?.status == .cancelled
                 || reader?.status == .failed || reader?.status == .cancelled {
                 throw writer?.error ?? reader?.error
-                    ?? CaptureError.captureFailed("미사용 마이크 동반 MOV \(context) 입력이 중단되었습니다.")
+                    ?? CaptureError.captureFailed("\(context) 입력이 중단되었습니다.")
             }
             guard clock.now < deadline else {
                 throw CaptureError.captureFailed(
-                    "미사용 마이크 동반 MOV \(context) 입력 대기가 5초를 초과했습니다."
+                    "\(context) 입력 대기가 5초를 초과했습니다."
                 )
             }
             try await Task.sleep(for: .milliseconds(2))
         }
     }
 
-    private func makeReferenceFrame(
-        frontFilename: String,
-        backFilename: String,
-        audioFilename: String
-    ) throws -> CVPixelBuffer {
+    private func makeSolidFrame(gray: CGFloat, context: String) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -449,7 +625,7 @@ actor UnusedAudioCompanionMovieProcessor {
             &pixelBuffer
         )
         guard status == kCVReturnSuccess, let pixelBuffer else {
-            throw CaptureError.captureFailed("미사용 마이크 동반 MOV frame buffer를 만들 수 없습니다.")
+            throw CaptureError.captureFailed("\(context) frame buffer를 만들 수 없습니다.")
         }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -464,29 +640,10 @@ actor UnusedAudioCompanionMovieProcessor {
                 bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
                     | CGImageAlphaInfo.premultipliedFirst.rawValue
               ) else {
-            throw CaptureError.captureFailed("미사용 마이크 동반 MOV 화면을 만들 수 없습니다.")
+            throw CaptureError.captureFailed("\(context) 화면을 만들 수 없습니다.")
         }
-        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.setFillColor(CGColor(gray: min(max(gray, 0), 1), alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 1_280, height: 720))
-        let font = CTFontCreateWithName("SFMono-Regular" as CFString, 30, nil)
-        let color = CGColor(gray: 0.92, alpha: 1)
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-        ]
-        let lines = [
-            "ShotGuide Unused Microphone",
-            "Front video: \(frontFilename)",
-            "Back video: \(backFilename)",
-            "Lossless audio: \(audioFilename)"
-        ]
-        for (index, text) in lines.enumerated() {
-            let line = CTLineCreateWithAttributedString(
-                NSAttributedString(string: text, attributes: attributes)
-            )
-            context.textPosition = CGPoint(x: 80, y: 500 - CGFloat(index) * 62)
-            CTLineDraw(line, context)
-        }
         return pixelBuffer
     }
 }
