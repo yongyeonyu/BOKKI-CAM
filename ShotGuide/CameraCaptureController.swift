@@ -660,6 +660,7 @@ final class CameraCaptureController: ObservableObject {
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private let audioWaveformMeter = AudioWaveformMeter()
     private let locationService = CameraLocationService()
+    private let rideHeartRateProvider = RideHeartRateProviderFactory.make()
     private var startupTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -700,6 +701,7 @@ final class CameraCaptureController: ObservableObject {
     private var transitionCoordinator = CaptureTransitionCoordinator()
     private var lastRideTrackLocation: CLLocation?
     private var rideTelemetryReducer = RideTelemetryReducer()
+    private var latestRideHeartRateBPM: Double?
     private var recordingRideTelemetryTimeline = RideTelemetryTimeline()
     private var isRecordingRideTelemetry = false
     private var audioWaveformSeenRoles: Set<String> = []
@@ -707,6 +709,9 @@ final class CameraCaptureController: ObservableObject {
     private var audioWaveformTelemetrySnapshotCount = 0
     private var skipsPhotoSaveForUITesting: Bool {
         ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSkipPhotoSave")
+    }
+    private var usesRideHUDPreviewFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestRideHUDPreview")
     }
     private enum DeferredCameraControl {
         case mode(CameraMode)
@@ -872,6 +877,48 @@ final class CameraCaptureController: ObservableObject {
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
         }
+        if launchArguments.contains("-ShotGuideUITestRideHUDPreview") {
+            settings.mode = .dualCapture
+            settings.rideHUDEnabled = true
+            settings.rideHUDStyle = .dashboard
+            settings.enforceAudioPolicy()
+            pendingRecoverySettings = nil
+            recoveryModeAvailable = nil
+            let timestamp = Date()
+            rideLocationAuthorization = .authorizedWhenInUse
+            rideLocation = RideLocationSnapshot(
+                latitude: 37.566_48,
+                longitude: 126.977_95,
+                speedMetersPerSecond: 2.58,
+                altitude: 21,
+                horizontalAccuracy: 4,
+                verticalAccuracy: 4,
+                courseDegrees: 180,
+                isFullAccuracy: true,
+                timestamp: timestamp
+            )
+            rideTrack = [
+                RideCoordinate(latitude: 37.567_20, longitude: 126.976_20),
+                RideCoordinate(latitude: 37.566_90, longitude: 126.976_85),
+                RideCoordinate(latitude: 37.566_65, longitude: 126.977_42),
+                RideCoordinate(latitude: 37.566_48, longitude: 126.977_95),
+                RideCoordinate(latitude: 37.566_22, longitude: 126.978_70)
+            ]
+            rideTelemetry = RideTelemetryState(
+                timestamp: timestamp,
+                latitude: 37.566_48,
+                longitude: 126.977_95,
+                speedMetersPerSecond: 2.58,
+                altitudeMeters: 21,
+                horizontalAccuracy: 4,
+                courseDegrees: 180,
+                distanceMeters: 1_620,
+                gradePercent: 3,
+                elapsedSeconds: 628,
+                heartRateBPM: 142
+            )
+            latestRideHeartRateBPM = 142
+        }
         let soakProfile = CameraReliabilitySoakProfile.requested(arguments: launchArguments)
         if let soakProfile {
             soakProfile.apply(to: &settings)
@@ -914,6 +961,9 @@ final class CameraCaptureController: ObservableObject {
         }
         locationService.locationDidChange = { [weak self] location in
             self?.updateRideLocation(location)
+        }
+        rideHeartRateProvider.onHeartRateChange = { [weak self] bpm in
+            self?.updateRideHeartRate(bpm)
         }
         audioWaveformMeter.setObserver { [weak self] snapshots in
             Task { @MainActor [weak self] in
@@ -1156,6 +1206,13 @@ final class CameraCaptureController: ObservableObject {
         let rideHUD = active
             && settings.mode == .dualCapture
             && settings.rideHUDEnabled
+        if usesRideHUDPreviewFixture {
+            rideHeartRateProvider.update(active: false)
+            return
+        }
+        rideHeartRateProvider.update(
+            active: rideHUD && settings.rideHUDStyle == .dashboard
+        )
         locationService.update(
             enabled: settings.locationTaggingEnabled,
             active: active,
@@ -1167,6 +1224,7 @@ final class CameraCaptureController: ObservableObject {
             lastRideTrackLocation = nil
             rideTelemetry = nil
             rideTelemetryReducer.reset()
+            latestRideHeartRateBPM = nil
             if !isRecording {
                 recordingRideTelemetryTimeline = RideTelemetryTimeline()
                 isRecordingRideTelemetry = false
@@ -1205,7 +1263,11 @@ final class CameraCaptureController: ObservableObject {
             courseDegrees: location.course >= 0 ? location.course : nil,
             isFullAccuracy: locationService.isFullAccuracy
         )
-        if let telemetry = rideTelemetryReducer.consume(input, now: Date()) {
+        if let telemetry = rideTelemetryReducer.consume(
+            input,
+            now: Date(),
+            heartRateBPM: latestRideHeartRateBPM
+        ) {
             rideTelemetry = telemetry
             if isRecordingRideTelemetry {
                 recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
@@ -1232,6 +1294,19 @@ final class CameraCaptureController: ObservableObject {
                 rideTrack.removeFirst(rideTrack.count - 300)
             }
             lastRideTrackLocation = location
+        }
+    }
+
+    private func updateRideHeartRate(_ bpm: Double?) {
+        latestRideHeartRateBPM = bpm
+        guard let telemetry = rideTelemetry else { return }
+        let updated = telemetry.withHeartRate(bpm)
+        rideTelemetry = updated
+        if isRecordingRideTelemetry {
+            recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
+                hostTimeSeconds: Self.currentHostTimeSeconds,
+                state: updated
+            ))
         }
     }
 
@@ -3858,7 +3933,8 @@ final class CameraCaptureController: ObservableObject {
         refreshPreviewFrameDeliveryAfterControlChange()
         if previousSettings.mode != updated.mode
             || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled
-            || previousSettings.rideHUDEnabled != updated.rideHUDEnabled {
+            || previousSettings.rideHUDEnabled != updated.rideHUDEnabled
+            || previousSettings.rideHUDStyle != updated.rideHUDStyle {
             updateLocationService(active: isLifecycleActive)
         }
         updateSystemCameraContext()

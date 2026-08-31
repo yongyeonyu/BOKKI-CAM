@@ -359,7 +359,10 @@ struct GuideEditorView: View {
                 }
 
                 if camera.settings.mode.requiresVideoRecording,
-                   camera.settings.mode != .timeLapse {
+                   camera.settings.mode != .timeLapse,
+                   !(camera.settings.mode == .dualCapture
+                        && camera.settings.rideHUDEnabled
+                        && camera.settings.rideHUDStyle == .dashboard) {
                     AdjustableAudioWaveformOverlay(
                         snapshots: camera.audioWaveforms,
                         readiness: camera.audioWaveformInputReadiness,
@@ -2562,10 +2565,11 @@ private struct RideDashboardHUD: View {
             ZStack {
                 VStack(alignment: .leading, spacing: 28) {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(context.date.formatted(.dateTime.year().month().day()) + "\n" + context.date.formatted(.dateTime.hour().minute().second()))
+                        Text(Self.dateFormatter.string(from: context.date))
                             .font(.system(size: 15, weight: .bold, design: .rounded).italic())
                             .monospacedDigit()
                     }
+                    .padding(.bottom, 30)
                     dashboardMetric("고도", value: altitudeValue, unit: measurementSystem.altitudeUnit)
                     dashboardMetric("경사도", value: gradeValue, unit: "%")
                     dashboardMetric("총 거리", value: distanceValue, unit: measurementSystem.distanceUnit)
@@ -2577,11 +2581,23 @@ private struct RideDashboardHUD: View {
                 .padding(.leading, 18)
                 .padding(.bottom, 330)
 
-                VStack(alignment: .trailing, spacing: 34) {
-                    dashboardMetric("속도", value: speedValue, unit: measurementSystem.speedUnit, alignment: .trailing)
+                VStack(alignment: .trailing, spacing: 88) {
                     dashboardMetric("페이스", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", alignment: .trailing)
                     if let heartRate = telemetry?.heartRateBPM {
-                        dashboardMetric("심박수", value: String(format: "%.0f", heartRate), unit: "BPM", alignment: .trailing)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            dashboardMetric(
+                                "심박수",
+                                value: String(format: "%.0f", heartRate),
+                                unit: "BPM",
+                                alignment: .trailing
+                            )
+                            Label("Apple Watch", systemImage: "applewatch")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.84))
+                            Text("연결됨")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.84))
+                        }
                     }
                     Spacer()
                 }
@@ -2594,10 +2610,10 @@ private struct RideDashboardHUD: View {
                 RideMapCard(
                     location: location,
                     track: track,
-                    width: proxy.size.width - 32,
                     forceRadar: forceMapRadar
                 )
-                    .frame(width: proxy.size.width - 32, height: min(150, proxy.size.height * 0.18))
+                    .frame(width: proxy.size.width, height: min(150, proxy.size.height * 0.18))
+                    .clipped()
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(210, proxy.size.height * 0.22))
             }
@@ -2671,6 +2687,14 @@ private struct RideDashboardHUD: View {
             isFullAccuracy: location?.isFullAccuracy
         )
     }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
+        return formatter
+    }()
 }
 
 private enum RideHUDLocationStatus {
@@ -2697,7 +2721,6 @@ private enum RideHUDLocationStatus {
 private struct RideMapCard: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
-    let width: CGFloat
     let forceRadar: Bool
 
     var body: some View {
@@ -2706,8 +2729,7 @@ private struct RideMapCard: View {
             track: track,
             forceRadar: forceRadar
         )
-        .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 200)
-        .frame(height: max(90, min(200, width * 0.5)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

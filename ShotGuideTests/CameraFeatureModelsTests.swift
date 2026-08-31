@@ -692,6 +692,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
+    func testRideHeartRateAcceptsOnlyRecentAppleWatchSamples() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        XCTAssertEqual(
+            RideHeartRateSamplePolicy.acceptedBPM(
+                bpm: 142,
+                timestamp: now.addingTimeInterval(-3),
+                productType: "Watch7,5",
+                now: now
+            ),
+            142
+        )
+        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
+            bpm: 142,
+            timestamp: now.addingTimeInterval(-3),
+            productType: "iPhone15,2",
+            now: now
+        ))
+        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
+            bpm: 142,
+            timestamp: now.addingTimeInterval(-11),
+            productType: "Watch7,5",
+            now: now
+        ))
+        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
+            bpm: 300,
+            timestamp: now,
+            productType: "Watch7,5",
+            now: now
+        ))
+    }
+
     func testRideTelemetryReducerRejectsStaleGPSAndBuildsDistanceGradeAndPace() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         var reducer = RideTelemetryReducer()

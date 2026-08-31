@@ -18,6 +18,31 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testRideDashboardHUDPreviewShowsSelectedTelemetryLayout() throws {
+        try XCTSkipUnless(isSimulator, "대시보드 HUD 시각 검증은 simulator fixture에서 실행합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let hud = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud")
+            .firstMatch
+        XCTAssertTrue(hud.waitForExistence(timeout: 10))
+        for label in ["고도", "경사도", "총 거리", "페이스", "심박수", "Apple Watch", "연결됨", "142", "1.62"] {
+            XCTAssertTrue(
+                app.staticTexts[label].waitForExistence(timeout: 5),
+                "대시보드 텍스트 누락: \(label)"
+            )
+        }
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform")
+            .firstMatch.exists)
+        keepScreenshot("HUD831DSH1-selected-dashboard")
+    }
+
     func testBottomControlsStayInteractiveOverFullscreenPreviewOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "하단 전체 화면 UI geometry 검증은 simulator에서 실행합니다.")
         app.launchArguments = [
