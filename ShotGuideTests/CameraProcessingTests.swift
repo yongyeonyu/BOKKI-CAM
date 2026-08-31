@@ -502,6 +502,63 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(profile.colorContract.output, .rec709SDR8Video)
     }
 
+    func testRideHUDVideoProcessorUsesCaptureEpochAndPreservesSourceMovie() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideRideHUDTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeVideo(at: sourceURL, width: 320, height: 240, transform: .identity)
+        let capturedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(RideTelemetryTimelineSample(
+            hostTimeSeconds: 100,
+            state: RideTelemetryState(
+                timestamp: capturedAt,
+                latitude: 37.5665,
+                longitude: 126.978,
+                speedMetersPerSecond: 10,
+                altitudeMeters: 21,
+                horizontalAccuracy: 4,
+                courseDegrees: 180,
+                distanceMeters: 1_620,
+                gradePercent: 3,
+                elapsedSeconds: 12,
+                heartRateBPM: 142
+            )
+        ))
+
+        let result = try await RideHUDVideoProcessor().process(
+            sourceURL: sourceURL,
+            style: .speedometer,
+            measurementSystem: .metric,
+            timeline: timeline,
+            commonStartSeconds: 100,
+            layout: RideHUDVideoLayout(
+                normalizedX: 0.5,
+                normalizedY: 0.5,
+                scale: 1,
+                opacity: 1
+            )
+        )
+        defer { try? FileManager.default.removeItem(at: result.fileURL) }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertNotEqual(result.fileURL, sourceURL)
+        XCTAssertEqual(result.style, .speedometer)
+        XCTAssertEqual(result.telemetrySampleCount, 1)
+        let asset = AVURLAsset(url: result.fileURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration)
+        let cyanPixels = try await cyanPixelCount(inFirstFrameOf: asset)
+        XCTAssertEqual(videoTracks.count, 1)
+        XCTAssertEqual(audioTracks.count, 0)
+        XCTAssertEqual(duration.seconds, 0.1, accuracy: 0.04)
+        XCTAssertGreaterThan(cyanPixels, 12)
+    }
+
     func testDualAspectProcessorExportsRealRasterOrientations() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDualAspectTests-\(UUID().uuidString)", isDirectory: true)
@@ -836,6 +893,40 @@ final class CameraProcessingTests: XCTestCase {
             channel[frame] = Int16(sin(Double(frame) * 2 * .pi * 440 / 48_000) * 12_000)
         }
         try file.write(from: buffer)
+    }
+
+    private func cyanPixelCount(inFirstFrameOf asset: AVAsset) async throws -> Int {
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+        let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        var count = 0
+        for y in 0..<height {
+            let row = base.advanced(by: y * bytesPerRow)
+            for x in 0..<width {
+                let pixel = row.advanced(by: x * 4)
+                if pixel[0] > 150, pixel[1] > 150, pixel[2] < 120 {
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     private func makeVideo(

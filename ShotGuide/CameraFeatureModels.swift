@@ -780,6 +780,288 @@ struct OverlayGridStore {
     }
 }
 
+enum RideHUDStyle: String, CaseIterable, Codable, Equatable, Sendable {
+    case speedometer
+    case dashboard
+
+    var title: String {
+        switch self {
+        case .speedometer: "속도계"
+        case .dashboard: "대시보드"
+        }
+    }
+}
+
+enum RideHUDDerivedOutputPolicy: String, CaseIterable, Codable, Equatable, Sendable {
+    case originalsOnly
+    case synchronizedHUD
+}
+
+enum RideMeasurementSystem: String, Codable, Equatable, Sendable {
+    case metric
+    case imperial
+
+    static func resolved(locale: Locale = .current) -> RideMeasurementSystem {
+        switch locale.measurementSystem {
+        case .metric:
+            .metric
+        case .uk, .us:
+            .imperial
+        default:
+            .metric
+        }
+    }
+
+    var speedUnit: String { self == .metric ? "km/h" : "mph" }
+    var altitudeUnit: String { self == .metric ? "m" : "ft" }
+    var distanceUnit: String { self == .metric ? "km" : "mi" }
+
+    func speed(fromMetersPerSecond value: Double) -> Double {
+        value * (self == .metric ? 3.6 : 2.236_936_292_1)
+    }
+
+    func altitude(fromMeters value: Double) -> Double {
+        value * (self == .metric ? 1 : 3.280_839_895)
+    }
+
+    func distance(fromMeters value: Double) -> Double {
+        value / (self == .metric ? 1_000 : 1_609.344)
+    }
+
+    func paceSecondsPerUnit(fromMetersPerSecond value: Double) -> Double? {
+        guard value >= 0.5 else { return nil }
+        return (self == .metric ? 1_000 : 1_609.344) / value
+    }
+}
+
+struct RideTelemetryInput: Equatable, Sendable {
+    let timestamp: Date
+    let latitude: Double
+    let longitude: Double
+    let speedMetersPerSecond: Double?
+    let altitudeMeters: Double?
+    let horizontalAccuracy: Double
+    let verticalAccuracy: Double?
+    let courseDegrees: Double?
+    let isFullAccuracy: Bool
+}
+
+struct RideTelemetryState: Codable, Equatable, Sendable {
+    let timestamp: Date
+    let latitude: Double
+    let longitude: Double
+    let speedMetersPerSecond: Double?
+    let altitudeMeters: Double?
+    let horizontalAccuracy: Double
+    let courseDegrees: Double?
+    let distanceMeters: Double
+    let gradePercent: Double?
+    let elapsedSeconds: Double
+    let heartRateBPM: Double?
+
+    var paceSecondsPerKilometer: Double? {
+        guard let speedMetersPerSecond, speedMetersPerSecond >= 0.5 else { return nil }
+        return 1_000 / speedMetersPerSecond
+    }
+
+    func withHeartRate(_ bpm: Double?) -> RideTelemetryState {
+        RideTelemetryState(
+            timestamp: timestamp,
+            latitude: latitude,
+            longitude: longitude,
+            speedMetersPerSecond: speedMetersPerSecond,
+            altitudeMeters: altitudeMeters,
+            horizontalAccuracy: horizontalAccuracy,
+            courseDegrees: courseDegrees,
+            distanceMeters: distanceMeters,
+            gradePercent: gradePercent,
+            elapsedSeconds: elapsedSeconds,
+            heartRateBPM: bpm
+        )
+    }
+}
+
+struct RideTelemetryTimelineSample: Codable, Equatable, Sendable {
+    let hostTimeSeconds: Double
+    let state: RideTelemetryState
+}
+
+struct RideTelemetryTimeline: Codable, Equatable, Sendable {
+    private(set) var samples: [RideTelemetryTimelineSample] = []
+    static let maximumSampleCount = 21_600
+
+    mutating func append(_ sample: RideTelemetryTimelineSample) {
+        guard sample.hostTimeSeconds.isFinite else { return }
+        if let last = samples.last, sample.hostTimeSeconds < last.hostTimeSeconds { return }
+        if samples.last?.hostTimeSeconds == sample.hostTimeSeconds {
+            samples[samples.count - 1] = sample
+        } else {
+            samples.append(sample)
+        }
+        if samples.count > Self.maximumSampleCount {
+            samples.removeFirst(samples.count - Self.maximumSampleCount)
+        }
+    }
+
+    func state(atMediaSeconds mediaSeconds: Double, commonStartSeconds: Double) -> RideTelemetryState? {
+        guard mediaSeconds.isFinite, commonStartSeconds.isFinite, !samples.isEmpty else { return nil }
+        let target = commonStartSeconds + max(0, mediaSeconds)
+        guard target >= samples[0].hostTimeSeconds - 2 else { return nil }
+        if target >= samples[samples.count - 1].hostTimeSeconds {
+            let last = samples[samples.count - 1]
+            return target - last.hostTimeSeconds <= 10 ? last.state : nil
+        }
+
+        var lower = 0
+        var upper = samples.count - 1
+        while lower + 1 < upper {
+            let middle = (lower + upper) / 2
+            if samples[middle].hostTimeSeconds <= target {
+                lower = middle
+            } else {
+                upper = middle
+            }
+        }
+        let lhs = samples[lower]
+        let rhs = samples[upper]
+        let duration = rhs.hostTimeSeconds - lhs.hostTimeSeconds
+        guard duration > 0, duration <= 10 else { return lhs.state }
+        let progress = min(max((target - lhs.hostTimeSeconds) / duration, 0), 1)
+        return Self.interpolate(lhs.state, rhs.state, progress: progress)
+    }
+
+    private static func interpolate(
+        _ lhs: RideTelemetryState,
+        _ rhs: RideTelemetryState,
+        progress: Double
+    ) -> RideTelemetryState {
+        func scalar(_ a: Double, _ b: Double) -> Double { a + (b - a) * progress }
+        func optional(_ a: Double?, _ b: Double?) -> Double? {
+            switch (a, b) {
+            case let (.some(a), .some(b)): scalar(a, b)
+            case let (.some(a), .none): a
+            case let (.none, .some(b)): b
+            case (.none, .none): nil
+            }
+        }
+        return RideTelemetryState(
+            timestamp: progress < 0.5 ? lhs.timestamp : rhs.timestamp,
+            latitude: scalar(lhs.latitude, rhs.latitude),
+            longitude: scalar(lhs.longitude, rhs.longitude),
+            speedMetersPerSecond: optional(lhs.speedMetersPerSecond, rhs.speedMetersPerSecond),
+            altitudeMeters: optional(lhs.altitudeMeters, rhs.altitudeMeters),
+            horizontalAccuracy: scalar(lhs.horizontalAccuracy, rhs.horizontalAccuracy),
+            courseDegrees: progress < 0.5 ? lhs.courseDegrees : rhs.courseDegrees,
+            distanceMeters: scalar(lhs.distanceMeters, rhs.distanceMeters),
+            gradePercent: optional(lhs.gradePercent, rhs.gradePercent),
+            elapsedSeconds: scalar(lhs.elapsedSeconds, rhs.elapsedSeconds),
+            heartRateBPM: optional(lhs.heartRateBPM, rhs.heartRateBPM)
+        )
+    }
+}
+
+struct RideTelemetryReducer: Sendable {
+    private(set) var state: RideTelemetryState?
+    private var startedAt: Date?
+    private var previousInput: RideTelemetryInput?
+
+    mutating func reset() {
+        state = nil
+        startedAt = nil
+        previousInput = nil
+    }
+
+    @discardableResult
+    mutating func consume(
+        _ input: RideTelemetryInput,
+        now: Date? = nil,
+        heartRateBPM: Double? = nil
+    ) -> RideTelemetryState? {
+        guard input.latitude.isFinite,
+              input.longitude.isFinite,
+              (-90...90).contains(input.latitude),
+              (-180...180).contains(input.longitude),
+              input.horizontalAccuracy.isFinite,
+              input.horizontalAccuracy >= 0,
+              input.horizontalAccuracy <= 65 else { return state }
+        if let now, abs(now.timeIntervalSince(input.timestamp)) > 5 { return state }
+
+        let sessionStart = startedAt ?? input.timestamp
+        startedAt = sessionStart
+        let rawSpeed = input.speedMetersPerSecond.flatMap {
+            $0.isFinite && $0 >= 0 ? ($0 < 0.35 ? 0 : $0) : nil
+        }
+        let speed: Double? = if let rawSpeed,
+                                let previous = state?.speedMetersPerSecond {
+            previous + (rawSpeed - previous) * 0.35
+        } else {
+            rawSpeed
+        }
+
+        var distance = state?.distanceMeters ?? 0
+        var grade = state?.gradePercent
+        if let previousInput {
+            let elapsed = input.timestamp.timeIntervalSince(previousInput.timestamp)
+            let segment = Self.distanceMeters(from: previousInput, to: input)
+            let maximumPlausible = max(80, elapsed * 70)
+            if elapsed > 0, elapsed <= 30, segment >= 1, segment <= maximumPlausible {
+                distance += segment
+                if segment >= 5,
+                   let previousAltitude = previousInput.altitudeMeters,
+                   let altitude = input.altitudeMeters,
+                   previousInput.verticalAccuracy.map({ $0 <= 50 }) ?? false,
+                   input.verticalAccuracy.map({ $0 <= 50 }) ?? false {
+                    let rawGrade = min(max((altitude - previousAltitude) / segment * 100, -30), 30)
+                    grade = grade.map { $0 + (rawGrade - $0) * 0.25 } ?? rawGrade
+                }
+            }
+        }
+
+        let validCourse = input.courseDegrees.flatMap {
+            $0.isFinite && $0 >= 0 ? $0.truncatingRemainder(dividingBy: 360) : nil
+        }
+        let validAltitude: Double? = input.altitudeMeters.flatMap { altitude -> Double? in
+            guard altitude.isFinite,
+                  input.verticalAccuracy.map({ $0 >= 0 && $0 <= 50 }) ?? false else { return nil }
+            return altitude
+        }
+        let validHeartRate = heartRateBPM.flatMap { bpm in
+            bpm.isFinite && (20...260).contains(bpm) ? bpm : nil
+        }
+        let next = RideTelemetryState(
+            timestamp: input.timestamp,
+            latitude: input.latitude,
+            longitude: input.longitude,
+            speedMetersPerSecond: speed,
+            altitudeMeters: validAltitude,
+            horizontalAccuracy: input.horizontalAccuracy,
+            courseDegrees: validCourse,
+            distanceMeters: distance,
+            gradePercent: grade,
+            elapsedSeconds: max(0, input.timestamp.timeIntervalSince(sessionStart)),
+            heartRateBPM: validHeartRate
+        )
+        previousInput = input
+        state = next
+        return next
+    }
+
+    private static func distanceMeters(
+        from lhs: RideTelemetryInput,
+        to rhs: RideTelemetryInput
+    ) -> Double {
+        let radius = 6_371_000.0
+        let latitude1 = lhs.latitude * .pi / 180
+        let latitude2 = rhs.latitude * .pi / 180
+        let deltaLatitude = (rhs.latitude - lhs.latitude) * .pi / 180
+        let deltaLongitude = (rhs.longitude - lhs.longitude) * .pi / 180
+        let a = sin(deltaLatitude / 2) * sin(deltaLatitude / 2)
+            + cos(latitude1) * cos(latitude2)
+            * sin(deltaLongitude / 2) * sin(deltaLongitude / 2)
+        return radius * 2 * atan2(sqrt(a), sqrt(max(0, 1 - a)))
+    }
+}
+
 struct ShotGuideCaptureSettings: Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
@@ -847,6 +1129,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var autoMacroEnabled: Bool
     var locationTaggingEnabled: Bool
     var rideHUDEnabled: Bool
+    var rideHUDStyle: RideHUDStyle
+    var rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
     var savePerRouteWAV: Bool
@@ -907,6 +1191,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         autoMacroEnabled: true,
         locationTaggingEnabled: false,
         rideHUDEnabled: false,
+        rideHUDStyle: .dashboard,
+        rideHUDDerivedOutput: .originalsOnly,
         saveToPhotos: true,
         outputStoragePolicy: .processedOnly,
         savePerRouteWAV: false

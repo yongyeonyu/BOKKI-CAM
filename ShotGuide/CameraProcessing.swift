@@ -7,6 +7,7 @@ import Foundation
 import ImageIO
 import ImagePipeline
 import LUTKit
+@preconcurrency import UIKit
 import UniformTypeIdentifiers
 import Vision
 
@@ -1353,6 +1354,360 @@ struct CameraVideoColorProfile: Equatable, Sendable {
             transferFunction: extensions[kCMFormatDescriptionExtension_TransferFunction] as? String,
             yCbCrMatrix: extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
         )
+    }
+}
+
+struct RideHUDVideoLayout: Codable, Equatable, Sendable {
+    let normalizedX: Double
+    let normalizedY: Double
+    let scale: Double
+    let opacity: Double
+
+    static func current(defaults: UserDefaults = .standard) -> RideHUDVideoLayout {
+        RideHUDVideoLayout(
+            normalizedX: (defaults.object(forKey: "camera.rideHUD.normalizedX") as? NSNumber)?.doubleValue ?? 0.70,
+            normalizedY: (defaults.object(forKey: "camera.rideHUD.normalizedY") as? NSNumber)?.doubleValue ?? 0.40,
+            scale: min(
+                max((defaults.object(forKey: "camera.rideHUD.scale") as? NSNumber)?.doubleValue ?? 1, 0.75),
+                1.45
+            ),
+            opacity: min(
+                max((defaults.object(forKey: "camera.rideHUD.opacity") as? NSNumber)?.doubleValue ?? 1, 0.35),
+                1
+            )
+        )
+    }
+}
+
+struct RideHUDVideoResult: Equatable, Sendable {
+    let sourceURL: URL
+    let fileURL: URL
+    let style: RideHUDStyle
+    let telemetrySampleCount: Int
+}
+
+private final class RideHUDOverlayCache: @unchecked Sendable {
+    private let images = NSCache<NSString, CIImage>()
+
+    init(countLimit: Int) {
+        images.countLimit = countLimit
+    }
+
+    func image(for key: NSString, make: () -> CIImage) -> CIImage {
+        if let image = images.object(forKey: key) { return image }
+        let image = make()
+        images.setObject(image, forKey: key)
+        return image
+    }
+}
+
+actor RideHUDVideoProcessor {
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func process(
+        sourceURL: URL,
+        style: RideHUDStyle,
+        measurementSystem: RideMeasurementSystem,
+        timeline: RideTelemetryTimeline,
+        commonStartSeconds: Double,
+        layout: RideHUDVideoLayout,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) async throws -> RideHUDVideoResult {
+        guard !timeline.samples.isEmpty else {
+            throw CaptureError.captureFailed("HUD 텔레메트리 샘플이 없습니다.")
+        }
+        let asset = AVURLAsset(url: sourceURL)
+        guard try await asset.loadTracks(withMediaType: .video).first != nil else {
+            throw CaptureError.captureFailed("HUD 합성용 영상 트랙을 찾을 수 없습니다.")
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds > 0 else {
+            throw CaptureError.captureFailed("HUD 합성용 영상 길이가 유효하지 않습니다.")
+        }
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+        let renderContext = context
+        let cache = RideHUDOverlayCache(countLimit: 24)
+        let videoComposition = try await AVMutableVideoComposition(applyingFiltersTo: asset) { request in
+            let source = request.sourceImage.clampedToExtent()
+            let mediaSeconds = max(0, request.compositionTime.seconds)
+            guard let state = timeline.state(
+                atMediaSeconds: mediaSeconds,
+                commonStartSeconds: commonStartSeconds
+            ) else {
+                return AVCIImageFilteringResult(
+                    resultImage: source.cropped(to: request.sourceImage.extent),
+                    ciContext: renderContext
+                )
+            }
+            let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))" as NSString
+            let overlay = cache.image(for: cacheKey) {
+                Self.makeOverlay(
+                    style: style,
+                    state: state,
+                    measurementSystem: measurementSystem,
+                    sourceExtent: request.sourceImage.extent,
+                    layout: layout
+                )
+            }
+            let result = overlay.composited(over: source).cropped(to: request.sourceImage.extent)
+            return AVCIImageFilteringResult(resultImage: result, ciContext: renderContext)
+        }
+
+        let outputURL = try outputDirectory().appendingPathComponent(
+            "RideHUD-\(style.rawValue)-\(UUID().uuidString).mov"
+        )
+        guard let exporter = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetHEVCHighestQuality
+        ) else {
+            throw CaptureError.captureFailed("HUD 합성 영상 인코더를 만들 수 없습니다.")
+        }
+        exporter.videoComposition = videoComposition
+        exporter.metadata = metadataSnapshot?.addingMediaFields([
+            "rideHUDStyle": style.rawValue,
+            "rideHUDTelemetrySampleCount": String(timeline.samples.count),
+            "rideHUDCommonStartSeconds": String(commonStartSeconds),
+            "rideHUDUnits": measurementSystem.rawValue,
+            "guideComposited": "false"
+        ]).quickTimeMetadataItems ?? []
+        try await exporter.export(to: outputURL, as: .mov)
+        try await Self.validate(
+            outputURL,
+            expectedDuration: duration.seconds,
+            expectsAudio: sourceAudio != nil
+        )
+        return RideHUDVideoResult(
+            sourceURL: sourceURL,
+            fileURL: outputURL,
+            style: style,
+            telemetrySampleCount: timeline.samples.count
+        )
+    }
+
+    private func outputDirectory() throws -> URL {
+        let directory = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/RideHUD", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private static func makeOverlay(
+        style: RideHUDStyle,
+        state: RideTelemetryState,
+        measurementSystem: RideMeasurementSystem,
+        sourceExtent: CGRect,
+        layout: RideHUDVideoLayout
+    ) -> CIImage {
+        let baseSize = style == .speedometer
+            ? CGSize(width: 320, height: 240)
+            : CGSize(width: 540, height: 960)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: baseSize, format: format).image { renderer in
+            switch style {
+            case .speedometer:
+                drawSpeedometer(
+                    in: renderer.cgContext,
+                    size: baseSize,
+                    state: state,
+                    measurementSystem: measurementSystem,
+                    opacity: layout.opacity
+                )
+            case .dashboard:
+                drawDashboard(
+                    in: renderer.cgContext,
+                    size: baseSize,
+                    state: state,
+                    measurementSystem: measurementSystem,
+                    opacity: layout.opacity
+                )
+            }
+        }
+        guard let cgImage = image.cgImage else { return .empty() }
+        var overlay = CIImage(cgImage: cgImage)
+        let baseWidthRatio = style == .speedometer ? 0.34 : 1
+        let targetWidth = sourceExtent.width * baseWidthRatio * layout.scale
+        let scale = targetWidth / max(baseSize.width, 1)
+        overlay = overlay.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let renderedSize = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
+        if style == .dashboard {
+            let originX = sourceExtent.midX - renderedSize.width / 2
+            let originY = sourceExtent.midY - renderedSize.height / 2
+            return overlay.transformed(
+                by: CGAffineTransform(translationX: originX, y: originY)
+            )
+        }
+        let centerX = sourceExtent.minX + sourceExtent.width * layout.normalizedX
+        let centerYFromTop = sourceExtent.height * layout.normalizedY
+        let originX = min(
+            max(centerX - renderedSize.width / 2, sourceExtent.minX),
+            sourceExtent.maxX - renderedSize.width
+        )
+        let originY = min(
+            max(sourceExtent.maxY - centerYFromTop - renderedSize.height / 2, sourceExtent.minY),
+            sourceExtent.maxY - renderedSize.height
+        )
+        return overlay.transformed(by: CGAffineTransform(translationX: originX, y: originY))
+    }
+
+    private static func drawSpeedometer(
+        in context: CGContext,
+        size: CGSize,
+        state: RideTelemetryState,
+        measurementSystem: RideMeasurementSystem,
+        opacity: Double
+    ) {
+        let center = CGPoint(x: size.width * 0.46, y: size.height * 0.48)
+        let radius = min(size.width, size.height) * 0.36
+        context.setFillColor(UIColor.black.withAlphaComponent(0.58 * opacity).cgColor)
+        context.fillEllipse(in: CGRect(
+            x: center.x - radius - 20,
+            y: center.y - radius - 20,
+            width: radius * 2 + 40,
+            height: radius * 2 + 40
+        ))
+        context.setLineCap(.round)
+        context.setStrokeColor(UIColor.white.withAlphaComponent(0.96 * opacity).cgColor)
+        context.setLineWidth(8)
+        context.addArc(
+            center: center,
+            radius: radius,
+            startAngle: 0.72 * .pi,
+            endAngle: 2.28 * .pi,
+            clockwise: false
+        )
+        context.strokePath()
+        for index in 0...16 {
+            let angle = 0.72 * Double.pi + (1.56 * Double.pi * Double(index) / 16)
+            let inner = radius - (index.isMultiple(of: 4) ? 18 : 11)
+            context.move(to: CGPoint(
+                x: center.x + cos(angle) * inner,
+                y: center.y + sin(angle) * inner
+            ))
+            context.addLine(to: CGPoint(
+                x: center.x + cos(angle) * radius,
+                y: center.y + sin(angle) * radius
+            ))
+        }
+        context.setLineWidth(3)
+        context.strokePath()
+
+        let speed = state.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
+        let value = speed.map { String(format: $0 >= 100 ? "%.0f" : "%.1f", $0) } ?? "--"
+        drawText(
+            value,
+            in: CGRect(x: 48, y: 76, width: 210, height: 74),
+            font: .monospacedDigitSystemFont(ofSize: 58, weight: .bold),
+            color: UIColor(red: 0.05, green: 0.93, blue: 0.94, alpha: opacity),
+            alignment: .center
+        )
+        drawText(
+            measurementSystem.speedUnit.uppercased(),
+            in: CGRect(x: 100, y: 145, width: 106, height: 28),
+            font: .monospacedSystemFont(ofSize: 17, weight: .semibold),
+            color: UIColor.white.withAlphaComponent(0.9 * opacity),
+            alignment: .center
+        )
+    }
+
+    private static func drawDashboard(
+        in context: CGContext,
+        size: CGSize,
+        state: RideTelemetryState,
+        measurementSystem: RideMeasurementSystem,
+        opacity: Double
+    ) {
+        let speed = state.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
+        let altitude = state.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
+        let distance = measurementSystem.distance(fromMeters: state.distanceMeters)
+        let pace = state.speedMetersPerSecond.flatMap(
+            measurementSystem.paceSecondsPerUnit(fromMetersPerSecond:)
+        )
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
+        drawText(
+            dateFormatter.string(from: state.timestamp),
+            in: CGRect(x: 24, y: 70, width: 210, height: 74),
+            font: .italicSystemFont(ofSize: 24),
+            color: UIColor.white.withAlphaComponent(opacity),
+            alignment: .left
+        )
+        drawMetric("고도", value: altitude.map { String(format: "%.0f", $0) } ?? "--", unit: measurementSystem.altitudeUnit, frame: CGRect(x: 24, y: 195, width: 190, height: 100), opacity: opacity)
+        drawMetric("경사도", value: state.gradePercent.map { String(format: "%.0f", $0) } ?? "--", unit: "%", frame: CGRect(x: 24, y: 330, width: 190, height: 100), opacity: opacity)
+        drawMetric("총 거리", value: String(format: "%.2f", distance), unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
+        drawMetric("속도", value: speed.map { String(format: "%.1f", $0) } ?? "--", unit: measurementSystem.speedUnit, frame: CGRect(x: 320, y: 160, width: 196, height: 100), opacity: opacity, alignment: .right)
+        drawMetric("페이스", value: pace.map(formatPace) ?? "--", unit: "/\(measurementSystem.distanceUnit)", frame: CGRect(x: 310, y: 305, width: 206, height: 100), opacity: opacity, alignment: .right)
+        if let heartRate = state.heartRateBPM {
+            drawMetric("심박수", value: String(format: "%.0f", heartRate), unit: "BPM", frame: CGRect(x: 320, y: 450, width: 196, height: 100), opacity: opacity, alignment: .right)
+        }
+    }
+
+    private static func drawMetric(
+        _ title: String,
+        value: String,
+        unit: String,
+        frame: CGRect,
+        opacity: Double,
+        alignment: NSTextAlignment = .left
+    ) {
+        let accent = UIColor(red: 0.04, green: 0.90, blue: 0.92, alpha: opacity)
+        let lineY = alignment == .left ? frame.minY : frame.minY
+        let lineX = alignment == .left ? frame.minX : frame.maxX - 58
+        let context = UIGraphicsGetCurrentContext()
+        context?.setFillColor(accent.cgColor)
+        context?.fill(CGRect(x: lineX, y: lineY, width: 58, height: 2))
+        drawText(title, in: frame.offsetBy(dx: 0, dy: 10), font: .systemFont(ofSize: 19, weight: .medium), color: UIColor.white.withAlphaComponent(0.82 * opacity), alignment: alignment)
+        drawText(value, in: frame.offsetBy(dx: 0, dy: 35), font: .italicSystemFont(ofSize: 40), color: UIColor.white.withAlphaComponent(opacity), alignment: alignment)
+        drawText(unit.uppercased(), in: frame.offsetBy(dx: 0, dy: 75), font: .systemFont(ofSize: 14, weight: .semibold), color: UIColor.white.withAlphaComponent(0.9 * opacity), alignment: alignment)
+    }
+
+    private static func drawText(
+        _ text: String,
+        in frame: CGRect,
+        font: UIFont,
+        color: UIColor,
+        alignment: NSTextAlignment
+    ) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byClipping
+        (text as NSString).draw(
+            in: frame,
+            withAttributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: paragraph
+            ]
+        )
+    }
+
+    private static func formatPace(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "--" }
+        let rounded = Int(seconds.rounded())
+        return String(format: "%d'%02d\"", rounded / 60, rounded % 60)
+    }
+
+    private static func validate(
+        _ url: URL,
+        expectedDuration: Double,
+        expectsAudio: Bool
+    ) async throws {
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration)
+        guard videoTracks.count == 1,
+              duration.isNumeric,
+              abs(duration.seconds - expectedDuration) <= 0.35,
+              !expectsAudio || audioTracks.count == 1 else {
+            throw CaptureError.captureFailed("HUD 합성 영상 readback이 원본 트랙과 일치하지 않습니다.")
+        }
     }
 }
 

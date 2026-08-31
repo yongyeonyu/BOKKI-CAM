@@ -268,8 +268,12 @@ struct GuideEditorView: View {
                         onSwap: camera.flipCamera,
                         onToggleMask: camera.toggleDualPreviewMask,
                         rideHUDEnabled: camera.settings.rideHUDEnabled,
+                        rideHUDStyle: camera.settings.rideHUDStyle,
+                        rideHUDDerivedOutput: camera.settings.rideHUDDerivedOutput,
                         isRideHUDEditing: isRideHUDEditing,
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
+                        onSelectRideHUDStyle: setRideHUDStyle,
+                        onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
                         onToggleRideHUDEditing: {
                             guard camera.settings.rideHUDEnabled else { return }
                             isRideHUDEditing.toggle()
@@ -284,36 +288,48 @@ struct GuideEditorView: View {
                 if camera.settings.mode == .dualCapture,
                    camera.settings.rideHUDEnabled {
                     GeometryReader { hudProxy in
-                        let width = rideHUDWidth(in: hudProxy.size)
-                        RideTelemetryHUD(
-                            location: camera.rideLocation,
-                            track: camera.rideTrack,
-                            authorization: camera.rideLocationAuthorization,
-                            motionMonitor: camera.levelMonitor,
-                            width: width,
-                            opacity: rideHUDOpacity
-                        )
-                        .position(rideHUDCenter(in: hudProxy.size, width: width))
-                        .overlay {
-                            if isRideHUDEditing {
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                                    .frame(width: width)
-                                    .overlay(alignment: .topLeading) {
-                                        Label("HUD 조정", systemImage: "hand.draw")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.black)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 4)
-                                            .background(.yellow, in: Capsule())
-                                            .offset(x: 8, y: -14)
-                                    }
+                        if camera.settings.rideHUDStyle == .dashboard {
+                            RideDashboardHUD(
+                                telemetry: camera.rideTelemetry,
+                                location: camera.rideLocation,
+                                track: camera.rideTrack,
+                                authorization: camera.rideLocationAuthorization,
+                                measurementSystem: .resolved(),
+                                opacity: rideHUDOpacity
+                            )
+                            .frame(width: hudProxy.size.width, height: hudProxy.size.height)
+                            .allowsHitTesting(false)
+                        } else {
+                            let width = rideHUDWidth(in: hudProxy.size)
+                            RideSpeedometerHUD(
+                                telemetry: camera.rideTelemetry,
+                                authorization: camera.rideLocationAuthorization,
+                                measurementSystem: .resolved(),
+                                width: width,
+                                opacity: rideHUDOpacity
+                            )
+                            .position(rideHUDCenter(in: hudProxy.size, width: width))
+                            .overlay {
+                                if isRideHUDEditing {
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                                        .frame(width: width)
+                                        .overlay(alignment: .topLeading) {
+                                            Label("HUD 조정", systemImage: "hand.draw")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.black)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 4)
+                                                .background(.yellow, in: Capsule())
+                                                .offset(x: 8, y: -14)
+                                        }
+                                }
                             }
+                            .simultaneousGesture(rideHUDDragGesture(in: hudProxy.size))
+                            .simultaneousGesture(rideHUDMagnificationGesture(in: hudProxy.size))
+                            .allowsHitTesting(isRideHUDEditing)
+                            .accessibilityHint(isRideHUDEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "GPS HUD 메뉴에서 조정을 시작할 수 있습니다.")
                         }
-                        .simultaneousGesture(rideHUDDragGesture(in: hudProxy.size))
-                        .simultaneousGesture(rideHUDMagnificationGesture(in: hudProxy.size))
-                        .allowsHitTesting(isRideHUDEditing)
-                        .accessibilityHint(isRideHUDEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "GPS HUD 메뉴에서 조정을 시작할 수 있습니다.")
                     }
                     .ignoresSafeArea()
                 }
@@ -811,6 +827,21 @@ struct GuideEditorView: View {
         if !enabled {
             isRideHUDEditing = false
         }
+    }
+
+    private func setRideHUDStyle(_ style: RideHUDStyle) {
+        var updated = camera.settings
+        updated.rideHUDStyle = style
+        camera.applySettings(updated)
+        if style == .dashboard { isRideHUDEditing = false }
+    }
+
+    private func toggleRideHUDDerivedOutput() {
+        var updated = camera.settings
+        updated.rideHUDDerivedOutput = updated.rideHUDDerivedOutput == .synchronizedHUD
+            ? .originalsOnly
+            : .synchronizedHUD
+        camera.applySettings(updated)
     }
 
     private func setRideHUDOpacity(_ opacity: Double) {
@@ -1320,8 +1351,12 @@ private struct DualPreviewLayoutBar: View {
     let onSwap: () -> Void
     let onToggleMask: () -> Void
     let rideHUDEnabled: Bool
+    let rideHUDStyle: RideHUDStyle
+    let rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
     let isRideHUDEditing: Bool
     let onToggleRideHUD: () -> Void
+    let onSelectRideHUDStyle: (RideHUDStyle) -> Void
+    let onToggleRideHUDDerivedOutput: () -> Void
     let onToggleRideHUDEditing: () -> Void
     let onSetRideHUDOpacity: (Double) -> Void
 
@@ -1366,8 +1401,33 @@ private struct DualPreviewLayoutBar: View {
                         systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
                     )
                 }
-                .disabled(!rideHUDEnabled)
+                .disabled(!rideHUDEnabled || rideHUDStyle == .dashboard)
                 if rideHUDEnabled {
+                    Section("HUD 스타일") {
+                        ForEach(RideHUDStyle.allCases, id: \.self) { style in
+                            Button {
+                                onSelectRideHUDStyle(style)
+                            } label: {
+                                Label(
+                                    style.title,
+                                    systemImage: style == rideHUDStyle
+                                        ? "checkmark.circle.fill"
+                                        : symbol(for: style)
+                                )
+                            }
+                            .accessibilityValue(style == rideHUDStyle ? "선택됨" : "선택 안 됨")
+                        }
+                    }
+                    Button(action: onToggleRideHUDDerivedOutput) {
+                        Label(
+                            rideHUDDerivedOutput == .synchronizedHUD
+                                ? "원본 2개 + HUD 합성본"
+                                : "원본 2개만 저장",
+                            systemImage: rideHUDDerivedOutput == .synchronizedHUD
+                                ? "checkmark.circle.fill"
+                                : "circle"
+                        )
+                    }
                     Section("투명도") {
                         ForEach([0.45, 0.65, 0.8, 1.0], id: \.self) { opacity in
                             Button {
@@ -1386,7 +1446,11 @@ private struct DualPreviewLayoutBar: View {
                     .frame(width: 32, height: 30)
             }
             .accessibilityLabel("GPS HUD")
-            .accessibilityValue(rideHUDEnabled ? "켜짐" : "꺼짐")
+            .accessibilityValue(
+                rideHUDEnabled
+                    ? "켜짐, \(rideHUDStyle.title), \(rideHUDDerivedOutput == .synchronizedHUD ? "HUD 합성본 저장" : "원본만 저장")"
+                    : "꺼짐"
+            )
             .accessibilityIdentifier("shotguide.ride.hud.menu")
         }
         .padding(.horizontal, 8)
@@ -1401,6 +1465,13 @@ private struct DualPreviewLayoutBar: View {
         case .pictureInPicture: "pip"
         case .speaker: "rectangle.split.2x1"
         case .equalSplit: "rectangle.split.1x2"
+        }
+    }
+
+    private func symbol(for style: RideHUDStyle) -> String {
+        switch style {
+        case .speedometer: "gauge.with.dots.needle.67percent"
+        case .dashboard: "rectangle.grid.1x2"
         }
     }
 
@@ -2414,96 +2485,204 @@ private struct DualAspectLensPickerBar: View {
     }
 }
 
-private struct RideTelemetryHUD: View {
-    let location: RideLocationSnapshot?
-    let track: [RideCoordinate]
+private struct RideSpeedometerHUD: View {
+    let telemetry: RideTelemetryState?
     let authorization: CLAuthorizationStatus
-    @ObservedObject var motionMonitor: CameraLevelMonitor
+    let measurementSystem: RideMeasurementSystem
     let width: CGFloat
     let opacity: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RideMapCard(location: location, track: track, width: width - 18)
-
-            HStack(spacing: 8) {
-                RideTelemetryMetric(title: "속도", value: speedValue, unit: "km/h")
-                RideTelemetryMetric(title: "고도", value: altitudeValue, unit: "m")
-                RideTelemetryMetric(title: "가속도", value: accelerationValue, unit: "G")
+        ZStack {
+            Circle()
+                .fill(.black.opacity(0.58))
+            Circle()
+                .trim(from: 0.14, to: 0.86)
+                .stroke(.white, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                .rotationEffect(.degrees(90))
+                .padding(13)
+            ForEach(0..<17, id: \.self) { index in
+                Capsule()
+                    .fill(.white.opacity(index.isMultiple(of: 4) ? 0.98 : 0.76))
+                    .frame(width: index.isMultiple(of: 4) ? 3 : 2, height: index.isMultiple(of: 4) ? 15 : 9)
+                    .offset(y: -width * 0.32)
+                    .rotationEffect(.degrees(-130 + Double(index) * 260 / 16))
             }
-
-            Text(locationStatus)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.76))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            VStack(spacing: 0) {
+                Text(speedValue)
+                    .font(.system(size: width * 0.23, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(red: 0.04, green: 0.93, blue: 0.94))
+                    .minimumScaleFactor(0.55)
+                    .lineLimit(1)
+                Text(measurementSystem.speedUnit.uppercased())
+                    .font(.system(size: max(11, width * 0.055), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .offset(y: 8)
         }
-        .padding(9)
-        .frame(width: width)
-        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(.white.opacity(0.18), lineWidth: 1)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("shotguide.ride.hud")
-        .accessibilityLabel("자전거 GPS HUD, (locationStatus)")
+        .frame(width: width, height: width)
+        .shadow(color: .black.opacity(0.75), radius: 5)
         .opacity(opacity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("shotguide.ride.hud")
+        .accessibilityLabel("속도계 HUD")
+        .accessibilityValue("\(speedValue) \(measurementSystem.speedUnit), \(locationStatus)")
     }
 
     private var speedValue: String {
-        guard let speed = location?.speedKilometersPerHour else { return "--" }
-        return String(format: "%.1f", speed)
-    }
-
-    private var altitudeValue: String {
-        guard let altitude = location?.altitude else { return "--" }
-        return String(format: "%.0f", altitude)
-    }
-
-    private var accelerationValue: String {
-        guard motionMonitor.isAvailable else { return "--" }
-        return String(format: "%.2f", motionMonitor.userAccelerationG)
+        guard let speed = telemetry?.speedMetersPerSecond.map(
+            measurementSystem.speed(fromMetersPerSecond:)
+        ) else { return "--" }
+        return String(format: speed >= 100 ? "%.0f" : "%.1f", speed)
     }
 
     private var locationStatus: String {
+        RideHUDLocationStatus.text(
+            authorization: authorization,
+            horizontalAccuracy: telemetry?.horizontalAccuracy,
+            isFullAccuracy: telemetry.map { _ in true }
+        )
+    }
+}
+
+private struct RideDashboardHUD: View {
+    let telemetry: RideTelemetryState?
+    let location: RideLocationSnapshot?
+    let track: [RideCoordinate]
+    let authorization: CLAuthorizationStatus
+    let measurementSystem: RideMeasurementSystem
+    let opacity: Double
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                VStack(alignment: .leading, spacing: 28) {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(context.date.formatted(.dateTime.year().month().day()) + "\n" + context.date.formatted(.dateTime.hour().minute().second()))
+                            .font(.system(size: 15, weight: .bold, design: .rounded).italic())
+                            .monospacedDigit()
+                    }
+                    dashboardMetric("고도", value: altitudeValue, unit: measurementSystem.altitudeUnit)
+                    dashboardMetric("경사도", value: gradeValue, unit: "%")
+                    dashboardMetric("총 거리", value: distanceValue, unit: measurementSystem.distanceUnit)
+                    Spacer()
+                }
+                .frame(maxWidth: proxy.size.width * 0.42, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, max(190, proxy.size.height * 0.20))
+                .padding(.leading, 18)
+                .padding(.bottom, 330)
+
+                VStack(alignment: .trailing, spacing: 34) {
+                    dashboardMetric("속도", value: speedValue, unit: measurementSystem.speedUnit, alignment: .trailing)
+                    dashboardMetric("페이스", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", alignment: .trailing)
+                    if let heartRate = telemetry?.heartRateBPM {
+                        dashboardMetric("심박수", value: String(format: "%.0f", heartRate), unit: "BPM", alignment: .trailing)
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: proxy.size.width * 0.42, alignment: .trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, max(225, proxy.size.height * 0.24))
+                .padding(.trailing, 18)
+                .padding(.bottom, 330)
+
+                RideMapCard(location: location, track: track, width: proxy.size.width - 32)
+                    .frame(width: proxy.size.width - 32, height: min(150, proxy.size.height * 0.18))
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, max(210, proxy.size.height * 0.22))
+            }
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.85), radius: 4)
+        .opacity(opacity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.ride.hud")
+        .accessibilityLabel("대시보드 HUD")
+        .accessibilityValue(locationStatus)
+    }
+
+    @ViewBuilder
+    private func dashboardMetric(
+        _ title: String,
+        value: String,
+        unit: String,
+        alignment: HorizontalAlignment = .leading
+    ) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Rectangle()
+                .fill(Color(red: 0.04, green: 0.90, blue: 0.92))
+                .frame(width: 36, height: 2)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white.opacity(0.82))
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.system(size: 29, weight: .bold, design: .rounded).italic())
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.55)
+                    .lineLimit(1)
+                Text(unit.uppercased())
+                    .font(.caption2.weight(.bold))
+            }
+        }
+    }
+
+    private var speedValue: String {
+        telemetry?.speedMetersPerSecond
+            .map(measurementSystem.speed(fromMetersPerSecond:))
+            .map { String(format: "%.1f", $0) } ?? "--"
+    }
+
+    private var altitudeValue: String {
+        telemetry?.altitudeMeters
+            .map(measurementSystem.altitude(fromMeters:))
+            .map { String(format: "%.0f", $0) } ?? "--"
+    }
+
+    private var gradeValue: String {
+        telemetry?.gradePercent.map { String(format: "%.0f", $0) } ?? "--"
+    }
+
+    private var distanceValue: String {
+        String(format: "%.2f", measurementSystem.distance(fromMeters: telemetry?.distanceMeters ?? 0))
+    }
+
+    private var paceValue: String {
+        guard let speed = telemetry?.speedMetersPerSecond,
+              let pace = measurementSystem.paceSecondsPerUnit(fromMetersPerSecond: speed) else { return "--" }
+        let seconds = Int(pace.rounded())
+        return String(format: "%d'%02d\"", seconds / 60, seconds % 60)
+    }
+
+    private var locationStatus: String {
+        RideHUDLocationStatus.text(
+            authorization: authorization,
+            horizontalAccuracy: telemetry?.horizontalAccuracy,
+            isFullAccuracy: location?.isFullAccuracy
+        )
+    }
+}
+
+private enum RideHUDLocationStatus {
+    static func text(
+        authorization: CLAuthorizationStatus,
+        horizontalAccuracy: Double?,
+        isFullAccuracy: Bool?
+    ) -> String {
         switch authorization {
         case .notDetermined:
             return "GPS 권한 요청 대기"
         case .denied, .restricted:
             return "GPS 권한 필요"
         case .authorizedAlways, .authorizedWhenInUse:
-            guard let location else { return "GPS 대기" }
-            let accuracy = String(format: "%.0f", max(0, location.horizontalAccuracy))
-            return location.isFullAccuracy ? "GPS ±\(accuracy)m" : "근사 GPS ±\(accuracy)m"
+            guard let horizontalAccuracy else { return "GPS 대기" }
+            let accuracy = String(format: "%.0f", max(0, horizontalAccuracy))
+            return isFullAccuracy == true ? "GPS ±\(accuracy)m" : "근사 GPS ±\(accuracy)m"
         @unknown default:
             return "GPS 상태 확인 불가"
         }
-    }
-}
-
-private struct RideTelemetryMetric: View {
-    let title: String
-    let value: String
-    let unit: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.68))
-            HStack(alignment: .lastTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(unit)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.68))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

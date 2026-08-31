@@ -658,6 +658,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.focusPeakingEnabled)
         XCTAssertFalse(settings.waveformEnabled)
         XCTAssertFalse(settings.rideHUDEnabled)
+        XCTAssertEqual(settings.rideHUDStyle, .dashboard)
+        XCTAssertEqual(settings.rideHUDDerivedOutput, .originalsOnly)
         XCTAssertFalse(settings.rgbParadeEnabled)
         XCTAssertFalse(settings.vectorscopeEnabled)
         XCTAssertFalse(settings.frontScreenLightEnabled)
@@ -668,6 +670,125 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.videoResolution, .hd1080)
         XCTAssertEqual(settings.dualFrontVideoResolution, .hd1080)
         XCTAssertEqual(settings.dualBackVideoResolution, .hd1080)
+    }
+
+    func testRideHUDStylesAreMutuallyExclusiveAndUnitsFollowRegion() throws {
+        XCTAssertEqual(Set(RideHUDStyle.allCases), [.speedometer, .dashboard])
+        XCTAssertEqual(RideMeasurementSystem.resolved(locale: Locale(identifier: "ko_KR")), .metric)
+        XCTAssertEqual(RideMeasurementSystem.resolved(locale: Locale(identifier: "en_US")), .imperial)
+        XCTAssertEqual(RideMeasurementSystem.metric.speed(fromMetersPerSecond: 10), 36, accuracy: 0.0001)
+        XCTAssertEqual(
+            RideMeasurementSystem.imperial.speed(fromMetersPerSecond: 10),
+            22.369362921,
+            accuracy: 0.0001
+        )
+        XCTAssertNil(RideMeasurementSystem.metric.paceSecondsPerUnit(fromMetersPerSecond: 0.2))
+        XCTAssertEqual(
+            try XCTUnwrap(
+                RideMeasurementSystem.metric.paceSecondsPerUnit(fromMetersPerSecond: 5)
+            ),
+            200,
+            accuracy: 0.0001
+        )
+    }
+
+    func testRideTelemetryReducerRejectsStaleGPSAndBuildsDistanceGradeAndPace() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var reducer = RideTelemetryReducer()
+        let first = RideTelemetryInput(
+            timestamp: start,
+            latitude: 37.5665,
+            longitude: 126.9780,
+            speedMetersPerSecond: 5,
+            altitudeMeters: 10,
+            horizontalAccuracy: 4,
+            verticalAccuracy: 3,
+            courseDegrees: 90,
+            isFullAccuracy: true
+        )
+        let firstState = try XCTUnwrap(reducer.consume(first, now: start))
+        XCTAssertEqual(firstState.distanceMeters, 0)
+        XCTAssertEqual(firstState.speedMetersPerSecond, 5)
+        XCTAssertEqual(try XCTUnwrap(firstState.paceSecondsPerKilometer), 200, accuracy: 0.001)
+
+        let second = RideTelemetryInput(
+            timestamp: start.addingTimeInterval(2),
+            latitude: 37.5666,
+            longitude: 126.9780,
+            speedMetersPerSecond: 5.4,
+            altitudeMeters: 11,
+            horizontalAccuracy: 4,
+            verticalAccuracy: 3,
+            courseDegrees: 91,
+            isFullAccuracy: true
+        )
+        let secondState = try XCTUnwrap(
+            reducer.consume(second, now: start.addingTimeInterval(2))
+        )
+        XCTAssertGreaterThan(secondState.distanceMeters, 5)
+        XCTAssertNotNil(secondState.gradePercent)
+        XCTAssertEqual(secondState.elapsedSeconds, 2, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(secondState.speedMetersPerSecond), 5.14, accuracy: 0.001)
+
+        let stale = RideTelemetryInput(
+            timestamp: start,
+            latitude: 37.57,
+            longitude: 126.98,
+            speedMetersPerSecond: 50,
+            altitudeMeters: 100,
+            horizontalAccuracy: 4,
+            verticalAccuracy: 3,
+            courseDegrees: 180,
+            isFullAccuracy: true
+        )
+        XCTAssertEqual(
+            reducer.consume(stale, now: start.addingTimeInterval(30)),
+            secondState
+        )
+    }
+
+    func testRideTelemetryTimelineInterpolatesAgainstCaptureCommonEpoch() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(RideTelemetryTimelineSample(
+            hostTimeSeconds: 100,
+            state: RideTelemetryState(
+                timestamp: date,
+                latitude: 37,
+                longitude: 127,
+                speedMetersPerSecond: 2,
+                altitudeMeters: 10,
+                horizontalAccuracy: 5,
+                courseDegrees: 90,
+                distanceMeters: 0,
+                gradePercent: 1,
+                elapsedSeconds: 0,
+                heartRateBPM: nil
+            )
+        ))
+        timeline.append(RideTelemetryTimelineSample(
+            hostTimeSeconds: 102,
+            state: RideTelemetryState(
+                timestamp: date.addingTimeInterval(2),
+                latitude: 37.0002,
+                longitude: 127.0002,
+                speedMetersPerSecond: 4,
+                altitudeMeters: 12,
+                horizontalAccuracy: 3,
+                courseDegrees: 100,
+                distanceMeters: 20,
+                gradePercent: 3,
+                elapsedSeconds: 2,
+                heartRateBPM: 120
+            )
+        ))
+        let state = try XCTUnwrap(timeline.state(atMediaSeconds: 1, commonStartSeconds: 100))
+        XCTAssertEqual(try XCTUnwrap(state.speedMetersPerSecond), 3, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(state.altitudeMeters), 11, accuracy: 0.001)
+        XCTAssertEqual(state.distanceMeters, 10, accuracy: 0.001)
+        XCTAssertEqual(state.elapsedSeconds, 1, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(state.heartRateBPM), 120, accuracy: 0.001)
+        XCTAssertNil(timeline.state(atMediaSeconds: 20, commonStartSeconds: 100))
     }
 
     func testMultiCamProcessingModeRoundTripsAndKeepsExplicitSelection() throws {

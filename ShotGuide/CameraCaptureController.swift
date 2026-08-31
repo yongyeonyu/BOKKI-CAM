@@ -556,6 +556,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var locationTaggingStatus = "위치 태그 꺼짐"
     @Published private(set) var rideLocation: RideLocationSnapshot?
     @Published private(set) var rideTrack: [RideCoordinate] = []
+    @Published private(set) var rideTelemetry: RideTelemetryState?
     @Published private(set) var rideLocationAuthorization: CLAuthorizationStatus = .notDetermined
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
@@ -654,6 +655,7 @@ final class CameraCaptureController: ObservableObject {
     private let dualAspectProcessor = DualAspectVideoProcessor()
     private let lutLibrary = CameraLUTLibrary()
     private let lutVideoProcessor = CameraLUTVideoProcessor()
+    private let rideHUDVideoProcessor = RideHUDVideoProcessor()
     private let audioCompanionMovieProcessor = AudioCompanionMovieProcessor()
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private let audioWaveformMeter = AudioWaveformMeter()
@@ -697,6 +699,9 @@ final class CameraCaptureController: ObservableObject {
     private var preparingCaptureGraph: ActiveCaptureGraph?
     private var transitionCoordinator = CaptureTransitionCoordinator()
     private var lastRideTrackLocation: CLLocation?
+    private var rideTelemetryReducer = RideTelemetryReducer()
+    private var recordingRideTelemetryTimeline = RideTelemetryTimeline()
+    private var isRecordingRideTelemetry = false
     private var audioWaveformSeenRoles: Set<String> = []
     private var audioWaveformTelemetryStartedUptime = 0.0
     private var audioWaveformTelemetrySnapshotCount = 0
@@ -710,6 +715,8 @@ final class CameraCaptureController: ObservableObject {
     private var deferredCameraControl: DeferredCameraControl?
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
     private var recordingOutputStoragePolicySnapshot: CaptureOutputStoragePolicy?
+    private var recordingRideHUDStyleSnapshot: RideHUDStyle?
+    private var recordingRideHUDDerivedOutputSnapshot: RideHUDDerivedOutputPolicy?
     private var latestMultiPhotoPreviewPlanSequence: UInt64 = 0
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
 
@@ -1158,6 +1165,12 @@ final class CameraCaptureController: ObservableObject {
             rideLocation = nil
             rideTrack.removeAll(keepingCapacity: true)
             lastRideTrackLocation = nil
+            rideTelemetry = nil
+            rideTelemetryReducer.reset()
+            if !isRecording {
+                recordingRideTelemetryTimeline = RideTelemetryTimeline()
+                isRecordingRideTelemetry = false
+            }
         }
     }
 
@@ -1176,9 +1189,31 @@ final class CameraCaptureController: ObservableObject {
             altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
             horizontalAccuracy: location.horizontalAccuracy,
             verticalAccuracy: location.verticalAccuracy >= 0 ? location.verticalAccuracy : nil,
+            courseDegrees: location.course >= 0 ? location.course : nil,
             isFullAccuracy: locationService.isFullAccuracy,
             timestamp: location.timestamp
         )
+
+        let input = RideTelemetryInput(
+            timestamp: location.timestamp,
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            speedMetersPerSecond: location.speed >= 0 ? location.speed : nil,
+            altitudeMeters: location.verticalAccuracy >= 0 ? location.altitude : nil,
+            horizontalAccuracy: location.horizontalAccuracy,
+            verticalAccuracy: location.verticalAccuracy >= 0 ? location.verticalAccuracy : nil,
+            courseDegrees: location.course >= 0 ? location.course : nil,
+            isFullAccuracy: locationService.isFullAccuracy
+        )
+        if let telemetry = rideTelemetryReducer.consume(input, now: Date()) {
+            rideTelemetry = telemetry
+            if isRecordingRideTelemetry {
+                recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
+                    hostTimeSeconds: Self.currentHostTimeSeconds,
+                    state: telemetry
+                ))
+            }
+        }
 
         let shouldAppendTrackPoint: Bool
         if let lastRideTrackLocation {
@@ -1198,6 +1233,10 @@ final class CameraCaptureController: ObservableObject {
             }
             lastRideTrackLocation = location
         }
+    }
+
+    private static var currentHostTimeSeconds: Double {
+        CMClockGetTime(CMClockGetHostTimeClock()).seconds
     }
 
     private func beginRecordingFinalizationBackgroundTask() {
@@ -4341,6 +4380,19 @@ final class CameraCaptureController: ObservableObject {
         var captureSettings = requestedSettings ?? settings
         captureSettings.enforceAudioPolicy()
         if skipsPhotoSaveForUITesting { captureSettings.saveToPhotos = false }
+        let recordsRideHUD = captureSettings.mode == .dualCapture && captureSettings.rideHUDEnabled
+        recordingRideTelemetryTimeline = RideTelemetryTimeline()
+        isRecordingRideTelemetry = recordsRideHUD
+        recordingRideHUDStyleSnapshot = recordsRideHUD ? captureSettings.rideHUDStyle : nil
+        recordingRideHUDDerivedOutputSnapshot = recordsRideHUD
+            ? captureSettings.rideHUDDerivedOutput
+            : nil
+        if recordsRideHUD, let rideTelemetry {
+            recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
+                hostTimeSeconds: Self.currentHostTimeSeconds,
+                state: rideTelemetry
+            ))
+        }
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
         recordingLUTSnapshot = colorEffectSnapshot
         recordingOutputStoragePolicySnapshot = captureSettings.outputStoragePolicy
@@ -4459,6 +4511,10 @@ final class CameraCaptureController: ObservableObject {
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
                 recordingOutputStoragePolicySnapshot = nil
+                recordingRideHUDStyleSnapshot = nil
+                recordingRideHUDDerivedOutputSnapshot = nil
+                recordingRideTelemetryTimeline = RideTelemetryTimeline()
+                isRecordingRideTelemetry = false
                 recordingMetadataSnapshot = nil
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
@@ -4486,6 +4542,10 @@ final class CameraCaptureController: ObservableObject {
                 recordingOrientationState = nil
                 recordingLUTSnapshot = nil
                 recordingOutputStoragePolicySnapshot = nil
+                recordingRideHUDStyleSnapshot = nil
+                recordingRideHUDDerivedOutputSnapshot = nil
+                recordingRideTelemetryTimeline = RideTelemetryTimeline()
+                isRecordingRideTelemetry = false
                 recordingMetadataSnapshot = nil
             }
         }
@@ -4518,6 +4578,13 @@ final class CameraCaptureController: ObservableObject {
         let outputStoragePolicySnapshot = recordingOutputStoragePolicySnapshot
             ?? settings.outputStoragePolicy
         recordingOutputStoragePolicySnapshot = nil
+        let rideHUDStyleSnapshot = recordingRideHUDStyleSnapshot
+        recordingRideHUDStyleSnapshot = nil
+        let rideHUDDerivedOutputSnapshot = recordingRideHUDDerivedOutputSnapshot
+        recordingRideHUDDerivedOutputSnapshot = nil
+        let rideTelemetryTimelineSnapshot = recordingRideTelemetryTimeline
+        recordingRideTelemetryTimeline = RideTelemetryTimeline()
+        isRecordingRideTelemetry = false
         let metadataSnapshot = recordingMetadataSnapshot
         recordingMetadataSnapshot = nil
         dualResourceMonitorTask?.cancel()
@@ -4670,6 +4737,7 @@ final class CameraCaptureController: ObservableObject {
                     }
                     var preferredURL = take.backVideoURL
                     var pairedURL = take.frontVideoURL
+                    var rideHUDDerivedURL: URL?
                     let takeOutputStoragePolicy = take.manifest.recordingConfiguration?.storagePolicy
                         ?? outputStoragePolicySnapshot
                     var metadata: [String: String] = [
@@ -4735,20 +4803,68 @@ final class CameraCaptureController: ObservableObject {
                         }
                     }
 
+                    if !prioritizeDurableSave,
+                       rideHUDDerivedOutputSnapshot == .synchronizedHUD,
+                       let rideHUDStyleSnapshot,
+                       !rideTelemetryTimelineSnapshot.samples.isEmpty {
+                        do {
+                            let layout = RideHUDVideoLayout.current()
+                            let derivative = try await rideHUDVideoProcessor.process(
+                                sourceURL: preferredURL,
+                                style: rideHUDStyleSnapshot,
+                                measurementSystem: .resolved(),
+                                timeline: rideTelemetryTimelineSnapshot,
+                                commonStartSeconds: take.manifest.commonStartSeconds,
+                                layout: layout,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                            rideHUDDerivedURL = derivative.fileURL
+                            stagingFiles.insert(derivative.fileURL)
+                            metadata["rideHUDStyle"] = rideHUDStyleSnapshot.rawValue
+                            metadata["rideHUDDerivedURL"] = derivative.fileURL.path
+                            metadata["rideHUDTelemetrySampleCount"] = String(
+                                rideTelemetryTimelineSnapshot.samples.count
+                            )
+                            metadata["rideHUDCommonStartSeconds"] = String(
+                                take.manifest.commonStartSeconds
+                            )
+                        } catch {
+                            metadata["rideHUDDerivedFailure"] = String(describing: error)
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "ride_hud_derivative_failed"
+                            )
+                        }
+                    } else if rideHUDDerivedOutputSnapshot == .synchronizedHUD,
+                              prioritizeDurableSave {
+                        metadata["rideHUDDerivedDeferred"] = "thermal_or_background"
+                    }
+
                     let processedVideoURLs = Self.videoOutputURLs(
                         processed: [preferredURL, pairedURL],
                         processingOriginals: [],
                         storagePolicy: .processedOnly
                     )
-                    let primaryVideoURLs = Self.videoOutputURLs(
-                        processed: processedVideoURLs,
-                        processingOriginals: [take.backVideoURL, take.frontVideoURL],
-                        storagePolicy: takeOutputStoragePolicy
-                    )
-                    let processingOriginalAssetCount = primaryVideoURLs.count
-                        - processedVideoURLs.count
+                    let primaryVideoURLs: [URL]
+                    if let rideHUDDerivedURL {
+                        primaryVideoURLs = Self.videoOutputURLs(
+                            processed: [rideHUDDerivedURL, take.backVideoURL, take.frontVideoURL],
+                            processingOriginals: [],
+                            storagePolicy: .processedOnly
+                        )
+                    } else {
+                        primaryVideoURLs = Self.videoOutputURLs(
+                            processed: processedVideoURLs,
+                            processingOriginals: [take.backVideoURL, take.frontVideoURL],
+                            storagePolicy: takeOutputStoragePolicy
+                        )
+                    }
+                    let processingOriginalAssetCount = rideHUDDerivedURL == nil
+                        ? primaryVideoURLs.count - processedVideoURLs.count
+                        : 2
                     metadata["processingOriginalAssetCount"] = String(processingOriginalAssetCount)
                     metadata["nativeOriginalPreserved"] = String(processingOriginalAssetCount > 0)
+                    metadata["rideHUDDerivedAssetCount"] = rideHUDDerivedURL == nil ? "0" : "1"
 
                     let audioRenderPlan = take.audioRenderPlan
                     let audioRender: DualCaptureAudioRenderResult
@@ -4858,7 +4974,7 @@ final class CameraCaptureController: ObservableObject {
                     }
                     result = CaptureResult(
                         kind: .video,
-                        fileURL: preferredURL,
+                        fileURL: rideHUDDerivedURL ?? preferredURL,
                         pairedVideoURL: pairedURL,
                         mode: settings.mode,
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
@@ -7041,6 +7157,14 @@ final class CameraCaptureController: ObservableObject {
         } else {
             settings.rideHUDEnabled = settings.locationTaggingEnabled
         }
+        if let style = defaults.string(forKey: "camera.rideHUD.style")
+            .flatMap(RideHUDStyle.init(rawValue:)) {
+            settings.rideHUDStyle = style
+        }
+        if let policy = defaults.string(forKey: "camera.rideHUD.derivedOutput")
+            .flatMap(RideHUDDerivedOutputPolicy.init(rawValue:)) {
+            settings.rideHUDDerivedOutput = policy
+        }
         if let policy = defaults.string(forKey: "camera.output.storagePolicy")
             .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) {
             settings.outputStoragePolicy = policy
@@ -7112,6 +7236,11 @@ final class CameraCaptureController: ObservableObject {
             forKey: "camera.metadata.locationTagging"
         )
         defaults.set(settings.rideHUDEnabled, forKey: "camera.rideHUD.enabled")
+        defaults.set(settings.rideHUDStyle.rawValue, forKey: "camera.rideHUD.style")
+        defaults.set(
+            settings.rideHUDDerivedOutput.rawValue,
+            forKey: "camera.rideHUD.derivedOutput"
+        )
         defaults.set(
             settings.outputStoragePolicy.rawValue,
             forKey: "camera.output.storagePolicy"
@@ -7582,6 +7711,7 @@ struct RideLocationSnapshot: Equatable, Sendable {
     let altitude: Double?
     let horizontalAccuracy: Double
     let verticalAccuracy: Double?
+    let courseDegrees: Double?
     let isFullAccuracy: Bool
     let timestamp: Date
 
