@@ -1365,23 +1365,30 @@ final class CameraPreviewView: UIView {
     }
 }
 
-/// Single-camera LUT preview. CameraCaptureService's video-data connection has
-/// already applied the current rotation and front-camera mirroring.
+/// Single-camera LUT preview. The custom renderer applies the controller's
+/// source-to-display rotation before the LUT; the video-data connection owns
+/// front-camera mirroring.
 struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let item: CameraLUTItem
     let intensity: Double
+    let rotationAngle: CGFloat
+    let mirrored: Bool
     let onRendererFailure: (() -> Void)?
 
     init(
         sensorDriver: CameraSensorDriver,
         item: CameraLUTItem,
         intensity: Double,
+        rotationAngle: CGFloat,
+        mirrored: Bool,
         onRendererFailure: (() -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
         self.item = item
         self.intensity = intensity
+        self.rotationAngle = rotationAngle
+        self.mirrored = mirrored
         self.onRendererFailure = onRendererFailure
     }
 
@@ -1391,6 +1398,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             item: item,
             intensity: intensity,
+            rotationAngle: rotationAngle,
+            mirrored: mirrored,
             onRendererFailure: onRendererFailure
         )
         return view
@@ -1401,6 +1410,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             item: item,
             intensity: intensity,
+            rotationAngle: rotationAngle,
+            mirrored: mirrored,
             onRendererFailure: onRendererFailure
         )
     }
@@ -1481,6 +1492,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     ) {
         renderLock.lock()
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
+        let transformChanged = self.rotationAngle != rotationAngle || self.mirrored != mirrored
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
@@ -1499,7 +1511,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
         }
         renderLock.unlock()
-        if itemChanged {
+        if itemChanged || transformChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
                 "lut": item?.id ?? "none",
                 "cube_bytes": String(cubeByteCount),

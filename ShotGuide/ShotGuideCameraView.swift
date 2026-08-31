@@ -157,6 +157,8 @@ struct GuideEditorView: View {
                                 sensorDriver: camera.sensorDriver,
                                 item: lut,
                                 intensity: camera.lutIntensity,
+                                rotationAngle: camera.videoRotationAngle,
+                                mirrored: false,
                                 onRendererFailure: { camera.selectLUT("identity") }
                             )
                         } else {
