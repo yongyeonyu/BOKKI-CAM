@@ -3582,7 +3582,7 @@ final class CameraCaptureController: ObservableObject {
                 currentLifecycleGeneration: lifecycleGeneration
             )
             : nil
-        let interruptedStartup = isModeTransitioning ? startupTask : nil
+        let interruptedStartup = requiresReconfiguration ? startupTask : nil
         if let interruptedStartup {
             interruptedStartup.cancel()
             startupTask = nil
@@ -3641,6 +3641,7 @@ final class CameraCaptureController: ObservableObject {
             "operation_id": String(operation.id),
             "source_family": operation.source?.family.rawValue ?? "none",
             "target_family": operation.target.family.rawValue,
+            "interrupted_startup": String(interruptedStartup != nil),
             "reset_graphs": graphsToReset.map(\.rawValue).sorted().joined(separator: ",")
         ])
         startCapture(resourcesAlreadyReset: true, transitionOperation: operation)

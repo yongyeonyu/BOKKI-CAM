@@ -541,6 +541,67 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(waitForValueChange(in: modePicker, from: "photo", timeout: 5), "creator")
     }
 
+    func testModeTransitionSupersedesLifecycleRestartOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Lifecycle startup 전환은 실제 iPhone에서만 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideSelectAllMultiPhotoRoles",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestMultiPhotoReliability"
+        ]
+        launchAndAssertSurface()
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.preview")
+            .firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 20))
+        XCTAssertTrue(capture.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+
+        let start = modePicker.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: -70, dy: 0)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        XCTAssertEqual(
+            waitForValueChange(in: modePicker, from: "dualCapture", timeout: 10),
+            "multiPhoto"
+        )
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        XCTAssertTrue(preview.waitForExistence(timeout: 20))
+        let roles = Set(["backUltraWide", "backWide", "backTelephoto"])
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline,
+              Set(multiPhotoCSVField("surfaces", in: preview.value as? String ?? "")) != roles {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        let value = preview.value as? String ?? ""
+        XCTAssertEqual(Set(multiPhotoCSVField("surfaces", in: value)), roles, value)
+        for field in ["regress", "oldgen", "empty", "black", "renderFailures"] {
+            XCTAssertEqual(multiPhotoIntegerField(field, in: value), 0, value)
+        }
+        XCTAssertEqual(modePicker.value as? String, "multiPhoto")
+    }
+
     func testAllAvailableCameraModesRemainReadyOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "전체 카메라 모드 전환은 실제 iPhone에서 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
