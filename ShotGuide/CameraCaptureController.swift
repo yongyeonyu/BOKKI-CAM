@@ -509,6 +509,13 @@ final class CameraCaptureController: ObservableObject {
             && hasDisplayedWaveforms
     }
 
+    nonisolated static func dualAspectReadinessUsesIndependentDrivers(
+        configuration: DualAspectLensConfiguration,
+        support: DualAspectLensSupportReport
+    ) -> Bool {
+        configuration.usesIndependentLenses && support.isSupported
+    }
+
     let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
@@ -3493,16 +3500,24 @@ final class CameraCaptureController: ObservableObject {
                 ready = dualPreviewSession.isRunning
             }
         case .dualAspect:
-            let drivers = dualAspectPreviewSecondarySensorDriver.map {
-                [dualAspectPreviewSensorDriver, $0]
-            } ?? [dualAspectPreviewSensorDriver]
+            let usesIndependentDrivers = Self.dualAspectReadinessUsesIndependentDrivers(
+                configuration: dualAspectPreviewConfiguration.lensConfiguration,
+                support: dualAspectLensSupport
+            )
+            let primaryDriver = usesIndependentDrivers
+                ? dualAspectLensService.verticalSensorDriver
+                : sensorDriver
+            let secondaryDriver = usesIndependentDrivers
+                ? dualAspectLensService.horizontalSensorDriver
+                : nil
+            let drivers = secondaryDriver.map { [primaryDriver, $0] } ?? [primaryDriver]
             prepareSensorBufferPool(
-                for: dualAspectPreviewSensorDriver,
+                for: primaryDriver,
                 resolution: dualAspectPreviewConfiguration.verticalResolution
             )
-            if let secondary = dualAspectPreviewSecondarySensorDriver {
+            if let secondaryDriver {
                 prepareSensorBufferPool(
-                    for: secondary,
+                    for: secondaryDriver,
                     resolution: dualAspectPreviewConfiguration.horizontalResolution
                 )
             }

@@ -25,6 +25,37 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testDualAspectStartupWaitsForIndependentLensDriversBeforeGraphIsPublished() {
+        let configuration = DualAspectLensConfiguration(
+            verticalLensID: "rear-wide",
+            horizontalLensID: "rear-telephoto"
+        )
+        let supported = DualAspectLensSupportReport(
+            isSupported: true,
+            verticalLensID: "rear-wide",
+            horizontalLensID: "rear-telephoto",
+            hardwareCost: 0.5,
+            systemPressureCost: 0.7,
+            reason: nil
+        )
+
+        XCTAssertTrue(CameraCaptureController.dualAspectReadinessUsesIndependentDrivers(
+            configuration: configuration,
+            support: supported
+        ))
+        XCTAssertFalse(CameraCaptureController.dualAspectReadinessUsesIndependentDrivers(
+            configuration: DualAspectLensConfiguration(
+                verticalLensID: "rear-wide",
+                horizontalLensID: "rear-wide"
+            ),
+            support: supported
+        ))
+        XCTAssertFalse(CameraCaptureController.dualAspectReadinessUsesIndependentDrivers(
+            configuration: configuration,
+            support: .unavailable("unsupported")
+        ))
+    }
+
     func testKoreanDualCameraResolutionLabelsAreCompact() {
         let locale = Locale(identifier: "ko")
 
