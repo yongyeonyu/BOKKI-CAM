@@ -1845,13 +1845,6 @@ struct CameraControlsView: View {
         .padding(.bottom, 0)
         .frame(maxWidth: .infinity)
         .frame(height: 72)
-        .background(.ultraThinMaterial)
-        .background(Color.black.opacity(0.68))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(.white.opacity(0.1))
-                .frame(height: 1)
-        }
     }
 
     private var recentButton: some View {

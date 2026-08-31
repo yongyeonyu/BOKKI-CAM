@@ -77,7 +77,6 @@ struct GuideEditorView: View {
         GeometryReader { proxy in
             let portraitLayout = proxy.size.height >= proxy.size.width
             let multiPhotoPreviewTop = proxy.safeAreaInsets.top + (portraitLayout ? 126 : 82)
-            let multiPhotoPreviewBottom = proxy.safeAreaInsets.bottom + (portraitLayout ? 138 : 104)
             let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -110,7 +109,6 @@ struct GuideEditorView: View {
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
                         .padding(.top, multiPhotoPreviewTop)
-                        .padding(.bottom, multiPhotoPreviewBottom)
                     } else if camera.activeCaptureGraph == .dualAspect {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,

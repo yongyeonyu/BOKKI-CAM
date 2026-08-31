@@ -18,6 +18,42 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testBottomControlsStayInteractiveOverFullscreenPreviewOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "하단 전체 화면 UI geometry 검증은 simulator에서 실행합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "photo"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let controls = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.controls")
+            .firstMatch
+        let recent = app.buttons["shotguide.camera.recent"]
+        let capture = app.buttons["shotguide.capture"]
+        let flip = app.buttons["shotguide.camera.flip"]
+        for element in [controls, recent, capture, flip] {
+            XCTAssertTrue(element.waitForExistence(timeout: 10))
+        }
+        XCTAssertTrue(recent.isEnabled)
+        XCTAssertTrue(capture.isEnabled)
+        XCTAssertTrue(flip.isEnabled)
+
+        let screen = app.windows.firstMatch.frame
+        XCTAssertEqual(controls.frame.minX, screen.minX, accuracy: 1)
+        XCTAssertEqual(controls.frame.width, screen.width, accuracy: 1)
+        XCTAssertLessThan(abs(controls.frame.maxY - screen.maxY), 40)
+        XCTAssertGreaterThan(recent.frame.midY, screen.height * 0.82)
+        XCTAssertGreaterThan(flip.frame.midY, screen.height * 0.82)
+        XCTAssertEqual(recent.frame.midY, flip.frame.midY, accuracy: 1)
+        XCTAssertTrue(screen.contains(recent.frame))
+        XCTAssertTrue(screen.contains(capture.frame))
+        XCTAssertTrue(screen.contains(flip.frame))
+        keepScreenshot("CAM30FULL1-transparent-bottom-controls")
+    }
+
     func testVideoSettingsDoNotExposeAudioOffControl() throws {
         try XCTSkipUnless(isSimulator, "오디오 메뉴 제거 UI 검증은 simulator demo에서 실행합니다.")
         app.launchArguments = [
