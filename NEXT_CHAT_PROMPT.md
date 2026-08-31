@@ -17,11 +17,10 @@
 
 ## 현재 기준선
 
-- 직전 구현 기준: `main == origin/main == 5da6e033aa194f01be9c64971b51bdf8be5234c4`
-- 직전 커밋: `CAM91SHT14 restore shutter tap through mode picker`
-- release candidate: `1.0.0 (57)`; 앱·Capture Extension·Controls Extension·Watch의 build를 모두 57로 맞춘다.
-- ASC 조회 시 build 56이 최신 `VALID`였으므로 57을 선택했다.
-- 이 문서와 build 57을 포함한 release source SHA, archive, iPhone 및 TestFlight 증거는 아래 “build 57 배포 readback”에 최종 기록한다.
+- 최신 기능 구현: `5da6e033aa194f01be9c64971b51bdf8be5234c4` — `CAM91SHT14 restore shutter tap through mode picker`
+- build 57 release source: `074cc1f3d05df815a5045ead1a61897120cbfa56`
+- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (57)`이다.
+- 이 문서의 최종 배포 증거 커밋은 release source보다 한 개 뒤의 docs-only 커밋이다. 다음 채팅은 `HEAD == origin/main`을 live 확인하고 release archive의 소스는 위 SHA로 판정한다.
 
 ## 완료된 최신 실기기 증거
 
@@ -58,8 +57,11 @@
 
 ## build 57 배포 readback
 
-- release source SHA: 배포 완료 후 기록
-- archive 및 앱 실행 파일 해시: 배포 완료 후 기록
-- iPhone 설치·launch·crash readback: 배포 완료 후 기록
-- ASC build ID·processing·beta 상태: 배포 완료 후 기록
-- `ShotGuide Internal` 그룹 빌드·테스터 노출: 배포 완료 후 기록
+- release source SHA: `074cc1f3d05df815a5045ead1a61897120cbfa56`
+- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build57-074cc1f.xcarchive`
+- archive 앱 실행 파일 SHA-256: `03913981b38cb0c2aebf3f106763bcb03c5459d22c20e4e2ed05bd173e8e20fb`; Apple Development 서명과 `codesign --deep --strict` 통과.
+- App Store export: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build57-074cc1f-Export/ShotGuide.ipa`; SHA-256 `e149cfe22f6186c9b00755a7bc2eb64c5231503692539f102eb47cb4c4db5594`; Apple Distribution 서명과 deep strict 통과.
+- iPhone 14 Pro(iOS 26.6.1)에 동일 archive의 `com.taption.shotguide 1.0.0 (57)` 설치를 readback했다. launch PID `14753`은 5초 후에도 실행 중이었고 ShotGuide crash 목록은 61→61로 신규 0건이었다. 미리보기 발열 방지를 위해 검증 뒤 프로세스만 종료했으며 설치는 유지했다.
+- ASC build ID/Delivery UUID: `39d1009d-9baf-4979-943c-6005b2b64e06`; `VALID`, `expired=false`, `usesNonExemptEncryption=false`, 내부 상태 `IN_BETA_TESTING`.
+- `ShotGuide Internal` 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`; API에서 build 57 포함·52개 빌드·테스터 1명 `INSTALLED`를 확인했다.
+- App Store Connect UI의 그룹 빌드 탭에서 `1.0.0 (57) · 테스트 중 · 90일 후 만료`, 테스터 탭에서 `1명의 테스터 · 52개의 빌드`와 `axony99@gmail.com · 설치됨 1.0.0 (57)`을 readback했다.
