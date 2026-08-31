@@ -371,6 +371,15 @@ final class ShotGuideUITests: XCTestCase {
             )
         }
         dismissDeviceStatusAlertIfNeeded()
+        let photoMode = app.buttons["shotguide.camera.mode.photo"]
+        let portraitMode = app.buttons["shotguide.camera.mode.portrait"]
+        XCTAssertTrue(capture.isHittable)
+        XCTAssertLessThan(abs(photoMode.frame.midX - capture.frame.midX), 4)
+        XCTAssertEqual(
+            portraitMode.frame.midX - photoMode.frame.midX,
+            70,
+            accuracy: 2
+        )
         keepScreenshot("CAM30LIST1-full-width-mode-rail-preview")
 
         let previousMode = modePicker.value as? String ?? ""
@@ -383,6 +392,13 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
         XCTAssertEqual(modeLabel.value as? String, "portrait")
+        XCTAssertLessThan(abs(portraitMode.frame.midX - capture.frame.midX), 4)
+        XCTAssertEqual(
+            photoMode.frame.midX - portraitMode.frame.midX,
+            -70,
+            accuracy: 2
+        )
+        keepScreenshot("MOD31ANM01-portrait-pill-inside-shutter")
     }
 
     func testModeDragStartsFromLeftShutterAndRightControlsOnSimulator() throws {

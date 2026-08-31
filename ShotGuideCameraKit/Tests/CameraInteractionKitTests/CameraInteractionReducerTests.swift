@@ -146,6 +146,77 @@ final class CameraInteractionReducerTests: XCTestCase {
         )
     }
 
+    func testModePickerVisualStateKeepsStableIdentitiesAcrossForwardDrag() throws {
+        let modes: [CameraMode] = [.creator, .photo, .portrait, .pano]
+
+        let start = try XCTUnwrap(
+            ModePickerTransitionVisualState.resolve(
+                modes: modes,
+                currentMode: .photo,
+                horizontalTranslation: 0
+            )
+        )
+        XCTAssertEqual(start.sourceMode, .photo)
+        XCTAssertEqual(start.targetMode, .photo)
+        XCTAssertEqual(start.progress, 0)
+        XCTAssertEqual(start.selectionProgress(at: 1), 1)
+        XCTAssertEqual(start.selectionProgress(at: 2), 0)
+
+        let halfway = try XCTUnwrap(
+            ModePickerTransitionVisualState.resolve(
+                modes: modes,
+                currentMode: .photo,
+                horizontalTranslation: -35
+            )
+        )
+        XCTAssertEqual(halfway.sourceMode, .photo)
+        XCTAssertEqual(halfway.targetMode, .portrait)
+        XCTAssertEqual(halfway.progress, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(halfway.selectionProgress(at: 1), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(halfway.selectionProgress(at: 2), 0.5, accuracy: 0.0001)
+
+        let end = try XCTUnwrap(
+            ModePickerTransitionVisualState.resolve(
+                modes: modes,
+                currentMode: .photo,
+                horizontalTranslation: -70
+            )
+        )
+        XCTAssertEqual(end.sourceMode, .portrait)
+        XCTAssertEqual(end.targetMode, .portrait)
+        XCTAssertEqual(end.progress, 1)
+        XCTAssertEqual(end.selectionProgress(at: 1), 0)
+        XCTAssertEqual(end.selectionProgress(at: 2), 1)
+    }
+
+    func testModePickerVisualStateHandlesReverseDragAndBoundaryResistance() throws {
+        let modes: [CameraMode] = [.creator, .photo, .portrait]
+        let reverse = try XCTUnwrap(
+            ModePickerTransitionVisualState.resolve(
+                modes: modes,
+                currentMode: .photo,
+                horizontalTranslation: 35
+            )
+        )
+        XCTAssertEqual(reverse.sourceMode, .photo)
+        XCTAssertEqual(reverse.targetMode, .creator)
+        XCTAssertEqual(reverse.progress, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(reverse.selectionProgress(at: 0), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(reverse.selectionProgress(at: 1), 0.5, accuracy: 0.0001)
+
+        let overscroll = try XCTUnwrap(
+            ModePickerTransitionVisualState.resolve(
+                modes: modes,
+                currentMode: .creator,
+                horizontalTranslation: 14
+            )
+        )
+        XCTAssertEqual(overscroll.sourceMode, .creator)
+        XCTAssertEqual(overscroll.targetMode, .creator)
+        XCTAssertEqual(overscroll.progress, 0)
+        XCTAssertEqual(overscroll.selectionProgress(at: 0), 0.8, accuracy: 0.0001)
+    }
+
     func testCaptureTransitionCoordinatorAcceptsOnlyLatestOperation() {
         let source = CaptureGraphSignature(
             family: .single,

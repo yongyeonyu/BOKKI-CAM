@@ -138,6 +138,67 @@ public struct ModePickerSwipeResolver {
     }
 }
 
+public struct ModePickerTransitionVisualState: Equatable, Sendable {
+    public let sourceMode: CameraMode
+    public let targetMode: CameraMode
+    public let progress: Double
+    public let centerPosition: Double
+
+    public static func resolve(
+        modes: [CameraMode],
+        currentMode: CameraMode,
+        horizontalTranslation: Double,
+        itemStride: Double = 70
+    ) -> ModePickerTransitionVisualState? {
+        guard let currentIndex = modes.firstIndex(of: currentMode),
+              !modes.isEmpty,
+              itemStride > 0 else {
+            return nil
+        }
+
+        let rawPosition = Double(currentIndex) - horizontalTranslation / itemStride
+        let clampedPosition = min(max(rawPosition, 0), Double(modes.count - 1))
+        let delta = clampedPosition - Double(currentIndex)
+
+        guard abs(delta) > .ulpOfOne else {
+            return ModePickerTransitionVisualState(
+                sourceMode: currentMode,
+                targetMode: currentMode,
+                progress: 0,
+                centerPosition: rawPosition
+            )
+        }
+
+        let sourceIndex: Int
+        let targetIndex: Int
+        let progress: Double
+        if delta > 0 {
+            sourceIndex = Int(clampedPosition.rounded(.down))
+            targetIndex = Int(clampedPosition.rounded(.up))
+            progress = sourceIndex == targetIndex
+                ? 1
+                : clampedPosition - Double(sourceIndex)
+        } else {
+            sourceIndex = Int(clampedPosition.rounded(.up))
+            targetIndex = Int(clampedPosition.rounded(.down))
+            progress = sourceIndex == targetIndex
+                ? 1
+                : Double(sourceIndex) - clampedPosition
+        }
+
+        return ModePickerTransitionVisualState(
+            sourceMode: modes[sourceIndex],
+            targetMode: modes[targetIndex],
+            progress: min(max(progress, 0), 1),
+            centerPosition: rawPosition
+        )
+    }
+
+    public func selectionProgress(at index: Int) -> Double {
+        min(max(1 - abs(Double(index) - centerPosition), 0), 1)
+    }
+}
+
 public struct CaptureTransitionOperation: Equatable, Sendable {
     public let id: UInt64
     public let expectedStartupGeneration: Int

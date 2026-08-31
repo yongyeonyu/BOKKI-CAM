@@ -1354,26 +1354,32 @@ struct CameraControlsView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                HStack(spacing: CameraUIControlMetrics.modeItemSpacing) {
-                    ForEach(visibleModes) { candidate in
-                        Button {
-                            handleModePickerTap(candidate)
-                        } label: {
-                            modePickerItem(candidate)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
-                        .accessibilityIdentifier(
-                            CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
+                ForEach(visibleModes) { candidate in
+                    let selectionProgress = modePickerSelectionProgress(candidate)
+                    Button {
+                        handleModePickerTap(candidate)
+                    } label: {
+                        modePickerItem(
+                            candidate,
+                            selectionProgress: selectionProgress
                         )
-                        .accessibilityAddTraits(mode == candidate ? .isSelected : [])
                     }
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(selectionProgress < 0.9)
+                    .position(
+                        x: modePickerItemCenter(
+                            candidate,
+                            viewportWidth: proxy.size.width
+                        ),
+                        y: proxy.size.height / 2
+                    )
+                    .zIndex(selectionProgress)
+                    .accessibilityLabel("\(candidate.title) \(cameraUIString("camera.accessibility.mode"))")
+                    .accessibilityIdentifier(
+                        CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
+                    )
+                    .accessibilityAddTraits(mode == candidate ? .isSelected : [])
                 }
-                .frame(
-                    width: modePickerContentWidth,
-                    height: CameraUIControlMetrics.modePickerHeight
-                )
-                .offset(x: modePickerOffset(viewportWidth: proxy.size.width))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -1397,18 +1403,19 @@ struct CameraControlsView: View {
         }
     }
 
-    private var modePickerContentWidth: CGFloat {
-        CameraUIControlMetrics.modePickerContentWidth(itemCount: visibleModes.count)
-    }
-
-    private func modePickerOffset(viewportWidth: CGFloat) -> CGFloat {
-        guard let currentIndex = visibleModes.firstIndex(of: mode) else { return 0 }
-        let firstCenter = (viewportWidth - modePickerContentWidth) / 2
-            + CameraUIControlMetrics.modeItemWidth / 2
-        let currentCenter = firstCenter
-            + CGFloat(currentIndex) * CameraUIControlMetrics.modeItemStride
-        let restingOffset = viewportWidth / 2 - currentCenter
-        return restingOffset + (modePickerDragging ? displayedModePickerDrag : 0)
+    private func modePickerItemCenter(
+        _ candidate: CameraMode,
+        viewportWidth: CGFloat
+    ) -> CGFloat {
+        guard let currentIndex = visibleModes.firstIndex(of: mode),
+              let candidateIndex = visibleModes.firstIndex(of: candidate) else {
+            return viewportWidth / 2
+        }
+        let restingOffset = CGFloat(candidateIndex - currentIndex)
+            * CameraUIControlMetrics.modeItemStride
+        return viewportWidth / 2
+            + restingOffset
+            + (modePickerDragging ? displayedModePickerDrag : 0)
     }
 
     private var displayedModePickerDrag: CGFloat {
@@ -1473,11 +1480,31 @@ struct CameraControlsView: View {
             }
     }
 
-    private func modePickerItem(_ candidate: CameraMode) -> some View {
-        let isCentered = modePickerCenteredID == candidate.rawValue
-        return CameraModePill(
+    private var modePickerTransitionVisualState: ModePickerTransitionVisualState? {
+        ModePickerTransitionVisualState.resolve(
+            modes: visibleModes,
+            currentMode: mode,
+            horizontalTranslation: Double(modePickerDragging ? displayedModePickerDrag : 0),
+            itemStride: Double(CameraUIControlMetrics.modeItemStride)
+        )
+    }
+
+    private func modePickerSelectionProgress(_ candidate: CameraMode) -> CGFloat {
+        guard let index = visibleModes.firstIndex(of: candidate),
+              let visualState = modePickerTransitionVisualState else {
+            return candidate == mode ? 1 : 0
+        }
+        return CGFloat(visualState.selectionProgress(at: index))
+    }
+
+    private func modePickerItem(
+        _ candidate: CameraMode,
+        selectionProgress: CGFloat
+    ) -> some View {
+        CameraModePill(
             title: modeDisplayTitle(candidate),
-            isCentered: isCentered
+            selectionProgress: selectionProgress,
+            selectedUsesLightText: candidate.usesVideoShutter
         )
     }
 
@@ -1617,8 +1644,10 @@ struct CameraControlsView: View {
             currentMode: mode
         )
         if case .selectMode(let committedMode)? = effect {
-            mode = committedMode
-            modePickerCenteredID = committedMode.rawValue
+            withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.9)) {
+                mode = committedMode
+                modePickerCenteredID = committedMode.rawValue
+            }
         }
         recordModePickerEvent(
             "mode_gesture_commit",
@@ -1748,6 +1777,10 @@ struct CameraControlsView: View {
 
                 shutterBar
                     .offset(y: 12 - shutterRadius)
+
+                modePicker
+                    .frame(height: 72)
+                    .offset(y: -shutterRadius)
             }
             .frame(height: 108)
             .contentShape(Rectangle())
@@ -1784,9 +1817,6 @@ struct CameraControlsView: View {
 
     private var bottomBar: some View {
         ZStack {
-            modePicker
-                .offset(y: -shutterRadius)
-
             HStack(spacing: 0) {
                 recentButton
                 Spacer(minLength: 0)
@@ -1854,13 +1884,14 @@ struct CameraControlsView: View {
     private var shutterModeTitle: some View {
         Text(displayedShutterMode.title)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
-            .foregroundStyle(mode.usesVideoShutter || isRecording ? .white : .black.opacity(0.78))
+            .foregroundStyle(.clear)
             .lineLimit(2)
             .minimumScaleFactor(0.65)
             .allowsTightening(true)
             .multilineTextAlignment(.center)
             .frame(width: 58)
             .allowsHitTesting(false)
+            .accessibilityHidden(false)
             .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
             .accessibilityValue(mode.rawValue)
     }

@@ -2,11 +2,23 @@ import SwiftUI
 
 public struct CameraModePill: View {
     private let title: String
-    private let isCentered: Bool
+    private let selectionProgress: CGFloat
+    private let selectedUsesLightText: Bool
 
     public init(title: String, isCentered: Bool) {
         self.title = title
-        self.isCentered = isCentered
+        self.selectionProgress = isCentered ? 1 : 0
+        self.selectedUsesLightText = false
+    }
+
+    public init(
+        title: String,
+        selectionProgress: CGFloat,
+        selectedUsesLightText: Bool
+    ) {
+        self.title = title
+        self.selectionProgress = min(max(selectionProgress, 0), 1)
+        self.selectedUsesLightText = selectedUsesLightText
     }
 
     public var body: some View {
@@ -17,16 +29,25 @@ public struct CameraModePill: View {
             .allowsTightening(true)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(Color.white.opacity(0.9))
+            .foregroundStyle(
+                Color(
+                    white: selectedUsesLightText
+                        ? 1
+                        : 1 - selectionProgress * 0.78
+                )
+                .opacity(0.9)
+            )
             .frame(width: CameraUIControlMetrics.modeTextWidth)
             .padding(.horizontal, 4)
             .frame(height: CameraUIControlMetrics.modePillHeight)
-            .background(Color.black.opacity(0.52), in: Capsule())
+            .background(
+                Color.black.opacity(0.52 * (1 - selectionProgress)),
+                in: Capsule()
+            )
             .frame(
                 width: CameraUIControlMetrics.modeItemWidth,
                 height: CameraUIControlMetrics.modeItemHeight
             )
-            .opacity(isCentered ? 0 : 1)
     }
 }
 
