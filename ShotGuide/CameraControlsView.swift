@@ -1406,7 +1406,6 @@ struct CameraControlsView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: CameraUIControlMetrics.modePickerHeight)
-        .contentShape(Rectangle())
         .coordinateSpace(name: "modePickerViewport")
         .disabled(isRecording)
         .accessibilityElement(children: .contain)
@@ -1805,7 +1804,7 @@ struct CameraControlsView: View {
             }
             .frame(height: 108)
             .contentShape(Rectangle())
-            .highPriorityGesture(bottomModeDragGesture, including: .all)
+            .simultaneousGesture(bottomModeDragGesture, including: .all)
             .onChange(of: modePickerDragInProgress) { wasInProgress, isInProgress in
                 guard wasInProgress,
                       !isInProgress,
