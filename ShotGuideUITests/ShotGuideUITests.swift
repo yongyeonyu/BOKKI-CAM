@@ -213,15 +213,14 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30LBL01-compact-dual-camera-labels")
     }
 
-    func testOverlayGridSlotEditorPersistsPreviewOnlyDocumentOnSimulator() throws {
-        try XCTSkipUnless(isSimulator, "사용자 오버레이 그리드 UI 검증은 simulator demo에서 실행합니다.")
+    func testOverlayGridSlotEditorPersistsPreviewOnlyDocument() throws {
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
-            "-ShotGuideCameraDemo",
             "-ShotGuideInitialMode",
             "video",
             "-ShotGuideUITestResetOverlayGrid"
         ]
+        if isSimulator { app.launchArguments.insert("-ShotGuideCameraDemo", at: 1) }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
@@ -347,10 +346,10 @@ final class ShotGuideUITests: XCTestCase {
         app.terminate()
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
-            "-ShotGuideCameraDemo",
             "-ShotGuideInitialMode",
             "video"
         ]
+        if isSimulator { app.launchArguments.insert("-ShotGuideCameraDemo", at: 1) }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
         let relaunchedGrid = app.buttons["shotguide.camera.grid"]
