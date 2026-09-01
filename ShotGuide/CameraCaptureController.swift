@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import AVKit
 import CameraHardwareKit
+import CameraMediaProcessing
 import CameraSessionRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -11,6 +12,7 @@ import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureReadiness
 import enum CameraCore.CaptureResourceReadiness
 import enum CameraCore.MultiCameraRole
+import struct CameraCore.CaptureClock
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoPreviewPlan
@@ -18,6 +20,9 @@ import struct CameraCore.MultiPhotoCaptureManifest
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.MultiPhotoPhaseTiming
 import struct CameraCore.MultiPhotoDimensions
+import struct CameraCore.MultiPhotoCalibrationProfile
+import enum CameraCore.MultiPhotoCompositionFOV
+import struct CameraCore.MultiPhotoCompositionRequest
 import CameraUI
 import Combine
 @preconcurrency import CoreLocation
@@ -542,6 +547,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var isQuickTake = false
     @Published private(set) var isPanoramaCapturing = false
     @Published private(set) var panoramaProgress = PanoramaCaptureProgress.zero
+    @Published private(set) var panoramaPreviewImage: UIImage?
     @Published private(set) var recordingDuration: TimeInterval = 0
     @Published private(set) var isBusy = false
     @Published private(set) var countdown: Int?
@@ -614,9 +620,22 @@ final class CameraCaptureController: ObservableObject {
             )
         }
     }
+    @Published var multiPhotoCompositionFOV: MultiPhotoCompositionFOV =
+        MultiPhotoCompositionFOV(
+            rawValue: UserDefaults.standard.string(forKey: "camera.multiPhoto.compositionFOV") ?? ""
+        ) ?? .ultraWide {
+        didSet {
+            UserDefaults.standard.set(
+                multiPhotoCompositionFOV.rawValue,
+                forKey: "camera.multiPhoto.compositionFOV"
+            )
+        }
+    }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
+    @Published private(set) var multiPhotoCompositionPreviewImage: UIImage? = nil
+    @Published private(set) var multiPhotoCompositionPreviewState = "disabled"
     @Published private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
     @Published private(set) var multiPhotoPreviewGeneration = 0
     @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
@@ -666,6 +685,7 @@ final class CameraCaptureController: ObservableObject {
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
+    private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
     private var zoomTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
@@ -725,6 +745,15 @@ final class CameraCaptureController: ObservableObject {
     private var recordingRideHUDDerivedOutputSnapshot: RideHUDDerivedOutputPolicy?
     private var latestMultiPhotoPreviewPlanSequence: UInt64 = 0
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
+    private struct MultiPhotoPreviewSample: Sendable {
+        let data: Data
+        let timestampNanoseconds: Int64
+        let generation: UInt64
+    }
+    private var latestMultiPhotoCompositionSamples: [MultiCameraRole: MultiPhotoPreviewSample] = [:]
+    private var multiPhotoCompositionPreviewSequence: UInt64 = 0
+    private var lastMultiPhotoCompositionPreviewScheduledUptime: UInt64 = 0
+    private var multiPhotoCalibrationProfile: MultiPhotoCalibrationProfile?
 
     private struct CameraLUTSelectionSnapshot: Equatable, Sendable {
         let identifier: String
@@ -769,6 +798,15 @@ final class CameraCaptureController: ObservableObject {
         MultiPhotoDimensions(
             width: settings.photoResolution.width,
             height: settings.photoResolution.height
+        )
+    }
+
+    private var multiPhotoCompositionRequest: MultiPhotoCompositionRequest? {
+        guard let calibration = multiPhotoCalibrationProfile else { return nil }
+        return MultiPhotoCompositionRequest(
+            targetFOV: multiPhotoCompositionFOV,
+            outputDimensions: multiPhotoRequestedPhotoDimensions,
+            calibration: calibration
         )
     }
 
@@ -1075,6 +1113,16 @@ final class CameraCaptureController: ObservableObject {
                 self.multiPhotoThumbnails[role] = image
             }
         }
+        multiPhotoCaptureService.previewCompositionFrameHandler = { [weak self] role, data, clock, generation in
+            Task { @MainActor [weak self] in
+                self?.receiveMultiPhotoCompositionPreview(
+                    role: role,
+                    data: data,
+                    timestamp: clock,
+                    generation: generation
+                )
+            }
+        }
         multiPhotoCaptureService.previewPlanHandler = { [weak self] plan, sequence in
             Task { @MainActor [weak self] in
                 guard let self,
@@ -1083,6 +1131,7 @@ final class CameraCaptureController: ObservableObject {
                       sequence > self.latestMultiPhotoPreviewPlanSequence else { return }
                 self.latestMultiPhotoPreviewPlanSequence = sequence
                 self.multiPhotoPreviewPlan = plan
+                self.updateMultiPhotoCompositionPreviewState(for: plan)
             }
         }
         multiPhotoCaptureService.focusStateHandler = { [weak self] state in
@@ -1141,6 +1190,9 @@ final class CameraCaptureController: ObservableObject {
         shutdownTask?.cancel()
         captureTask?.cancel()
         multiPhotoProcessingTask?.cancel()
+        multiPhotoCompositionPreviewTask?.cancel()
+        multiPhotoCaptureService.previewCompositionFrameHandler = nil
+        multiPhotoCaptureService.setCompositionPreviewEnabled(false)
         exposureTask?.cancel()
         zoomTask?.cancel()
         cinematicSubjectTask?.cancel()
@@ -1234,6 +1286,16 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applyPreviewFrameDeliveryPolicy(for configuration: ShotGuideCaptureSettings) {
+        let compositionPreviewEnabled = configuration.mode == .multiPhoto
+            && configuration.multiCamProcessingMode == .softwareAndHardware
+        multiPhotoCaptureService.setCompositionPreviewEnabled(compositionPreviewEnabled)
+        if !compositionPreviewEnabled {
+            multiPhotoCompositionPreviewTask?.cancel()
+            latestMultiPhotoCompositionSamples.removeAll(keepingCapacity: true)
+            lastMultiPhotoCompositionPreviewScheduledUptime = 0
+            multiPhotoCompositionPreviewImage = nil
+            multiPhotoCompositionPreviewState = "disabled"
+        }
         let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
         let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
         sensorDriver.setFrameDeliveryEnabled(singleEnabled)
@@ -1790,7 +1852,10 @@ final class CameraCaptureController: ObservableObject {
                 if updated.mode.usesMultiCamSession {
                     try? await multiCamService.setZoomFactor(updated.zoomFactor, side: .back)
                 } else {
-                    try? await captureService.setZoomFactor(updated.zoomFactor)
+                    if let applied = try? await captureService.setZoomFactor(updated.zoomFactor),
+                       abs(self.settings.zoomFactor - applied) > 0.01 {
+                        self.settings.zoomFactor = applied
+                    }
                 }
             }
         }
@@ -1933,6 +1998,131 @@ final class CameraCaptureController: ObservableObject {
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
         guard !isBusy else { return }
         multiPhotoPreviewLayout = layout
+    }
+
+    func setMultiPhotoCompositionFOV(_ fov: MultiPhotoCompositionFOV) {
+        guard !isBusy else { return }
+        multiPhotoCompositionFOV = fov
+        multiPhotoCompositionPreviewSequence &+= 1
+        multiPhotoCompositionPreviewImage = nil
+        if settings.multiCamProcessingMode == .softwareAndHardware {
+            multiPhotoCompositionPreviewState = "waiting_for_three_live_frames"
+        }
+        CameraDiagnostics.shared.record("multi_photo_composition_fov_changed", fields: [
+            "target_fov": fov.rawValue
+        ])
+    }
+
+    private func updateMultiPhotoCompositionPreviewState(for plan: MultiPhotoPreviewPlan) {
+        guard settings.mode == .multiPhoto,
+              settings.multiCamProcessingMode == .softwareAndHardware else {
+            multiPhotoCompositionPreviewState = "disabled"
+            return
+        }
+        guard multiPhotoCalibrationProfile != nil else {
+            multiPhotoCompositionPreviewState = "calibration_unavailable"
+            return
+        }
+        if !plan.isExactAllLive {
+            multiPhotoCompositionPreviewState = "cached_or_rotating"
+        } else if multiPhotoCompositionPreviewImage == nil {
+            multiPhotoCompositionPreviewState = "waiting_for_three_live_frames"
+        }
+    }
+
+    private func receiveMultiPhotoCompositionPreview(
+        role: MultiCameraRole,
+        data: Data,
+        timestamp: CaptureClock,
+        generation: UInt64
+    ) {
+        guard settings.mode == .multiPhoto,
+              settings.multiCamProcessingMode == .softwareAndHardware else { return }
+        if resourceHealth.thermalState == "critical"
+            || resourceHealth.memoryPressure == "critical" {
+            multiPhotoCompositionPreviewState = "throttled_thermal_or_memory"
+            CameraDiagnostics.shared.record("multi_photo_composition_preview_throttled", fields: [
+                "thermal_state": resourceHealth.thermalState,
+                "memory_pressure": resourceHealth.memoryPressure
+            ])
+            return
+        }
+        latestMultiPhotoCompositionSamples[role] = MultiPhotoPreviewSample(
+            data: data,
+            timestampNanoseconds: timestamp.nanoseconds,
+            generation: generation
+        )
+        guard let plan = multiPhotoPreviewPlan, plan.isExactAllLive else {
+            multiPhotoCompositionPreviewState = "cached_or_rotating"
+            return
+        }
+        let requiredRoles = Self.multiPhotoProductionRoles
+        guard requiredRoles.allSatisfy({ latestMultiPhotoCompositionSamples[$0] != nil }) else {
+            multiPhotoCompositionPreviewState = "waiting_for_three_live_frames"
+            return
+        }
+        let samples = requiredRoles.compactMap { latestMultiPhotoCompositionSamples[$0] }
+        let generations = Set(samples.map(\.generation))
+        guard generations.count == 1 else {
+            multiPhotoCompositionPreviewState = "generation_mismatch"
+            return
+        }
+        let minimumTimestamp = samples.map(\.timestampNanoseconds).min() ?? 0
+        let maximumTimestamp = samples.map(\.timestampNanoseconds).max() ?? 0
+        guard maximumTimestamp - minimumTimestamp <= 2 * 33_333_333 else {
+            multiPhotoCompositionPreviewState = "stale_pts"
+            return
+        }
+        multiPhotoCompositionPreviewSequence &+= 1
+        let sequence = multiPhotoCompositionPreviewSequence
+        guard multiPhotoCompositionPreviewTask == nil else {
+            return
+        }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now - lastMultiPhotoCompositionPreviewScheduledUptime >= 200_000_000 else {
+            return
+        }
+        lastMultiPhotoCompositionPreviewScheduledUptime = now
+        let dataByRole = Dictionary(uniqueKeysWithValues: zip(requiredRoles, samples).map {
+            ($0.0, $0.1.data)
+        })
+        let assetIDsByRole = Dictionary(uniqueKeysWithValues: requiredRoles.map {
+            ($0, "preview-\($0.rawValue)")
+        })
+        let fov = multiPhotoCompositionFOV
+        guard let calibration = multiPhotoCalibrationProfile else {
+            multiPhotoCompositionPreviewState = "calibration_unavailable"
+            return
+        }
+        multiPhotoCompositionPreviewState = "processing"
+        multiPhotoCompositionPreviewTask = Task { [weak self] in
+            defer { self?.multiPhotoCompositionPreviewTask = nil }
+            let data = await Task.detached(priority: .utility) { () -> Data? in
+                do {
+                    return try MultiPhotoCompositionProcessor().process(
+                        originalDataByRole: dataByRole,
+                        assetIDsByRole: assetIDsByRole,
+                        request: MultiPhotoCompositionRequest(
+                            targetFOV: fov,
+                            outputDimensions: MultiPhotoDimensions(width: 640, height: 480),
+                            calibration: calibration
+                        ),
+                        outputFormat: .jpeg
+                    ).data
+                } catch {
+                    return nil
+                }
+            }.value
+            guard let self, !Task.isCancelled,
+                  self.multiPhotoCompositionPreviewSequence == sequence else { return }
+            guard let data, let image = UIImage(data: data) else {
+                self.multiPhotoCompositionPreviewState = "composition_failed"
+                CameraDiagnostics.shared.record("multi_photo_composition_preview_failed")
+                return
+            }
+            self.multiPhotoCompositionPreviewImage = image
+            self.multiPhotoCompositionPreviewState = "ready"
+        }
     }
 
     func toggleMultiPhotoRole(_ role: MultiCameraRole) {
@@ -2377,16 +2567,39 @@ final class CameraCaptureController: ObservableObject {
                    let item = selectedPhotoLUT {
                     do {
                         let intensity = colorEffectSnapshot.intensity
-                        let derivative = try await Task.detached(priority: .userInitiated) {
-                            try CameraLUTRenderer.apply(
-                                item,
-                                intensity: intensity,
-                                to: data,
-                                codec: request.photoCodec
+                        let derivativeOutput = try await Task.detached(priority: .userInitiated) {
+                            if request.mode == .portrait {
+                                let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
+                                    .flatMap(UInt32.init)
+                                let disparityFormats: Set<OSType> = [
+                                    kCVPixelFormatType_DisparityFloat16,
+                                    kCVPixelFormatType_DisparityFloat32
+                                ]
+                                return try CinematicBackgroundLUTRenderer.apply(
+                                    item,
+                                    intensity: intensity,
+                                    to: data,
+                                    depthData: nativeResult.photoPayload?.depthData,
+                                    depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
+                                    portraitEffectsMatte: nativeResult.photoPayload?.portraitEffectsMatte,
+                                    codec: request.photoCodec
+                                )
+                            }
+                            return (
+                                data: try CameraLUTRenderer.apply(
+                                    item,
+                                    intensity: intensity,
+                                    to: data,
+                                    codec: request.photoCodec
+                                ),
+                                maskSource: "full_frame"
                             )
                         }.value
+                        let derivative = derivativeOutput.data
+                        let preservesDepthOriginal = request.mode == .portrait
                         if shouldSaveFinalPhoto,
-                           request.outputStoragePolicy == .originalAndProcessed,
+                           (request.outputStoragePolicy == .originalAndProcessed
+                               || preservesDepthOriginal),
                            derivative != data {
                             _ = try await captureService.saveProcessedPhoto(
                                 data,
@@ -2406,8 +2619,12 @@ final class CameraCaptureController: ObservableObject {
                             metadata: nativeResult.metadata.merging([
                                 "lutIdentifier": item.id,
                                 "lutIntensity": String(intensity),
-                                "nativeOriginalPreserved": "false",
-                                "pipeline": "shotguide_lut_final"
+                                "lutScope": preservesDepthOriginal ? "depth_background" : "full_frame",
+                                "backgroundMaskSource": derivativeOutput.maskSource,
+                                "nativeOriginalPreserved": String(preservesDepthOriginal),
+                                "pipeline": preservesDepthOriginal
+                                    ? "shotguide_depth_background_lut"
+                                    : "shotguide_lut_final"
                             ]) { _, new in new },
                             saveToPhotos: shouldSaveFinalPhoto,
                             metadataSnapshot: metadataSnapshot
@@ -2460,6 +2677,7 @@ final class CameraCaptureController: ObservableObject {
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let colorEffectLibrary = LUTLibrary(availableLUTs.map(\.cube))
+        let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
         updateVideoRotation()
         let orientationState = cameraOrientationState
@@ -2549,6 +2767,7 @@ final class CameraCaptureController: ObservableObject {
                         lutConfiguration: lutConfiguration,
                         lutLibrary: colorEffectLibrary,
                         outputFormat: outputFormat,
+                        compositionRequest: compositionRequest,
                         saveToPhotos: shouldSaveToPhotos,
                         outputStoragePolicy: outputStoragePolicy,
                         metadataSnapshot: metadataSnapshot,
@@ -2626,6 +2845,7 @@ final class CameraCaptureController: ObservableObject {
         lutConfiguration: MultiPhotoLUTConfiguration,
         lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
+        compositionRequest: MultiPhotoCompositionRequest? = nil,
         saveToPhotos: Bool,
         outputStoragePolicy: CaptureOutputStoragePolicy,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
@@ -2660,6 +2880,7 @@ final class CameraCaptureController: ObservableObject {
                     outputFormat: outputFormat,
                     saveToPhotos: saveToPhotos,
                     outputStoragePolicy: outputStoragePolicy,
+                    compositionRequest: compositionRequest,
                     metadataSnapshot: metadataSnapshot
                 )
             }
@@ -2672,7 +2893,8 @@ final class CameraCaptureController: ObservableObject {
                 staged,
                 lutConfiguration: lutConfiguration,
                 lutLibrary: lutLibrary,
-                outputFormat: outputFormat
+                outputFormat: outputFormat,
+                compositionRequest: compositionRequest
             ) { [weak self] progress in
                 Task { @MainActor [weak self] in
                     self?.multiPhotoProgress = MultiPhotoWorkProgress(
@@ -2683,10 +2905,11 @@ final class CameraCaptureController: ObservableObject {
                 }
             }
             let assetCount = memoryResult.take.assets.count
+            let compositionCount = memoryResult.manifest.compositionAssets?.count ?? 0
             multiPhotoProgress = MultiPhotoWorkProgress(
                 stage: .saving,
                 completed: 0,
-                total: assetCount
+                total: assetCount + compositionCount
             )
             let saveSummary = saveToPhotos
                 ? await saveMultiPhotoToPhotoLibrary(
@@ -2695,6 +2918,7 @@ final class CameraCaptureController: ObservableObject {
                     existingFailures: existingPhotoLibraryFailures,
                     checkpointDirectory: stagingDirectory,
                     outputStoragePolicy: outputStoragePolicy,
+                    compositionRequested: compositionRequest != nil,
                     metadataSnapshot: metadataSnapshot
                 ) { [weak self] completed, total in
                     self?.multiPhotoProgress = MultiPhotoWorkProgress(
@@ -2716,12 +2940,16 @@ final class CameraCaptureController: ObservableObject {
             multiPhotoPlan = memoryResult.take.plan
             multiPhotoAppliedPhotoDimensions = memoryResult.take.plan.resolution?.appliedByRole ?? [:]
 
+            let compositionAsset = memoryResult.manifest.compositionAssets?.first
+            let compositionData = compositionAsset.flatMap {
+                memoryResult.dataByCompositionAssetID[$0.id]
+            }
             let heroAsset = memoryResult.take.assets.first { $0.role == .backWide }
                 ?? memoryResult.take.assets.first
             let heroDerivative = heroAsset.flatMap { asset in
                 memoryResult.manifest.derivedAssets.first { $0.originalAssetID == asset.id }
             }
-            let heroData = heroDerivative.flatMap {
+            let heroData = compositionData ?? heroDerivative.flatMap {
                 memoryResult.dataByDerivedAssetID[$0.id]
             } ?? heroAsset.flatMap { memoryResult.dataByAssetID[$0.id] }
             let maximumHostDelta = memoryResult.take.assets
@@ -2744,6 +2972,9 @@ final class CameraCaptureController: ObservableObject {
                     "isExactSimultaneous": String(memoryResult.take.plan.isExactSimultaneous),
                     "assetCount": String(memoryResult.take.assets.count),
                     "derivedAssetCount": String(memoryResult.manifest.derivedAssets.count),
+                    "compositionAssetCount": String(memoryResult.manifest.compositionAssets?.count ?? 0),
+                    "compositionFOV": compositionAsset?.targetFOV.rawValue ?? "none",
+                    "compositionAssetID": compositionAsset?.id ?? "none",
                     "derivativeErrorCount": String(memoryResult.manifest.errors.count),
                     "outputStoragePolicy": outputStoragePolicy.rawValue,
                     "maximumHostDeltaNanoseconds": String(maximumHostDelta),
@@ -2755,7 +2986,9 @@ final class CameraCaptureController: ObservableObject {
                 savedToPhotos: saveSummary.failures.isEmpty
                     && saveSummary.identifiers.count == saveSummary.expectedCount
             )
-            recentThumbnail = thumbnails[.backWide] ?? thumbnails.values.first
+            recentThumbnail = compositionData.flatMap(UIImage.init(data:))
+                ?? thumbnails[.backWide]
+                ?? thumbnails.values.first
             photoLibrarySync.refresh()
             if let stagingDirectory,
                !saveToPhotos || (saveSummary.failures.isEmpty
@@ -2774,6 +3007,7 @@ final class CameraCaptureController: ObservableObject {
                 "staged=\(stagedRoles.map(\.rawValue).joined(separator: ","))",
                 "saved=\(memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","))",
                 "savedCount=\(memoryResult.take.assets.count)",
+                "composition=\(compositionAsset?.id ?? "none")",
                 "photos=\(saveSummary.identifiers.count)",
                 "expectedPhotos=\(saveSummary.expectedCount)",
                 "failures=\(saveSummary.failures.count)"
@@ -2788,6 +3022,8 @@ final class CameraCaptureController: ObservableObject {
                 "selected_roles": selectedRoles.map(\.rawValue).joined(separator: ","),
                 "saved_roles": memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","),
                 "saved_count": String(memoryResult.take.assets.count),
+                "composition_asset_id": compositionAsset?.id ?? "none",
+                "composition_fov": compositionAsset?.targetFOV.rawValue ?? "none",
                 "photo_library_saved_count": String(saveSummary.identifiers.count),
                 "photo_library_expected_count": String(saveSummary.expectedCount),
                 "output_storage_policy": outputStoragePolicy.rawValue,
@@ -2815,6 +3051,7 @@ final class CameraCaptureController: ObservableObject {
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
         outputStoragePolicy: CaptureOutputStoragePolicy,
+        compositionRequest: MultiPhotoCompositionRequest?,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> URL {
         try await Task.detached(priority: .utility) {
@@ -2853,6 +3090,7 @@ final class CameraCaptureController: ObservableObject {
                 outputFormat: outputFormat,
                 saveToPhotos: saveToPhotos,
                 outputStoragePolicy: outputStoragePolicy,
+                compositionRequest: compositionRequest,
                 photoLibraryIdentifiers: [:],
                 photoLibraryFailures: [:],
                 capturedAt: metadataSnapshot?.capturedAt ?? Date(),
@@ -2916,6 +3154,7 @@ final class CameraCaptureController: ObservableObject {
                     lutConfiguration: job.lutConfiguration,
                     lutLibrary: loadedLibrary,
                     outputFormat: job.outputFormat,
+                    compositionRequest: job.compositionRequest,
                     saveToPhotos: job.saveToPhotos,
                     outputStoragePolicy: job.outputStoragePolicy,
                     metadataSnapshot: job.metadataSnapshot,
@@ -3039,6 +3278,7 @@ final class CameraCaptureController: ObservableObject {
                     outputFormat: journal.outputFormat,
                     saveToPhotos: journal.saveToPhotos,
                     outputStoragePolicy: journal.outputStoragePolicy,
+                    compositionRequest: journal.compositionRequest,
                     photoLibraryIdentifiers: journal.photoLibraryIdentifiers,
                     photoLibraryFailures: journal.photoLibraryFailures,
                     metadataSnapshot: journal.metadataSnapshot,
@@ -3529,6 +3769,10 @@ final class CameraCaptureController: ObservableObject {
                 discovered.supportsMultiPhoto = availableMultiPhotoPlan.kind != .unavailable
                 multiPhotoPlan = availableMultiPhotoPlan
                 multiPhotoPreviewPlan = multiPhotoCaptureService.previewPlan(for: multiPhotoRoles)
+                multiPhotoCalibrationProfile = multiPhotoCaptureService.compositionCalibrationProfile()
+                if multiPhotoCalibrationProfile == nil {
+                    CameraDiagnostics.shared.record("multi_photo_composition_calibration_unavailable")
+                }
                 capability = discovered
                 if let initialMicrophonePreparation {
                     microphoneReadiness = await initialMicrophonePreparation.value
@@ -5306,7 +5550,8 @@ final class CameraCaptureController: ObservableObject {
                                 sourceURL: sourceURL,
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
-                                metadataSnapshot: metadataSnapshot
+                                metadataSnapshot: metadataSnapshot,
+                                backgroundOnly: recordingMode == .cinematic
                             )
                             stagingFiles.insert(derivative.derivativeURL)
                             let processedVideoURLs = Self.videoOutputURLs(
@@ -5317,7 +5562,9 @@ final class CameraCaptureController: ObservableObject {
                             let photoLibraryVideoURLs = Self.videoOutputURLs(
                                 processed: processedVideoURLs,
                                 processingOriginals: [sourceURL],
-                                storagePolicy: outputStoragePolicySnapshot
+                                storagePolicy: recordingMode == .cinematic
+                                    ? .originalAndProcessed
+                                    : outputStoragePolicySnapshot
                             )
                             if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
@@ -5332,7 +5579,13 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutVideoURL"] = derivative.derivativeURL.path
                             metadata["lutIdentifier"] = item.id
                             metadata["lutIntensity"] = String(colorEffectSnapshot.intensity)
-                            metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
+                            metadata["lutScope"] = recordingMode == .cinematic
+                                ? "depth_background"
+                                : "full_frame"
+                            metadata["backgroundMaskSource"] = derivative.backgroundMaskSource
+                            metadata["outputStoragePolicy"] = recordingMode == .cinematic
+                                ? CaptureOutputStoragePolicy.originalAndProcessed.rawValue
+                                : outputStoragePolicySnapshot.rawValue
                             metadata["processingOriginalAssetCount"] = String(
                                 processingOriginalAssetCount
                             )
@@ -5633,37 +5886,59 @@ final class CameraCaptureController: ObservableObject {
         existingFailures: [String: String] = [:],
         checkpointDirectory: URL? = nil,
         outputStoragePolicy: CaptureOutputStoragePolicy,
+        compositionRequested: Bool = false,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         progress: ((Int, Int) -> Void)? = nil
     ) async -> MultiPhotoLibrarySaveSummary {
-        let derivativeByOriginalID = Dictionary(
-            uniqueKeysWithValues: result.manifest.derivedAssets.map { ($0.originalAssetID, $0) }
+        typealias SaveItem = (
+            assetID: String,
+            data: Data,
+            role: MultiCameraRole,
+            outputRole: String,
+            compositionFOV: String?
         )
-        let items = result.take.assets.flatMap {
-            asset -> [(assetID: String, data: Data, role: MultiCameraRole, outputRole: String)] in
-            if let derivative = derivativeByOriginalID[asset.id],
-               let data = result.dataByDerivedAssetID[derivative.id] {
-                let processed = (derivative.id, data, asset.role, "processed")
-                if outputStoragePolicy == .originalAndProcessed,
-                   let originalData = result.dataByAssetID[asset.id] {
-                    return [
-                        (asset.id, originalData, asset.role, "original"),
-                        processed
-                    ]
-                }
-                return [processed]
-            }
-            guard let data = result.dataByAssetID[asset.id] else { return [] }
-            return [(asset.id, data, asset.role, "processed")]
+        let compositionAsset = result.manifest.compositionAssets?.first
+        let compositionItem: SaveItem? = compositionAsset.flatMap { asset in
+            guard let data = result.dataByCompositionAssetID[asset.id] else { return nil }
+            return (asset.id, data, asset.referenceRole, "processed", asset.targetFOV.rawValue)
         }
-        let expectedIDs = result.take.assets.flatMap { asset -> [String] in
-            if let derivative = derivativeByOriginalID[asset.id] {
-                return outputStoragePolicy == .originalAndProcessed
-                    ? [asset.id, derivative.id]
-                    : [derivative.id]
+        let derivativeByOriginalID = Dictionary(
+            grouping: result.manifest.derivedAssets,
+            by: \.originalAssetID
+        ).compactMapValues { $0.first }
+        let items: [SaveItem]
+        items = (compositionItem.map { [$0] } ?? []) + result.take.assets.flatMap { asset -> [SaveItem] in
+            let derivative: (id: String, data: Data)?
+            if let derivedAsset = derivativeByOriginalID[asset.id],
+               let data = result.dataByDerivedAssetID[derivedAsset.id] {
+                derivative = (id: derivedAsset.id, data: data)
+            } else {
+                derivative = nil
             }
-            return [asset.id]
+            var outputs: [SaveItem] = []
+            if let derivative {
+                outputs.append((
+                    derivative.id,
+                    derivative.data,
+                    asset.role,
+                    "processed",
+                    nil
+                ))
+            } else if !compositionRequested, let originalData = result.dataByAssetID[asset.id] {
+                outputs.append((asset.id, originalData, asset.role, "processed", nil))
+            } else if compositionRequested, compositionItem == nil,
+                      let originalData = result.dataByAssetID[asset.id] {
+                outputs.append((asset.id, originalData, asset.role, "processed_fallback", nil))
+            }
+            if outputStoragePolicy == .originalAndProcessed,
+               (derivative != nil || compositionItem != nil),
+               !outputs.contains(where: { $0.assetID == asset.id }),
+               let originalData = result.dataByAssetID[asset.id] {
+                outputs.append((asset.id, originalData, asset.role, "original", nil))
+            }
+            return outputs
         }
+        let expectedIDs = items.map(\.assetID)
         let presentIDs = Set(items.map(\.assetID))
         let missingAssetIDs = expectedIDs.filter { !presentIDs.contains($0) }
         guard missingAssetIDs.isEmpty else {
@@ -5710,12 +5985,17 @@ final class CameraCaptureController: ObservableObject {
         progress?(0, items.count)
         for (index, item) in items.enumerated() {
             let assetID = item.assetID
-            let metadata = metadataSnapshot?.addingMediaFields([
+            var mediaFields = [
                 "cameraRole": item.role.rawValue,
                 "captureType": "multiPhoto",
                 "outputRole": item.outputRole,
                 "nativeOriginalPreserved": String(item.outputRole == "original")
-            ])
+            ]
+            if let compositionFOV = item.compositionFOV {
+                mediaFields["compositionFOV"] = compositionFOV
+                mediaFields["guideComposited"] = "false"
+            }
+            let metadata = metadataSnapshot?.addingMediaFields(mediaFields)
             let data = metadata?.embeddingImageMetadata(
                 in: item.data,
                 codec: .heif
@@ -6413,6 +6693,7 @@ final class CameraCaptureController: ObservableObject {
             direction: panoramaDirection
         )
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
+        panoramaPreviewImage = nil
         panoramaMetadataSnapshot = captureMetadataSnapshot(
             mediaFields: ["captureType": "panorama"]
         )
@@ -6428,8 +6709,12 @@ final class CameraCaptureController: ObservableObject {
                 panoramaProgress = panoramaEngine.append(
                     pixelBuffer: buffer,
                     yaw: levelMonitor.yaw,
-                    level: levelMonitor.angle.radians
+                    level: levelMonitor.angle.radians,
+                    timestamp: CACurrentMediaTime()
                 )
+                if let preview = panoramaEngine.latestPreviewJPEG {
+                    panoramaPreviewImage = UIImage(data: preview)
+                }
                 if panoramaProgress.acceptedFrameCount != previousFrameCount {
                     CameraDiagnostics.shared.record("panorama_frame_accepted", fields: [
                         "frame_count": String(panoramaProgress.acceptedFrameCount),
@@ -6457,6 +6742,7 @@ final class CameraCaptureController: ObservableObject {
         panoramaMetadataSnapshot = nil
         guard panoramaEngine.canFinish else {
             panoramaEngine.cancel()
+            panoramaPreviewImage = nil
             panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
             publishError(PanoramaCaptureError.insufficientFrames)
             CameraDiagnostics.shared.record("panorama_cancelled_no_travel")
@@ -6490,6 +6776,7 @@ final class CameraCaptureController: ObservableObject {
                 publishError(error)
             }
             panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
+            panoramaPreviewImage = nil
             isBusy = false
         }
     }
@@ -6498,6 +6785,7 @@ final class CameraCaptureController: ObservableObject {
         panoramaTimer?.invalidate()
         panoramaTimer = nil
         panoramaEngine.cancel()
+        panoramaPreviewImage = nil
         panoramaMetadataSnapshot = nil
         isPanoramaCapturing = false
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
@@ -7625,6 +7913,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
     let outputFormat: MultiPhotoOutputFormat
     let saveToPhotos: Bool
     let outputStoragePolicy: CaptureOutputStoragePolicy
+    let compositionRequest: MultiPhotoCompositionRequest?
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let capturedAt: Date
@@ -7639,6 +7928,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, take, phaseTimings, assetFiles, lutConfiguration
         case outputFormat, saveToPhotos, outputStoragePolicy, photoLibraryIdentifiers
+        case compositionRequest
         case photoLibraryFailures, capturedAt, metadataSnapshot
         case recoveryAttemptCount, lastRecoveryAttemptAt
     }
@@ -7651,6 +7941,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
         outputStoragePolicy: CaptureOutputStoragePolicy,
+        compositionRequest: MultiPhotoCompositionRequest? = nil,
         photoLibraryIdentifiers: [String: String],
         photoLibraryFailures: [String: String],
         capturedAt: Date,
@@ -7658,7 +7949,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         recoveryAttemptCount: Int = 0,
         lastRecoveryAttemptAt: Date? = nil
     ) {
-        schemaVersion = 5
+        schemaVersion = 6
         self.take = take
         self.phaseTimings = phaseTimings
         self.assetFiles = assetFiles
@@ -7666,6 +7957,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         self.outputFormat = outputFormat
         self.saveToPhotos = saveToPhotos
         self.outputStoragePolicy = outputStoragePolicy
+        self.compositionRequest = compositionRequest
         self.photoLibraryIdentifiers = photoLibraryIdentifiers
         self.photoLibraryFailures = photoLibraryFailures
         self.capturedAt = capturedAt
@@ -7699,6 +7991,10 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         outputStoragePolicy = schemaVersion >= 4
             ? decodedOutputStoragePolicy
             : .processedOnly
+        compositionRequest = try values.decodeIfPresent(
+            MultiPhotoCompositionRequest.self,
+            forKey: .compositionRequest
+        )
         photoLibraryIdentifiers = try values.decodeIfPresent(
             [String: String].self,
             forKey: .photoLibraryIdentifiers
@@ -7734,6 +8030,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             outputFormat: outputFormat,
             saveToPhotos: saveToPhotos,
             outputStoragePolicy: outputStoragePolicy,
+            compositionRequest: compositionRequest,
             photoLibraryIdentifiers: identifiers,
             photoLibraryFailures: failures,
             capturedAt: capturedAt,
@@ -7752,6 +8049,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             outputFormat: outputFormat,
             saveToPhotos: saveToPhotos,
             outputStoragePolicy: outputStoragePolicy,
+            compositionRequest: compositionRequest,
             photoLibraryIdentifiers: photoLibraryIdentifiers,
             photoLibraryFailures: photoLibraryFailures,
             capturedAt: capturedAt,
@@ -7768,6 +8066,7 @@ private struct RecoveredMultiPhotoJob: Sendable {
     let outputFormat: MultiPhotoOutputFormat
     let saveToPhotos: Bool
     let outputStoragePolicy: CaptureOutputStoragePolicy
+    let compositionRequest: MultiPhotoCompositionRequest?
     let photoLibraryIdentifiers: [String: String]
     let photoLibraryFailures: [String: String]
     let metadataSnapshot: CaptureMetadataSnapshot?

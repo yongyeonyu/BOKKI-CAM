@@ -4,8 +4,12 @@ import XCTest
 
 final class CameraUIContractTests: XCTestCase {
     func testCameraUILayoutMetricsKeepCaptureRailGeometry() {
+        XCTAssertEqual(CameraUIControlMetrics.captureRailGap, 2)
         XCTAssertEqual(CameraUIControlMetrics.modeItemWidth, 68)
         XCTAssertEqual(CameraUIControlMetrics.modeItemSpacing, 2)
+        XCTAssertEqual(CameraUIControlMetrics.modeTextToShutterGap, 4)
+        XCTAssertEqual(CameraUIControlMetrics.resolutionRulerHeight, 24)
+        XCTAssertEqual(CameraUIControlMetrics.audioWidgetVisualMargin, 3)
         XCTAssertEqual(CameraUIControlMetrics.modePickerContentWidth(itemCount: 13), 908)
         XCTAssertEqual(CameraUIControlMetrics.photoShutterOuterDiameter, 82)
         XCTAssertEqual(CameraUIControlMetrics.photoShutterInnerDiameter, 68)

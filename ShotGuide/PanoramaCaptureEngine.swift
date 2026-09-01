@@ -2,6 +2,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreVideo
 import Foundation
+import PanoramaOpenCVBridge
 import QuartzCore
 
 struct PanoramaCaptureProgress: Equatable, Sendable {
@@ -38,13 +39,20 @@ enum PanoramaCaptureError: LocalizedError {
 /// The native camera remains the quality reference; no private ISP data is used.
 final class PanoramaCaptureEngine {
     private struct Frame {
+        let id: Int
+        let timestamp: CFTimeInterval
         let image: CIImage
         let yaw: Double
+        let level: Double
+        let alignmentConfidence: Double
     }
 
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private let openCVHandle = sgPanoramaCreate()
     private var frames: [Frame] = []
+    private var nextFrameID = 0
+    private(set) var latestPreviewJPEG: Data?
     private var initialYaw: Double?
     private var previousYaw: Double?
     private var previousTimestamp: CFTimeInterval?
@@ -52,14 +60,22 @@ final class PanoramaCaptureEngine {
     private var direction = 1.0
     private var maximumTravel = 0.0
 
+    deinit {
+        sgPanoramaDestroy(openCVHandle)
+    }
+
     func start(yaw: Double, level: Double = 0, direction: Double = 1) {
         frames.removeAll(keepingCapacity: true)
+        nextFrameID = 0
+        latestPreviewJPEG = nil
         initialYaw = yaw
         previousYaw = yaw
         previousTimestamp = nil
         initialLevel = level
         maximumTravel = 0
         self.direction = direction < 0 ? -1 : 1
+        sgPanoramaReset(openCVHandle)
+        sgPanoramaSetReverse(openCVHandle, self.direction < 0)
     }
 
     @discardableResult
@@ -96,7 +112,19 @@ final class PanoramaCaptureEngine {
 
         if shouldAppend, frames.count < 96,
            let image = copiedStrip(from: pixelBuffer, isFirst: frames.isEmpty) {
-            frames.append(Frame(image: image, yaw: normalizedYaw))
+            let nativeAppendSucceeded = sgPanoramaAppend(openCVHandle, pixelBuffer, true)
+            nextFrameID += 1
+            frames.append(Frame(
+                id: nextFrameID,
+                timestamp: timestamp,
+                image: image,
+                yaw: normalizedYaw,
+                level: level,
+                alignmentConfidence: alignmentConfidence
+            ))
+            if nativeAppendSucceeded, let preview = sgPanoramaPreviewJPEG(openCVHandle) {
+                latestPreviewJPEG = Data(preview)
+            }
         }
         previousYaw = normalizedYaw
         previousTimestamp = timestamp
@@ -121,6 +149,8 @@ final class PanoramaCaptureEngine {
     func finish() throws -> Data {
         defer {
             frames.removeAll()
+            nextFrameID = 0
+            latestPreviewJPEG = nil
             initialYaw = nil
             previousYaw = nil
             previousTimestamp = nil
@@ -128,6 +158,10 @@ final class PanoramaCaptureEngine {
             maximumTravel = 0
         }
         guard canFinish else { throw PanoramaCaptureError.insufficientFrames }
+
+        if let stitched = sgPanoramaFinishJPEG(openCVHandle) {
+            return Data(stitched)
+        }
 
         let orderedFrames = frames
         guard let first = orderedFrames.first else { throw PanoramaCaptureError.insufficientFrames }
@@ -225,6 +259,9 @@ final class PanoramaCaptureEngine {
 
     func cancel() {
         frames.removeAll()
+        nextFrameID = 0
+        latestPreviewJPEG = nil
+        sgPanoramaReset(openCVHandle)
         initialYaw = nil
         previousYaw = nil
         previousTimestamp = nil

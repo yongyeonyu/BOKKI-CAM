@@ -302,13 +302,20 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum CameraUIControlMetrics {
+    /// Shared gap for the capture rail. The mode rail and shutter affordances
+    /// use the same value so their visual rhythm stays aligned.
+    public static let captureRailGap: CGFloat = 2
     public static let modeItemWidth: CGFloat = 68
-    public static let modeItemSpacing: CGFloat = 2
+    public static let modeItemSpacing: CGFloat = captureRailGap
     public static let modeItemStride: CGFloat = modeItemWidth + modeItemSpacing
     public static let modeTextWidth: CGFloat = 56
     public static let modePillHeight: CGFloat = 34
     public static let modeItemHeight: CGFloat = 42
     public static let modePickerHeight: CGFloat = 48
+    public static let modeTextToShutterGap: CGFloat = 4
+    public static let resolutionRulerHeight: CGFloat = 24
+    public static let resolutionRulerTickSpacing: CGFloat = 12
+    public static let audioWidgetVisualMargin: CGFloat = 3
     public static let photoShutterOuterDiameter: CGFloat = 82
     public static let photoShutterInnerDiameter: CGFloat = 68
     public static let videoShutterDiameter: CGFloat = 78

@@ -26,6 +26,9 @@ struct MultiPhotoPreview: View {
     let roles: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
     let thumbnails: [MultiCameraRole: UIImage]
+    let compositionPreviewImage: UIImage?
+    let compositionPreviewState: String
+    let compositionFOV: MultiPhotoCompositionFOV
     let appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions]
     let previewPlan: MultiPhotoPreviewPlan?
     let selectedRoles: Set<MultiCameraRole>
@@ -46,6 +49,9 @@ struct MultiPhotoPreview: View {
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
         layout: MultiPhotoPreviewLayout = .rearThree,
         thumbnails: [MultiCameraRole: UIImage] = [:],
+        compositionPreviewImage: UIImage? = nil,
+        compositionPreviewState: String = "disabled",
+        compositionFOV: MultiPhotoCompositionFOV = .ultraWide,
         appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
         selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
@@ -64,6 +70,9 @@ struct MultiPhotoPreview: View {
         }
         self.layout = layout
         self.thumbnails = thumbnails
+        self.compositionPreviewImage = compositionPreviewImage
+        self.compositionPreviewState = compositionPreviewState
+        self.compositionFOV = compositionFOV
         self.appliedPhotoDimensions = appliedPhotoDimensions
         self.previewPlan = previewPlan
         self.selectedRoles = selectedRoles.intersection(
@@ -97,6 +106,10 @@ struct MultiPhotoPreview: View {
             }
         }
         .background(Color.black)
+        .overlay(alignment: .bottomTrailing) {
+            compositionPreviewCard
+                .padding(14)
+        }
         .onAppear {
             previewInstanceID = UUID()
             recordPreviewEvent("multi_photo_ui_preview_appeared")
@@ -146,7 +159,66 @@ struct MultiPhotoPreview: View {
             .filter(surfaces.availableRoles.contains)
             .map(\.rawValue)
             .joined(separator: ",")
-        return "\(policy);live=\(live);cached=\(cached);rotating=\(rotating);refreshing=\(refreshing);surfaces=\(persistent);\(surfaces.reliabilityValue)"
+        return "\(policy);live=\(live);cached=\(cached);rotating=\(rotating);refreshing=\(refreshing);composition=\(compositionPreviewState);surfaces=\(persistent);\(surfaces.reliabilityValue)"
+    }
+
+    @ViewBuilder
+    private var compositionPreviewCard: some View {
+        if compositionPreviewState != "disabled" {
+            ZStack(alignment: .topLeading) {
+                if let compositionPreviewImage {
+                    Image(uiImage: compositionPreviewImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 176, height: 118)
+                        .clipped()
+                } else {
+                    Color.black.opacity(0.82)
+                        .frame(width: 176, height: 118)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(compositionFOVTitle)
+                        .font(.caption2.weight(.bold))
+                    Text(compositionPreviewStateTitle)
+                        .font(.caption2)
+                        .lineLimit(2)
+                }
+                .foregroundStyle(.white)
+                .padding(8)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                .padding(6)
+            }
+            .frame(width: 176, height: 118)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(.white.opacity(0.36), lineWidth: 1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("멀티카메라 합성 미리보기")
+            .accessibilityValue("\(compositionFOVTitle), \(compositionPreviewStateTitle)")
+        }
+    }
+
+    private var compositionFOVTitle: String {
+        switch compositionFOV {
+        case .ultraWide: "0.5x 합성"
+        case .wide: "1x 합성"
+        case .telephoto: "3x 합성"
+        }
+    }
+
+    private var compositionPreviewStateTitle: String {
+        switch compositionPreviewState {
+        case "ready": "실시간 합성"
+        case "processing": "합성 갱신 중"
+        case "cached_or_rotating": "합성 대기: 카메라 전환 중"
+        case "stale_pts": "합성 대기: 시간 차이 초과"
+        case "generation_mismatch": "합성 대기: 세대 불일치"
+        case "throttled_thermal_or_memory": "합성 제한: 기기 보호"
+        case "composition_failed": "합성 실패: 원본 유지"
+        default: "합성 대기"
+        }
     }
 
     private var displayedRoles: [MultiCameraRole] {
@@ -154,14 +226,24 @@ struct MultiPhotoPreview: View {
     }
 
     private var grid2x2: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)],
-            spacing: 2
-        ) {
-            ForEach(Array(displayedRoles.prefix(4)), id: \.self) { role in
-                tile(for: role)
-                    .aspectRatio(1, contentMode: .fit)
+        GeometryReader { proxy in
+            let spacing: CGFloat = 2
+            let rowHeight = max(1, (proxy.size.height - spacing) / 2)
+            let columnWidth = max(1, (proxy.size.width - spacing) / 2)
+            VStack(spacing: spacing) {
+                HStack(spacing: spacing) {
+                    ForEach(Array(displayedRoles.prefix(2)), id: \.self) { role in
+                        tile(for: role)
+                            .frame(width: columnWidth, height: rowHeight)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                if displayedRoles.count > 2 {
+                    tile(for: displayedRoles[2])
+                        .frame(maxWidth: .infinity, maxHeight: rowHeight)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(2)
     }
@@ -169,10 +251,9 @@ struct MultiPhotoPreview: View {
     private var rearThree: some View {
         GeometryReader { proxy in
             let visibleRoles = displayedRoles
-            let spacing: CGFloat = 5
-            let horizontalInset: CGFloat = 8
-            let tileWidth = max(1, (proxy.size.width - horizontalInset * 2 - spacing) / 2)
-            let tileHeight = max(1, (proxy.size.height - horizontalInset * 2 - spacing) / 2)
+            let spacing: CGFloat = 2
+            let tileWidth = max(1, (proxy.size.width - spacing) / 2)
+            let tileHeight = max(1, (proxy.size.height - spacing) / 2)
             let isPortrait = proxy.size.height >= proxy.size.width
 
             if isPortrait, visibleRoles.count == 3 {
@@ -184,7 +265,7 @@ struct MultiPhotoPreview: View {
                             .frame(width: tileWidth, height: tileHeight)
                     }
                     tile(for: visibleRoles[2])
-                        .frame(width: tileWidth, height: tileHeight)
+                        .frame(maxWidth: .infinity, maxHeight: tileHeight)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
@@ -197,7 +278,7 @@ struct MultiPhotoPreview: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(8)
+        .padding(2)
         .background(
             Color(white: 0.18),
             in: RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -209,69 +290,88 @@ struct MultiPhotoPreview: View {
     }
 
     private var heroPlusThree: some View {
-        VStack(spacing: 2) {
-            if let hero = displayedRoles.first {
-                tile(for: hero)
-                    .aspectRatio(16 / 9, contentMode: .fit)
-            }
-            if displayedRoles.count > 1 {
-                HStack(spacing: 2) {
-                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
-                        tile(for: role)
-                            .aspectRatio(1, contentMode: .fit)
+        GeometryReader { proxy in
+            let spacing: CGFloat = 2
+            let heroHeight = max(1, proxy.size.height * 0.58)
+            VStack(spacing: spacing) {
+                if let hero = displayedRoles.first {
+                    tile(for: hero)
+                        .frame(maxWidth: .infinity, maxHeight: heroHeight)
+                }
+                if displayedRoles.count > 1 {
+                    HStack(spacing: spacing) {
+                        ForEach(Array(displayedRoles.dropFirst()), id: \.self) { role in
+                            tile(for: role)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(2)
     }
 
     private var verticalFilmstrip: some View {
-        HStack(spacing: 2) {
-            if let hero = displayedRoles.first {
-                tile(for: hero)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if displayedRoles.count > 1 {
-                VStack(spacing: 2) {
-                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
-                        tile(for: role)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+        GeometryReader { proxy in
+            let spacing: CGFloat = 2
+            let sideWidth = max(1, proxy.size.width * 0.30)
+            HStack(spacing: spacing) {
+                if let hero = displayedRoles.first {
+                    tile(for: hero)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(width: 112)
+                if displayedRoles.count > 1 {
+                    VStack(spacing: spacing) {
+                        ForEach(Array(displayedRoles.dropFirst()), id: \.self) { role in
+                            tile(for: role)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(width: sideWidth)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(2)
     }
 
     private var horizontalFilmstrip: some View {
-        VStack(spacing: 2) {
-            if let hero = displayedRoles.first {
-                tile(for: hero)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if displayedRoles.count > 1 {
-                HStack(spacing: 2) {
-                    ForEach(Array(displayedRoles.dropFirst().prefix(3)), id: \.self) { role in
-                        tile(for: role)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+        GeometryReader { proxy in
+            let spacing: CGFloat = 2
+            let stripHeight = max(1, proxy.size.height * 0.30)
+            VStack(spacing: spacing) {
+                if let hero = displayedRoles.first {
+                    tile(for: hero)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(height: 94)
+                if displayedRoles.count > 1 {
+                    HStack(spacing: spacing) {
+                        ForEach(Array(displayedRoles.dropFirst()), id: \.self) { role in
+                            tile(for: role)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: stripHeight)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(2)
     }
 
     private var carousel: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(displayedRoles.prefix(4)), id: \.self) { role in
-                tile(for: role)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .aspectRatio(3 / 4, contentMode: .fit)
+        GeometryReader { proxy in
+            let spacing: CGFloat = 2
+            let tileWidth = max(1, (proxy.size.width - spacing * 2) / 3)
+            HStack(spacing: spacing) {
+                ForEach(displayedRoles, id: \.self) { role in
+                    tile(for: role)
+                        .frame(width: tileWidth, height: proxy.size.height)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(2)
     }

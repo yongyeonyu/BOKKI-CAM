@@ -5021,20 +5021,34 @@ actor MultiCamCaptureService {
                 "format_application_count": String(formatApplicationCount)
             ])
         }
-        let pixelFormat: OSType
-        if selected.hdrApplied {
-            pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        } else if frontOutput.availableVideoPixelFormatTypes.contains(
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        ), backOutput.availableVideoPixelFormatTypes.contains(
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        ) {
-            pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        } else {
-            pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let frontPixelFormats = Set(frontOutput.availableVideoPixelFormatTypes)
+        let backPixelFormats = Set(backOutput.availableVideoPixelFormatTypes)
+        let preferredPixelFormats: [OSType] = selected.hdrApplied
+            ? [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+            : [
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_32BGRA
+            ]
+        let pixelFormat = preferredPixelFormats.first {
+            frontPixelFormats.contains($0) && backPixelFormats.contains($0)
         }
-        frontOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
-        backOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
+        if let pixelFormat {
+            let settings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
+            frontOutput.videoSettings = settings
+            backOutput.videoSettings = settings
+        } else {
+            // An empty dictionary keeps AVFoundation on each output's native format.
+            // Do not force a format that only one output advertises: the setter raises
+            // an Objective-C exception instead of returning a Swift error.
+            frontOutput.videoSettings = [:]
+            backOutput.videoSettings = [:]
+        }
+        CameraDiagnostics.shared.record("multicam_video_output_pixel_format", fields: [
+            "selected": pixelFormat.map(String.init) ?? "native",
+            "front_available": frontPixelFormats.sorted().map(String.init).joined(separator: ","),
+            "back_available": backPixelFormats.sorted().map(String.init).joined(separator: ",")
+        ])
         let applied = DualCaptureVideoConfiguration(
             resolution: selected.backOption.resolution,
             frameRate: selected.backOption.frameRate,
@@ -5052,6 +5066,9 @@ actor MultiCamCaptureService {
         let frontDimensions = CMVideoFormatDescriptionGetDimensions(selected.frontFormat.formatDescription)
         let backDimensions = CMVideoFormatDescriptionGetDimensions(selected.backFormat.formatDescription)
         var fallbackReasons: [String] = []
+        if pixelFormat == nil {
+            fallbackReasons.append("pixel_format_fallback_native")
+        }
         if requested.resolution(for: .front) != .automatic,
            requested.resolution(for: .front) != selected.frontOption.resolution {
             fallbackReasons.append("front_resolution_fallback")

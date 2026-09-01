@@ -1,6 +1,9 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import CameraOverlayKit
+#if canImport(Cinematic)
+import Cinematic
+#endif
 import CoreImage
 import CoreVideo
 import Foundation
@@ -253,6 +256,618 @@ struct AudioCompanionMovieReadback: Equatable, Sendable {
     let bitsPerChannel: UInt32
 }
 
+struct ClearSceneAudioRouteBlock: Equatable, Sendable {
+    let routeID: String
+    /// Interleaved stereo Float32 samples at 48 kHz.
+    let samples: [Float]
+}
+
+struct ClearSceneFusionDecision: Equatable, Sendable {
+    let inputRouteCount: Int
+    let voiceRouteID: String?
+    let ambientRouteID: String?
+    let duplicateRouteIDs: [String]
+    let routeWeights: [String: Float]
+    let highConfidenceNoiseAttenuation: Bool
+    let usedSingleReferenceFallback: Bool
+}
+
+struct ClearSceneFusionOutput: Equatable, Sendable {
+    let samples: [Float]
+    let decision: ClearSceneFusionDecision
+}
+
+/// Conservative 48 kHz / 10 ms selective fusion for the final companion render.
+/// It never invents a route, never combines more than three public inputs, and
+/// keeps uncertain ambience in the mix.
+final class ClearSceneSelectiveFusionEngine {
+    private struct RouteMetrics {
+        let rms: Float
+        let voice: Float
+        let ambience: Float
+        let nuisance: Float
+        let clipping: Float
+    }
+
+    private struct RouteState {
+        var noiseFloor: Float = 0.000_1
+        var hasNoiseEstimate = false
+        var voiceTotal: Float = 0
+        var ambienceTotal: Float = 0
+        var nuisanceTotal: Float = 0
+        var metricCount = 0
+    }
+
+    private let sampleRate: Float = 48_000
+    private let maximumRouteCount = 3
+    private let decisionBlockCount = 20
+    private let winnerMargin: Float = 0.08
+    private let switchConfirmationWindows = 2
+    private var routeStates: [String: RouteState] = [:]
+    private var currentVoiceRouteID: String?
+    private var currentAmbientRouteID: String?
+    private var voiceChallenger: (routeID: String, windows: Int)?
+    private var ambientChallenger: (routeID: String, windows: Int)?
+    private var currentWeights: [String: Float] = [:]
+    private var blocksInDecisionWindow = 0
+    private var noiseGain: Float = 1
+    private var previousInput = SIMD2<Float>(repeating: 0)
+    private var previousDCOutput = SIMD2<Float>(repeating: 0)
+    private var limiterGain: Float = 1
+
+    func process(_ routeBlocks: [ClearSceneAudioRouteBlock]) -> ClearSceneFusionOutput {
+        let routes = uniqueRoutes(routeBlocks)
+        guard let frameCount = routes.map({ $0.samples.count / 2 }).min(), frameCount > 0 else {
+            return ClearSceneFusionOutput(
+                samples: [],
+                decision: ClearSceneFusionDecision(
+                    inputRouteCount: 0,
+                    voiceRouteID: nil,
+                    ambientRouteID: nil,
+                    duplicateRouteIDs: [],
+                    routeWeights: [:],
+                    highConfidenceNoiseAttenuation: false,
+                    usedSingleReferenceFallback: true
+                )
+            )
+        }
+        let clippedRoutes = routes.map {
+            ClearSceneAudioRouteBlock(
+                routeID: $0.routeID,
+                samples: Array($0.samples.prefix(frameCount * 2))
+            )
+        }
+        let metrics = Dictionary(uniqueKeysWithValues: clippedRoutes.map { route in
+            (route.routeID, measure(route))
+        })
+        let duplicateRouteIDs = duplicateRoutes(clippedRoutes, metrics: metrics)
+        let activeRoutes = clippedRoutes.filter { !duplicateRouteIDs.contains($0.routeID) }
+        accumulate(metrics: metrics, activeRouteIDs: activeRoutes.map(\.routeID))
+        selectInitialRoutes(metrics: metrics, activeRoutes: activeRoutes)
+        if blocksInDecisionWindow >= decisionBlockCount {
+            updateRouteSelection(activeRouteIDs: activeRoutes.map(\.routeID))
+            resetDecisionWindow()
+        }
+
+        let targetWeights = targetWeights(
+            activeRoutes: activeRoutes,
+            metrics: metrics
+        )
+        smoothWeights(toward: targetWeights, frameCount: frameCount)
+        let selectedNuisance = currentWeights.reduce(Float.zero) { partial, item in
+            partial + (metrics[item.key]?.nuisance ?? 0) * item.value
+        }
+        let shouldAttenuateNoise = selectedNuisance >= 0.82
+        let targetNoiseGain: Float = shouldAttenuateNoise ? 0.65 : 1
+        noiseGain += (targetNoiseGain - noiseGain) * (shouldAttenuateNoise ? 0.12 : 0.025)
+        var mixed = mix(
+            activeRoutes: activeRoutes,
+            weights: currentWeights,
+            frameCount: frameCount
+        )
+        applyDCBlockerAndNoiseGain(to: &mixed)
+        applyLimiter(to: &mixed)
+        let usedSingleReference = currentWeights.values.filter { $0 > 0.01 }.count <= 1
+        return ClearSceneFusionOutput(
+            samples: mixed,
+            decision: ClearSceneFusionDecision(
+                inputRouteCount: activeRoutes.count,
+                voiceRouteID: currentVoiceRouteID,
+                ambientRouteID: currentAmbientRouteID,
+                duplicateRouteIDs: duplicateRouteIDs.sorted(),
+                routeWeights: currentWeights,
+                highConfidenceNoiseAttenuation: shouldAttenuateNoise,
+                usedSingleReferenceFallback: usedSingleReference
+            )
+        )
+    }
+
+    private func uniqueRoutes(_ routeBlocks: [ClearSceneAudioRouteBlock]) -> [ClearSceneAudioRouteBlock] {
+        var seen = Set<String>()
+        return routeBlocks.filter {
+            !$0.routeID.isEmpty
+                && $0.samples.count >= 2
+                && seen.insert($0.routeID).inserted
+        }.prefix(maximumRouteCount).map { $0 }
+    }
+
+    private func measure(_ route: ClearSceneAudioRouteBlock) -> RouteMetrics {
+        let frameCount = route.samples.count / 2
+        guard frameCount > 0 else {
+            return RouteMetrics(rms: 0, voice: 0, ambience: 0, nuisance: 0, clipping: 0)
+        }
+        var energy: Float = 0
+        var lowEnergy: Float = 0
+        var differenceEnergy: Float = 0
+        var zeroCrossings = 0
+        var clipped = 0
+        var previous: Float = 0
+        var lowPass: Float = 0
+        let lowPassAlpha = 1 - exp(-2 * Float.pi * 160 / sampleRate)
+        for frame in 0..<frameCount {
+            let left = finiteSample(route.samples[frame * 2])
+            let right = finiteSample(route.samples[frame * 2 + 1])
+            let mono = (left + right) * 0.5
+            energy += mono * mono
+            let delta = mono - previous
+            differenceEnergy += delta * delta
+            if frame > 0, (mono >= 0) != (previous >= 0) { zeroCrossings += 1 }
+            lowPass += lowPassAlpha * (mono - lowPass)
+            lowEnergy += lowPass * lowPass
+            if max(abs(left), abs(right)) >= 0.98 { clipped += 1 }
+            previous = mono
+        }
+        let inverseCount = 1 / Float(frameCount)
+        let rms = sqrt(max(energy * inverseCount, 0))
+        let differenceRMS = sqrt(max(differenceEnergy * inverseCount, 0))
+        let lowRatio = min(1, lowEnergy / max(energy, 0.000_000_1))
+        let zeroCrossingRate = Float(zeroCrossings) * inverseCount
+        let clipping = Float(clipped) * inverseCount
+        var state = routeStates[route.routeID] ?? RouteState()
+        if !state.hasNoiseEstimate {
+            state.noiseFloor = max(rms, 0.000_01)
+            state.hasNoiseEstimate = true
+        } else if rms < state.noiseFloor {
+            state.noiseFloor = max(0.000_01, state.noiseFloor * 0.8 + rms * 0.2)
+        } else if rms < state.noiseFloor * 1.8 {
+            state.noiseFloor = state.noiseFloor * 0.995 + rms * 0.005
+        }
+        routeStates[route.routeID] = state
+        let snrDecibels = 20 * log10(max(rms, 0.000_01) / max(state.noiseFloor, 0.000_01))
+        let speechPresence = clamp((snrDecibels - 3) / 15)
+        let speechBandRatio = sqrt(max(0, 1 - lowRatio))
+        let transientRatio = clamp(differenceRMS / max(rms * 2.4, 0.000_01))
+        let windLikelihood = clamp((lowRatio - 0.58) / 0.32)
+        let hissLikelihood = clamp((zeroCrossingRate - 0.28) / 0.30)
+        let stationarity = 1 - transientRatio
+        let nuisance = clamp(
+            max(windLikelihood, hissLikelihood) * stationarity * (1 - speechPresence * 0.8)
+                + clipping * 2
+        )
+        let voice = clamp(
+            speechPresence * 0.62 + speechBandRatio * 0.38
+                - nuisance * 0.45 - clipping
+        )
+        // Transients and broad-band detail are desirable ambience. A low score
+        // never means deletion; it only prevents that route from becoming anchor.
+        let ambience = clamp(
+            transientRatio * 0.48 + speechBandRatio * 0.32 + min(rms * 8, 0.2)
+                - nuisance * 0.3 - clipping
+        )
+        return RouteMetrics(
+            rms: rms,
+            voice: voice,
+            ambience: ambience,
+            nuisance: nuisance,
+            clipping: clipping
+        )
+    }
+
+    private func duplicateRoutes(
+        _ routes: [ClearSceneAudioRouteBlock],
+        metrics: [String: RouteMetrics]
+    ) -> Set<String> {
+        guard routes.count > 1 else { return [] }
+        var duplicates = Set<String>()
+        for leftIndex in routes.indices {
+            guard !duplicates.contains(routes[leftIndex].routeID) else { continue }
+            for rightIndex in routes.indices where rightIndex > leftIndex {
+                let left = routes[leftIndex]
+                let right = routes[rightIndex]
+                guard !duplicates.contains(right.routeID), abs(correlation(left, right)) >= 0.985 else {
+                    continue
+                }
+                let leftQuality = quality(metrics[left.routeID])
+                let rightQuality = quality(metrics[right.routeID])
+                duplicates.insert(leftQuality >= rightQuality ? right.routeID : left.routeID)
+            }
+        }
+        return duplicates
+    }
+
+    private func correlation(
+        _ left: ClearSceneAudioRouteBlock,
+        _ right: ClearSceneAudioRouteBlock
+    ) -> Float {
+        let frameCount = min(left.samples.count, right.samples.count) / 2
+        guard frameCount > 1 else { return 1 }
+        var dot: Float = 0
+        var leftEnergy: Float = 0
+        var rightEnergy: Float = 0
+        for frame in 0..<frameCount {
+            let leftSample = (finiteSample(left.samples[frame * 2])
+                + finiteSample(left.samples[frame * 2 + 1])) * 0.5
+            let rightSample = (finiteSample(right.samples[frame * 2])
+                + finiteSample(right.samples[frame * 2 + 1])) * 0.5
+            dot += leftSample * rightSample
+            leftEnergy += leftSample * leftSample
+            rightEnergy += rightSample * rightSample
+        }
+        return dot / sqrt(max(leftEnergy * rightEnergy, 0.000_000_1))
+    }
+
+    private func accumulate(metrics: [String: RouteMetrics], activeRouteIDs: [String]) {
+        for routeID in activeRouteIDs {
+            guard let metric = metrics[routeID] else { continue }
+            var state = routeStates[routeID] ?? RouteState()
+            state.voiceTotal += metric.voice
+            state.ambienceTotal += metric.ambience
+            state.nuisanceTotal += metric.nuisance
+            state.metricCount += 1
+            routeStates[routeID] = state
+        }
+        blocksInDecisionWindow += 1
+    }
+
+    private func selectInitialRoutes(
+        metrics: [String: RouteMetrics],
+        activeRoutes: [ClearSceneAudioRouteBlock]
+    ) {
+        guard !activeRoutes.isEmpty else {
+            currentVoiceRouteID = nil
+            currentAmbientRouteID = nil
+            return
+        }
+        if currentVoiceRouteID == nil || !activeRoutes.contains(where: { $0.routeID == currentVoiceRouteID }) {
+            currentVoiceRouteID = activeRoutes.max {
+                (metrics[$0.routeID]?.voice ?? 0) < (metrics[$1.routeID]?.voice ?? 0)
+            }?.routeID
+        }
+        if currentAmbientRouteID == nil || !activeRoutes.contains(where: { $0.routeID == currentAmbientRouteID }) {
+            currentAmbientRouteID = activeRoutes.max {
+                (metrics[$0.routeID]?.ambience ?? 0) < (metrics[$1.routeID]?.ambience ?? 0)
+            }?.routeID
+        }
+    }
+
+    private func updateRouteSelection(activeRouteIDs: [String]) {
+        let voiceScores = Dictionary(uniqueKeysWithValues: activeRouteIDs.map { routeID in
+            let state = routeStates[routeID] ?? RouteState()
+            return (routeID, state.voiceTotal / Float(max(state.metricCount, 1)))
+        })
+        let ambienceScores = Dictionary(uniqueKeysWithValues: activeRouteIDs.map { routeID in
+            let state = routeStates[routeID] ?? RouteState()
+            return (routeID, state.ambienceTotal / Float(max(state.metricCount, 1)))
+        })
+        currentVoiceRouteID = confirmedWinner(
+            current: currentVoiceRouteID,
+            scores: voiceScores,
+            challenger: &voiceChallenger
+        )
+        currentAmbientRouteID = confirmedWinner(
+            current: currentAmbientRouteID,
+            scores: ambienceScores,
+            challenger: &ambientChallenger
+        )
+    }
+
+    private func confirmedWinner(
+        current: String?,
+        scores: [String: Float],
+        challenger: inout (routeID: String, windows: Int)?
+    ) -> String? {
+        guard let winner = scores.max(by: { $0.value < $1.value }) else { return nil }
+        guard let current, let currentScore = scores[current] else {
+            challenger = nil
+            return winner.key
+        }
+        guard winner.key != current, winner.value >= currentScore + winnerMargin else {
+            challenger = nil
+            return current
+        }
+        if challenger?.routeID == winner.key {
+            challenger?.windows += 1
+        } else {
+            challenger = (winner.key, 1)
+        }
+        guard challenger?.windows ?? 0 >= switchConfirmationWindows else { return current }
+        challenger = nil
+        return winner.key
+    }
+
+    private func resetDecisionWindow() {
+        blocksInDecisionWindow = 0
+        for routeID in Array(routeStates.keys) {
+            routeStates[routeID]?.voiceTotal = 0
+            routeStates[routeID]?.ambienceTotal = 0
+            routeStates[routeID]?.nuisanceTotal = 0
+            routeStates[routeID]?.metricCount = 0
+        }
+    }
+
+    private func targetWeights(
+        activeRoutes: [ClearSceneAudioRouteBlock],
+        metrics: [String: RouteMetrics]
+    ) -> [String: Float] {
+        guard let first = activeRoutes.first else { return [:] }
+        let voiceRouteID = currentVoiceRouteID ?? first.routeID
+        let ambientRouteID = currentAmbientRouteID ?? voiceRouteID
+        guard let voiceRoute = activeRoutes.first(where: { $0.routeID == voiceRouteID }) else {
+            return [voiceRouteID: 1]
+        }
+        guard voiceRouteID != ambientRouteID else {
+            let alternateRoute = activeRoutes
+                .filter { $0.routeID != voiceRouteID }
+                .filter { (metrics[$0.routeID]?.nuisance ?? 1) < 0.82 }
+                .max { quality(metrics[$0.routeID]) < quality(metrics[$1.routeID]) }
+            guard let alternateRoute,
+                  abs(correlation(voiceRoute, alternateRoute)) < 0.92 else {
+                return [voiceRouteID: 1]
+            }
+            return [voiceRouteID: 0.85, alternateRoute.routeID: 0.15]
+        }
+        guard let ambientRoute = activeRoutes.first(where: { $0.routeID == ambientRouteID }) else {
+            return [voiceRouteID: 1]
+        }
+        let voiceScore = metrics[voiceRouteID]?.voice ?? 0
+        let ambienceScore = metrics[ambientRouteID]?.ambience ?? 0
+        if abs(correlation(voiceRoute, ambientRoute)) >= 0.92 {
+            return quality(metrics[voiceRouteID]) >= quality(metrics[ambientRouteID])
+                ? [voiceRouteID: 1]
+                : [ambientRouteID: 1]
+        }
+        if voiceScore < 0.25 {
+            return [ambientRouteID: 0.85, voiceRouteID: 0.15]
+        }
+        if ambienceScore < 0.2 {
+            return [voiceRouteID: 0.85, ambientRouteID: 0.15]
+        }
+        return [voiceRouteID: 0.72, ambientRouteID: 0.28]
+    }
+
+    private func smoothWeights(toward target: [String: Float], frameCount: Int) {
+        if currentWeights.isEmpty {
+            currentWeights = target
+            return
+        }
+        let alpha = min(1, Float(frameCount) / (sampleRate * 0.05))
+        let routeIDs = Set(currentWeights.keys).union(target.keys)
+        for routeID in routeIDs {
+            let current = currentWeights[routeID, default: 0]
+            let next = current + (target[routeID, default: 0] - current) * alpha
+            if next < 0.000_1 {
+                currentWeights.removeValue(forKey: routeID)
+            } else {
+                currentWeights[routeID] = next
+            }
+        }
+        let total = currentWeights.values.reduce(0, +)
+        guard total > 0 else {
+            currentWeights = target
+            return
+        }
+        for routeID in Array(currentWeights.keys) {
+            currentWeights[routeID] = currentWeights[routeID, default: 0] / total
+        }
+    }
+
+    private func mix(
+        activeRoutes: [ClearSceneAudioRouteBlock],
+        weights: [String: Float],
+        frameCount: Int
+    ) -> [Float] {
+        var output = [Float](repeating: 0, count: frameCount * 2)
+        for route in activeRoutes {
+            let weight = weights[route.routeID, default: 0]
+            guard weight > 0 else { continue }
+            for sampleIndex in 0..<(frameCount * 2) {
+                output[sampleIndex] += finiteSample(route.samples[sampleIndex]) * weight
+            }
+        }
+        return output
+    }
+
+    private func applyDCBlockerAndNoiseGain(to samples: inout [Float]) {
+        for frame in 0..<(samples.count / 2) {
+            let input = SIMD2<Float>(
+                finiteSample(samples[frame * 2]),
+                finiteSample(samples[frame * 2 + 1])
+            )
+            let output = input - previousInput + previousDCOutput * 0.995
+            previousInput = input
+            previousDCOutput = output
+            samples[frame * 2] = output.x * noiseGain
+            samples[frame * 2 + 1] = output.y * noiseGain
+        }
+    }
+
+    private func applyLimiter(to samples: inout [Float]) {
+        let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+        let requiredGain = peak > 0.98 ? 0.98 / peak : 1
+        limiterGain = requiredGain < limiterGain
+            ? requiredGain
+            : min(1, limiterGain + 0.002)
+        for index in samples.indices {
+            samples[index] = max(-0.98, min(0.98, samples[index] * limiterGain))
+        }
+    }
+
+    private func quality(_ metrics: RouteMetrics?) -> Float {
+        guard let metrics else { return 0 }
+        return max(metrics.voice, metrics.ambience) - metrics.nuisance * 0.4 - metrics.clipping
+    }
+
+    private func clamp(_ value: Float) -> Float {
+        max(0, min(1, value))
+    }
+
+    private func finiteSample(_ value: Float) -> Float {
+        value.isFinite ? value : 0
+    }
+}
+
+struct ClearSceneFinalMixReport: Equatable, Sendable {
+    let inputRouteCount: Int
+    let processedFrameCount: Int64
+    let voiceSelections: [String: Int]
+    let ambientSelections: [String: Int]
+    let duplicateRouteDetections: Int
+    let noiseAttenuationBlocks: Int
+    let singleReferenceBlocks: Int
+}
+
+private final class ClearScenePCMStream {
+    let routeID: String
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let originSeconds: Double
+    private var samples: [Float] = []
+    private var sampleOffset = 0
+    private var decodedTimelineEndFrame = 0
+    private var finished = false
+    private let sampleRate = 48_000.0
+    private let channelCount = 2
+
+    private init(
+        routeID: String,
+        reader: AVAssetReader,
+        output: AVAssetReaderTrackOutput,
+        originSeconds: Double
+    ) {
+        self.routeID = routeID
+        self.reader = reader
+        self.output = output
+        self.originSeconds = originSeconds
+    }
+
+    static func firstAudioPTS(source: DualCaptureAudioOutputSource) async throws -> Double {
+        let asset = AVURLAsset(url: source.sourceURL)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID)의 오디오가 없습니다.")
+        }
+        let timeRange = try await track.load(.timeRange)
+        return timeRange.start.isNumeric ? timeRange.start.seconds : 0
+    }
+
+    static func make(
+        source: DualCaptureAudioOutputSource,
+        commonOriginSeconds: Double
+    ) async throws -> ClearScenePCMStream {
+        let asset = AVURLAsset(url: source.sourceURL)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID)의 오디오가 없습니다.")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ]
+        )
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID) reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error
+                ?? CaptureError.captureFailed("최종 믹스 route \(source.routeID) reader를 시작할 수 없습니다.")
+        }
+        return ClearScenePCMStream(
+            routeID: source.routeID,
+            reader: reader,
+            output: output,
+            originSeconds: commonOriginSeconds
+        )
+    }
+
+    func read(frameCount: Int) throws -> (samples: [Float], validFrameCount: Int) {
+        let requestedSampleCount = frameCount * channelCount
+        while availableSampleCount < requestedSampleCount, !finished {
+            try decodeNextBuffer()
+        }
+        let validSampleCount = min(requestedSampleCount, availableSampleCount)
+        var block = [Float](repeating: 0, count: requestedSampleCount)
+        if validSampleCount > 0 {
+            block.replaceSubrange(
+                0..<validSampleCount,
+                with: samples[sampleOffset..<(sampleOffset + validSampleCount)]
+            )
+            sampleOffset += validSampleCount
+            compactIfNeeded()
+        }
+        return (block, validSampleCount / channelCount)
+    }
+
+    private var availableSampleCount: Int {
+        samples.count - sampleOffset
+    }
+
+    private func decodeNextBuffer() throws {
+        guard let sampleBuffer = output.copyNextSampleBuffer() else {
+            finished = true
+            if reader.status == .failed {
+                throw reader.error ?? CaptureError.captureFailed("최종 믹스 route 읽기에 실패했습니다.")
+            }
+            return
+        }
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let byteCount = CMBlockBufferGetDataLength(blockBuffer)
+        guard byteCount >= MemoryLayout<Float>.size * channelCount else { return }
+        var decoded = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
+        let copyStatus = decoded.withUnsafeMutableBytes { bytes in
+            CMBlockBufferCopyDataBytes(
+                blockBuffer,
+                atOffset: 0,
+                dataLength: byteCount,
+                destination: bytes.baseAddress!
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else {
+            throw CaptureError.captureFailed("최종 믹스 PCM buffer를 복사할 수 없습니다.")
+        }
+        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let startFrame = timestamp.isNumeric
+            ? max(0, Int(((timestamp.seconds - originSeconds) * sampleRate).rounded()))
+            : decodedTimelineEndFrame
+        if startFrame > decodedTimelineEndFrame {
+            samples.append(contentsOf: repeatElement(
+                Float.zero,
+                count: (startFrame - decodedTimelineEndFrame) * channelCount
+            ))
+            decodedTimelineEndFrame = startFrame
+        }
+        let decodedFrameCount = decoded.count / channelCount
+        let overlapFrames = max(0, decodedTimelineEndFrame - startFrame)
+        if overlapFrames < decodedFrameCount {
+            samples.append(contentsOf: decoded.dropFirst(overlapFrames * channelCount))
+            decodedTimelineEndFrame += decodedFrameCount - overlapFrames
+        }
+    }
+
+    private func compactIfNeeded() {
+        guard sampleOffset >= 48_000 * channelCount else { return }
+        samples.removeFirst(sampleOffset)
+        sampleOffset = 0
+    }
+}
+
 enum AudioCompanionMovieReadbackValidator {
     static func validate(
         at url: URL,
@@ -381,11 +996,30 @@ actor AudioCompanionMovieProcessor {
         guard !sources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
         }
+        let clearSceneURL = outputURL.deletingLastPathComponent()
+            .appendingPathComponent(".clearscene-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: clearSceneURL) }
+        let report = try await renderClearSceneMix(
+            sources: sources,
+            outputURL: clearSceneURL
+        )
+        CameraDiagnostics.shared.record("clearscene_final_mix_rendered", fields: [
+            "algorithm": "selective_fusion_v1",
+            "input_route_count": String(report.inputRouteCount),
+            "processed_frame_count": String(report.processedFrameCount),
+            "duplicate_route_detections": String(report.duplicateRouteDetections),
+            "noise_attenuation_blocks": String(report.noiseAttenuationBlocks),
+            "single_reference_blocks": String(report.singleReferenceBlocks)
+        ])
         try await render(
-            sourceURLs: sources.map(\.sourceURL),
+            sourceURLs: [clearSceneURL],
             outputURL: outputURL,
             backgroundGray: 1,
-            metadataSnapshot: metadataSnapshot,
+            metadataSnapshot: metadataSnapshot?.addingMediaFields([
+                "audioAlgorithm": "ClearSceneSelectiveFusion.v1",
+                "audioInputRouteCount": String(report.inputRouteCount),
+                "audioProcessedFrameCount": String(report.processedFrameCount)
+            ]),
             context: "최종 믹스 동반 MOV"
         )
         _ = try await AudioCompanionMovieReadbackValidator.validate(
@@ -393,6 +1027,117 @@ actor AudioCompanionMovieProcessor {
             background: .white
         )
         return outputURL
+    }
+
+    private func renderClearSceneMix(
+        sources: [DualCaptureAudioOutputSource],
+        outputURL: URL
+    ) async throws -> ClearSceneFinalMixReport {
+        var seenRouteIDs = Set<String>()
+        var seenURLs = Set<URL>()
+        let selectedSources = Array(sources.filter {
+            !$0.routeID.isEmpty
+                && seenRouteIDs.insert($0.routeID).inserted
+                && seenURLs.insert($0.sourceURL).inserted
+        }.prefix(3))
+        guard !selectedSources.isEmpty else {
+            throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
+        }
+        var routeStartSeconds: [Double] = []
+        for source in selectedSources {
+            try Task.checkCancellation()
+            routeStartSeconds.append(try await ClearScenePCMStream.firstAudioPTS(source: source))
+        }
+        let commonOriginSeconds = routeStartSeconds.min() ?? 0
+        var streams: [ClearScenePCMStream] = []
+        for source in selectedSources {
+            try Task.checkCancellation()
+            streams.append(try await ClearScenePCMStream.make(
+                source: source,
+                commonOriginSeconds: commonOriginSeconds
+            ))
+        }
+        guard let outputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 2,
+            interleaved: false
+        ) else {
+            throw CaptureError.captureFailed("ClearScene 출력 포맷을 구성할 수 없습니다.")
+        }
+        try? FileManager.default.removeItem(at: outputURL)
+        let outputFile = try AVAudioFile(
+            forWriting: outputURL,
+            settings: outputFormat.settings,
+            commonFormat: .pcmFormatFloat32,
+            interleaved: false
+        )
+        let blockFrameCount = 480
+        let engine = ClearSceneSelectiveFusionEngine()
+        var processedFrames: Int64 = 0
+        var voiceSelections: [String: Int] = [:]
+        var ambientSelections: [String: Int] = [:]
+        var duplicateRouteDetections = 0
+        var noiseAttenuationBlocks = 0
+        var singleReferenceBlocks = 0
+        while true {
+            try Task.checkCancellation()
+            var routeBlocks: [ClearSceneAudioRouteBlock] = []
+            var validFrameCount = 0
+            for stream in streams {
+                let block = try stream.read(frameCount: blockFrameCount)
+                validFrameCount = max(validFrameCount, block.validFrameCount)
+                routeBlocks.append(
+                    ClearSceneAudioRouteBlock(routeID: stream.routeID, samples: block.samples)
+                )
+            }
+            guard validFrameCount > 0 else { break }
+            if validFrameCount < blockFrameCount {
+                routeBlocks = routeBlocks.map {
+                    ClearSceneAudioRouteBlock(
+                        routeID: $0.routeID,
+                        samples: Array($0.samples.prefix(validFrameCount * 2))
+                    )
+                }
+            }
+            let fused = engine.process(routeBlocks)
+            guard fused.samples.count == validFrameCount * 2,
+                  let buffer = AVAudioPCMBuffer(
+                    pcmFormat: outputFormat,
+                    frameCapacity: AVAudioFrameCount(validFrameCount)
+                  ),
+                  let channels = buffer.floatChannelData else {
+                throw CaptureError.captureFailed("ClearScene PCM block을 구성할 수 없습니다.")
+            }
+            buffer.frameLength = AVAudioFrameCount(validFrameCount)
+            for frame in 0..<validFrameCount {
+                channels[0][frame] = fused.samples[frame * 2]
+                channels[1][frame] = fused.samples[frame * 2 + 1]
+            }
+            try outputFile.write(from: buffer)
+            processedFrames += Int64(validFrameCount)
+            if let routeID = fused.decision.voiceRouteID {
+                voiceSelections[routeID, default: 0] += 1
+            }
+            if let routeID = fused.decision.ambientRouteID {
+                ambientSelections[routeID, default: 0] += 1
+            }
+            duplicateRouteDetections += fused.decision.duplicateRouteIDs.count
+            if fused.decision.highConfidenceNoiseAttenuation { noiseAttenuationBlocks += 1 }
+            if fused.decision.usedSingleReferenceFallback { singleReferenceBlocks += 1 }
+        }
+        guard processedFrames > 0 else {
+            throw CaptureError.captureFailed("ClearScene 최종 믹스에 유효한 PCM frame이 없습니다.")
+        }
+        return ClearSceneFinalMixReport(
+            inputRouteCount: streams.count,
+            processedFrameCount: processedFrames,
+            voiceSelections: voiceSelections,
+            ambientSelections: ambientSelections,
+            duplicateRouteDetections: duplicateRouteDetections,
+            noiseAttenuationBlocks: noiseAttenuationBlocks,
+            singleReferenceBlocks: singleReferenceBlocks
+        )
     }
 
     private func render(
@@ -1716,7 +2461,241 @@ struct CameraLUTVideoResult: Sendable {
     let derivativeURL: URL
     let lutIdentifier: String
     let intensity: Double
+    let backgroundMaskSource: String
 }
+
+enum CinematicBackgroundLUTRenderer {
+    static func apply(
+        _ item: CameraLUTItem,
+        intensity: Double,
+        to imageData: Data,
+        depthData: Data?,
+        depthIsDisparity: Bool,
+        portraitEffectsMatte: Data?,
+        codec: CapturePhotoCodec
+    ) throws -> (data: Data, maskSource: String) {
+        guard codec != .raw,
+              let sourceContainer = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let sourceCGImage = CGImageSourceCreateImageAtIndex(sourceContainer, 0, nil) else {
+            throw CaptureError.captureFailed("배경 LUT 사진을 열 수 없습니다.")
+        }
+        let source = CIImage(cgImage: sourceCGImage)
+        guard let filtered = CameraLUTRenderer.filteredImage(
+            source,
+            item: item,
+            intensity: intensity,
+            colorContract: .displayP3SDR
+        ) else {
+            throw CaptureError.captureFailed("배경 LUT를 적용할 수 없습니다.")
+        }
+
+        var maskSource = "unavailable"
+        var mask = depthData.flatMap { data -> CIImage? in
+            guard let container = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
+            return depthBackgroundMask(
+                CIImage(cgImage: image),
+                threshold: 0.5,
+                isDisparity: depthIsDisparity,
+                to: source.extent
+            )
+        }
+        if mask != nil { maskSource = "avdepthdata" }
+        if mask == nil, let portraitEffectsMatte,
+           let container = CGImageSourceCreateWithData(portraitEffectsMatte as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(container, 0, nil) {
+            mask = normalizedMask(CIImage(cgImage: image), to: source.extent)
+                .applyingFilter("CIColorInvert")
+            maskSource = "portrait_effects_matte"
+        }
+        if mask == nil {
+            mask = visionBackgroundMask(for: source, quality: .accurate)
+            if mask != nil { maskSource = "vision_person_segmentation" }
+        }
+        guard let mask,
+              let blended = blendedImage(source: source, filtered: filtered, backgroundMask: mask) else {
+            throw CaptureError.captureFailed("배경 심도 마스크를 만들 수 없습니다.")
+        }
+
+        let context = CIContext(options: [.cacheIntermediates: false])
+        guard let outputImage = context.createCGImage(blended, from: blended.extent) else {
+            throw CaptureError.captureFailed("배경 LUT 사진을 렌더링할 수 없습니다.")
+        }
+        let output = NSMutableData()
+        let type = codec == .heif ? UTType.heic : UTType.jpeg
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            type.identifier as CFString,
+            1,
+            nil
+        ) else { throw CaptureError.captureFailed("배경 LUT 사진 인코더를 만들 수 없습니다.") }
+        CGImageDestinationAddImage(destination, outputImage, [
+            kCGImageDestinationLossyCompressionQuality: 0.95
+        ] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw CaptureError.captureFailed("배경 LUT 사진을 저장할 수 없습니다.")
+        }
+        return (output as Data, maskSource)
+    }
+
+    static func blendedImage(
+        source: CIImage,
+        filtered: CIImage,
+        backgroundMask: CIImage
+    ) -> CIImage? {
+        guard !source.extent.isEmpty else { return nil }
+        return filtered.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: source,
+            kCIInputMaskImageKey: normalizedMask(backgroundMask, to: source.extent)
+        ]).cropped(to: source.extent)
+    }
+
+    static func visionBackgroundMask(
+        for source: CIImage,
+        quality: VNGeneratePersonSegmentationRequest.QualityLevel
+    ) -> CIImage? {
+        guard !source.extent.isEmpty else { return nil }
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = quality
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let handler = VNImageRequestHandler(ciImage: source, options: [:])
+        do {
+            try handler.perform([request])
+            guard let observation = request.results?.first else { return nil }
+            let personMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
+            return normalizedMask(personMask, to: source.extent)
+                .applyingFilter("CIColorInvert")
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
+                .cropped(to: source.extent)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "cinematic_vision_mask_failed")
+            return nil
+        }
+    }
+
+    static func depthBackgroundMask(
+        _ depth: CIImage,
+        threshold: Float,
+        isDisparity: Bool,
+        to extent: CGRect
+    ) -> CIImage? {
+        guard threshold.isFinite, threshold > 0, !depth.extent.isEmpty else { return nil }
+        let width = max(Double(threshold) * 0.18, 0.01)
+        let magnitude = 1 / width
+        let slope = isDisparity ? -magnitude : magnitude
+        let bias = 0.5 - slope * Double(threshold)
+        let geometry = normalizedMask(depth, to: extent)
+        return geometry.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 1)
+        ])
+        .applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ])
+        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2])
+        .cropped(to: extent)
+    }
+
+    static func normalizedMask(_ mask: CIImage, to extent: CGRect) -> CIImage {
+        let scaleX = extent.width / max(mask.extent.width, 1)
+        let scaleY = extent.height / max(mask.extent.height, 1)
+        let scaled = mask.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        return scaled.transformed(by: CGAffineTransform(
+            translationX: extent.minX - scaled.extent.minX,
+            y: extent.minY - scaled.extent.minY
+        )).cropped(to: extent)
+    }
+}
+
+private final class CinematicBackgroundMaskReadback: @unchecked Sendable {
+    private let lock = NSLock()
+    private var depthFrames = 0
+    private var visionFrames = 0
+    private var unavailableFrames = 0
+
+    func record(_ source: String) {
+        lock.lock()
+        switch source {
+        case "cinematic_disparity": depthFrames += 1
+        case "vision_person_segmentation": visionFrames += 1
+        default: unavailableFrames += 1
+        }
+        lock.unlock()
+    }
+
+    var summary: String {
+        lock.lock()
+        defer { lock.unlock() }
+        if depthFrames > 0 { return "cinematic_disparity" }
+        if visionFrames > 0 { return "vision_person_segmentation" }
+        return "unavailable"
+    }
+}
+
+private protocol CinematicDisparityMaskProviding: Sendable {
+    func backgroundMask(at time: CMTime, extent: CGRect) -> CIImage?
+}
+
+#if canImport(Cinematic)
+private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let script: CNScript
+    private let preferredTransform: CGAffineTransform
+    private var sample: CMSampleBuffer?
+
+    init(asset: AVAsset) async throws {
+        let info = try await CNAssetInfo(asset: asset)
+        script = try await CNScript(asset: asset)
+        preferredTransform = info.preferredTransform
+        reader = try AVAssetReader(asset: asset)
+        output = AVAssetReaderTrackOutput(
+            track: info.cinematicDisparityTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_DisparityFloat16
+            ]
+        )
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("시네마틱 disparity reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? CaptureError.captureFailed("시네마틱 disparity를 읽을 수 없습니다.")
+        }
+    }
+
+    func backgroundMask(at time: CMTime, extent: CGRect) -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        let tolerance = CMTime(value: 1, timescale: 15)
+        while sample == nil
+            || CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample!), time - tolerance) < 0 {
+            guard let next = output.copyNextSampleBuffer() else { break }
+            sample = next
+        }
+        guard let sample,
+              let buffer = CMSampleBufferGetImageBuffer(sample),
+              abs(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample) - time)) <= 0.12,
+              let frame = script.frame(at: time, tolerance: tolerance) else { return nil }
+        var disparity = CIImage(cvPixelBuffer: buffer)
+        if !preferredTransform.isIdentity {
+            disparity = disparity.transformed(by: preferredTransform)
+        }
+        return CinematicBackgroundLUTRenderer.depthBackgroundMask(
+            disparity,
+            threshold: frame.focusDisparity,
+            isDisparity: true,
+            to: extent
+        )
+    }
+}
+#endif
 
 actor CameraLUTVideoProcessor {
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -1725,14 +2704,16 @@ actor CameraLUTVideoProcessor {
         sourceURL: URL,
         item: CameraLUTItem,
         intensity: Double,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        backgroundOnly: Bool = false
     ) async throws -> CameraLUTVideoResult {
         guard !item.isIdentity else {
             return CameraLUTVideoResult(
                 sourceURL: sourceURL,
                 derivativeURL: sourceURL,
                 lutIdentifier: item.id,
-                intensity: 0
+                intensity: 0,
+                backgroundMaskSource: backgroundOnly ? "identity" : "full_frame"
             )
         }
         let asset = AVURLAsset(url: sourceURL)
@@ -1745,6 +2726,18 @@ actor CameraLUTVideoProcessor {
         _ = try await asset.load(.duration)
         let amount = min(max(intensity, 0), 1)
         let renderContext = context
+        let disparityProvider: (any CinematicDisparityMaskProviding)?
+#if canImport(Cinematic)
+        let isCinematicAsset = backgroundOnly
+            ? await CNAssetInfo.isCinematic(asset: asset)
+            : false
+        disparityProvider = isCinematicAsset
+            ? try? await CinematicDisparityMaskProvider(asset: asset)
+            : nil
+#else
+        disparityProvider = nil
+#endif
+        let maskReadback = CinematicBackgroundMaskReadback()
         let videoComposition = try await AVMutableVideoComposition(
             applyingFiltersTo: asset
         ) { request in
@@ -1760,10 +2753,38 @@ actor CameraLUTVideoProcessor {
                     ciContext: renderContext
                 )
             }
-            return AVCIImageFilteringResult(
-                resultImage: filtered.cropped(to: request.sourceImage.extent),
-                ciContext: renderContext
+            guard backgroundOnly else {
+                return AVCIImageFilteringResult(
+                    resultImage: filtered.cropped(to: request.sourceImage.extent),
+                    ciContext: renderContext
+                )
+            }
+            let depthMask = disparityProvider?.backgroundMask(
+                at: request.compositionTime,
+                extent: request.sourceImage.extent
             )
+            let visionMask = depthMask == nil
+                ? CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                    for: request.sourceImage,
+                    quality: .balanced
+                )
+                : nil
+            guard let mask = depthMask ?? visionMask,
+                  let blended = CinematicBackgroundLUTRenderer.blendedImage(
+                    source: request.sourceImage,
+                    filtered: filtered,
+                    backgroundMask: mask
+                  ) else {
+                maskReadback.record("unavailable")
+                return AVCIImageFilteringResult(
+                    resultImage: request.sourceImage,
+                    ciContext: renderContext
+                )
+            }
+            maskReadback.record(depthMask == nil
+                ? "vision_person_segmentation"
+                : "cinematic_disparity")
+            return AVCIImageFilteringResult(resultImage: blended, ciContext: renderContext)
         }
         videoComposition.colorPrimaries = colorProfile.colorPrimaries
         videoComposition.colorTransferFunction = colorProfile.transferFunction
@@ -1779,14 +2800,16 @@ actor CameraLUTVideoProcessor {
         exporter.videoComposition = videoComposition
         exporter.metadata = metadataSnapshot?.addingMediaFields([
             "lutIdentifier": item.id,
-            "lutIntensity": String(amount)
+            "lutIntensity": String(amount),
+            "lutScope": backgroundOnly ? "depth_background" : "full_frame"
         ]).quickTimeMetadataItems ?? []
         try await exporter.export(to: outputURL, as: .mov)
         return CameraLUTVideoResult(
             sourceURL: sourceURL,
             derivativeURL: outputURL,
             lutIdentifier: item.id,
-            intensity: amount
+            intensity: amount,
+            backgroundMaskSource: backgroundOnly ? maskReadback.summary : "full_frame"
         )
     }
 

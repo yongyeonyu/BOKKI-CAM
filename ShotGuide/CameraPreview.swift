@@ -10,6 +10,7 @@ import LUTKit
 import MetalKit
 import SwiftUI
 import UIKit
+import Vision
 
 enum AudioWaveformInputReadiness: Equatable {
     case preparing
@@ -572,7 +573,7 @@ struct AdjustableAudioWaveformOverlay: View {
         GeometryReader { proxy in
             if snapshots.isEmpty {
                 CameraAudioWaveformOverlay(snapshots: [], readiness: readiness)
-                    .frame(width: min(max(240, proxy.size.width - 36), 360))
+                    .frame(width: min(max(240, proxy.size.width - CameraUIControlMetrics.audioWidgetVisualMargin * 2), 360))
                     .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
             } else {
                 ForEach(Array(visibleSnapshots.enumerated()), id: \.element.id) { index, snapshot in
@@ -649,8 +650,9 @@ private struct AdjustableAudioWaveformCard: View {
         let baseHeight = min(216, max(168, containerSize.height * 0.26))
         let width = baseWidth * scale
         let height = baseHeight * scale
-        let x = min(max(normalizedX * containerSize.width, width / 2 + 12), containerSize.width - width / 2 - 12)
-        let y = min(max(normalizedY * containerSize.height, height / 2 + 12), containerSize.height - height / 2 - 12)
+        let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
+        let x = min(max(normalizedX * containerSize.width, width / 2 + edgeMargin), containerSize.width - width / 2 - edgeMargin)
+        let y = min(max(normalizedY * containerSize.height, height / 2 + edgeMargin), containerSize.height - height / 2 - edgeMargin)
 
         AudioWaveformCard(snapshot: snapshot, compact: true)
             .frame(width: baseWidth, height: baseHeight)
@@ -1306,13 +1308,13 @@ final class CameraPreviewView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        previewLayer.videoGravity = .resizeAspect
+        previewLayer.videoGravity = .resizeAspectFill
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         backgroundColor = .black
-        previewLayer.videoGravity = .resizeAspect
+        previewLayer.videoGravity = .resizeAspectFill
     }
 
     func configure(
@@ -1404,6 +1406,8 @@ struct LUTCameraPreview: UIViewRepresentable {
     let intensity: Double
     let rotationAngle: CGFloat
     let mirrored: Bool
+    let backgroundOnly: Bool
+    let fillsBounds: Bool
     let onRendererFailure: (() -> Void)?
 
     init(
@@ -1412,6 +1416,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         intensity: Double,
         rotationAngle: CGFloat,
         mirrored: Bool,
+        backgroundOnly: Bool = false,
+        fillsBounds: Bool = true,
         onRendererFailure: (() -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
@@ -1419,6 +1425,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.intensity = intensity
         self.rotationAngle = rotationAngle
         self.mirrored = mirrored
+        self.backgroundOnly = backgroundOnly
+        self.fillsBounds = fillsBounds
         self.onRendererFailure = onRendererFailure
     }
 
@@ -1430,6 +1438,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             intensity: intensity,
             rotationAngle: rotationAngle,
             mirrored: mirrored,
+            backgroundOnly: backgroundOnly,
+            fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
         return view
@@ -1442,6 +1452,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             intensity: intensity,
             rotationAngle: rotationAngle,
             mirrored: mirrored,
+            backgroundOnly: backgroundOnly,
+            fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
     }
@@ -1453,6 +1465,10 @@ struct LUTCameraPreview: UIViewRepresentable {
 
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private let renderLock = NSLock()
+    private let segmentationQueue = DispatchQueue(
+        label: "com.taption.shotguide.cinematic-segmentation",
+        qos: .userInitiated
+    )
     private let metalView: MTKView
     private let context: CIContext?
     private let commandQueue: MTLCommandQueue?
@@ -1464,6 +1480,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var intensity: Double = 1
     private var rotationAngle: CGFloat = 0
     private var mirrored = false
+    private var backgroundOnly = false
+    private var latestBackgroundMask: CIImage?
+    private var segmentationInFlight = false
     private var fillsBounds = false
     private var displayRequestPending = false
     private var renderInFlight = false
@@ -1517,12 +1536,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         intensity: Double,
         rotationAngle: CGFloat = 0,
         mirrored: Bool = false,
+        backgroundOnly: Bool = false,
         fillsBounds: Bool = false,
         onRendererFailure: (() -> Void)? = nil
     ) {
         renderLock.lock()
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
         let transformChanged = self.rotationAngle != rotationAngle || self.mirrored != mirrored
+        let scopeChanged = self.backgroundOnly != backgroundOnly
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
@@ -1531,6 +1552,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.intensity = min(max(intensity, 0), 1)
         self.rotationAngle = rotationAngle
         self.mirrored = mirrored
+        self.backgroundOnly = backgroundOnly
+        if scopeChanged {
+            latestBackgroundMask = nil
+            segmentationInFlight = false
+        }
         self.fillsBounds = fillsBounds
         self.onRendererFailure = onRendererFailure
         if itemChanged {
@@ -1541,12 +1567,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
         }
         renderLock.unlock()
-        if itemChanged || transformChanged {
+        if itemChanged || transformChanged || scopeChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
                 "lut": item?.id ?? "none",
                 "cube_bytes": String(cubeByteCount),
                 "renderer_rotation_angle": String(describing: rotationAngle),
-                "renderer_mirrored": String(mirrored)
+                "renderer_mirrored": String(mirrored),
+                "lut_scope": backgroundOnly ? "depth_background" : "full_frame"
             ])
         }
         if self.sensorDriver !== sensorDriver {
@@ -1568,6 +1595,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         sensorDriver = nil
         renderLock.lock()
         latestImage = nil
+        latestBackgroundMask = nil
+        segmentationInFlight = false
         preparedCubeData = nil
         displayRequestPending = false
         redrawAfterFlight = false
@@ -1592,21 +1621,43 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         lastInputTimestamp = timestamp
         lastInputUptime = ProcessInfo.processInfo.systemUptime
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let shouldSegment = backgroundOnly
+            && receivedFrameCount % 6 == 1
+            && !segmentationInFlight
+        let segmentationSource = shouldSegment ? latestImage : nil
+        let segmentationRotation = rotationAngle
+        let segmentationMirrored = mirrored
+        if shouldSegment { segmentationInFlight = true }
         if renderInFlight {
             droppedFrameCount += 1
             redrawAfterFlight = true
             renderLock.unlock()
+            scheduleSegmentation(
+                source: segmentationSource,
+                rotationAngle: segmentationRotation,
+                mirrored: segmentationMirrored
+            )
             recordHeartbeatIfNeeded()
             return
         }
         guard !displayRequestPending else {
             droppedFrameCount += 1
             renderLock.unlock()
+            scheduleSegmentation(
+                source: segmentationSource,
+                rotationAngle: segmentationRotation,
+                mirrored: segmentationMirrored
+            )
             recordHeartbeatIfNeeded()
             return
         }
         displayRequestPending = true
         renderLock.unlock()
+        scheduleSegmentation(
+            source: segmentationSource,
+            rotationAngle: segmentationRotation,
+            mirrored: segmentationMirrored
+        )
         recordHeartbeatIfNeeded()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -1636,6 +1687,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let rotationAngle = rotationAngle
         let mirrored = mirrored
         let fillsBounds = fillsBounds
+        let backgroundOnly = backgroundOnly
+        let backgroundMask = latestBackgroundMask
         renderLock.unlock()
         let drawable = view.currentDrawable
         let commandBuffer = commandQueue?.makeCommandBuffer()
@@ -1651,14 +1704,23 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         let oriented = orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
         let filtered: CIImage
-        if let item {
-            filtered = CameraLUTRenderer.filteredImage(
+        if let item,
+           let lutImage = CameraLUTRenderer.filteredImage(
                 oriented,
                 item: item,
                 intensity: intensity,
                 colorSpace: colorSpace,
                 preparedCubeData: preparedCubeData
-            ) ?? oriented
+           ) {
+            if backgroundOnly, let backgroundMask {
+                filtered = CinematicBackgroundLUTRenderer.blendedImage(
+                    source: oriented,
+                    filtered: lutImage,
+                    backgroundMask: backgroundMask
+                ) ?? oriented
+            } else {
+                filtered = backgroundOnly ? oriented : lutImage
+            }
         } else {
             filtered = oriented
         }
@@ -1690,6 +1752,30 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         commandBuffer.commit()
         recordHeartbeatIfNeeded()
+    }
+
+    private func scheduleSegmentation(
+        source: CIImage?,
+        rotationAngle: CGFloat,
+        mirrored: Bool
+    ) {
+        guard let source else { return }
+        segmentationQueue.async { [weak self] in
+            guard let self else { return }
+            let oriented = self.orientedImage(
+                source,
+                rotationAngle: rotationAngle,
+                mirrored: mirrored
+            )
+            let mask = CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                for: oriented,
+                quality: .fast
+            )
+            self.renderLock.lock()
+            self.latestBackgroundMask = mask
+            self.segmentationInFlight = false
+            self.renderLock.unlock()
+        }
     }
 
     private func orientedImage(

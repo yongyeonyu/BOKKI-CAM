@@ -178,12 +178,14 @@ actor CameraCaptureService {
                         result.cinematicDefaultAperture = format.defaultSimulatedAperture
                     }
                     let minimumZoom = Double(format.videoMinZoomFactorForCinematicVideo)
+                        * displayZoomMultiplier
                     result.cinematicMinimumZoomFactor = result.cinematicMinimumZoomFactor == 0
                         ? minimumZoom
                         : min(result.cinematicMinimumZoomFactor, minimumZoom)
                     result.cinematicMaximumZoomFactor = max(
                         result.cinematicMaximumZoomFactor,
                         Double(format.videoMaxZoomFactorForCinematicVideo)
+                            * displayZoomMultiplier
                     )
                     if let cinematicFrameRate = format.videoFrameRateRangeForCinematicVideo {
                         result.cinematicMinimumFrameRate = result.cinematicMinimumFrameRate == 0
@@ -271,7 +273,17 @@ actor CameraCaptureService {
                 height: Int(activeDimensions.height)
             )
             result.activeVideoFrameRate = activeVideoFrameRate(for: activeDevice)
-            result.zoomPresets = zoomPresets(for: activeDevice)
+            result.zoomPresets = zoomPresets(for: activeDevice, mode: currentSettings.mode)
+            if currentSettings.mode == .cinematic,
+               activeDevice.activeFormat.isCinematicVideoCaptureSupported {
+                let multiplier = max(Double(activeDevice.displayVideoZoomFactorMultiplier), 0.001)
+                result.cinematicMinimumZoomFactor = Double(
+                    activeDevice.activeFormat.videoMinZoomFactorForCinematicVideo
+                ) * multiplier
+                result.cinematicMaximumZoomFactor = Double(
+                    activeDevice.activeFormat.videoMaxZoomFactorForCinematicVideo
+                ) * multiplier
+            }
             result.minimumISO = activeDevice.activeFormat.minISO
             result.maximumISO = activeDevice.activeFormat.maxISO
             result.minimumExposureDurationSeconds = CMTimeGetSeconds(
@@ -459,7 +471,17 @@ actor CameraCaptureService {
                 height: Int(dimensions.height)
             )
             result.activeVideoFrameRate = activeVideoFrameRate(for: activeDevice)
-            result.zoomPresets = zoomPresets(for: activeDevice)
+            result.zoomPresets = zoomPresets(for: activeDevice, mode: currentSettings.mode)
+            if currentSettings.mode == .cinematic,
+               activeDevice.activeFormat.isCinematicVideoCaptureSupported {
+                let multiplier = max(Double(activeDevice.displayVideoZoomFactorMultiplier), 0.001)
+                result.cinematicMinimumZoomFactor = Double(
+                    activeDevice.activeFormat.videoMinZoomFactorForCinematicVideo
+                ) * multiplier
+                result.cinematicMaximumZoomFactor = Double(
+                    activeDevice.activeFormat.videoMaxZoomFactorForCinematicVideo
+                ) * multiplier
+            }
             result.minimumISO = activeDevice.activeFormat.minISO
             result.maximumISO = activeDevice.activeFormat.maxISO
             result.minimumExposureDurationSeconds = CMTimeGetSeconds(
@@ -876,7 +898,8 @@ actor CameraCaptureService {
               plan.frameCount > 1,
               !plan.usesNativeSingleFrame,
               let device = currentVideoInput?.device,
-              device.isFocusModeSupported(.locked) else { return false }
+              device.isFocusModeSupported(.locked),
+              device.isLockingFocusWithCustomLensPositionSupported else { return false }
         return true
     }
 
@@ -1026,6 +1049,10 @@ actor CameraCaptureService {
         _ position: Float,
         on device: AVCaptureDevice
     ) async throws {
+        guard device.isFocusModeSupported(.locked),
+              device.isLockingFocusWithCustomLensPositionSupported else {
+            throw CaptureError.unsupported("이 카메라는 사용자 지정 초점 위치 잠금을 지원하지 않습니다.")
+        }
         try device.lockForConfiguration()
         await withCheckedContinuation { continuation in
             device.setFocusModeLocked(lensPosition: position) { _ in
@@ -1591,13 +1618,38 @@ actor CameraCaptureService {
         try configureSession(for: settings)
     }
 
-    func setZoomFactor(_ zoomFactor: Double) throws {
+    @discardableResult
+    func setZoomFactor(_ zoomFactor: Double) throws -> Double {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         let applied = clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
         device.videoZoomFactor = applied
-        currentSettings.zoomFactor = displayZoomFactor(forHardwareFactor: applied, device: device)
+        let appliedDisplayFactor = displayZoomFactor(
+            forHardwareFactor: device.videoZoomFactor,
+            device: device
+        )
+        currentSettings.zoomFactor = appliedDisplayFactor
+        let requestedHardwareFactor = hardwareZoomFactor(
+            forDisplayFactor: zoomFactor,
+            device: device
+        )
+        let primary = device.activePrimaryConstituent
+        CameraDiagnostics.shared.record("camera_zoom_applied", fields: [
+            "mode": currentSettings.mode.rawValue,
+            "requested_display_factor": String(zoomFactor),
+            "requested_hardware_factor": String(describing: requestedHardwareFactor),
+            "applied_hardware_factor": String(describing: device.videoZoomFactor),
+            "applied_display_factor": String(appliedDisplayFactor),
+            "device": device.uniqueID,
+            "device_type": device.deviceType.rawValue,
+            "primary_constituent": primary?.uniqueID ?? device.uniqueID,
+            "primary_constituent_type": primary?.deviceType.rawValue ?? device.deviceType.rawValue,
+            "fallback_reason": abs(appliedDisplayFactor - zoomFactor) > 0.01
+                ? "cinematic_or_device_range_clamp"
+                : "none"
+        ])
+        return appliedDisplayFactor
     }
 
     func focus(at point: CGPoint) async throws {
@@ -1955,10 +2007,7 @@ actor CameraCaptureService {
             : .photo
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         videoDataOutput.alwaysDiscardsLateVideoFrames = true
-        let pixelFormats = videoDataOutput.availableVideoPixelFormatTypes
-        let preferredPixelFormat = pixelFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let preferredPixelFormat = preferredVideoDataPixelFormat(for: settings)
         videoDataOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
@@ -2060,10 +2109,7 @@ actor CameraCaptureService {
 
         guard isConfigured else { return }
         if let device = currentVideoInput?.device {
-            let pixelFormats = videoDataOutput.availableVideoPixelFormatTypes
-            let pixelFormat = pixelFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-                ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            let pixelFormat = preferredVideoDataPixelFormat(for: currentSettings)
             configureVideoDataOutputBufferPolicy(
                 for: device,
                 previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil,
@@ -2143,7 +2189,8 @@ actor CameraCaptureService {
 
         if settings.mode != .cinematic {
             if settings.focusControlMode == .manual,
-               device.isFocusModeSupported(.locked) {
+               device.isFocusModeSupported(.locked),
+               device.isLockingFocusWithCustomLensPositionSupported {
                 let position = min(max(settings.manualFocusPosition, 0), 1)
                 device.setFocusModeLocked(lensPosition: position) { syncTime in
                     CameraDiagnostics.shared.record("manual_focus_applied", fields: [
@@ -2696,10 +2743,21 @@ actor CameraCaptureService {
         )
     }
 
-    private func zoomPresets(for device: AVCaptureDevice) -> [CameraZoomPreset] {
+    private func zoomPresets(
+        for device: AVCaptureDevice,
+        mode: CameraMode? = nil
+    ) -> [CameraZoomPreset] {
         let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
-        let minimum = Double(device.minAvailableVideoZoomFactor) * multiplier
-        let maximum = Double(device.maxAvailableVideoZoomFactor) * multiplier
+        let usesCinematicRange = mode == .cinematic
+            && device.activeFormat.isCinematicVideoCaptureSupported
+        let minimumHardware = usesCinematicRange
+            ? max(device.minAvailableVideoZoomFactor, device.activeFormat.videoMinZoomFactorForCinematicVideo)
+            : device.minAvailableVideoZoomFactor
+        let maximumHardware = usesCinematicRange
+            ? min(device.maxAvailableVideoZoomFactor, device.activeFormat.videoMaxZoomFactorForCinematicVideo)
+            : device.maxAvailableVideoZoomFactor
+        let minimum = Double(minimumHardware) * multiplier
+        let maximum = Double(maximumHardware) * multiplier
         let switchovers = device.virtualDeviceSwitchOverVideoZoomFactors.map {
             $0.doubleValue * multiplier
         }
@@ -2845,6 +2903,20 @@ actor CameraCaptureService {
             "delivers_preview_sized": String(videoDataOutput.deliversPreviewSizedOutputBuffers),
             "automatic_dimensions": String(videoDataOutput.automaticallyConfiguresOutputBufferDimensions)
         ])
+    }
+
+    private func preferredVideoDataPixelFormat(for settings: ShotGuideCaptureSettings) -> OSType {
+        let available = Set(videoDataOutput.availableVideoPixelFormatTypes)
+        if settings.mode == .pano, available.contains(kCVPixelFormatType_32BGRA) {
+            return kCVPixelFormatType_32BGRA
+        }
+        if available.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+            return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
+        if available.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+            return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        }
+        return available.first ?? kCVPixelFormatType_32BGRA
     }
 
     private func makePhotoSettings(
@@ -3317,6 +3389,9 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
         if let value = photo.depthData {
             depthData = auxiliaryImageData(from: value.depthDataMap)
             metadata["depthDataAvailable"] = "true"
+            metadata["depthDataPixelFormat"] = String(
+                CVPixelBufferGetPixelFormatType(value.depthDataMap)
+            )
         } else {
             metadata["depthDataAvailable"] = "false"
         }

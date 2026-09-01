@@ -24,7 +24,8 @@ let package = Package(
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
         .library(name: "ImagePipeline", targets: ["ImagePipeline"]),
-        .library(name: "LUTKit", targets: ["LUTKit"])
+        .library(name: "LUTKit", targets: ["LUTKit"]),
+        .library(name: "PanoramaOpenCV", targets: ["PanoramaOpenCVBridge"])
     ],
     dependencies: [
         .package(path: "../Packages/CameraContracts"),
@@ -32,7 +33,8 @@ let package = Package(
         .package(path: "../Packages/CameraLUTKit"),
         .package(path: "../Packages/CameraQualityKit"),
         .package(path: "../Packages/CameraOverlayKit"),
-        .package(path: "../Packages/CameraPreviewKit")
+        .package(path: "../Packages/CameraPreviewKit"),
+        .package(url: "https://github.com/r0ml/JustTheBinary.git", from: "5.0.5")
     ],
     targets: [
         .target(
@@ -109,7 +111,13 @@ let package = Package(
         ),
         .target(
             name: "DualCameraEngine",
-            dependencies: ["CameraCore", "DeviceHealthKit", "ImagePipeline", "LUTKit"]
+            dependencies: [
+                "CameraCore",
+                "DeviceHealthKit",
+                "ImagePipeline",
+                "LUTKit",
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
+            ]
         ),
         .target(
             name: "CameraOverlayKit",
@@ -128,6 +136,19 @@ let package = Package(
             dependencies: [
                 .product(name: "CameraLUTCore", package: "CameraLUTKit"),
                 .product(name: "CameraLUTRender", package: "CameraLUTKit")
+            ]
+        ),
+        .target(
+            name: "PanoramaOpenCVBridge",
+            dependencies: [.product(name: "OpenCV", package: "JustTheBinary")],
+            path: "Sources/PanoramaOpenCVBridge",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("include")
+            ],
+            linkerSettings: [
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("Foundation")
             ]
         ),
         .testTarget(name: "CameraCoreTests", dependencies: ["CameraCore"]),

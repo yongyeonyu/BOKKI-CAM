@@ -38,6 +38,8 @@ struct GuideEditorView: View {
     @State private var rideHUDDragOrigin: CGPoint?
     @State private var rideHUDScaleOrigin: Double?
     @State private var isWaveformEditing = false
+    @State private var creatorPromptEditing = false
+    @State private var keyboardHeight: CGFloat = 0
     @State private var uiScreenInstanceID = UUID()
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
@@ -75,7 +77,12 @@ struct GuideEditorView: View {
     var body: some View {
         GeometryReader { proxy in
             let portraitLayout = proxy.size.height >= proxy.size.width
-            let multiPhotoPreviewTop = proxy.safeAreaInsets.top + (portraitLayout ? 126 : 82)
+            let safeTop = proxy.safeAreaInsets.top
+            let safeBottom = max(proxy.safeAreaInsets.bottom, keyboardHeight)
+            let safeContentHeight = max(1, proxy.size.height - safeTop - safeBottom)
+            let isCreatorPromptEditing = camera.settings.mode == .creator
+                && creatorPromptEditing
+            let multiPhotoPreviewTop = safeTop + (portraitLayout ? 126 : 82)
             let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -94,6 +101,9 @@ struct GuideEditorView: View {
                             roles: camera.multiPhotoRoles,
                             layout: camera.multiPhotoPreviewLayout,
                             thumbnails: camera.multiPhotoThumbnails,
+                            compositionPreviewImage: camera.multiPhotoCompositionPreviewImage,
+                            compositionPreviewState: camera.multiPhotoCompositionPreviewState,
+                            compositionFOV: camera.multiPhotoCompositionFOV,
                             appliedPhotoDimensions: camera.multiPhotoAppliedPhotoDimensions,
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
@@ -160,6 +170,9 @@ struct GuideEditorView: View {
                                 intensity: camera.lutIntensity,
                                 rotationAngle: camera.videoRotationAngle,
                                 mirrored: false,
+                                backgroundOnly: camera.settings.mode == .cinematic
+                                    || camera.settings.mode == .portrait,
+                                fillsBounds: true,
                                 onRendererFailure: { camera.selectLUT("identity") }
                             )
                         } else {
@@ -257,6 +270,7 @@ struct GuideEditorView: View {
                     PanoramaGuideOverlay(
                         isCapturing: camera.isPanoramaCapturing,
                         progress: camera.panoramaProgress,
+                        previewImage: camera.panoramaPreviewImage,
                         onToggleDirection: camera.togglePanoramaDirection
                     )
                     .ignoresSafeArea()
@@ -339,7 +353,7 @@ struct GuideEditorView: View {
                     .ignoresSafeArea()
                 }
 
-                if camera.settings.mode == .multiPhoto {
+                if camera.settings.mode == .multiPhoto && !isCreatorPromptEditing {
                     MultiPhotoPreviewLayoutBar(
                         selected: camera.multiPhotoPreviewLayout,
                         onSelect: camera.setMultiPhotoPreviewLayout
@@ -355,14 +369,22 @@ struct GuideEditorView: View {
                         fontSize: creatorFontSize,
                         speed: creatorSpeed,
                         opacity: creatorOpacity,
-                        isRecording: camera.isRecording
+                        isRecording: camera.isRecording,
+                        isEditing: $creatorPromptEditing
                     )
-                    .padding(.horizontal, 32)
-                    .padding(.vertical, 230)
+                    .modifier(
+                        CreatorPromptLayout(
+                            isEditing: isCreatorPromptEditing,
+                            width: proxy.size.width,
+                            top: safeTop,
+                            height: safeContentHeight
+                        )
+                    )
                 }
 
                 if camera.settings.mode.requiresVideoRecording,
                    camera.settings.mode != .timeLapse,
+                   !isCreatorPromptEditing,
                    !(camera.settings.mode == .dualCapture
                         && camera.settings.rideHUDEnabled
                         && camera.settings.rideHUDStyle == .dashboard) {
@@ -379,54 +401,14 @@ struct GuideEditorView: View {
                         .allowsHitTesting(false)
                 }
 
-                CameraControlsView(
-                    mode: modeBinding,
-                    settings: settingsBinding,
-                    isRecording: recordingBinding,
-                    isRecordingPaused: recordingPausedBinding,
-                    isExpanded: $controlsExpanded,
-                    capability: camera.capability,
-                    availableModes: camera.availableModes,
-                    availableLenses: camera.availableLenses,
-                    dualVideoOptions: camera.availableDualVideoOptions,
-                    dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
-                    dualBackVideoOptions: camera.availableDualBackVideoOptions,
-                    appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
-                    outputIsPortrait: portraitLayout,
-                    physicalOrientation: camera.physicalDeviceOrientation,
-                    recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
-                    recentResult: camera.recentResult,
-                    isCaptureDisabled: camera.accessState != .ready
-                        || camera.isBusy
-                        || camera.isModeTransitioning
-                        || (camera.settings.mode == .dualAspect
-                        && !camera.dualAspectLensCaptureEnabled)
-                        || (camera.settings.mode == .multiPhoto
-                            && !camera.multiPhotoCaptureEnabled),
-                    isCaptureReady: camera.accessState == .ready,
-                    resourceHealth: camera.resourceHealth,
-                    configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
-                    onCapture: camera.capture,
-                    onFlipCamera: camera.flipCamera,
-                    onRecentCapture: openPhotoLibrary,
-                    onPauseRecording: camera.toggleRecordingPause,
-                    onPhotoDuringRecording: camera.capturePhotoDuringRecording,
-                    onBurst: { camera.captureBurst() },
-                    onQuickTake: camera.startQuickTake,
-                    onDiagnostics: camera.exportDiagnostics,
-                    onLUT: { showingLUTPicker = true },
-                    // ShotGuide guides/editing/quality surfaces stay available in
-                    // the data model, but are intentionally hidden in camera parity.
-                    onAdvancedSettings: { showingAdvancedSettings = true },
-                    onGuides: {},
-                    onEdit: { isWaveformEditing.toggle() },
-                    onResourceStatus: { showingResourceStatus = true },
-                    onOverlayGridSlot: selectOverlayGridSlot,
-                    orientationLock: camera.orientationLock,
-                    onOrientationLockChanged: camera.setOrientationLock
-                )
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .ignoresSafeArea(edges: .bottom)
+                if !isCreatorPromptEditing {
+                    cameraControlsSurface(
+                        width: proxy.size.width,
+                        height: safeContentHeight,
+                        top: safeTop,
+                        isPortrait: portraitLayout
+                    )
+                }
 
                 if let editingOverlayGridSlot {
                     OverlayGridEditorView(
@@ -580,21 +562,17 @@ struct GuideEditorView: View {
             }
         }
         .background(.black)
-        .onAppear {
-            uiScreenInstanceID = UUID()
-            recordCameraScreenEvent("camera_ui_screen_appeared")
-            reconcileOverlayGridSelection()
-            camera.start()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            updateKeyboardHeight(from: notification)
         }
-        .onDisappear {
-            recordCameraScreenEvent("camera_ui_screen_disappeared")
-            camera.stop()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardHeight = 0
+            creatorPromptEditing = false
         }
+        .onAppear(perform: handleCameraAppear)
+        .onDisappear(perform: handleCameraDisappear)
         .onChange(of: camera.settings.mode) { oldMode, newMode in
-            recordCameraScreenEvent("camera_ui_mode_changed", fields: [
-                "old_mode": oldMode.rawValue,
-                "new_mode": newMode.rawValue
-            ])
+            handleCameraModeChange(oldMode, newMode)
         }
         .onChange(of: camera.activeCaptureGraph) { oldGraph, newGraph in
             recordCameraScreenEvent("camera_ui_graph_changed", fields: [
@@ -696,6 +674,99 @@ struct GuideEditorView: View {
             "layout": proxy.size.height >= proxy.size.width ? "portrait" : "landscape",
             "video_rotation": String(format: "%.1f", camera.videoRotationAngle),
             "interface_orientation": String(camera.cameraOrientationState.interfaceOrientation.rawValue)
+        ])
+    }
+
+    private func updateKeyboardHeight(from notification: Notification) {
+        guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return
+        }
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.windows.first(where: \.isKeyWindow) }
+            .first
+        let convertedFrame = window?.convert(frame, from: nil) ?? frame
+        let bottom = window?.bounds.maxY ?? UIScreen.main.bounds.maxY
+        keyboardHeight = max(0, bottom - convertedFrame.minY)
+        if keyboardHeight <= 0 {
+            creatorPromptEditing = false
+        }
+    }
+
+    private func handleCameraAppear() {
+        uiScreenInstanceID = UUID()
+        recordCameraScreenEvent("camera_ui_screen_appeared")
+        reconcileOverlayGridSelection()
+        camera.start()
+    }
+
+    private func handleCameraDisappear() {
+        recordCameraScreenEvent("camera_ui_screen_disappeared")
+        camera.stop()
+    }
+
+    private func cameraControlsSurface(
+        width: CGFloat,
+        height: CGFloat,
+        top: CGFloat,
+        isPortrait: Bool
+    ) -> some View {
+        CameraControlsView(
+            mode: modeBinding,
+            settings: settingsBinding,
+            isRecording: recordingBinding,
+            isRecordingPaused: recordingPausedBinding,
+            isExpanded: $controlsExpanded,
+            capability: camera.capability,
+            availableModes: camera.availableModes,
+            availableLenses: camera.availableLenses,
+            dualVideoOptions: camera.availableDualVideoOptions,
+            dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
+            dualBackVideoOptions: camera.availableDualBackVideoOptions,
+            appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
+            outputIsPortrait: isPortrait,
+            physicalOrientation: camera.physicalDeviceOrientation,
+            recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
+            recentResult: camera.recentResult,
+            isCaptureDisabled: camera.accessState != .ready
+                || camera.isBusy
+                || camera.isModeTransitioning
+                || (camera.settings.mode == .dualAspect
+                && !camera.dualAspectLensCaptureEnabled)
+                || (camera.settings.mode == .multiPhoto
+                    && !camera.multiPhotoCaptureEnabled),
+            isCaptureReady: camera.accessState == .ready,
+            resourceHealth: camera.resourceHealth,
+            configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
+            multiPhotoCompositionFOV: camera.multiPhotoCompositionFOV,
+            onCapture: camera.capture,
+            onFlipCamera: camera.flipCamera,
+            onRecentCapture: openPhotoLibrary,
+            onPauseRecording: camera.toggleRecordingPause,
+            onPhotoDuringRecording: camera.capturePhotoDuringRecording,
+            onBurst: { camera.captureBurst() },
+            onQuickTake: camera.startQuickTake,
+            onDiagnostics: camera.exportDiagnostics,
+            onLUT: { showingLUTPicker = true },
+            onAdvancedSettings: { showingAdvancedSettings = true },
+            onGuides: {},
+            onEdit: { isWaveformEditing.toggle() },
+            onResourceStatus: { showingResourceStatus = true },
+            onOverlayGridSlot: selectOverlayGridSlot,
+            onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
+            orientationLock: camera.orientationLock,
+            onOrientationLockChanged: camera.setOrientationLock
+        )
+        .frame(width: width, height: height)
+        .position(x: width / 2, y: top + height / 2)
+    }
+
+    private func handleCameraModeChange(_ oldMode: CameraMode, _ newMode: CameraMode) {
+        if newMode != .creator {
+            creatorPromptEditing = false
+        }
+        recordCameraScreenEvent("camera_ui_mode_changed", fields: [
+            "old_mode": oldMode.rawValue,
+            "new_mode": newMode.rawValue
         ])
     }
 
@@ -1506,6 +1577,7 @@ private struct CreatorTeleprompterOverlay: View {
     let speed: Double
     let opacity: Double
     let isRecording: Bool
+    @Binding var isEditing: Bool
     @State private var startedAt = Date()
     @FocusState private var editorFocused: Bool
 
@@ -1553,10 +1625,34 @@ private struct CreatorTeleprompterOverlay: View {
         .onChange(of: isRecording) { _, recording in
             if recording {
                 editorFocused = false
+                isEditing = false
                 startedAt = Date()
             }
         }
+        .onChange(of: editorFocused) { _, focused in
+            isEditing = focused
+        }
         .accessibilityElement(children: .contain)
+    }
+}
+
+private struct CreatorPromptLayout: ViewModifier {
+    let isEditing: Bool
+    let width: CGFloat
+    let top: CGFloat
+    let height: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEditing {
+            content
+                .frame(width: max(1, width - 6), height: height)
+                .position(x: width / 2, y: top + height / 2)
+        } else {
+            content
+                .padding(.horizontal, 32)
+                .padding(.vertical, 230)
+        }
     }
 }
 
@@ -2182,11 +2278,24 @@ private struct FocusReticle: View {
 private struct PanoramaGuideOverlay: View {
     let isCapturing: Bool
     let progress: PanoramaCaptureProgress
+    let previewImage: UIImage?
     let onToggleDirection: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
             Spacer()
+            if let previewImage {
+                Image(uiImage: previewImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 280, maxHeight: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(.white.opacity(0.35), lineWidth: 1)
+                    }
+                    .accessibilityLabel("실시간 파노라마 미리보기")
+            }
             HStack(spacing: 10) {
                 Button(action: onToggleDirection) {
                     Image(systemName: progress.direction < 0 ? "arrow.left" : "arrow.right")

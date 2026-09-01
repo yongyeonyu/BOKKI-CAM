@@ -2,6 +2,15 @@
   "originHash" : "c1958add31b4166ab6b26f8afa6fb0a55e308c7fe8acdf1dc14d35b5b37f5ff2",
   "pins" : [
     {
+      "identity" : "justthebinary",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/r0ml/JustTheBinary.git",
+      "state" : {
+        "revision" : "951c334b00de7c90f755c68d4496db8f1db6e96d",
+        "version" : "5.0.5"
+      }
+    },
+    {
       "identity" : "maplibre-gl-native-distribution",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/maplibre/maplibre-gl-native-distribution",

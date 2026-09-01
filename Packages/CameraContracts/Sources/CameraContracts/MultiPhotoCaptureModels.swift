@@ -1040,6 +1040,224 @@ public struct MultiPhotoDerivedAsset: Codable, Equatable, Sendable {
     }
 }
 
+public enum MultiPhotoCompositionFOV: String, Codable, CaseIterable, Hashable, Sendable {
+    case ultraWide
+    case wide
+    case telephoto
+
+    public var referenceRole: MultiCameraRole {
+        switch self {
+        case .ultraWide: .backUltraWide
+        case .wide: .backWide
+        case .telephoto: .backTelephoto
+        }
+    }
+
+    public var zoomFactor: Double {
+        switch self {
+        case .ultraWide: 0.5
+        case .wide: 1
+        case .telephoto: 3
+        }
+    }
+}
+
+public struct MultiPhotoIntrinsicCalibration: Codable, Equatable, Sendable {
+    public let focalLengthX: Double
+    public let focalLengthY: Double
+    public let principalPointX: Double
+    public let principalPointY: Double
+    public let distortionCoefficients: [Double]
+    public let fieldOfViewDegrees: Double
+
+    public init(
+        focalLengthX: Double = 1,
+        focalLengthY: Double = 1,
+        principalPointX: Double = 0.5,
+        principalPointY: Double = 0.5,
+        distortionCoefficients: [Double] = [],
+        fieldOfViewDegrees: Double = 0
+    ) {
+        self.focalLengthX = focalLengthX.isFinite && focalLengthX > 0 ? focalLengthX : 1
+        self.focalLengthY = focalLengthY.isFinite && focalLengthY > 0 ? focalLengthY : 1
+        self.principalPointX = principalPointX.isFinite ? principalPointX : 0.5
+        self.principalPointY = principalPointY.isFinite ? principalPointY : 0.5
+        self.distortionCoefficients = distortionCoefficients.filter(\.isFinite)
+        self.fieldOfViewDegrees = fieldOfViewDegrees.isFinite && fieldOfViewDegrees >= 0
+            ? fieldOfViewDegrees
+            : 0
+    }
+}
+
+public struct MultiPhotoExtrinsicTransform: Codable, Equatable, Sendable {
+    public let matrix: [Double]
+
+    public init(matrix: [Double] = [
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    ]) {
+        self.matrix = matrix.count == 16 && matrix.allSatisfy(\.isFinite)
+            ? matrix
+            : [
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 1, 0,
+                0, 0, 0, 1
+            ]
+    }
+}
+
+public struct MultiPhotoLensCalibration: Codable, Equatable, Sendable {
+    public let zoomFactor: Double
+    public let scale: Double
+    public let offsetX: Double
+    public let offsetY: Double
+    public let rotationDegrees: Double
+    public let intrinsic: MultiPhotoIntrinsicCalibration
+    public let extrinsicTransform: MultiPhotoExtrinsicTransform
+    public let orientationDegrees: Double
+    public let isMirrored: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case zoomFactor, scale, offsetX, offsetY, rotationDegrees
+        case intrinsic, extrinsicTransform, orientationDegrees, isMirrored
+    }
+
+    public init(
+        zoomFactor: Double,
+        scale: Double = 1,
+        offsetX: Double = 0,
+        offsetY: Double = 0,
+        rotationDegrees: Double = 0,
+        intrinsic: MultiPhotoIntrinsicCalibration = .init(),
+        extrinsicTransform: MultiPhotoExtrinsicTransform = .init(),
+        orientationDegrees: Double = 0,
+        isMirrored: Bool = false
+    ) {
+        self.zoomFactor = zoomFactor.isFinite && zoomFactor > 0 ? zoomFactor : 1
+        self.scale = scale.isFinite && scale > 0 ? scale : 1
+        self.offsetX = offsetX.isFinite ? offsetX : 0
+        self.offsetY = offsetY.isFinite ? offsetY : 0
+        self.rotationDegrees = rotationDegrees.isFinite ? rotationDegrees : 0
+        self.intrinsic = intrinsic
+        self.extrinsicTransform = extrinsicTransform
+        self.orientationDegrees = orientationDegrees.isFinite ? orientationDegrees : 0
+        self.isMirrored = isMirrored
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            zoomFactor: try values.decodeIfPresent(Double.self, forKey: .zoomFactor) ?? 1,
+            scale: try values.decodeIfPresent(Double.self, forKey: .scale) ?? 1,
+            offsetX: try values.decodeIfPresent(Double.self, forKey: .offsetX) ?? 0,
+            offsetY: try values.decodeIfPresent(Double.self, forKey: .offsetY) ?? 0,
+            rotationDegrees: try values.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0,
+            intrinsic: try values.decodeIfPresent(
+                MultiPhotoIntrinsicCalibration.self,
+                forKey: .intrinsic
+            ) ?? .init(),
+            extrinsicTransform: try values.decodeIfPresent(
+                MultiPhotoExtrinsicTransform.self,
+                forKey: .extrinsicTransform
+            ) ?? .init(),
+            orientationDegrees: try values.decodeIfPresent(
+                Double.self,
+                forKey: .orientationDegrees
+            ) ?? 0,
+            isMirrored: try values.decodeIfPresent(Bool.self, forKey: .isMirrored) ?? false
+        )
+    }
+}
+
+public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
+    public let version: String
+    public let modelIdentifier: String?
+    public let lenses: [MultiCameraRole: MultiPhotoLensCalibration]
+
+    public init(
+        version: String,
+        modelIdentifier: String? = nil,
+        lenses: [MultiCameraRole: MultiPhotoLensCalibration]
+    ) {
+        self.version = version
+        self.modelIdentifier = modelIdentifier
+        self.lenses = lenses
+    }
+
+    public func calibration(for role: MultiCameraRole) -> MultiPhotoLensCalibration? {
+        lenses[role]
+    }
+
+    public static let baseline = MultiPhotoCalibrationProfile(
+        version: "baseline-v1",
+        lenses: [
+            .backUltraWide: MultiPhotoLensCalibration(zoomFactor: 0.5),
+            .backWide: MultiPhotoLensCalibration(zoomFactor: 1),
+            .backTelephoto: MultiPhotoLensCalibration(zoomFactor: 3)
+        ]
+    )
+}
+
+public struct MultiPhotoCompositionRequest: Codable, Equatable, Sendable {
+    public let targetFOV: MultiPhotoCompositionFOV
+    public let outputDimensions: MultiPhotoDimensions?
+    public let calibration: MultiPhotoCalibrationProfile
+
+    public init(
+        targetFOV: MultiPhotoCompositionFOV = .ultraWide,
+        outputDimensions: MultiPhotoDimensions? = nil,
+        calibration: MultiPhotoCalibrationProfile = .baseline
+    ) {
+        self.targetFOV = targetFOV
+        self.outputDimensions = outputDimensions
+        self.calibration = calibration
+    }
+
+    public var calibrationVersion: String { calibration.version }
+}
+
+public struct MultiPhotoCompositionAsset: Codable, Equatable, Sendable {
+    public let id: String
+    public let sourceAssetIDs: [String]
+    public let targetFOV: MultiPhotoCompositionFOV
+    public let referenceRole: MultiCameraRole
+    public let calibrationVersion: String
+    public let dimensions: MultiPhotoDimensions
+    public let cropRect: MultiPhotoNormalizedRect
+    public let registrationResidualPixels: Double
+    public let confidence: Double
+    public let byteCount: Int
+
+    public init(
+        id: String,
+        sourceAssetIDs: [String],
+        targetFOV: MultiPhotoCompositionFOV,
+        referenceRole: MultiCameraRole,
+        calibrationVersion: String,
+        dimensions: MultiPhotoDimensions,
+        cropRect: MultiPhotoNormalizedRect = .init(x: 0, y: 0, width: 1, height: 1),
+        registrationResidualPixels: Double,
+        confidence: Double,
+        byteCount: Int
+    ) {
+        self.id = id
+        self.sourceAssetIDs = sourceAssetIDs
+        self.targetFOV = targetFOV
+        self.referenceRole = referenceRole
+        self.calibrationVersion = calibrationVersion
+        self.dimensions = dimensions
+        self.cropRect = cropRect
+        self.registrationResidualPixels = registrationResidualPixels.isFinite
+            ? max(0, registrationResidualPixels)
+            : 0
+        self.confidence = confidence.isFinite ? min(max(confidence, 0), 1) : 0
+        self.byteCount = max(0, byteCount)
+    }
+}
+
 public struct MultiPhotoManifestError: Codable, Equatable, Sendable {
     public let assetID: String
     public let role: MultiCameraRole
@@ -1065,11 +1283,12 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
     public let assets: [MultiPhotoAsset]
     public let lutConfiguration: MultiPhotoLUTConfiguration
     public let derivedAssets: [MultiPhotoDerivedAsset]
+    public let compositionAssets: [MultiPhotoCompositionAsset]?
     public let errors: [MultiPhotoManifestError]
 
     private enum CodingKeys: String, CodingKey {
         case takeID, plan, commonStart, phaseTimings, assets, lutConfiguration
-        case derivedAssets, errors
+        case derivedAssets, compositionAssets, errors
     }
 
     public init(
@@ -1080,6 +1299,7 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         assets: [MultiPhotoAsset] = [],
         lutConfiguration: MultiPhotoLUTConfiguration = .init(),
         derivedAssets: [MultiPhotoDerivedAsset] = [],
+        compositionAssets: [MultiPhotoCompositionAsset]? = nil,
         errors: [MultiPhotoManifestError] = []
     ) {
         self.takeID = takeID
@@ -1089,6 +1309,7 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         self.assets = assets
         self.lutConfiguration = lutConfiguration
         self.derivedAssets = derivedAssets
+        self.compositionAssets = compositionAssets
         self.errors = errors
     }
 
@@ -1101,6 +1322,7 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         assets = try values.decodeIfPresent([MultiPhotoAsset].self, forKey: .assets) ?? []
         lutConfiguration = try values.decodeIfPresent(MultiPhotoLUTConfiguration.self, forKey: .lutConfiguration) ?? .init()
         derivedAssets = try values.decodeIfPresent([MultiPhotoDerivedAsset].self, forKey: .derivedAssets) ?? []
+        compositionAssets = try values.decodeIfPresent([MultiPhotoCompositionAsset].self, forKey: .compositionAssets)
         errors = try values.decodeIfPresent([MultiPhotoManifestError].self, forKey: .errors) ?? []
     }
 

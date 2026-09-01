@@ -1,6 +1,7 @@
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
 import enum CameraCore.CaptureOutputStoragePolicy
+import enum CameraCore.MultiPhotoCompositionFOV
 import CameraUI
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
@@ -93,6 +94,31 @@ private struct ModePickerCenterPreferenceKey: PreferenceKey {
     }
 }
 
+private struct CameraVideoRulerOption: Hashable, Identifiable {
+    let resolution: CaptureVideoResolution
+    let frameRate: Double
+
+    var id: String {
+        "\(resolution.rawValue)-\(Int(frameRate))"
+    }
+
+    var displayLabel: String {
+        "\(resolution.shortRulerLabel) \(Int(frameRate))"
+    }
+}
+
+private extension CaptureVideoResolution {
+    var shortRulerLabel: String {
+        guard !isAutomatic else { return "자동" }
+        switch max(width, height) {
+        case 3_840...: return "4K"
+        case 1_920...: return "1080p"
+        case 1_280...: return "720p"
+        default: return "\(max(width, height))p"
+        }
+    }
+}
+
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -113,6 +139,9 @@ struct CameraControlsView: View {
     @State private var modePickerDragOccurred = false
     @State private var showingVideoFormatPicker = false
     @State private var showingGridDimensionPicker = false
+    @State private var videoRulerDragOffset: CGFloat = 0
+    @State private var videoRulerBaseIndex: Int?
+    @State private var videoRulerDragging = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -134,6 +163,7 @@ struct CameraControlsView: View {
     let isCaptureReady: Bool
     let resourceHealth: CameraResourceHealth
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
+    let multiPhotoCompositionFOV: MultiPhotoCompositionFOV
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -149,6 +179,7 @@ struct CameraControlsView: View {
     let onResourceStatus: () -> Void
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
+    let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
@@ -177,6 +208,7 @@ struct CameraControlsView: View {
         isCaptureReady: Bool = false,
         resourceHealth: CameraResourceHealth = .unavailable,
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
+        multiPhotoCompositionFOV: MultiPhotoCompositionFOV = .ultraWide,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -192,6 +224,7 @@ struct CameraControlsView: View {
         onResourceStatus: @escaping () -> Void = {},
         onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
+        onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
     ) {
@@ -215,6 +248,7 @@ struct CameraControlsView: View {
         self.isCaptureReady = isCaptureReady
         self.resourceHealth = resourceHealth
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
+        self.multiPhotoCompositionFOV = multiPhotoCompositionFOV
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -230,6 +264,7 @@ struct CameraControlsView: View {
         self.onResourceStatus = onResourceStatus
         self.onOverlayGridSlot = onOverlayGridSlot
         self.onSettingsChanged = onSettingsChanged
+        self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
     }
@@ -268,7 +303,6 @@ struct CameraControlsView: View {
         .padding(.trailing, 8)
         .padding(.top, 12)
         .padding(.bottom, 18)
-        .offset(y: -21)
     }
 
     private var topLeadingStatusGroup: some View {
@@ -602,6 +636,40 @@ struct CameraControlsView: View {
         return availableVideoResolutions
     }
 
+    private var videoRulerOptions: [CameraVideoRulerOption] {
+        guard mode == .slowMotion || mode == .timeLapse else { return [] }
+        let frameRates: [Double] = mode == .slowMotion ? [120, 240] : [30]
+        let options = activeCameraFormats.flatMap { format in
+            frameRates.compactMap { frameRate -> CameraVideoRulerOption? in
+                guard format.minimumFrameRate <= frameRate,
+                      format.maximumFrameRate >= frameRate else { return nil }
+                return CameraVideoRulerOption(
+                    resolution: CaptureVideoResolution(width: format.width, height: format.height),
+                    frameRate: frameRate
+                )
+            }
+        }
+        let unique = Array(Set(options)).sorted {
+            if $0.resolution.pixelCount != $1.resolution.pixelCount {
+                return $0.resolution.pixelCount < $1.resolution.pixelCount
+            }
+            return $0.frameRate < $1.frameRate
+        }
+        if !unique.isEmpty { return unique }
+        return [CameraVideoRulerOption(
+            resolution: settings.videoResolution,
+            frameRate: settings.frameRate
+        )]
+    }
+
+    private var selectedVideoRulerIndex: Int {
+        guard let index = videoRulerOptions.firstIndex(where: {
+            $0.resolution == settings.videoResolution
+                && abs($0.frameRate - settings.frameRate) < 0.1
+        }) else { return 0 }
+        return index
+    }
+
     private var videoCodecChoices: [CaptureVideoCodec] {
         mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
     }
@@ -627,6 +695,96 @@ struct CameraControlsView: View {
             settings.frameRate = replacement
         }
         notifySettingsChanged()
+    }
+
+    private func selectVideoRulerOption(_ option: CameraVideoRulerOption) {
+        guard mode == .slowMotion || mode == .timeLapse else { return }
+        guard videoRulerOptions.contains(option) else { return }
+        settings.videoResolution = option.resolution
+        settings.frameRate = option.frameRate
+        notifySettingsChanged()
+    }
+
+    private var videoResolutionRuler: some View {
+        let options = videoRulerOptions
+        return GeometryReader { proxy in
+            let baseIndex = videoRulerBaseIndex ?? selectedVideoRulerIndex
+            let selectedOption: CameraVideoRulerOption? = options.indices.contains(selectedVideoRulerIndex)
+                ? options[selectedVideoRulerIndex]
+                : nil
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(.white.opacity(0.42), lineWidth: 1)
+                    .frame(height: CameraUIControlMetrics.resolutionRulerHeight)
+
+                ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                    let isSelected = option == selectedOption
+                    VStack(spacing: 1) {
+                        Text(option.displayLabel)
+                            .font(.system(size: 9, weight: isSelected ? .bold : .medium).monospacedDigit())
+                            .foregroundStyle(isSelected ? .yellow : .white.opacity(0.72))
+                            .lineLimit(1)
+                        Capsule()
+                            .fill(isSelected ? Color.yellow : Color.white.opacity(0.58))
+                            .frame(width: 1, height: isSelected ? 8 : 5)
+                    }
+                    .frame(width: CameraUIControlMetrics.resolutionRulerTickSpacing * 4)
+                    .position(
+                        x: proxy.size.width / 2
+                            + CGFloat(index - baseIndex) * CameraUIControlMetrics.resolutionRulerTickSpacing * 4
+                            + videoRulerDragOffset,
+                        y: proxy.size.height / 2
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectVideoRulerOption(option) }
+                }
+
+                Rectangle()
+                    .fill(.yellow)
+                    .frame(width: 2, height: proxy.size.height - 4)
+                    .allowsHitTesting(false)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        if !videoRulerDragging {
+                            videoRulerDragging = true
+                            videoRulerBaseIndex = selectedVideoRulerIndex
+                        }
+                        videoRulerDragOffset = value.translation.width
+                        updateVideoRulerSelection(value.translation.width)
+                    }
+                    .onEnded { _ in
+                        withAnimation(.snappy(duration: 0.18)) {
+                            videoRulerDragOffset = 0
+                            videoRulerBaseIndex = nil
+                            videoRulerDragging = false
+                        }
+                    }
+            )
+        }
+        .frame(height: CameraUIControlMetrics.resolutionRulerHeight)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.videoFormatRuler")
+        .accessibilityLabel("해상도 및 프레임 레이트")
+        .accessibilityValue(
+            videoRulerOptions.indices.contains(selectedVideoRulerIndex)
+                ? videoRulerOptions[selectedVideoRulerIndex].displayLabel
+                : "사용할 수 없음"
+        )
+    }
+
+    private func updateVideoRulerSelection(_ translation: CGFloat) {
+        guard let baseIndex = videoRulerBaseIndex, !videoRulerOptions.isEmpty else { return }
+        let stride = CameraUIControlMetrics.resolutionRulerTickSpacing * 4
+        let index = min(
+            max(Int((CGFloat(baseIndex) - translation / stride).rounded()), 0),
+            videoRulerOptions.count - 1
+        )
+        selectVideoRulerOption(videoRulerOptions[index])
     }
 
     private func dualOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
@@ -846,6 +1004,20 @@ struct CameraControlsView: View {
                     }
                 }
                 .disabled(isRecording)
+                if mode == .multiPhoto {
+                    settingMenu(
+                        title: "합성 화각",
+                        value: multiPhotoCompositionFOVTitle(multiPhotoCompositionFOV)
+                    ) {
+                        ForEach(MultiPhotoCompositionFOV.allCases, id: \.self) { fov in
+                            Button(multiPhotoCompositionFOVTitle(fov)) {
+                                onMultiPhotoCompositionFOVChanged(fov)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("shotguide.camera.multiPhotoCompositionFOV")
+                    .disabled(isRecording)
+                }
                 if mode.usesMultiCamSession {
                     settingMenu(
                         title: cameraUIString("camera.output.audioFiles"),
@@ -1721,93 +1893,116 @@ struct CameraControlsView: View {
     }
 
     private var shutterBar: some View {
-        ZStack {
-            if isRecording && mode != .timeLapse {
-                HStack {
-                    Button(action: onPauseRecording) {
-                        Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
-                            .font(.title2.weight(.semibold))
-                            .frame(width: 52, height: 52)
-                            .background(.black.opacity(0.42), in: Circle())
-                    }
-                    .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
-
-                    Spacer(minLength: 0)
-
-                    Button(action: onPhotoDuringRecording) {
-                        Image(systemName: "camera.fill")
-                            .font(.title2.weight(.semibold))
-                            .frame(width: 52, height: 52)
-                            .background(.black.opacity(0.42), in: Circle())
-                    }
-                    .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
-                    .accessibilityValue(
-                        mode.supportsPhotoDuringRecording
-                            ? ""
-                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                    )
-                    .accessibilityHint(
-                        mode.supportsPhotoDuringRecording
-                            ? ""
-                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                    )
-                    .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
-                    .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
-                    .opacity(
-                        isCaptureDisabled || !mode.supportsPhotoDuringRecording
-                            ? 0.45
-                            : 1
-                    )
-                }
-                .frame(maxWidth: .infinity)
-            }
-
-            Button {
-                guard !modePickerDragging, !modePickerDragOccurred else { return }
-                recordControlAction(
-                    "capture_pressed",
-                    surface: "shutter",
-                    fields: ["capture_state": isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle")]
-                )
-                onCapture()
-            } label: {
-                CameraCaptureVisual(
-                    style: mode.usesVideoShutter || isRecording
-                        ? .video(isRecording: isRecording)
-                        : .photo
-                )
-            }
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.35)
-                    .sequenced(before: DragGesture(minimumDistance: 0))
-                    .onChanged { value in
-                        guard !isCaptureDisabled, mode.isPhotoMode, capability.supportsQuickTake else { return }
-                        if case .second(true, _) = value, !quickTakeGestureStarted {
-                            quickTakeGestureStarted = true
-                            onQuickTake()
+        VStack(spacing: CameraUIControlMetrics.modeTextToShutterGap) {
+            ZStack {
+                if isRecording && mode != .timeLapse {
+                    HStack {
+                        Button(action: onPauseRecording) {
+                            Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
+                                .font(.title2.weight(.semibold))
+                                .frame(width: 52, height: 52)
+                                .background(.black.opacity(0.42), in: Circle())
                         }
+                        .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
+
+                        Spacer(minLength: 0)
+
+                        Button(action: onPhotoDuringRecording) {
+                            Image(systemName: "camera.fill")
+                                .font(.title2.weight(.semibold))
+                                .frame(width: 52, height: 52)
+                                .background(.black.opacity(0.42), in: Circle())
+                        }
+                        .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
+                        .accessibilityValue(
+                            mode.supportsPhotoDuringRecording
+                                ? ""
+                                : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                        )
+                        .accessibilityHint(
+                            mode.supportsPhotoDuringRecording
+                                ? ""
+                                : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                        )
+                        .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
+                        .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
+                        .opacity(
+                            isCaptureDisabled || !mode.supportsPhotoDuringRecording
+                                ? 0.45
+                                : 1
+                        )
                     }
-                    .onEnded { value in
-                        if quickTakeGestureStarted {
-                            quickTakeGestureStarted = false
-                            onCapture()
-                        } else if case .second(true, _) = value {
-                            quickTakeGestureStarted = false
-                    }
+                    .frame(maxWidth: .infinity)
                 }
-            )
-            .disabled(isCaptureDisabled)
-            .opacity(isCaptureDisabled ? 0.5 : 1)
-            .accessibilityLabel((mode.usesVideoShutter || isRecording) ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start")) : cameraUIString("camera.capture.photo"))
-            .accessibilityHint((mode.usesVideoShutter || isRecording) ? cameraUIString("camera.capture.videoHint") : cameraUIString("camera.capture.photoHint"))
-            .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
-            .accessibilityIdentifier(CameraUIAccessibilityID.capture)
+
+                VStack(spacing: CameraUIControlMetrics.captureRailGap) {
+                    if mode == .slowMotion || mode == .timeLapse {
+                        videoResolutionRuler
+                    }
+                    captureButton
+                }
+            }
+            .frame(height: mode == .slowMotion || mode == .timeLapse ? 108 : 82)
 
             shutterModeTitle
-
+                .frame(
+                    width: CameraUIControlMetrics.modeItemWidth,
+                    height: CameraUIControlMetrics.modeItemHeight
+                )
         }
         .padding(.horizontal, 28)
-        .frame(height: 96)
+        .frame(height: mode == .slowMotion || mode == .timeLapse ? 136 : 110)
+    }
+
+    private var captureButton: some View {
+        Button {
+            guard !modePickerDragging, !modePickerDragOccurred else { return }
+            recordControlAction(
+                "capture_pressed",
+                surface: "shutter",
+                fields: ["capture_state": isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle")]
+            )
+            onCapture()
+        } label: {
+            CameraCaptureVisual(
+                style: mode.usesVideoShutter || isRecording
+                    ? .video(isRecording: isRecording)
+                    : .photo
+            )
+        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.35)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { value in
+                    guard !isCaptureDisabled, mode.isPhotoMode, capability.supportsQuickTake else { return }
+                    if case .second(true, _) = value, !quickTakeGestureStarted {
+                        quickTakeGestureStarted = true
+                        onQuickTake()
+                    }
+                }
+                .onEnded { value in
+                    if quickTakeGestureStarted {
+                        quickTakeGestureStarted = false
+                        onCapture()
+                    } else if case .second(true, _) = value {
+                        quickTakeGestureStarted = false
+                    }
+                }
+        )
+        .disabled(isCaptureDisabled)
+        .opacity(isCaptureDisabled ? 0.5 : 1)
+        .accessibilityLabel(
+            (mode.usesVideoShutter || isRecording)
+                ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start"))
+                : cameraUIString("camera.capture.photo")
+        )
+        .accessibilityHint(
+            (mode.usesVideoShutter || isRecording)
+                ? cameraUIString("camera.capture.videoHint")
+                : cameraUIString("camera.capture.photoHint")
+        )
+        .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
+        .accessibilityIdentifier(CameraUIAccessibilityID.capture)
     }
 
     private var bottomControls: some View {
@@ -1817,15 +2012,15 @@ struct CameraControlsView: View {
             ZStack(alignment: .bottom) {
                 bottomBar
                     .frame(height: 72)
+                    .offset(y: 8)
 
                 shutterBar
-                    .offset(y: 12 - shutterRadius)
+                    .offset(y: -34)
 
                 modePicker
-                    .frame(height: 72)
                     .offset(y: 25)
             }
-            .frame(height: 108)
+            .frame(height: 160)
             .contentShape(Rectangle())
             .simultaneousGesture(bottomModeDragGesture, including: .all)
             .onChange(of: modePickerDragInProgress) { wasInProgress, isInProgress in
@@ -1848,14 +2043,8 @@ struct CameraControlsView: View {
                 )
             }
         }
-        .frame(height: 176)
-        .offset(y: -6)
-        .ignoresSafeArea(edges: .bottom)
+        .frame(height: 218)
         .contentShape(Rectangle())
-    }
-
-    private var shutterRadius: CGFloat {
-        mode.usesVideoShutter || isRecording ? 39 : 41
     }
 
     private var bottomBar: some View {
@@ -1923,14 +2112,14 @@ struct CameraControlsView: View {
     private var shutterModeTitle: some View {
         Text(displayedShutterMode.title)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
-            .foregroundStyle(.clear)
+            .foregroundStyle(.white)
             .lineLimit(2)
             .minimumScaleFactor(0.65)
             .allowsTightening(true)
             .multilineTextAlignment(.center)
-            .frame(width: 58)
+            .frame(width: CameraUIControlMetrics.modeTextWidth)
+            .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
             .allowsHitTesting(false)
-            .accessibilityHidden(false)
             .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
             .accessibilityValue(mode.rawValue)
     }
@@ -2083,15 +2272,35 @@ struct CameraControlsView: View {
 
     private var zoomRange: ClosedRange<Double> {
         if mode == .cinematic,
+           capability.cinematicMinimumZoomFactor.isFinite,
+           capability.cinematicMaximumZoomFactor.isFinite,
            capability.cinematicMinimumZoomFactor > 0,
-           capability.cinematicMaximumZoomFactor >= capability.cinematicMinimumZoomFactor {
-            return capability.cinematicMinimumZoomFactor...min(
-                15,
-                capability.cinematicMaximumZoomFactor
-            )
+           capability.cinematicMaximumZoomFactor >= capability.cinematicMinimumZoomFactor,
+           capability.cinematicMinimumZoomFactor <= 15 {
+            let minimum = min(14.9, max(0.1, capability.cinematicMinimumZoomFactor))
+            let maximum = min(15, max(minimum + 0.1, capability.cinematicMaximumZoomFactor))
+            return minimum...maximum
         }
-        let minimum = max(0.1, availableLenses.map(\.minimumZoomFactor).min() ?? 0.5)
-        let maximum = min(15, max(minimum, availableLenses.map(\.maximumZoomFactor).max() ?? 10))
+        let minimum = min(
+            14.9,
+            max(
+                0.1,
+                availableLenses
+                    .map(\.minimumZoomFactor)
+                    .filter { $0.isFinite }
+                    .min() ?? 0.5
+            )
+        )
+        let maximum = min(
+            15,
+            max(
+                minimum + 0.1,
+                availableLenses
+                    .map(\.maximumZoomFactor)
+                    .filter { $0.isFinite }
+                    .max() ?? 10
+            )
+        )
         return minimum...maximum
     }
 
@@ -2106,7 +2315,9 @@ struct CameraControlsView: View {
     private var manualISORange: ClosedRange<Double> {
         let minimum = Double(capability.minimumISO)
         let maximum = Double(capability.maximumISO)
-        return minimum > 0 && maximum >= minimum ? minimum...maximum : 25...3_200
+        return minimum.isFinite && maximum.isFinite && minimum > 0 && maximum >= minimum
+            ? minimum...max(minimum + 1, maximum)
+            : 25...3_200
     }
 
     private var manualISOBinding: Binding<Double> {
@@ -2236,7 +2447,9 @@ struct CameraControlsView: View {
     private var cinematicApertureRange: ClosedRange<Double> {
         let minimum = Double(capability.cinematicMinimumAperture)
         let maximum = Double(capability.cinematicMaximumAperture)
-        return minimum > 0 && maximum >= minimum ? minimum...maximum : 1.4...16
+        return minimum.isFinite && maximum.isFinite && minimum > 0 && maximum >= minimum
+            ? minimum...max(minimum + 0.1, maximum)
+            : 1.4...16
     }
 
     private var cinematicApertureBinding: Binding<Double> {
@@ -2422,6 +2635,14 @@ struct CameraControlsView: View {
         switch mode {
         case .hardwareOnly: cameraUIString("camera.multiCamProcessing.hardwareOnly")
         case .softwareAndHardware: cameraUIString("camera.multiCamProcessing.softwareAndHardware")
+        }
+    }
+
+    private func multiPhotoCompositionFOVTitle(_ fov: MultiPhotoCompositionFOV) -> String {
+        switch fov {
+        case .ultraWide: "0.5x 전체 화각"
+        case .wide: "1x 표준 화각"
+        case .telephoto: "3x 망원 화각"
         }
     }
 

@@ -104,6 +104,71 @@ final class CameraMediaProcessingTests: XCTestCase {
         }
     }
 
+    func testMultiPhotoCompositionProducesAllTargetFOVsAndTracksSources() throws {
+        let original = makePlainJPEG()
+        let dataByRole = Dictionary(uniqueKeysWithValues: [
+            (MultiCameraRole.backUltraWide, original),
+            (MultiCameraRole.backWide, original),
+            (MultiCameraRole.backTelephoto, original)
+        ])
+        let assetIDsByRole = Dictionary(uniqueKeysWithValues: [
+            (MultiCameraRole.backUltraWide, "ultra-original"),
+            (MultiCameraRole.backWide, "wide-original"),
+            (MultiCameraRole.backTelephoto, "tele-original")
+        ])
+        let calibration = MultiPhotoCalibrationProfile(
+            version: "fixture-v2",
+            lenses: [
+                .backUltraWide: MultiPhotoLensCalibration(
+                    zoomFactor: 0.5,
+                    intrinsic: MultiPhotoIntrinsicCalibration(
+                        distortionCoefficients: [0.02, 0.001, 0]
+                    )
+                ),
+                .backWide: MultiPhotoLensCalibration(zoomFactor: 1),
+                .backTelephoto: MultiPhotoLensCalibration(zoomFactor: 3)
+            ]
+        )
+        let processor = MultiPhotoCompositionProcessor()
+
+        for fov in MultiPhotoCompositionFOV.allCases {
+            let result = try processor.process(
+                originalDataByRole: dataByRole,
+                assetIDsByRole: assetIDsByRole,
+                request: MultiPhotoCompositionRequest(
+                    targetFOV: fov,
+                    outputDimensions: MultiPhotoDimensions(width: 8, height: 6),
+                    calibration: calibration
+                ),
+                outputFormat: .jpeg
+            )
+            XCTAssertEqual(result.asset.targetFOV, fov)
+            XCTAssertEqual(result.asset.referenceRole, fov.referenceRole)
+            XCTAssertEqual(result.asset.calibrationVersion, "fixture-v2")
+            XCTAssertEqual(result.asset.sourceAssetIDs.count, 3)
+            XCTAssertEqual(result.asset.dimensions, MultiPhotoDimensions(width: 8, height: 6))
+            XCTAssertEqual(result.asset.byteCount, result.data.count)
+            XCTAssertFalse(result.data.isEmpty)
+        }
+    }
+
+    func testMultiPhotoCompositionRejectsIncompleteSourceSet() throws {
+        XCTAssertThrowsError(try MultiPhotoCompositionProcessor().process(
+            originalDataByRole: [
+                .backUltraWide: makePlainJPEG(),
+                .backWide: makePlainJPEG()
+            ],
+            assetIDsByRole: [
+                .backUltraWide: "ultra-original",
+                .backWide: "wide-original"
+            ],
+            request: MultiPhotoCompositionRequest(),
+            outputFormat: .jpeg
+        )) { error in
+            XCTAssertEqual(error as? MultiPhotoCompositionError, .missingRole(.backTelephoto))
+        }
+    }
+
     private func makeOrientedJPEG() throws -> Data {
         let source = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.1))
             .cropped(to: CGRect(x: 0, y: 0, width: 2, height: 1))

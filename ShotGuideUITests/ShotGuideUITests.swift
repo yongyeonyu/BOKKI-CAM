@@ -2,15 +2,30 @@ import XCTest
 
 final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
+    private var systemDialogMonitor: NSObjectProtocol?
 
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideControlsExpanded", "-ShotGuideCameraDemo"]
+        systemDialogMonitor = addUIInterruptionMonitor(withDescription: "Camera and microphone permission") { alert in
+            for label in ["허용", "앱 사용 중 허용", "Allow", "Allow While Using the App"] {
+                let button = alert.buttons[label]
+                if button.exists {
+                    button.tap()
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     override func tearDownWithError() throws {
         app?.terminate()
+        if let systemDialogMonitor {
+            removeUIInterruptionMonitor(systemDialogMonitor)
+        }
+        systemDialogMonitor = nil
         app = nil
     }
 
@@ -549,7 +564,8 @@ final class ShotGuideUITests: XCTestCase {
             "photo",
             "-ShotGuideUITestSkipPhotoSave"
         ]
-        launchAndAssertSurface()
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         RunLoop.current.run(until: Date().addingTimeInterval(2))
 
         let capture = app.buttons["shotguide.capture"]
@@ -956,14 +972,29 @@ final class ShotGuideUITests: XCTestCase {
 
         let controls = launch()
         XCTAssertEqual(controls.modePicker.value as? String, "photo")
+        let available = cameraModeIDs.filter { modeID in
+            app.buttons["shotguide.camera.mode.\(modeID)"].waitForExistence(timeout: 1)
+        }
+        guard let photoIndex = available.firstIndex(of: "photo"),
+              photoIndex + 1 < available.count else {
+            XCTFail("사진 다음 인접 모드가 capability에 노출되지 않았습니다: \(available)")
+            return
+        }
+        let adjacentMode = available[photoIndex + 1]
         drag(controls.recent, horizontalOffset: -50)
-        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
+        XCTAssertEqual(
+            waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30),
+            adjacentMode
+        )
 
         drag(controls.flip, horizontalOffset: 50)
-        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "portrait", timeout: 30), "photo")
+        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: adjacentMode, timeout: 30), "photo")
 
         drag(controls.capture, horizontalOffset: -50)
-        XCTAssertEqual(waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30), "portrait")
+        XCTAssertEqual(
+            waitForValueChange(in: controls.modePicker, from: "photo", timeout: 30),
+            adjacentMode
+        )
         XCTAssertTrue(
             waitForCaptureState("idle", capture: controls.capture, timeout: 45),
             "촬영 버튼이 모드 재초기화 완료 후 idle로 복귀해야 합니다."
@@ -1009,8 +1040,7 @@ final class ShotGuideUITests: XCTestCase {
             "photo",
             "-ShotGuideUITestSkipPhotoSave"
         ]
-        app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        launchAndAssertSurface()
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         keepScreenshot("CAM30SNP01 coordinate initial photo")
         drag(
@@ -1034,10 +1064,11 @@ final class ShotGuideUITests: XCTestCase {
         try XCTSkipIf(isSimulator, "실제 센서 프리뷰와 camera graph 전환은 실제 iPhone에서 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
 
-        func drag(from start: CGVector, to end: CGVector, screenshotName: String) {
-            app.coordinate(withNormalizedOffset: start).press(
+        func drag(_ modePicker: XCUIElement, horizontalOffset: CGFloat, screenshotName: String) {
+            let start = modePicker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(
                 forDuration: 0.05,
-                thenDragTo: app.coordinate(withNormalizedOffset: end),
+                thenDragTo: start.withOffset(CGVector(dx: horizontalOffset, dy: 0)),
                 withVelocity: .fast,
                 thenHoldForDuration: 0
             )
@@ -1053,21 +1084,16 @@ final class ShotGuideUITests: XCTestCase {
             "photo",
             "-ShotGuideUITestSkipPhotoSave"
         ]
-        app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        launchAndAssertSurface()
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         RunLoop.current.run(until: Date().addingTimeInterval(8))
         keepScreenshot("CAM30LIBR1 Stage3 live sensor photo")
 
-        drag(
-            from: CGVector(dx: 0.12, dy: 0.95),
-            to: CGVector(dx: 0.01, dy: 0.95),
-            screenshotName: "CAM30LIBR1 Stage3 live sensor portrait"
-        )
-        drag(
-            from: CGVector(dx: 0.88, dy: 0.95),
-            to: CGVector(dx: 0.99, dy: 0.95),
-            screenshotName: "CAM30LIBR1 Stage3 live sensor photo restored"
-        )
+        drag(modePicker, horizontalOffset: -50, screenshotName: "CAM30LIBR1 Stage3 live sensor adjacent mode")
+        drag(modePicker, horizontalOffset: 50, screenshotName: "CAM30LIBR1 Stage3 live sensor photo restored")
     }
 
     func testLUTSelectionKeepsSingleCameraOrientationOnRealDevice() throws {
@@ -1532,7 +1558,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(modePicker.value as? String, "dualCapture")
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
 
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(
             waitForCaptureState("recording", capture: capture, timeout: 20),
             "MultiCam이 recording 상태로 진입하지 않았습니다."
@@ -1545,7 +1571,7 @@ final class ShotGuideUITests: XCTestCase {
             "MultiCam 녹화 중 사진 버튼이 미지원 정책을 안내하지 않습니다: \(photoDuringRecording.value as? String ?? "missing")"
         )
 
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
     }
 
@@ -2309,6 +2335,8 @@ final class ShotGuideUITests: XCTestCase {
     private func launchAndAssertSurface() {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        app.tap()
+        allowSystemPermissionPromptsIfNeeded()
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
     }
 
@@ -2551,6 +2579,45 @@ final class ShotGuideUITests: XCTestCase {
                 button.tap()
                 Thread.sleep(forTimeInterval: 0.5)
                 return
+            }
+        }
+    }
+
+    private func allowSystemPermissionPromptsIfNeeded() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deadline = Date().addingTimeInterval(12)
+        var nextInterruptionMonitorNudge = Date().addingTimeInterval(1)
+        while Date() < deadline {
+            dismissDeviceStatusAlertIfNeeded()
+            if Date() >= nextInterruptionMonitorNudge {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.01)).tap()
+                nextInterruptionMonitorNudge = Date().addingTimeInterval(1)
+            }
+            let alerts = [app.alerts.firstMatch, springboard.alerts.firstMatch]
+            var handled = false
+            for alert in alerts where alert.exists {
+                for label in [
+                    "허용",
+                    "앱 사용 중 허용",
+                    "전체 접근 허용",
+                    "Allow",
+                    "Allow While Using the App",
+                    "Allow Full Access",
+                    "Allow Access to All Photos"
+                ] {
+                    let button = alert.buttons[label]
+                    if button.exists {
+                        button.tap()
+                        handled = true
+                        break
+                    }
+                }
+                if handled { break }
+            }
+            if handled {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            } else {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             }
         }
     }

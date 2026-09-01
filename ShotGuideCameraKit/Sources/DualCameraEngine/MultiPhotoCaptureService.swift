@@ -2,6 +2,7 @@
 
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraMediaProcessing
 import CoreImage
 import Foundation
 import ImagePipeline
@@ -113,17 +114,20 @@ public struct MultiPhotoMemoryResult: Sendable {
     public let manifest: MultiPhotoCaptureManifest
     public let dataByAssetID: [String: Data]
     public let dataByDerivedAssetID: [String: Data]
+    public let dataByCompositionAssetID: [String: Data]
 
     public init(
         take: MultiPhotoTake,
         manifest: MultiPhotoCaptureManifest,
         dataByAssetID: [String: Data],
-        dataByDerivedAssetID: [String: Data] = [:]
+        dataByDerivedAssetID: [String: Data] = [:],
+        dataByCompositionAssetID: [String: Data] = [:]
     ) {
         self.take = take
         self.manifest = manifest
         self.dataByAssetID = dataByAssetID
         self.dataByDerivedAssetID = dataByDerivedAssetID
+        self.dataByCompositionAssetID = dataByCompositionAssetID
     }
 }
 
@@ -249,6 +253,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewFrameStatistics: [MultiCameraRole: PreviewFrameStatistics] = [:]
     private var previewTransitionContinuity: [MultiCameraRole: MultiPhotoPTSContinuityTracker] = [:]
     private var previewLastEncodedUptime: [MultiCameraRole: UInt64] = [:]
+    private var previewCompositionLastEncodedUptime: [MultiCameraRole: UInt64] = [:]
     private var previewJPEGFallbackRoles = Set<MultiCameraRole>()
     private var previewFrameSourceGeneration: UInt64 = 0
     private var previewFrameSourceGenerations: [MultiCameraRole: UInt64] = [:]
@@ -282,7 +287,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var activePhaseCoordinator: CapturePhaseCoordinator?
     private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
     private var storedPreviewFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock) -> Void)?
+    private var storedPreviewCompositionFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock, UInt64) -> Void)?
     private var storedPreviewPixelFrameHandler: (@Sendable (MultiCameraRole, MultiPhotoPreviewPixelFrame) -> Void)?
+    private var compositionPreviewEnabled = false
     private var previewPlanSequence: UInt64 = 0
     private var storedPreviewPlanHandler: (@Sendable (MultiPhotoPreviewPlan, UInt64) -> Void)?
     private var storedFocusStateHandler: (@Sendable (MultiPhotoFocusState) -> Void)?
@@ -307,6 +314,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         set {
             eventLock.withLock { storedPreviewFrameHandler = newValue }
+        }
+    }
+
+    public var previewCompositionFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock, UInt64) -> Void)? {
+        get {
+            eventLock.withLock { storedPreviewCompositionFrameHandler }
+        }
+        set {
+            eventLock.withLock { storedPreviewCompositionFrameHandler = newValue }
+        }
+    }
+
+    public func setCompositionPreviewEnabled(_ enabled: Bool) {
+        queue.async {
+            self.compositionPreviewEnabled = enabled
+            if !enabled {
+                self.previewCompositionLastEncodedUptime.removeAll(keepingCapacity: true)
+            }
         }
     }
 
@@ -372,6 +397,42 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             return ids
         }
         return MultiCameraCapability(devices: physicalDevices, supportedSimultaneousDeviceSets: supportedSets)
+    }
+
+    /// Builds a calibration snapshot from public AVFoundation format/FOV data.
+    /// A profile is unavailable unless all three physical rear lenses are
+    /// present, so callers never silently substitute the generic baseline for
+    /// a device-specific composition.
+    public func compositionCalibrationProfile() -> MultiPhotoCalibrationProfile? {
+        let devicesByRole = Dictionary(
+            grouping: makeDiscoverySession().devices.compactMap { device -> (MultiCameraRole, AVCaptureDevice)? in
+                guard device.constituentDevices.isEmpty, let role = role(for: device) else { return nil }
+                return (role, device)
+            },
+            by: \.0
+        ).compactMapValues { $0.first?.1 }
+        let requiredRoles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        guard requiredRoles.allSatisfy({ devicesByRole[$0] != nil }),
+              let wide = devicesByRole[.backWide] else { return nil }
+        let wideFOV = Double(wide.activeFormat.videoFieldOfView)
+        guard wideFOV.isFinite, wideFOV > 1 else { return nil }
+
+        var calibrations: [MultiCameraRole: MultiPhotoLensCalibration] = [:]
+        for requiredRole in requiredRoles {
+            guard let device = devicesByRole[requiredRole] else { return nil }
+            let fov = Double(device.activeFormat.videoFieldOfView)
+            guard fov.isFinite, fov > 1 else { return nil }
+            let zoomFactor = tan(wideFOV * .pi / 360) / tan(fov * .pi / 360)
+            guard zoomFactor.isFinite, zoomFactor > 0 else { return nil }
+            calibrations[requiredRole] = MultiPhotoLensCalibration(
+                zoomFactor: min(max(zoomFactor, 0.1), 8)
+            )
+        }
+        return MultiPhotoCalibrationProfile(
+            version: "avfoundation-fov-v1",
+            modelIdentifier: wide.modelID,
+            lenses: calibrations
+        )
     }
 
     public func plan(for roles: [MultiCameraRole]) -> MultiPhotoCapturePlan {
@@ -951,7 +1012,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         previewFrameStatistics[role] = statistics
 
         let previewHandlers = eventLock.withLock {
-            (storedPreviewFrameHandler, storedPreviewPixelFrameHandler)
+            (
+                storedPreviewFrameHandler,
+                storedPreviewPixelFrameHandler,
+                storedPreviewCompositionFrameHandler
+            )
+        }
+        if compositionPreviewEnabled,
+           let compositionHandler = previewHandlers.2,
+           now - (previewCompositionLastEncodedUptime[role] ?? 0) >= 200_000_000,
+           let previewData = makeCompositionPreviewData(from: pixelBuffer) {
+            previewCompositionLastEncodedUptime[role] = now
+            compositionHandler(role, previewData, clock, sourceGeneration)
         }
         let shouldUseJPEGFallback = previewHandlers.1 == nil
             || previewJPEGFallbackRoles.contains(role)
@@ -966,6 +1038,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         ) else { return }
         previewLastEncodedUptime[role] = now
         handler(role, data, clock)
+    }
+
+    private func makeCompositionPreviewData(from pixelBuffer: CVPixelBuffer) -> Data? {
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = image.extent.integral
+        guard !extent.isEmpty else { return nil }
+        let scale = min(1, 640 / max(extent.width, extent.height))
+        let preview = scale < 1
+            ? image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : image
+        return previewImageContext.jpegRepresentation(
+            of: preview,
+            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            options: [:]
+        )
     }
 
     private func recordDroppedPreviewFrameOnQueue(
@@ -1047,7 +1134,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         lutLibrary: LUTLibrary = .init(),
         outputFormat: MultiPhotoOutputFormat = .heif,
         requestedPhotoDimensions: MultiPhotoDimensions? = nil,
-        maximumPhotoPixelCount: Int? = nil
+        maximumPhotoPixelCount: Int? = nil,
+        compositionRequest: MultiPhotoCompositionRequest? = nil
     ) async throws -> MultiPhotoMemoryResult {
         let staged = try await captureOriginals(
             roles: roles,
@@ -1058,7 +1146,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             staged,
             lutConfiguration: lutConfiguration,
             lutLibrary: lutLibrary,
-            outputFormat: outputFormat
+            outputFormat: outputFormat,
+            compositionRequest: compositionRequest
         )
     }
 
@@ -1294,6 +1383,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         lutConfiguration: MultiPhotoLUTConfiguration = .init(),
         lutLibrary: LUTLibrary = .init(),
         outputFormat: MultiPhotoOutputFormat = .heif,
+        compositionRequest: MultiPhotoCompositionRequest? = nil,
         progress: (@Sendable (MultiPhotoProcessingProgress) -> Void)? = nil
     ) async -> MultiPhotoMemoryResult {
         let maximumBytes = maxInMemoryBytes
@@ -1309,6 +1399,87 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 maximumBytes: maximumBytes,
                 progress: progress
             )
+            var errors = derivativeResult.errors
+            var compositionAssets: [MultiPhotoCompositionAsset] = []
+            var dataByCompositionAssetID: [String: Data] = [:]
+            if let compositionRequest {
+                let requiredRoles: Set<MultiCameraRole> = [
+                    .backUltraWide,
+                    .backWide,
+                    .backTelephoto
+                ]
+                let capturedRoles = Set(staged.take.assets.map(\.role))
+                if capturedRoles != requiredRoles || !staged.take.plan.isExactSimultaneous {
+                    errors.append(MultiPhotoManifestError(
+                        assetID: staged.take.takeID,
+                        role: .backWide,
+                        stage: "composition",
+                        message: "후면 3개 카메라의 exact simultaneous 촬영 결과가 아니어서 합성하지 않았습니다."
+                    ))
+                } else {
+                    let capturedCompositionAssets = staged.take.assets.filter {
+                        requiredRoles.contains($0.role)
+                    }
+                    guard capturedCompositionAssets.count == requiredRoles.count,
+                          Set(capturedCompositionAssets.map(\.role)).count == requiredRoles.count,
+                          Set(capturedCompositionAssets.map(\.id)).count == requiredRoles.count,
+                          capturedCompositionAssets.allSatisfy({ staged.dataByAssetID[$0.id] != nil }) else {
+                        errors.append(MultiPhotoManifestError(
+                            assetID: staged.take.takeID,
+                            role: .backWide,
+                            stage: "composition",
+                            message: "합성 입력 카메라 role 또는 원본 데이터가 중복되거나 누락되었습니다."
+                        ))
+                        return MultiPhotoMemoryResult(
+                            take: staged.take,
+                            manifest: MultiPhotoCaptureManifest(
+                                takeID: staged.take.takeID,
+                                plan: staged.take.plan,
+                                commonStart: staged.take.commonStart,
+                                phaseTimings: staged.phaseTimings,
+                                assets: staged.take.assets,
+                                lutConfiguration: lutConfiguration,
+                                derivedAssets: derivativeResult.derivedAssets,
+                                errors: errors
+                            ),
+                            dataByAssetID: staged.dataByAssetID,
+                            dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+                        )
+                    }
+                    let dataByRole = Dictionary(
+                        uniqueKeysWithValues: capturedCompositionAssets.compactMap { asset -> (MultiCameraRole, Data)? in
+                            guard let data = staged.dataByAssetID[asset.id] else { return nil }
+                            return (asset.role, data)
+                        }
+                    )
+                    let assetIDsByRole = Dictionary(
+                        uniqueKeysWithValues: capturedCompositionAssets.map { ($0.role, $0.id) }
+                    )
+                    do {
+                        let composition = try MultiPhotoCompositionProcessor().process(
+                            originalDataByRole: dataByRole,
+                            assetIDsByRole: assetIDsByRole,
+                            request: compositionRequest,
+                            outputFormat: outputFormat
+                        )
+                        let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
+                            + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
+                        guard retainedBytes <= maximumBytes,
+                              composition.data.count <= maximumBytes - retainedBytes else {
+                            throw MultiPhotoCompositionError.memoryLimitExceeded
+                        }
+                        compositionAssets.append(composition.asset)
+                        dataByCompositionAssetID[composition.asset.id] = composition.data
+                    } catch {
+                        errors.append(MultiPhotoManifestError(
+                            assetID: staged.take.takeID,
+                            role: .backWide,
+                            stage: "composition",
+                            message: error.localizedDescription
+                        ))
+                    }
+                }
+            }
             let manifest = MultiPhotoCaptureManifest(
                 takeID: staged.take.takeID,
                 plan: staged.take.plan,
@@ -1317,13 +1488,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 assets: staged.take.assets,
                 lutConfiguration: lutConfiguration,
                 derivedAssets: derivativeResult.derivedAssets,
-                errors: derivativeResult.errors
+                compositionAssets: compositionAssets.isEmpty ? nil : compositionAssets,
+                errors: errors
             )
             return MultiPhotoMemoryResult(
                 take: staged.take,
                 manifest: manifest,
                 dataByAssetID: staged.dataByAssetID,
-                dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+                dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID,
+                dataByCompositionAssetID: dataByCompositionAssetID
             )
         }.value
     }
@@ -1388,7 +1561,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     library: lutLibrary,
                     outputFormat: outputFormat
                 )
-                guard totalBytes <= maximumBytes - result.data.count else {
+                guard totalBytes <= maximumBytes,
+                      result.data.count <= maximumBytes - totalBytes else {
                     throw MultiPhotoCaptureError.memoryLimitExceeded
                 }
                 let derivativeID = takeID + "-" + asset.role.rawValue + "-lut"

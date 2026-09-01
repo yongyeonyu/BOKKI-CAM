@@ -426,6 +426,45 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(try pixel(from: full), [0, 0, 255, 255])
     }
 
+    func testDepthBackgroundMaskKeepsNearSubjectAndColorsFarBackground() throws {
+        let extent = CGRect(x: 0, y: 0, width: 64, height: 8)
+        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)
+        let filtered = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: extent)
+
+        for isDisparity in [false, true] {
+            let nearValue: CGFloat = isDisparity ? 0.75 : 0.25
+            let farValue: CGFloat = isDisparity ? 0.25 : 0.75
+            let nearDepth = CIImage(color: CIColor(
+                red: nearValue,
+                green: nearValue,
+                blue: nearValue
+            )).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 8))
+            let farDepth = CIImage(color: CIColor(
+                red: farValue,
+                green: farValue,
+                blue: farValue
+            )).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 8))
+            let depth = nearDepth.composited(over: farDepth)
+            let mask = try XCTUnwrap(CinematicBackgroundLUTRenderer.depthBackgroundMask(
+                depth,
+                threshold: 0.5,
+                isDisparity: isDisparity,
+                to: extent
+            ))
+            let result = try XCTUnwrap(CinematicBackgroundLUTRenderer.blendedImage(
+                source: source,
+                filtered: filtered,
+                backgroundMask: mask
+            ))
+            let nearPixel = try pixel(from: result, at: CGPoint(x: 8, y: 4))
+            let farPixel = try pixel(from: result, at: CGPoint(x: 56, y: 4))
+            XCTAssertGreaterThan(Int(nearPixel[0]), Int(nearPixel[2]) + 50)
+            XCTAssertGreaterThan(Int(farPixel[2]), Int(farPixel[0]) + 50)
+            XCTAssertGreaterThan(Int(nearPixel[0]), Int(farPixel[0]) + 50)
+            XCTAssertGreaterThan(Int(farPixel[2]), Int(nearPixel[2]) + 50)
+        }
+    }
+
     func testVideoColorProfileMapsSDRAndHDRTriples() {
         let sdr = CameraVideoColorProfile.resolve(
             colorPrimaries: nil,
@@ -752,6 +791,81 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(base[offset + 2], 240)
     }
 
+    func testClearSceneUsesAtMostThreeUniqueRoutesAndRejectsDuplicateBeam() {
+        let engine = ClearSceneSelectiveFusionEngine()
+        let front = makeStereoAudioBlock(routeID: "front", frequency: 880, amplitude: 0.25)
+        let duplicatedBack = ClearSceneAudioRouteBlock(routeID: "back", samples: front.samples)
+        let omni = makeStereoAudioBlock(routeID: "omni", frequency: 311, amplitude: 0.18)
+        let ignoredFourth = makeStereoAudioBlock(routeID: "external", frequency: 173, amplitude: 0.1)
+
+        let result = engine.process([front, duplicatedBack, omni, ignoredFourth])
+
+        XCTAssertEqual(result.decision.inputRouteCount, 2)
+        XCTAssertEqual(result.decision.duplicateRouteIDs, ["back"])
+        XCTAssertEqual(result.samples.count, 960)
+        XCTAssertEqual(
+            result.decision.routeWeights.values.reduce(0, +),
+            1,
+            accuracy: 0.001
+        )
+    }
+
+    func testClearSceneFallsBackFromThreeToTwoToOneActualRoutes() {
+        let front = makeStereoAudioBlock(routeID: "front", frequency: 880, amplitude: 0.25)
+        let back = makeStereoAudioBlock(routeID: "back", frequency: 440, amplitude: 0.2)
+        let omni = makeStereoAudioBlock(routeID: "omni", frequency: 233, amplitude: 0.15)
+
+        let three = ClearSceneSelectiveFusionEngine().process([front, back, omni])
+        let two = ClearSceneSelectiveFusionEngine().process([front, back])
+        let one = ClearSceneSelectiveFusionEngine().process([front])
+
+        XCTAssertEqual(three.decision.inputRouteCount, 3)
+        XCTAssertEqual(two.decision.inputRouteCount, 2)
+        XCTAssertEqual(one.decision.inputRouteCount, 1)
+        XCTAssertTrue(one.decision.usedSingleReferenceFallback)
+        XCTAssertEqual(one.decision.routeWeights, ["front": 1])
+    }
+
+    func testClearSceneAttenuatesOnlyHighConfidenceStationaryNuisance() {
+        let engine = ClearSceneSelectiveFusionEngine()
+        let hum = makeStereoAudioBlock(routeID: "omni", frequency: 60, amplitude: 0.3)
+        var result = engine.process([hum])
+        for _ in 0..<39 {
+            result = engine.process([hum])
+        }
+
+        XCTAssertTrue(result.decision.highConfidenceNoiseAttenuation)
+        XCTAssertLessThan(audioRMS(result.samples), audioRMS(hum.samples) * 0.8)
+    }
+
+    func testClearScenePreservesUncertainAmbienceAndSanitizesInvalidSamples() {
+        let ambience = makeStereoAudioBlock(routeID: "ambient", frequency: 440, amplitude: 0.2)
+        let preserved = ClearSceneSelectiveFusionEngine().process([ambience])
+        XCTAssertFalse(preserved.decision.highConfidenceNoiseAttenuation)
+        XCTAssertGreaterThan(audioRMS(preserved.samples), 0.05)
+
+        let quietUncertain = makeStereoAudioBlock(
+            routeID: "uncertain",
+            frequency: 213,
+            amplitude: 0.001
+        )
+        let twoRouteResult = ClearSceneSelectiveFusionEngine().process([ambience, quietUncertain])
+        XCTAssertEqual(
+            twoRouteResult.decision.routeWeights["uncertain"] ?? -1,
+            0.15,
+            accuracy: 0.001
+        )
+
+        var invalidSamples = ambience.samples
+        invalidSamples[0] = .nan
+        invalidSamples[1] = .infinity
+        let sanitized = ClearSceneSelectiveFusionEngine().process([
+            ClearSceneAudioRouteBlock(routeID: "invalid", samples: invalidSamples)
+        ])
+        XCTAssertTrue(sanitized.samples.allSatisfy(\.isFinite))
+        XCTAssertTrue(sanitized.samples.allSatisfy { abs($0) <= 0.98 })
+    }
+
     func testUnusedAudioCompanionCancellationRemovesPartialMovie() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideUnusedAudioCancellation-\(UUID().uuidString)", isDirectory: true)
@@ -893,6 +1007,27 @@ final class CameraProcessingTests: XCTestCase {
             channel[frame] = Int16(sin(Double(frame) * 2 * .pi * 440 / 48_000) * 12_000)
         }
         try file.write(from: buffer)
+    }
+
+    private func makeStereoAudioBlock(
+        routeID: String,
+        frequency: Double,
+        amplitude: Float,
+        frameCount: Int = 480
+    ) -> ClearSceneAudioRouteBlock {
+        var samples = [Float](repeating: 0, count: frameCount * 2)
+        for frame in 0..<frameCount {
+            let sample = amplitude * Float(sin(2 * Double.pi * frequency * Double(frame) / 48_000))
+            samples[frame * 2] = sample
+            samples[frame * 2 + 1] = sample
+        }
+        return ClearSceneAudioRouteBlock(routeID: routeID, samples: samples)
+    }
+
+    private func audioRMS(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        let energy = samples.reduce(Float.zero) { $0 + $1 * $1 }
+        return sqrt(energy / Float(samples.count))
     }
 
     private func cyanPixelCount(inFirstFrameOf asset: AVAsset) async throws -> Int {
@@ -1043,13 +1178,17 @@ final class CameraProcessingTests: XCTestCase {
     }
 
     private func pixel(from image: CIImage) throws -> [UInt8] {
+        try pixel(from: image, at: .zero)
+    }
+
+    private func pixel(from image: CIImage, at point: CGPoint) throws -> [UInt8] {
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         var bytes = [UInt8](repeating: 0, count: 4)
         CIContext(options: [.cacheIntermediates: false]).render(
             image,
             toBitmap: &bytes,
             rowBytes: 4,
-            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            bounds: CGRect(x: point.x, y: point.y, width: 1, height: 1),
             format: .RGBA8,
             colorSpace: colorSpace
         )

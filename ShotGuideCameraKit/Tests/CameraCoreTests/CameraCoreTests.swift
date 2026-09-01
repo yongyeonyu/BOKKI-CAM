@@ -408,6 +408,60 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertEqual(copy.errors.first?.assetID, "take-wide")
     }
 
+    func testMultiPhotoCompositionContractRoundTripsAndLegacyManifestStaysEmpty() throws {
+        let start = CaptureClock(nanoseconds: 1_000)
+        let plan = MultiPhotoCapturePlan(
+            kind: .simultaneous,
+            phases: [MultiPhotoCapturePhase(
+                roles: [.backUltraWide, .backWide, .backTelephoto],
+                deviceIDs: ["ultra", "wide", "tele"]
+            )],
+            isExactSimultaneous: true
+        )
+        let assets = [
+            MultiPhotoAsset(id: "ultra", role: .backUltraWide, deviceID: "ultra", url: URL(string: "memory://ultra")!, captureTimestamp: start, commonStart: start),
+            MultiPhotoAsset(id: "wide", role: .backWide, deviceID: "wide", url: URL(string: "memory://wide")!, captureTimestamp: start, commonStart: start),
+            MultiPhotoAsset(id: "tele", role: .backTelephoto, deviceID: "tele", url: URL(string: "memory://tele")!, captureTimestamp: start, commonStart: start)
+        ]
+        let composition = MultiPhotoCompositionAsset(
+            id: "composition-ultraWide",
+            sourceAssetIDs: assets.map(\.id),
+            targetFOV: .ultraWide,
+            referenceRole: .backUltraWide,
+            calibrationVersion: "baseline-v1",
+            dimensions: MultiPhotoDimensions(width: 8, height: 6),
+            registrationResidualPixels: 0.4,
+            confidence: 0.92,
+            byteCount: 128
+        )
+        let manifest = MultiPhotoCaptureManifest(
+            takeID: "take-composition",
+            plan: plan,
+            commonStart: start,
+            assets: assets,
+            compositionAssets: [composition]
+        )
+        let copy = try JSONDecoder().decode(
+            MultiPhotoCaptureManifest.self,
+            from: JSONEncoder().encode(manifest)
+        )
+
+        XCTAssertEqual(copy, manifest)
+        XCTAssertEqual(copy.compositionAssets?.first?.sourceAssetIDs.count, 3)
+        XCTAssertEqual(copy.compositionAssets?.first?.targetFOV, .ultraWide)
+
+        let legacy = MultiPhotoCaptureManifest(
+            takeID: "legacy",
+            plan: MultiPhotoCapturePlan(kind: .sequential, isExactSimultaneous: false),
+            commonStart: start
+        )
+        let legacyCopy = try JSONDecoder().decode(
+            MultiPhotoCaptureManifest.self,
+            from: JSONEncoder().encode(legacy)
+        )
+        XCTAssertNil(legacyCopy.compositionAssets)
+    }
+
     func testFrameDescriptorFactoryProvidesBoundedFourCameraLayouts() {
         let roles = MultiCameraRole.allCases
         let factory = MultiPhotoFrameDescriptorFactory()

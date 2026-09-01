@@ -31,3 +31,10 @@ OpenFreeMap · OpenMapTiles · OpenStreetMap contributors
 https://openfreemap.org/
 https://www.openmaptiles.org/
 https://www.openstreetmap.org/copyright
+
+OpenCV
+Apache License 2.0
+
+OpenCV is used by the panorama stitching bridge for feature matching,
+homography estimation, cylindrical warping, seam estimation, and blending.
+https://github.com/opencv/opencv/blob/4.x/LICENSE
