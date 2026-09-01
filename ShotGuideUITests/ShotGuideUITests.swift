@@ -511,7 +511,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
 
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(
             waitForCaptureState("busy", capture: capture, timeout: 2),
             "사진 중앙 셔터가 busy 상태로 진입하지 않았습니다."
