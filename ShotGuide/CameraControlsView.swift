@@ -779,7 +779,6 @@ struct CameraControlsView: View {
         .foregroundStyle(.white)
         .frame(width: 136, height: 38)
         .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
         .accessibilityIdentifier("shotguide.camera.topActions")
@@ -1870,6 +1869,7 @@ struct CameraControlsView: View {
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .font(.system(size: 23, weight: .semibold))
+                        .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
                         .frame(width: 52, height: 52)
                         .background(.black.opacity(0.42), in: Circle())
                 }
@@ -1904,10 +1904,12 @@ struct CameraControlsView: View {
                 recentThumbnail
                     .resizable()
                     .scaledToFill()
+                    .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
             } else {
                 Image(systemName: "photo.on.rectangle")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.82))
+                    .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
             }
         }
         .frame(width: 52, height: 52)

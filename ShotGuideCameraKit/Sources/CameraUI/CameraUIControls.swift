@@ -47,10 +47,6 @@ public struct CameraModePill: View {
             .frame(width: CameraUIControlMetrics.modeTextWidth)
             .padding(.horizontal, 4)
             .frame(height: CameraUIControlMetrics.modePillHeight)
-            .background(
-                Color.black.opacity(0.52 * (1 - selectionProgress)),
-                in: Capsule()
-            )
             .frame(
                 width: CameraUIControlMetrics.modeItemWidth,
                 height: CameraUIControlMetrics.modeItemHeight
