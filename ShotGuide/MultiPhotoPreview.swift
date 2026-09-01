@@ -30,7 +30,7 @@ struct MultiPhotoPreview: View {
     let previewPlan: MultiPhotoPreviewPlan?
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
-    let gridPreset: CameraGridPreset
+    let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let videoRotationAngle: CGFloat
     let onToggleSelection: (MultiCameraRole) -> Void
@@ -50,7 +50,7 @@ struct MultiPhotoPreview: View {
         previewPlan: MultiPhotoPreviewPlan? = nil,
         selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
-        gridPreset: CameraGridPreset = .off,
+        gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
         videoRotationAngle: CGFloat = 90,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
@@ -70,7 +70,7 @@ struct MultiPhotoPreview: View {
             Set(CameraCaptureController.multiPhotoProductionRoles)
         )
         self.focusStates = focusStates
-        self.gridPreset = gridPreset
+        self.gridLayers = gridLayers
         self.overlayDocument = overlayDocument
         self.videoRotationAngle = videoRotationAngle
         self.onToggleSelection = onToggleSelection
@@ -304,7 +304,7 @@ struct MultiPhotoPreview: View {
                     in: CGRect(origin: .zero, size: proxy.size)
                 )
                 CameraFramingOverlay(
-                    gridPreset: gridPreset,
+                    gridLayers: gridLayers,
                     overlayDocument: overlayDocument,
                     levelEnabled: false
                 )

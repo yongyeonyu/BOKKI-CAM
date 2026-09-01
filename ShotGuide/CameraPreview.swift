@@ -49,6 +49,36 @@ private func overlayVectorBezierPath(
     return result
 }
 
+private func cameraGridBezierPath(
+    _ gridLayers: [CameraGridLayer],
+    in size: CGSize
+) -> UIBezierPath {
+    let result = UIBezierPath()
+    for layer in gridLayers where layer.isRenderable {
+        for (start, end) in layer.segments(in: size) {
+            result.move(to: start)
+            result.addLine(to: end)
+        }
+    }
+    return result
+}
+
+private func applyGridStrokeStyle(
+    _ layer: CAShapeLayer,
+    style: CameraOverlayStrokeStyle = .defaultGrid
+) {
+    layer.strokeColor = UIColor(
+        red: CGFloat(style.color.red),
+        green: CGFloat(style.color.green),
+        blue: CGFloat(style.color.blue),
+        alpha: CGFloat(style.color.alpha)
+    ).cgColor
+    layer.lineWidth = CGFloat(max(0.75, style.lineWidth ?? 1))
+    layer.lineDashPattern = style.dash.map { NSNumber(value: $0) }
+    layer.lineCap = .round
+    layer.lineJoin = .round
+}
+
 struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
     let routeID: String
     let label: String
@@ -2514,7 +2544,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 struct DualAspectPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let secondarySensorDriver: CameraSensorDriver?
-    let gridPreset: CameraGridPreset
+    let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let rotationAngle: CGFloat
     let configuration: DualAspectPreviewConfiguration
@@ -2524,6 +2554,7 @@ struct DualAspectPreview: UIViewRepresentable {
         sensorDriver: CameraSensorDriver,
         secondarySensorDriver: CameraSensorDriver? = nil,
         gridPreset: CameraGridPreset = .off,
+        gridLayers: [CameraGridLayer]? = nil,
         overlayDocument: OverlayVectorDocument? = nil,
         rotationAngle: CGFloat = 90,
         configuration: DualAspectPreviewConfiguration,
@@ -2531,7 +2562,9 @@ struct DualAspectPreview: UIViewRepresentable {
     ) {
         self.sensorDriver = sensorDriver
         self.secondarySensorDriver = secondarySensorDriver
-        self.gridPreset = gridPreset
+        self.gridLayers = gridLayers ?? (gridPreset.isVisible
+            ? [CameraGridLayer(id: "legacy-grid", preset: gridPreset)]
+            : [])
         self.overlayDocument = overlayDocument
         self.rotationAngle = rotationAngle
         self.configuration = configuration
@@ -2550,6 +2583,7 @@ struct DualAspectPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
             gridPreset: gridEnabled ? .thirds : .off,
+            gridLayers: nil,
             overlayDocument: nil,
             rotationAngle: rotationAngle,
             configuration: configuration,
@@ -2563,7 +2597,7 @@ struct DualAspectPreview: UIViewRepresentable {
         view.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
-            gridPreset: gridPreset,
+            gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             rotationAngle: rotationAngle,
             configuration: configuration
@@ -2576,7 +2610,7 @@ struct DualAspectPreview: UIViewRepresentable {
         uiView.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
-            gridPreset: gridPreset,
+            gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             rotationAngle: rotationAngle,
             configuration: configuration
@@ -2621,7 +2655,7 @@ final class DualAspectPreviewView: UIView {
     func configure(
         sensorDriver: CameraSensorDriver,
         secondarySensorDriver: CameraSensorDriver?,
-        gridPreset: CameraGridPreset,
+        gridLayers: [CameraGridLayer],
         overlayDocument: OverlayVectorDocument?,
         rotationAngle: CGFloat,
         configuration: DualAspectPreviewConfiguration
@@ -2639,8 +2673,8 @@ final class DualAspectPreviewView: UIView {
                 self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
             }
         }
-        verticalPane.gridPreset = gridPreset
-        horizontalPane.gridPreset = gridPreset
+        verticalPane.gridLayers = gridLayers
+        horizontalPane.gridLayers = gridLayers
         verticalPane.overlayDocument = overlayDocument
         horizontalPane.overlayDocument = overlayDocument
         self.rotationAngle = rotationAngle
@@ -2822,6 +2856,7 @@ final class DualAspectPreviewView: UIView {
         private let renderer: DualAspectMetalRenderer
         private let contentView = UIView()
         private let gridLayer = CAShapeLayer()
+        private let overlayLayer = CAShapeLayer()
         private let titleLayer = CATextLayer()
         private let ratio: CGFloat
         private var latestImage: CIImage?
@@ -2839,15 +2874,15 @@ final class DualAspectPreviewView: UIView {
                 metalView.setNeedsDisplay()
             }
         }
-        var gridPreset = CameraGridPreset.off {
+        var gridLayers: [CameraGridLayer] = [] {
             didSet {
-                gridLayer.isHidden = !gridPreset.isVisible && overlayDocument?.isEmpty != false
+                gridLayer.isHidden = gridLayers.isEmpty
                 setNeedsLayout()
             }
         }
         var overlayDocument: OverlayVectorDocument? {
             didSet {
-                gridLayer.isHidden = !gridPreset.isVisible && overlayDocument?.isEmpty != false
+                overlayLayer.isHidden = overlayDocument?.isEmpty != false
                 setNeedsLayout()
             }
         }
@@ -2869,9 +2904,11 @@ final class DualAspectPreviewView: UIView {
             metalView.delegate = self
             contentView.addSubview(metalView)
             gridLayer.fillColor = UIColor.clear.cgColor
-            gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.38).cgColor
-            gridLayer.lineWidth = 0.5
+            applyGridStrokeStyle(gridLayer)
             contentView.layer.addSublayer(gridLayer)
+            overlayLayer.fillColor = UIColor.clear.cgColor
+            overlayLayer.isHidden = true
+            contentView.layer.addSublayer(overlayLayer)
             titleLayer.string = title
             titleLayer.fontSize = 13
             titleLayer.alignmentMode = .center
@@ -2902,24 +2939,29 @@ final class DualAspectPreviewView: UIView {
             ).integral
             metalView.frame = contentView.bounds
             gridLayer.frame = contentView.bounds
+            gridLayer.path = cameraGridBezierPath(
+                gridLayers,
+                in: contentView.bounds.size
+            ).cgPath
+            gridLayer.isHidden = gridLayers.isEmpty
+            if let gridStyle = gridLayers.first?.strokeStyle {
+                applyGridStrokeStyle(gridLayer, style: gridStyle)
+            }
+            overlayLayer.frame = contentView.bounds
             if let overlayDocument, !overlayDocument.isEmpty {
-                gridLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
-                gridLayer.lineWidth = 1.5
-                gridLayer.lineCap = .round
-                gridLayer.lineJoin = .round
-                gridLayer.path = overlayVectorBezierPath(
+                overlayLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
+                overlayLayer.lineWidth = 1.5
+                overlayLayer.lineDashPattern = nil
+                overlayLayer.lineCap = .round
+                overlayLayer.lineJoin = .round
+                overlayLayer.path = overlayVectorBezierPath(
                     overlayDocument,
                     in: contentView.bounds
                 ).cgPath
+                overlayLayer.isHidden = false
             } else {
-                gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.38).cgColor
-                gridLayer.lineWidth = 0.5
-                let path = UIBezierPath()
-                for (start, end) in gridPreset.segments(in: contentView.bounds.size) {
-                    path.move(to: start)
-                    path.addLine(to: end)
-                }
-                gridLayer.path = path.cgPath
+                overlayLayer.path = nil
+                overlayLayer.isHidden = true
             }
             titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
             titleLayer.cornerRadius = 11
@@ -3174,6 +3216,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let layout: DualCapturePreviewLayout
     let gridEnabled: Bool
     let configuration: MultiCamPreviewConfiguration
+    let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let frontSensorDriver: CameraSensorDriver?
     let backSensorDriver: CameraSensorDriver?
@@ -3196,6 +3239,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.layout = layout
         self.gridEnabled = gridEnabled
         self.configuration = MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
+        self.gridLayers = []
         self.overlayDocument = nil
         self.frontSensorDriver = nil
         self.backSensorDriver = nil
@@ -3213,6 +3257,7 @@ struct MultiCamPreview: UIViewRepresentable {
         usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
+        gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
@@ -3230,6 +3275,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.layout = configuration.mainPane == .front ? .frontMain : .backMain
         self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
         self.configuration = configuration
+        self.gridLayers = gridLayers
         self.overlayDocument = overlayDocument
         self.frontSensorDriver = frontSensorDriver
         self.backSensorDriver = backSensorDriver
@@ -3252,6 +3298,7 @@ struct MultiCamPreview: UIViewRepresentable {
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
             configuration: configuration,
+            gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
@@ -3272,6 +3319,7 @@ struct MultiCamPreview: UIViewRepresentable {
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
             configuration: configuration,
+            gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
@@ -3354,6 +3402,7 @@ final class MultiCamPreviewView: UIView {
         usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         configuration: MultiCamPreviewConfiguration,
+        gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
@@ -3399,6 +3448,8 @@ final class MultiCamPreviewView: UIView {
             activePane = configuration.mainPane
             lastConfiguredConfiguration = configuration
         }
+        frontLayerView.gridLayers = gridLayers
+        backLayerView.gridLayers = gridLayers
         frontLayerView.gridPreset = self.configuration.resolvedFrontGridPreset
         backLayerView.gridPreset = self.configuration.resolvedBackGridPreset
         frontLayerView.overlayDocument = overlayDocument
@@ -3909,17 +3960,24 @@ final class MultiCamPreviewView: UIView {
 
     private final class PreviewLayerContainer: UIView {
         private let gridLayer = CAShapeLayer()
+        private let overlayLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
         private weak var contentOverlay: UIView?
         var gridPreset = CameraGridPreset.off {
             didSet {
-                gridLayer.isHidden = !gridPreset.isVisible && overlayDocument?.isEmpty != false
+                gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
+                setNeedsLayout()
+            }
+        }
+        var gridLayers: [CameraGridLayer] = [] {
+            didSet {
+                gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
                 setNeedsLayout()
             }
         }
         var overlayDocument: OverlayVectorDocument? {
             didSet {
-                gridLayer.isHidden = !gridPreset.isVisible && overlayDocument?.isEmpty != false
+                overlayLayer.isHidden = overlayDocument?.isEmpty != false
                 setNeedsLayout()
             }
         }
@@ -3928,10 +3986,12 @@ final class MultiCamPreviewView: UIView {
             super.init(frame: .zero)
             self.layer.addSublayer(layer)
             gridLayer.fillColor = UIColor.clear.cgColor
-            gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.36).cgColor
-            gridLayer.lineWidth = 0.5
+            applyGridStrokeStyle(gridLayer)
             gridLayer.isHidden = true
             self.layer.addSublayer(gridLayer)
+            overlayLayer.fillColor = UIColor.clear.cgColor
+            overlayLayer.isHidden = true
+            self.layer.addSublayer(overlayLayer)
             focusLayer.fillColor = UIColor.clear.cgColor
             focusLayer.strokeColor = UIColor.systemYellow.cgColor
             focusLayer.lineWidth = 1.5
@@ -3947,21 +4007,32 @@ final class MultiCamPreviewView: UIView {
             layer.sublayers?.first?.frame = bounds
             contentOverlay?.frame = bounds
             gridLayer.frame = bounds
-            if let overlayDocument, !overlayDocument.isEmpty {
-                gridLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
-                gridLayer.lineWidth = 1.5
-                gridLayer.lineCap = .round
-                gridLayer.lineJoin = .round
-                gridLayer.path = overlayVectorBezierPath(overlayDocument, in: bounds).cgPath
+            gridLayer.path = gridLayers.isEmpty
+                ? cameraGridBezierPath(
+                    gridPreset.isVisible
+                        ? [CameraGridLayer(id: "legacy-grid", preset: gridPreset)]
+                        : [],
+                    in: bounds.size
+                ).cgPath
+                : cameraGridBezierPath(gridLayers, in: bounds.size).cgPath
+            gridLayer.isHidden = gridLayer.path == nil || (gridLayers.isEmpty && !gridPreset.isVisible)
+            if let gridStyle = gridLayers.first?.strokeStyle {
+                applyGridStrokeStyle(gridLayer, style: gridStyle)
             } else {
-                gridLayer.strokeColor = UIColor.white.withAlphaComponent(0.36).cgColor
-                gridLayer.lineWidth = 0.5
-                let path = UIBezierPath()
-                for (start, end) in gridPreset.segments(in: bounds.size) {
-                    path.move(to: start)
-                    path.addLine(to: end)
-                }
-                gridLayer.path = path.cgPath
+                applyGridStrokeStyle(gridLayer)
+            }
+            overlayLayer.frame = bounds
+            if let overlayDocument, !overlayDocument.isEmpty {
+                overlayLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
+                overlayLayer.lineWidth = 1.5
+                overlayLayer.lineDashPattern = nil
+                overlayLayer.lineCap = .round
+                overlayLayer.lineJoin = .round
+                overlayLayer.path = overlayVectorBezierPath(overlayDocument, in: bounds).cgPath
+                overlayLayer.isHidden = false
+            } else {
+                overlayLayer.path = nil
+                overlayLayer.isHidden = true
             }
         }
 
@@ -3970,6 +4041,7 @@ final class MultiCamPreviewView: UIView {
             contentOverlay = overlay
             addSubview(overlay)
             layer.addSublayer(gridLayer)
+            layer.addSublayer(overlayLayer)
             layer.addSublayer(focusLayer)
             setNeedsLayout()
         }

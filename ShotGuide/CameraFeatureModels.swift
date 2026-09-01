@@ -1096,14 +1096,18 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var aspectRatio: CameraAspectRatio
     var gridPreset: CameraGridPreset
     var overlayGridSlot: CameraOverlayGridSlot?
+    var nByNGridDimension: Int?
     var gridEnabled: Bool {
-        get { gridPreset.isVisible || overlayGridSlot != nil }
+        get { gridPreset.isVisible || overlayGridSlot != nil || nByNGridDimension != nil }
         set {
             if newValue {
-                if gridPreset == .off, overlayGridSlot == nil { gridPreset = .thirds }
+                if gridPreset == .off, overlayGridSlot == nil, nByNGridDimension == nil {
+                    gridPreset = .thirds
+                }
             } else {
                 gridPreset = .off
                 overlayGridSlot = nil
+                nByNGridDimension = nil
             }
         }
     }
@@ -1169,6 +1173,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         aspectRatio: .fourByThree,
         gridPreset: .off,
         overlayGridSlot: nil,
+        nByNGridDimension: nil,
         levelEnabled: true,
         videoResolution: .hd1080,
         frameRate: 30,
@@ -1229,6 +1234,20 @@ extension ShotGuideCaptureSettings {
         var result = self
         result.enforceAudioPolicy()
         return result
+    }
+
+    var resolvedNByNGridDimension: Int? {
+        guard let nByNGridDimension,
+              nByNGridDimension >= CameraGridLayerKind.minimumDimension else { return nil }
+        return min(nByNGridDimension, CameraGridLayerKind.maximumDimension)
+    }
+
+    var previewGridLayers: [CameraGridLayer] {
+        if let dimension = resolvedNByNGridDimension {
+            return [CameraGridLayer.nByN(dimension, id: "camera-n-by-n-grid")]
+        }
+        guard gridPreset.isVisible else { return [] }
+        return [CameraGridLayer(id: "camera-preset-grid", preset: gridPreset)]
     }
 
     var contractSettings: CaptureSettings {

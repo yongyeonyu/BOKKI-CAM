@@ -7245,10 +7245,12 @@ final class CameraCaptureController: ObservableObject {
         let gridSelection = CameraGridSelectionMigration.resolve(
             overlaySlotRawValue: (defaults.object(forKey: "camera.overlayGridSlot") as? NSNumber)?.intValue,
             presetRawValue: defaults.string(forKey: "camera.gridPreset"),
-            legacyEnabled: defaults.object(forKey: "camera.grid") as? Bool
+            legacyEnabled: defaults.object(forKey: "camera.grid") as? Bool,
+            nByNDimension: (defaults.object(forKey: "camera.grid.dimension") as? NSNumber)?.intValue
         )
         settings.gridPreset = gridSelection.preset
         settings.overlayGridSlot = gridSelection.overlaySlot
+        settings.nByNGridDimension = gridSelection.nByNDimension
         settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
         settings.hdrEnabled = defaults.object(forKey: "camera.hdr") as? Bool ?? settings.hdrEnabled
         settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
@@ -7381,6 +7383,11 @@ final class CameraCaptureController: ObservableObject {
             defaults.set(overlayGridSlot.rawValue, forKey: "camera.overlayGridSlot")
         } else {
             defaults.removeObject(forKey: "camera.overlayGridSlot")
+        }
+        if let nByNGridDimension = settings.resolvedNByNGridDimension {
+            defaults.set(nByNGridDimension, forKey: "camera.grid.dimension")
+        } else {
+            defaults.removeObject(forKey: "camera.grid.dimension")
         }
         defaults.set(settings.levelEnabled, forKey: "camera.level")
         defaults.set(settings.hdrEnabled, forKey: "camera.hdr")

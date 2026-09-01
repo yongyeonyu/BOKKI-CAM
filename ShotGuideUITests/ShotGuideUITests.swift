@@ -308,6 +308,42 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
         keepScreenshot("CAM30GRID1-overlay-grid-saved-preview")
 
+        grid.tap()
+        XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
+        firstPreset.tap()
+        XCTAssertTrue(
+            waitForAccessibilityValue("3×3 삼분할 + 오버레이 그리드 1", in: grid, timeout: 10)
+        )
+
+        grid.tap()
+        let builtInOff = app.buttons["shotguide.camera.grid.preset.off"]
+        XCTAssertTrue(builtInOff.waitForExistence(timeout: 10))
+        builtInOff.tap()
+        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: grid, timeout: 10))
+
+        grid.tap()
+        let nByN = app.buttons["shotguide.camera.grid.nByN"]
+        XCTAssertTrue(nByN.waitForExistence(timeout: 10))
+        nByN.tap()
+        let dimensionValue = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.grid.dimension.value")
+            .firstMatch
+        let dimensionSlider = app.sliders["shotguide.camera.grid.dimension"]
+        XCTAssertTrue(dimensionValue.waitForExistence(timeout: 10))
+        XCTAssertTrue(dimensionSlider.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("5×5", in: dimensionValue, timeout: 10))
+        dimensionSlider.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertTrue(waitForAccessibilityValue("32×32", in: dimensionValue, timeout: 10))
+        let done = app.buttons["완료"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        XCTAssertTrue(waitForAccessibilityValue("32×32 + 오버레이 그리드 1", in: grid, timeout: 10))
+
+        grid.tap()
+        XCTAssertTrue(builtInOff.waitForExistence(timeout: 10))
+        builtInOff.tap()
+        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: grid, timeout: 10))
+
         app.terminate()
         app.launchArguments = [
             "-ShotGuideControlsExpanded",

@@ -156,6 +156,24 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
+    func testGridSettingsKeepBuiltInLayerAndOverlaySelectionAdditive() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.gridPreset = .thirds
+        settings.overlayGridSlot = .two
+
+        XCTAssertEqual(settings.previewGridLayers.map(\.kind), [.preset(.thirds)])
+
+        settings.nByNGridDimension = 6
+        XCTAssertEqual(settings.resolvedNByNGridDimension, 6)
+        XCTAssertEqual(settings.previewGridLayers.map(\.kind), [.nByN(6)])
+
+        settings.nByNGridDimension = 100
+        XCTAssertEqual(settings.resolvedNByNGridDimension, CameraGridLayerKind.maximumDimension)
+        settings.gridEnabled = false
+        XCTAssertTrue(settings.previewGridLayers.isEmpty)
+        XCTAssertNil(settings.overlayGridSlot)
+    }
+
     func testOverlayGridSlotsMigrationAndAtomicPersistence() throws {
         XCTAssertEqual(CameraOverlayGridSlot.allCases.map(\.rawValue), [1, 2, 3, 4, 5])
         XCTAssertEqual(
@@ -164,7 +182,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 presetRawValue: CameraGridPreset.goldenRatio.rawValue,
                 legacyEnabled: true
             ),
-            CameraGridSelectionState(preset: .off, overlaySlot: .three)
+            CameraGridSelectionState(preset: .goldenRatio, overlaySlot: .three)
         )
         XCTAssertEqual(
             CameraGridSelectionMigration.resolve(
@@ -181,6 +199,16 @@ final class CameraFeatureModelsTests: XCTestCase {
                 legacyEnabled: true
             ),
             CameraGridSelectionState(preset: .thirds, overlaySlot: nil)
+        )
+
+        XCTAssertEqual(
+            CameraGridSelectionMigration.resolve(
+                overlaySlotRawValue: 2,
+                presetRawValue: CameraGridPreset.thirds.rawValue,
+                legacyEnabled: true,
+                nByNDimension: 6
+            ),
+            CameraGridSelectionState(preset: .off, overlaySlot: .two, nByNDimension: 6)
         )
 
         let directory = FileManager.default.temporaryDirectory

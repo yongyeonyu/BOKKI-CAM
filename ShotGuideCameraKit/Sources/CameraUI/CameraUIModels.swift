@@ -157,10 +157,16 @@ public enum CameraOverlayGridSlot: Int, CaseIterable, Identifiable, Codable, Sen
 public struct CameraGridSelectionState: Equatable, Sendable {
     public let preset: CameraGridPreset
     public let overlaySlot: CameraOverlayGridSlot?
+    public let nByNDimension: Int?
 
-    public init(preset: CameraGridPreset, overlaySlot: CameraOverlayGridSlot?) {
+    public init(
+        preset: CameraGridPreset,
+        overlaySlot: CameraOverlayGridSlot?,
+        nByNDimension: Int? = nil
+    ) {
         self.preset = preset
         self.overlaySlot = overlaySlot
+        self.nByNDimension = nByNDimension
     }
 }
 
@@ -168,19 +174,20 @@ public enum CameraGridSelectionMigration {
     public static func resolve(
         overlaySlotRawValue: Int?,
         presetRawValue: String?,
-        legacyEnabled: Bool?
+        legacyEnabled: Bool?,
+        nByNDimension: Int? = nil
     ) -> CameraGridSelectionState {
-        if let overlaySlotRawValue,
-           let slot = CameraOverlayGridSlot(rawValue: overlaySlotRawValue) {
-            return CameraGridSelectionState(preset: .off, overlaySlot: slot)
+        let overlaySlot = overlaySlotRawValue.flatMap(CameraOverlayGridSlot.init(rawValue:))
+        let dynamicDimension: Int? = nByNDimension.flatMap { dimension -> Int? in
+            guard dimension >= CameraGridLayerKind.minimumDimension else { return nil }
+            return min(dimension, CameraGridLayerKind.maximumDimension)
         }
-        if let presetRawValue,
-           let preset = CameraGridPreset(rawValue: presetRawValue) {
-            return CameraGridSelectionState(preset: preset, overlaySlot: nil)
-        }
+        let preset = presetRawValue.flatMap(CameraGridPreset.init(rawValue:))
+            ?? (legacyEnabled == true ? .thirds : .off)
         return CameraGridSelectionState(
-            preset: legacyEnabled == true ? .thirds : .off,
-            overlaySlot: nil
+            preset: dynamicDimension == nil ? preset : .off,
+            overlaySlot: overlaySlot,
+            nByNDimension: dynamicDimension
         )
     }
 }
@@ -189,7 +196,7 @@ public enum CameraGridLayerKind: Codable, Equatable, Sendable {
     case preset(CameraGridPreset)
     case nByN(Int)
 
-    public static let minimumDimension = 3
+    public static let minimumDimension = 5
     public static let maximumDimension = 32
 
     public var resolvedDimension: Int? {

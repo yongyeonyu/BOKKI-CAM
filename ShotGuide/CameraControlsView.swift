@@ -112,6 +112,7 @@ struct CameraControlsView: View {
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
     @State private var showingVideoFormatPicker = false
+    @State private var showingGridDimensionPicker = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -249,6 +250,10 @@ struct CameraControlsView: View {
         .animation(.snappy(duration: 0.24), value: isExpanded)
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
+        .sheet(isPresented: $showingGridDimensionPicker) {
+            gridDimensionPicker
+                .presentationDetents([.height(190)])
+        }
     }
 
     private var topBar: some View {
@@ -2556,45 +2561,84 @@ struct CameraControlsView: View {
     @ViewBuilder
     private var gridSelectionMenuItems: some View {
         Button {
-            setGridPreset(.off)
+            clearGridSelection()
         } label: {
-            Label(gridPresetTitle(.off), systemImage: settings.overlayGridSlot == nil
-                && settings.gridPreset == .off ? "checkmark.square.fill" : CameraGridPreset.off.symbolName)
+            Label(cameraUIString("camera.grid.off"), systemImage: isGridSelectionEmpty
+                ? "checkmark.square.fill" : CameraGridPreset.off.symbolName)
         }
         .accessibilityIdentifier("shotguide.camera.grid.off")
 
-        ForEach(CameraOverlayGridSlot.allCases) { slot in
-            Button {
-                onOverlayGridSlot(slot)
-            } label: {
-                Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+        Section("오버레이") {
+            ForEach(CameraOverlayGridSlot.allCases) { slot in
+                Button {
+                    onOverlayGridSlot(slot)
+                } label: {
+                    Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+                }
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
+                .accessibilityValue(configuredOverlayGridSlots.contains(slot) ? "저장됨" : "비어 있음")
             }
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
-            .accessibilityValue(configuredOverlayGridSlots.contains(slot) ? "저장됨" : "비어 있음")
+            Button {
+                clearOverlayGridSelection()
+            } label: {
+                Label("오버레이 끄기", systemImage: settings.overlayGridSlot == nil
+                    ? "checkmark.square.fill" : "square")
+            }
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
         }
 
         Divider()
 
-        ForEach(CameraGridPreset.allCases.filter { $0 != .off }) { preset in
+        Section("기본 격자") {
             Button {
-                setGridPreset(preset)
+                setGridPreset(.off)
+            } label: {
+                Label("기본 격자 끄기", systemImage: isBuiltInGridSelectionEmpty
+                    ? "checkmark.square.fill" : "square")
+            }
+            .accessibilityIdentifier("shotguide.camera.grid.preset.off")
+
+            ForEach(CameraGridPreset.allCases.filter { $0 != .off }) { preset in
+                Button {
+                    setGridPreset(preset)
+                } label: {
+                    Label(
+                        gridPresetTitle(preset),
+                        systemImage: settings.nByNGridDimension == nil && settings.gridPreset == preset
+                            ? "checkmark.square.fill" : preset.symbolName
+                    )
+                }
+                .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
+            }
+
+            Button {
+                openGridDimensionPicker()
             } label: {
                 Label(
-                    gridPresetTitle(preset),
-                    systemImage: settings.overlayGridSlot == nil && settings.gridPreset == preset
-                        ? "checkmark.square.fill" : preset.symbolName
+                    nByNGridTitle,
+                    systemImage: settings.resolvedNByNGridDimension != nil
+                        ? "checkmark.square.fill" : "square.grid.3x3"
                 )
             }
-            .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
+            .accessibilityIdentifier("shotguide.camera.grid.nByN")
         }
     }
 
     private var gridSelectionTitle: String {
-        settings.overlayGridSlot?.title ?? gridPresetTitle(settings.gridPreset)
+        var selections: [String] = []
+        if let dimension = settings.resolvedNByNGridDimension {
+            selections.append("\(dimension)×\(dimension)")
+        } else if settings.gridPreset.isVisible {
+            selections.append(gridPresetTitle(settings.gridPreset))
+        }
+        if let overlayGridSlot = settings.overlayGridSlot {
+            selections.append(overlayGridSlot.title)
+        }
+        return selections.isEmpty ? cameraUIString("camera.grid.off") : selections.joined(separator: " + ")
     }
 
     private var gridSelectionSymbolName: String {
-        settings.overlayGridSlot == nil ? settings.gridPreset.symbolName : "square.grid.3x3.fill"
+        isGridSelectionEmpty ? CameraGridPreset.off.symbolName : "square.grid.3x3.fill"
     }
 
     private func overlayGridSlotSymbolName(_ slot: CameraOverlayGridSlot) -> String {
@@ -2604,11 +2648,92 @@ struct CameraControlsView: View {
 
     private func setGridPreset(_ preset: CameraGridPreset) {
         settings.gridPreset = preset
-        settings.overlayGridSlot = nil
+        settings.nByNGridDimension = nil
         CameraDiagnostics.shared.record("grid_preset_changed", fields: [
             "preset": preset.rawValue,
             "mode": mode.rawValue
         ])
+        notifySettingsChanged()
+    }
+
+    private var isBuiltInGridSelectionEmpty: Bool {
+        !settings.gridPreset.isVisible && settings.resolvedNByNGridDimension == nil
+    }
+
+    private var isGridSelectionEmpty: Bool {
+        isBuiltInGridSelectionEmpty && settings.overlayGridSlot == nil
+    }
+
+    private var nByNGridTitle: String {
+        if let dimension = settings.resolvedNByNGridDimension {
+            return "N×N 격자 (\(dimension)×\(dimension))"
+        }
+        return "N×N 격자"
+    }
+
+    private var gridDimensionBinding: Binding<Double> {
+        Binding(
+            get: {
+                Double(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)
+            },
+            set: { setGridDimension(Int($0.rounded())) }
+        )
+    }
+
+    private var gridDimensionPicker: some View {
+        VStack(spacing: 14) {
+            Text("N×N 격자")
+                .font(.headline)
+            Text("\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)×\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)")
+                .font(.title3.monospacedDigit().weight(.semibold))
+                .accessibilityValue(
+                    "\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)×\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)"
+                )
+                .accessibilityIdentifier("shotguide.camera.grid.dimension.value")
+            Slider(
+                value: gridDimensionBinding,
+                in: Double(CameraGridLayerKind.minimumDimension)...Double(CameraGridLayerKind.maximumDimension),
+                step: 1
+            )
+            .tint(.white)
+            .accessibilityLabel("N×N 격자 크기")
+            .accessibilityIdentifier("shotguide.camera.grid.dimension")
+            Button("완료") {
+                showingGridDimensionPicker = false
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(22)
+        .presentationBackground(.ultraThinMaterial)
+    }
+
+    private func openGridDimensionPicker() {
+        if settings.resolvedNByNGridDimension == nil {
+            settings.nByNGridDimension = CameraGridLayerKind.minimumDimension
+            settings.gridPreset = .off
+            notifySettingsChanged()
+        }
+        showingGridDimensionPicker = true
+    }
+
+    private func setGridDimension(_ dimension: Int) {
+        settings.nByNGridDimension = min(
+            max(dimension, CameraGridLayerKind.minimumDimension),
+            CameraGridLayerKind.maximumDimension
+        )
+        settings.gridPreset = .off
+        notifySettingsChanged()
+    }
+
+    private func clearOverlayGridSelection() {
+        settings.overlayGridSlot = nil
+        notifySettingsChanged()
+    }
+
+    private func clearGridSelection() {
+        settings.gridPreset = .off
+        settings.nByNGridDimension = nil
+        settings.overlayGridSlot = nil
         notifySettingsChanged()
     }
 

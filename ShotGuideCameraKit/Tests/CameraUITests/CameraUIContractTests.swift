@@ -41,14 +41,14 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(square.first?.1, CGPoint(x: 300, y: 150))
     }
 
-    func testGridSelectionMigrationPreservesPrecedence() {
+    func testGridSelectionMigrationPreservesAdditiveSelection() {
         XCTAssertEqual(
             CameraGridSelectionMigration.resolve(
                 overlaySlotRawValue: 3,
                 presetRawValue: CameraGridPreset.fourByFour.rawValue,
                 legacyEnabled: true
             ),
-            CameraGridSelectionState(preset: .off, overlaySlot: .three)
+            CameraGridSelectionState(preset: .fourByFour, overlaySlot: .three)
         )
         XCTAssertEqual(
             CameraGridSelectionMigration.resolve(
@@ -57,6 +57,19 @@ final class CameraUIContractTests: XCTestCase {
                 legacyEnabled: false
             ),
             CameraGridSelectionState(preset: .fourByFour, overlaySlot: nil)
+        )
+        XCTAssertEqual(
+            CameraGridSelectionMigration.resolve(
+                overlaySlotRawValue: 3,
+                presetRawValue: CameraGridPreset.fourByFour.rawValue,
+                legacyEnabled: true,
+                nByNDimension: 100
+            ),
+            CameraGridSelectionState(
+                preset: .off,
+                overlaySlot: .three,
+                nByNDimension: CameraGridLayerKind.maximumDimension
+            )
         )
     }
 

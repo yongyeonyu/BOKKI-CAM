@@ -98,7 +98,7 @@ struct GuideEditorView: View {
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
-                            gridPreset: camera.settings.gridPreset,
+                            gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             videoRotationAngle: camera.videoRotationAngle,
                             onToggleSelection: camera.toggleMultiPhotoRole,
@@ -111,7 +111,7 @@ struct GuideEditorView: View {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
-                            gridPreset: camera.settings.gridPreset,
+                            gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
@@ -140,6 +140,7 @@ struct GuideEditorView: View {
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             processingMode: camera.settings.multiCamProcessingMode,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
+                            gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
@@ -206,10 +207,10 @@ struct GuideEditorView: View {
                 }
 
                 CameraLevelFramingOverlay(
-                    gridPreset: camera.settings.mode.usesMultiCamSession
+                    gridLayers: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
-                        ? .off : camera.settings.gridPreset,
+                        ? [] : camera.settings.previewGridLayers,
                     overlayDocument: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
@@ -787,7 +788,6 @@ struct GuideEditorView: View {
             return
         }
         var updated = camera.settings
-        updated.gridPreset = .off
         updated.overlayGridSlot = slot
         camera.applySettings(updated)
         CameraDiagnostics.shared.record("overlay_grid_selected", fields: [
@@ -808,7 +808,6 @@ struct GuideEditorView: View {
         )
         overlayGridLibrary = updatedLibrary
         var updatedSettings = camera.settings
-        updatedSettings.gridPreset = .off
         updatedSettings.overlayGridSlot = slot
         camera.applySettings(updatedSettings)
         editingOverlayGridSlot = nil
@@ -831,7 +830,6 @@ struct GuideEditorView: View {
               overlayGridLibrary.document(for: slot) == nil else { return }
         var updated = camera.settings
         updated.overlayGridSlot = nil
-        updated.gridPreset = .off
         camera.applySettings(updated)
         CameraDiagnostics.shared.record("overlay_grid_missing_selection_recovered", fields: [
             "slot": String(slot.rawValue)
@@ -2154,7 +2152,7 @@ private struct OverlayGridEditorView: View {
 }
 
 private struct CameraLevelFramingOverlay: View {
-    let gridPreset: CameraGridPreset
+    let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let levelEnabled: Bool
     @ObservedObject var monitor: CameraLevelMonitor
@@ -2162,7 +2160,7 @@ private struct CameraLevelFramingOverlay: View {
 
     var body: some View {
         CameraFramingOverlay(
-            gridPreset: gridPreset,
+            gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             levelEnabled: levelEnabled && monitor.isAvailable,
             levelAngle: monitor.angle,
