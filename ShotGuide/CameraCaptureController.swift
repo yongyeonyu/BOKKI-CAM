@@ -521,6 +521,10 @@ final class CameraCaptureController: ObservableObject {
         configuration.usesIndependentLenses && support.isSupported
     }
 
+    nonisolated static func usesBackgroundOnlyPhotoLUT(for mode: CameraMode) -> Bool {
+        mode == .portrait || mode == .cinematic
+    }
+
     let sensorDriver = CameraSensorDriver(bufferLimit: 8)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
@@ -692,6 +696,7 @@ final class CameraCaptureController: ObservableObject {
     private var dualResourceMonitorTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
+    private var photoDuringRecordingInFlight = false
     private var lastThermalWarningState: String?
     private var pendingVideoSaveTask: Task<Void, Never>?
     private var deferredControlTask: Task<Void, Never>?
@@ -963,6 +968,17 @@ final class CameraCaptureController: ObservableObject {
             "state=ready",
             "mode=\(settings.mode.rawValue)",
             "active=\(active)",
+            "zoomRequested=\(capability.zoomReadback.requestedDisplayFactor)",
+            "zoomApplied=\(capability.zoomReadback.appliedDisplayFactor)",
+            "zoomHardware=\(capability.zoomReadback.appliedHardwareFactor)",
+            "zoomMultiplier=\(capability.zoomReadback.displayMultiplier)",
+            "zoomSource=\(capability.zoomReadback.source.rawValue)",
+            "zoomFallback=\(capability.zoomReadback.fallbackReason)",
+            "activeLensID=\(capability.zoomReadback.activeLensID ?? "unavailable")",
+            "activeLensKind=\(capability.zoomReadback.activeLensKind?.rawValue ?? "unavailable")",
+            "cinematicZoomMin=\(capability.zoomReadback.cinematicMinimumDisplayFactor ?? 0)",
+            "cinematicZoomMax=\(capability.zoomReadback.cinematicMaximumDisplayFactor ?? 0)",
+            "zoomSwitchovers=\(capability.zoomReadback.switchOverDisplayFactors.map { String($0) }.joined(separator: "|"))",
             "rearAll=\(formatList(allRear))",
             "rearMultiCam=\(formatList(multiCamRear))",
             "frontAll=\(formatList(allFront))",
@@ -1786,6 +1802,7 @@ final class CameraCaptureController: ObservableObject {
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
+        if mode == .cinematic { updated.lensID = nil }
         if mode == .pano || mode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
         if mode == .dualAspect,
@@ -1852,9 +1869,13 @@ final class CameraCaptureController: ObservableObject {
                 if updated.mode.usesMultiCamSession {
                     try? await multiCamService.setZoomFactor(updated.zoomFactor, side: .back)
                 } else {
-                    if let applied = try? await captureService.setZoomFactor(updated.zoomFactor),
-                       abs(self.settings.zoomFactor - applied) > 0.01 {
-                        self.settings.zoomFactor = applied
+                    if let appliedCapability = try? await captureService.setZoomFactor(updated.zoomFactor) {
+                        self.capability = appliedCapability
+                        let applied = appliedCapability.zoomReadback.appliedDisplayFactor
+                        if abs(self.settings.zoomFactor - applied) > 0.01 {
+                            self.settings.zoomFactor = applied
+                            Self.saveSettings(self.settings)
+                        }
                     }
                 }
             }
@@ -2399,6 +2420,10 @@ final class CameraCaptureController: ObservableObject {
             do {
                 try await captureService.focus(at: devicePoint)
                 try await captureService.expose(at: devicePoint)
+                if settings.mode == .cinematic {
+                    try await Task.sleep(for: .milliseconds(120))
+                    capability = await captureService.currentCapability()
+                }
             } catch {
                 publishError(error)
             }
@@ -2565,10 +2590,11 @@ final class CameraCaptureController: ObservableObject {
                 if let data = nativeResult.data,
                    request.photoCodec != .raw,
                    let item = selectedPhotoLUT {
+                    var nativeOriginalSaved = false
                     do {
                         let intensity = colorEffectSnapshot.intensity
                         let derivativeOutput = try await Task.detached(priority: .userInitiated) {
-                            if request.mode == .portrait {
+                            if Self.usesBackgroundOnlyPhotoLUT(for: request.mode) {
                                 let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
                                     .flatMap(UInt32.init)
                                 let disparityFormats: Set<OSType> = [
@@ -2596,12 +2622,13 @@ final class CameraCaptureController: ObservableObject {
                             )
                         }.value
                         let derivative = derivativeOutput.data
-                        let preservesDepthOriginal = request.mode == .portrait
-                        if shouldSaveFinalPhoto,
-                           (request.outputStoragePolicy == .originalAndProcessed
-                               || preservesDepthOriginal),
-                           derivative != data {
-                            _ = try await captureService.saveProcessedPhoto(
+                        let usesBackgroundOnlyLUT = Self.usesBackgroundOnlyPhotoLUT(for: request.mode)
+                        let shouldPreserveNativeOriginal = shouldSaveFinalPhoto
+                            && (request.outputStoragePolicy == .originalAndProcessed
+                                || usesBackgroundOnlyLUT)
+                            && derivative != data
+                        if shouldPreserveNativeOriginal {
+                            let originalResult = try await captureService.saveProcessedPhoto(
                                 data,
                                 mode: request.mode,
                                 metadata: nativeResult.metadata.merging([
@@ -2612,6 +2639,7 @@ final class CameraCaptureController: ObservableObject {
                                 codec: request.photoCodec,
                                 metadataSnapshot: metadataSnapshot
                             )
+                            nativeOriginalSaved = originalResult.savedToPhotos
                         }
                         result = try await captureService.saveProcessedPhoto(
                             derivative,
@@ -2619,10 +2647,10 @@ final class CameraCaptureController: ObservableObject {
                             metadata: nativeResult.metadata.merging([
                                 "lutIdentifier": item.id,
                                 "lutIntensity": String(intensity),
-                                "lutScope": preservesDepthOriginal ? "depth_background" : "full_frame",
+                                "lutScope": usesBackgroundOnlyLUT ? "depth_background" : "full_frame",
                                 "backgroundMaskSource": derivativeOutput.maskSource,
-                                "nativeOriginalPreserved": String(preservesDepthOriginal),
-                                "pipeline": preservesDepthOriginal
+                                "nativeOriginalPreserved": String(nativeOriginalSaved),
+                                "pipeline": usesBackgroundOnlyLUT
                                     ? "shotguide_depth_background_lut"
                                     : "shotguide_lut_final"
                             ]) { _, new in new },
@@ -2631,15 +2659,33 @@ final class CameraCaptureController: ObservableObject {
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "lut_photo_derivative_failed")
-                        result = try await captureService.saveProcessedPhoto(
-                            data,
-                            mode: request.mode,
-                            metadata: nativeResult.metadata.merging([
-                                "lutFallback": "apple_default_color"
-                            ]) { _, new in new },
-                            saveToPhotos: shouldSaveFinalPhoto,
-                            metadataSnapshot: metadataSnapshot
-                        )
+                        if nativeOriginalSaved {
+                            result = CaptureResult(
+                                kind: nativeResult.kind,
+                                data: nativeResult.data,
+                                fileURL: nativeResult.fileURL,
+                                pairedVideoURL: nativeResult.pairedVideoURL,
+                                mode: nativeResult.mode,
+                                capturedAt: nativeResult.capturedAt,
+                                metadata: nativeResult.metadata.merging([
+                                    "lutFallback": "native_original_saved",
+                                    "nativeOriginalPreserved": "true"
+                                ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
+                                savedToPhotos: true
+                            )
+                        } else {
+                            result = try await captureService.saveProcessedPhoto(
+                                data,
+                                mode: request.mode,
+                                metadata: nativeResult.metadata.merging([
+                                    "lutFallback": "apple_default_color",
+                                    "nativeOriginalPreserved": "false"
+                                ]) { _, new in new },
+                                saveToPhotos: shouldSaveFinalPhoto,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                        }
                     }
                 }
                 recentResult = result
@@ -3354,15 +3400,115 @@ final class CameraCaptureController: ObservableObject {
             publishError(error)
             return
         }
-        guard isRecording, !isBusy else { return }
+        guard isRecording, !isBusy, !photoDuringRecordingInFlight else { return }
+        photoDuringRecordingInFlight = true
+        let colorEffectSnapshot = currentLUTSelectionSnapshot(
+            allowsCreativeEffect: settings.photoCodec != .raw
+        )
+        let recordingMode = settings.mode
+        let photoCodec = settings.photoCodec
+        let shouldSaveToPhotos = settings.saveToPhotos
         Task { [weak self] in
             guard let self else { return }
+            defer { photoDuringRecordingInFlight = false }
             do {
-                let result = try await captureService.capturePhotoWhileRecording(
-                    metadataSnapshot: captureMetadataSnapshot(
-                        mediaFields: ["captureType": "photoDuringRecording"]
-                    )
+                let metadataSnapshot = captureMetadataSnapshot(
+                    mediaFields: ["captureType": "photoDuringRecording"]
                 )
+                let createsCinematicDerivative = recordingMode == .cinematic
+                    && colorEffectSnapshot.usesCreativeEffect
+                let nativeResult = try await captureService.capturePhotoWhileRecording(
+                    saveToPhotos: createsCinematicDerivative ? false : nil,
+                    metadataSnapshot: metadataSnapshot
+                )
+                var result = nativeResult
+                if createsCinematicDerivative,
+                   let data = nativeResult.data,
+                   let item = colorEffectSnapshot.item {
+                    var nativeOriginalSaved = false
+                    do {
+                        let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
+                            .flatMap(UInt32.init)
+                        let disparityFormats: Set<OSType> = [
+                            kCVPixelFormatType_DisparityFloat16,
+                            kCVPixelFormatType_DisparityFloat32
+                        ]
+                        let derivativeOutput = try await Task.detached(priority: .userInitiated) {
+                            try CinematicBackgroundLUTRenderer.apply(
+                                item,
+                                intensity: colorEffectSnapshot.intensity,
+                                to: data,
+                                depthData: nativeResult.photoPayload?.depthData,
+                                depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
+                                portraitEffectsMatte: nativeResult.photoPayload?.portraitEffectsMatte,
+                                codec: photoCodec
+                            )
+                        }.value
+                        if shouldSaveToPhotos {
+                            let originalResult = try await captureService.saveProcessedPhoto(
+                                data,
+                                mode: .cinematic,
+                                metadata: nativeResult.metadata.merging([
+                                    "outputRole": "original",
+                                    "nativeOriginalPreserved": "true"
+                                ]) { _, new in new },
+                                saveToPhotos: true,
+                                codec: photoCodec,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                            nativeOriginalSaved = originalResult.savedToPhotos
+                        }
+                        result = try await captureService.saveProcessedPhoto(
+                            derivativeOutput.data,
+                            mode: .cinematic,
+                            metadata: nativeResult.metadata.merging([
+                                "outputRole": "processed",
+                                "lutIdentifier": item.id,
+                                "lutIntensity": String(colorEffectSnapshot.intensity),
+                                "lutScope": "depth_background",
+                                "backgroundMaskSource": derivativeOutput.maskSource,
+                                "nativeOriginalPreserved": String(nativeOriginalSaved),
+                                "pipeline": "shotguide_cinematic_depth_background_lut"
+                            ]) { _, new in new },
+                            saveToPhotos: shouldSaveToPhotos,
+                            codec: photoCodec,
+                            metadataSnapshot: metadataSnapshot
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "cinematic_photo_derivative_failed"
+                        )
+                        if nativeOriginalSaved {
+                            result = CaptureResult(
+                                kind: nativeResult.kind,
+                                data: nativeResult.data,
+                                fileURL: nativeResult.fileURL,
+                                pairedVideoURL: nativeResult.pairedVideoURL,
+                                mode: nativeResult.mode,
+                                capturedAt: nativeResult.capturedAt,
+                                metadata: nativeResult.metadata.merging([
+                                    "lutFallback": "native_original_saved",
+                                    "nativeOriginalPreserved": "true"
+                                ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
+                                savedToPhotos: true
+                            )
+                        } else {
+                            result = try await captureService.saveProcessedPhoto(
+                                data,
+                                mode: .cinematic,
+                                metadata: nativeResult.metadata.merging([
+                                    "lutFallback": "native_original",
+                                    "nativeOriginalPreserved": String(shouldSaveToPhotos)
+                                ]) { _, new in new },
+                                saveToPhotos: shouldSaveToPhotos,
+                                codec: photoCodec,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                        }
+                    }
+                }
                 recentResult = result
                 if let data = result.data { recentThumbnail = UIImage(data: data) }
                 photoLibrarySync.refresh()
@@ -4611,6 +4757,19 @@ final class CameraCaptureController: ObservableObject {
                 ])
             }
         }
+        if settings.mode == .cinematic,
+           capability.zoomReadback.source != .unavailable {
+            let applied = capability.zoomReadback.appliedDisplayFactor
+            if abs(applied - settings.zoomFactor) > 0.01 {
+                settings.zoomFactor = applied
+                didChange = true
+                CameraDiagnostics.shared.record("cinematic_zoom_controls_reconciled", fields: [
+                    "applied_display_factor": String(applied),
+                    "source": capability.zoomReadback.source.rawValue,
+                    "fallback_reason": capability.zoomReadback.fallbackReason
+                ])
+            }
+        }
         if didChange { Self.saveSettings(settings) }
     }
 
@@ -5573,8 +5732,9 @@ final class CameraCaptureController: ObservableObject {
                                 )
                             }
                             var metadata = result.metadata
-                            let processingOriginalAssetCount = photoLibraryVideoURLs.count
-                                - processedVideoURLs.count
+                            let processingOriginalAssetCount = shouldSaveToPhotos
+                                ? photoLibraryVideoURLs.count - processedVideoURLs.count
+                                : 0
                             metadata["nativeVideoURL"] = sourceURL.path
                             metadata["lutVideoURL"] = derivative.derivativeURL.path
                             metadata["lutIdentifier"] = item.id

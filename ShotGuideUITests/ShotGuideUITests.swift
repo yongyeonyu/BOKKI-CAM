@@ -2448,6 +2448,86 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
     }
 
+    func testCinematicZoomAppliesDistinctLensReadbackWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_CINEMATIC_ZOOM"] == "1",
+            "시네마 x1/x2 실기기 검증은 전용 test plan에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "실제 렌즈 constituent는 iPhone에서 판정합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "cinematic",
+            "-ShotGuideUITestCameraCapabilityProbe"
+        ]
+        launchAndAssertSurface()
+
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capabilityReadback")
+            .firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 20))
+        let x1 = app.buttons["shotguide.camera.zoom.1.0"]
+        let x2 = app.buttons["shotguide.camera.zoom.2.0"]
+        XCTAssertTrue(x1.waitForExistence(timeout: 20))
+        XCTAssertTrue(x2.waitForExistence(timeout: 20))
+
+        func waitForAppliedZoom(_ expected: Double) -> String? {
+            let deadline = Date().addingTimeInterval(10)
+            repeat {
+                let value = readback.value as? String ?? ""
+                if let appliedText = multiPhotoField("zoomApplied", in: value),
+                   let applied = Double(appliedText),
+                   abs(applied - expected) < 0.08 {
+                    return value
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            } while Date() < deadline
+            return nil
+        }
+
+        x1.tap()
+        let one = try XCTUnwrap(waitForAppliedZoom(1), "x1 actual zoom readback이 갱신되지 않았습니다.")
+        XCTAssertEqual(multiPhotoField("zoomSource", in: one), "physical")
+        let oneLensID = try XCTUnwrap(
+            multiPhotoField("activeLensID", in: one),
+            "x1 constituent ID가 없습니다."
+        )
+        XCTAssertNotEqual(oneLensID, "unavailable")
+
+        x2.tap()
+        let two = try XCTUnwrap(waitForAppliedZoom(2), "x2 actual zoom readback이 갱신되지 않았습니다.")
+        let source = multiPhotoField("zoomSource", in: two)
+        let twoLensID = try XCTUnwrap(
+            multiPhotoField("activeLensID", in: two),
+            "x2 constituent ID가 없습니다."
+        )
+        XCTAssertNotEqual(twoLensID, "unavailable")
+        XCTAssertTrue(source == "physical" || source == "digital", "x2 source가 명시되지 않았습니다: \(two)")
+        XCTAssertNotEqual(source, "clamped", "x2가 x1과 같은 배율로 clamp됐습니다: \(two)")
+        if source == "physical" {
+            XCTAssertNotEqual(oneLensID, twoLensID, "x2 물리 렌즈가 x1 constituent와 동일합니다: \(two)")
+        }
+        if source == "digital" {
+            XCTAssertEqual(
+                multiPhotoField("zoomFallback", in: two),
+                "physical_lens_unavailable_at_requested_factor",
+                "물리 x2 렌즈가 없는 경우에만 디지털 fallback을 허용합니다: \(two)"
+            )
+        }
+        let visibleReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.cinematic.zoomReadback")
+            .firstMatch
+        XCTAssertTrue(visibleReadback.waitForExistence(timeout: 10))
+        keepScreenshot("CAM8290D01 cinematic x2 applied lens readback")
+
+        let attachment = XCTAttachment(string: "x1=\(one)\nx2=\(two)")
+        attachment.name = "CAM8290D01 cinematic zoom readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_RESOURCE_CAPABILITY"] == "1",

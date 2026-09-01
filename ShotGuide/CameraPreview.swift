@@ -939,15 +939,25 @@ private struct VerticalAudioLevelMeter: View {
 }
 
 /// Receives the camera's native pixel buffers and exposes only the newest frame.
-final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+final class CameraSensorDriver: NSObject,
+    AVCaptureVideoDataOutputSampleBufferDelegate,
+    AVCaptureDepthDataOutputDelegate,
+    @unchecked Sendable {
     struct FrameProgress: Sendable {
         let sequence: UInt64
         let presentationTimestamp: CMTime?
     }
 
+    struct DepthFrame: @unchecked Sendable {
+        let pixelBuffer: CVPixelBuffer
+        let timestamp: CMTime
+    }
+
     private let lock = NSLock()
     private var latestBuffer: CVPixelBuffer?
     private var latestPresentationTimestamp: CMTime?
+    private var latestDepthFrame: DepthFrame?
+    private var lastDepthNormalizationUptime: TimeInterval = 0
     private var orientationResolution: CameraOrientationResolution?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
@@ -988,6 +998,8 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         if changed, !enabled {
             latestBuffer = nil
             latestPresentationTimestamp = nil
+            latestDepthFrame = nil
+            lastDepthNormalizationUptime = 0
             frameSequence = 0
             recentBuffers.removeAll(keepingCapacity: false)
             pixelBufferPool = nil
@@ -1118,6 +1130,71 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         handlers.forEach { $0(pixelBuffer, timestamp) }
     }
 
+    func depthDataOutput(
+        _ output: AVCaptureDepthDataOutput,
+        didOutput depthData: AVDepthData,
+        timestamp: CMTime,
+        connection: AVCaptureConnection
+    ) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let interval = Self.depthNormalizationInterval(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        lock.lock()
+        guard frameDeliveryEnabled,
+              now - lastDepthNormalizationUptime >= interval else {
+            lock.unlock()
+            return
+        }
+        let deliveryGeneration = frameDeliveryGeneration
+        lastDepthNormalizationUptime = now
+        lock.unlock()
+
+        guard depthData.depthDataQuality == .high else {
+            lock.lock()
+            if frameDeliveryGeneration == deliveryGeneration {
+                latestDepthFrame = nil
+            }
+            lock.unlock()
+            return
+        }
+
+        let metricDepth: AVDepthData
+        if depthData.depthDataType == kCVPixelFormatType_DepthFloat32 {
+            metricDepth = depthData
+        } else {
+            guard depthData.availableDepthDataTypes.contains(kCVPixelFormatType_DepthFloat32) else {
+                return
+            }
+            metricDepth = depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32)
+        }
+        guard let normalized = PhotoDepthMapNormalizer.normalizedPixelBuffer(
+            metricDepth.depthDataMap
+        ) else { return }
+
+        lock.lock()
+        guard frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
+            lock.unlock()
+            return
+        }
+        latestDepthFrame = DepthFrame(pixelBuffer: normalized, timestamp: timestamp)
+        lock.unlock()
+    }
+
+    private static func depthNormalizationInterval(
+        thermalState: ProcessInfo.ThermalState,
+        lowPowerMode: Bool
+    ) -> TimeInterval {
+        switch thermalState {
+        case .critical: 0.8
+        case .serious: 0.5
+        case .fair: 0.3
+        case .nominal: lowPowerMode ? 0.3 : 0.15
+        @unknown default: 0.5
+        }
+    }
+
     private func makeOwnedPixelBuffer(from source: CVPixelBuffer) -> CVPixelBuffer? {
         let width = CVPixelBufferGetWidth(source)
         let height = CVPixelBufferGetHeight(source)
@@ -1244,6 +1321,35 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         return timestamp
     }
 
+    func currentDepthFrame(
+        matching videoTimestamp: CMTime,
+        maximumDeltaSeconds: Double = 0.25
+    ) -> DepthFrame? {
+        lock.lock()
+        let frame = latestDepthFrame
+        lock.unlock()
+        guard let frame,
+              Self.depthTimestampIsFresh(
+                videoTimestamp: videoTimestamp,
+                depthTimestamp: frame.timestamp,
+                maximumDeltaSeconds: maximumDeltaSeconds
+              ) else { return nil }
+        return frame
+    }
+
+    nonisolated static func depthTimestampIsFresh(
+        videoTimestamp: CMTime,
+        depthTimestamp: CMTime,
+        maximumDeltaSeconds: Double
+    ) -> Bool {
+        guard videoTimestamp.isValid,
+              depthTimestamp.isValid,
+              maximumDeltaSeconds.isFinite,
+              maximumDeltaSeconds >= 0 else { return false }
+        let delta = abs(CMTimeGetSeconds(CMTimeSubtract(videoTimestamp, depthTimestamp)))
+        return delta.isFinite && delta <= maximumDeltaSeconds
+    }
+
     func frameProgress() -> FrameProgress {
         lock.lock()
         let progress = FrameProgress(
@@ -1273,6 +1379,8 @@ final class CameraSensorDriver: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         lock.lock()
         latestBuffer = nil
         latestPresentationTimestamp = nil
+        latestDepthFrame = nil
+        lastDepthNormalizationUptime = 0
         frameSequence = 0
         recentBuffers.removeAll(keepingCapacity: false)
         lock.unlock()
@@ -1554,6 +1662,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var mirrored = false
     private var backgroundOnly = false
     private var latestBackgroundMask: CIImage?
+    private var latestBackgroundMaskSource = "unavailable"
     private var segmentationInFlight = false
     private var segmentationGeneration: UInt64 = 0
     private var fillsBounds = false
@@ -1644,6 +1753,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if scopeChanged || transformChanged || driverChanged {
             segmentationGeneration &+= 1
             latestBackgroundMask = nil
+            latestBackgroundMaskSource = "unavailable"
             segmentationInFlight = false
         }
         if driverChanged {
@@ -1695,6 +1805,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         segmentationGeneration &+= 1
         latestImage = nil
         latestBackgroundMask = nil
+        latestBackgroundMaskSource = "unavailable"
         segmentationInFlight = false
         acceptedFrameCount = 0
         nextEligibleInputUptime = nil
@@ -1746,6 +1857,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             && acceptedFrameCount % cadence.segmentationSampleStride == 1
             && !segmentationInFlight
         let segmentationSource = shouldSegment ? latestImage : nil
+        let segmentationDepth = shouldSegment
+            ? sensorDriver?.currentDepthFrame(
+                matching: timestamp
+              )?.pixelBuffer
+            : nil
         let segmentationRotation = rotationAngle
         let segmentationMirrored = mirrored
         let segmentationGeneration = self.segmentationGeneration
@@ -1756,6 +1872,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             renderLock.unlock()
             scheduleSegmentation(
                 source: segmentationSource,
+                normalizedDepth: segmentationDepth,
                 rotationAngle: segmentationRotation,
                 mirrored: segmentationMirrored,
                 generation: segmentationGeneration
@@ -1768,6 +1885,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             renderLock.unlock()
             scheduleSegmentation(
                 source: segmentationSource,
+                normalizedDepth: segmentationDepth,
                 rotationAngle: segmentationRotation,
                 mirrored: segmentationMirrored,
                 generation: segmentationGeneration
@@ -1779,6 +1897,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.unlock()
         scheduleSegmentation(
             source: segmentationSource,
+            normalizedDepth: segmentationDepth,
             rotationAngle: segmentationRotation,
             mirrored: segmentationMirrored,
             generation: segmentationGeneration
@@ -1881,6 +2000,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     private func scheduleSegmentation(
         source: CIImage?,
+        normalizedDepth: CVPixelBuffer?,
         rotationAngle: CGFloat,
         mirrored: Bool,
         generation: UInt64
@@ -1893,19 +2013,45 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 rotationAngle: rotationAngle,
                 mirrored: mirrored
             )
-            let mask = CinematicBackgroundLUTRenderer.visionBackgroundMask(
-                for: oriented,
-                quality: .fast
-            )
+            let depthMask = normalizedDepth.flatMap {
+                let orientedDepth = self.orientedImage(
+                    CIImage(cvPixelBuffer: $0),
+                    rotationAngle: rotationAngle,
+                    mirrored: mirrored
+                )
+                return CinematicBackgroundLUTRenderer.depthBackgroundMask(
+                    orientedDepth,
+                    threshold: 0.5,
+                    isDisparity: false,
+                    to: oriented.extent
+                )
+            }
+            let visionMask = depthMask == nil
+                ? CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                    for: oriented,
+                    quality: .fast
+                )
+                : nil
+            let mask = depthMask ?? visionMask
+            let maskSource = depthMask != nil
+                ? "avdepthdata_preview"
+                : visionMask != nil ? "vision_person_segmentation" : "unavailable"
             self.renderLock.lock()
             guard self.segmentationGeneration == generation,
                   self.backgroundOnly else {
                 self.renderLock.unlock()
                 return
             }
+            let sourceChanged = self.latestBackgroundMaskSource != maskSource
             self.latestBackgroundMask = mask
+            self.latestBackgroundMaskSource = maskSource
             self.segmentationInFlight = false
             self.renderLock.unlock()
+            if sourceChanged {
+                CameraDiagnostics.shared.record("lut_preview_background_mask_source", fields: [
+                    "source": maskSource
+                ])
+            }
         }
     }
 

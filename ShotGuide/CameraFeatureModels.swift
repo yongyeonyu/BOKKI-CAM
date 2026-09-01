@@ -156,7 +156,7 @@ struct CameraOrientationState: Equatable, Sendable {
     }
 }
 
-enum CameraLensKind: String, Sendable {
+enum CameraLensKind: String, Equatable, Sendable {
     case wide
     case ultraWide
     case telephoto
@@ -250,6 +250,46 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
     var id: String { String(format: "%.3f", factor) }
 }
 
+enum CameraZoomSource: String, Equatable, Sendable {
+    case physical
+    case digital
+    case clamped
+    case unavailable
+}
+
+struct CameraZoomReadback: Equatable, Sendable {
+    var requestedDisplayFactor = 1.0
+    var appliedDisplayFactor = 1.0
+    var appliedHardwareFactor = 1.0
+    var displayMultiplier = 1.0
+    var activeLensID: String?
+    var activeLensKind: CameraLensKind?
+    var activeLensName: String?
+    var activeLensNativeFactor: Double?
+    var source = CameraZoomSource.unavailable
+    var fallbackReason = "unavailable"
+    var switchOverDisplayFactors: [Double] = []
+    var cinematicMinimumDisplayFactor: Double?
+    var cinematicMaximumDisplayFactor: Double?
+
+    static let unavailable = CameraZoomReadback()
+
+    static func source(
+        requestedDisplayFactor: Double,
+        appliedDisplayFactor: Double,
+        activeLensNativeFactor: Double?
+    ) -> CameraZoomSource {
+        let tolerance = max(0.06, abs(requestedDisplayFactor) * 0.03)
+        if abs(requestedDisplayFactor - appliedDisplayFactor) > tolerance {
+            return .clamped
+        }
+        guard let activeLensNativeFactor else { return .unavailable }
+        return abs(appliedDisplayFactor - activeLensNativeFactor) <= tolerance
+            ? .physical
+            : .digital
+    }
+}
+
 struct CaptureCapability: Equatable, Sendable {
     var lenses: [CameraLens] = []
     var formats: [CameraFormat] = []
@@ -302,6 +342,7 @@ struct CaptureCapability: Equatable, Sendable {
     var photoQuality = CapturePhotoQualityCapabilities()
     var supportedVideoCodecs: [CaptureVideoCodec] = []
     var zoomPresets: [CameraZoomPreset] = []
+    var zoomReadback = CameraZoomReadback.unavailable
 
     static let unavailable = CaptureCapability()
 

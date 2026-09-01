@@ -1303,6 +1303,72 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(subject.focusMode, "strong")
     }
 
+    func testCinematicDepthAndBackgroundLUTPoliciesStayAligned() {
+        XCTAssertTrue(CameraCaptureService.requestsDepthData(for: .portrait))
+        XCTAssertTrue(CameraCaptureService.requestsDepthData(for: .cinematic))
+        XCTAssertFalse(CameraCaptureService.requestsDepthData(for: .photo))
+        XCTAssertFalse(CameraCaptureService.requestsDepthData(for: .video))
+
+        XCTAssertTrue(CameraCaptureController.usesBackgroundOnlyPhotoLUT(for: .portrait))
+        XCTAssertTrue(CameraCaptureController.usesBackgroundOnlyPhotoLUT(for: .cinematic))
+        XCTAssertFalse(CameraCaptureController.usesBackgroundOnlyPhotoLUT(for: .photo))
+        XCTAssertFalse(CameraCaptureController.usesBackgroundOnlyPhotoLUT(for: .video))
+    }
+
+    func testZoomReadbackDistinguishesPhysicalDigitalAndClampedResults() {
+        XCTAssertEqual(
+            CameraZoomReadback.source(
+                requestedDisplayFactor: 2,
+                appliedDisplayFactor: 2,
+                activeLensNativeFactor: 2
+            ),
+            .physical
+        )
+        XCTAssertEqual(
+            CameraZoomReadback.source(
+                requestedDisplayFactor: 2,
+                appliedDisplayFactor: 2,
+                activeLensNativeFactor: 1
+            ),
+            .digital
+        )
+        XCTAssertEqual(
+            CameraZoomReadback.source(
+                requestedDisplayFactor: 2,
+                appliedDisplayFactor: 1,
+                activeLensNativeFactor: 1
+            ),
+            .clamped
+        )
+        XCTAssertEqual(
+            CameraZoomReadback.source(
+                requestedDisplayFactor: 1,
+                appliedDisplayFactor: 1,
+                activeLensNativeFactor: nil
+            ),
+            .unavailable
+        )
+    }
+
+    func testPreviewDepthTimestampRejectsStaleOrInvalidFrames() {
+        let video = CMTime(seconds: 10, preferredTimescale: 600)
+        XCTAssertTrue(CameraSensorDriver.depthTimestampIsFresh(
+            videoTimestamp: video,
+            depthTimestamp: CMTime(seconds: 9.82, preferredTimescale: 600),
+            maximumDeltaSeconds: 0.25
+        ))
+        XCTAssertFalse(CameraSensorDriver.depthTimestampIsFresh(
+            videoTimestamp: video,
+            depthTimestamp: CMTime(seconds: 9.7, preferredTimescale: 600),
+            maximumDeltaSeconds: 0.25
+        ))
+        XCTAssertFalse(CameraSensorDriver.depthTimestampIsFresh(
+            videoTimestamp: .invalid,
+            depthTimestamp: video,
+            maximumDeltaSeconds: 0.25
+        ))
+    }
+
     func testPhotoQualityCapabilitiesAreCapabilityGated() {
         var capability = CaptureCapability.unavailable
         XCTAssertFalse(capability.photoQuality.supportsHEIF)

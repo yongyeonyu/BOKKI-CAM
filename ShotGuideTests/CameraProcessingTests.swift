@@ -4,6 +4,7 @@ import CoreVideo
 import ImageIO
 import LUTKit
 import SensorEngine
+import UniformTypeIdentifiers
 import XCTest
 @testable import ShotGuide
 
@@ -463,6 +464,92 @@ final class CameraProcessingTests: XCTestCase {
             XCTAssertGreaterThan(Int(nearPixel[0]), Int(farPixel[0]) + 50)
             XCTAssertGreaterThan(Int(farPixel[2]), Int(nearPixel[2]) + 50)
         }
+    }
+
+    func testPhotoDepthNormalizerPreservesMetricNearFarOrdering() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                8,
+                1,
+                kCVPixelFormatType_DepthFloat32,
+                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+                &buffer
+            ),
+            kCVReturnSuccess
+        )
+        let depthBuffer = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(depthBuffer, [])
+        let values: [Float] = [1, 1, 1, 1, 5, 5, 5, 5]
+        let baseAddress = try XCTUnwrap(CVPixelBufferGetBaseAddress(depthBuffer))
+            .assumingMemoryBound(to: Float.self)
+        for (index, value) in values.enumerated() { baseAddress[index] = value }
+        CVPixelBufferUnlockBaseAddress(depthBuffer, [])
+
+        let normalized = try XCTUnwrap(PhotoDepthMapNormalizer.encode(depthBuffer))
+        XCTAssertEqual(normalized.nearDepthMeters, 1, accuracy: 0.001)
+        XCTAssertEqual(normalized.farDepthMeters, 5, accuracy: 0.001)
+        XCTAssertEqual(normalized.validPixelRatio, 1, accuracy: 0.001)
+        let source = try XCTUnwrap(
+            CGImageSourceCreateWithData(normalized.data as CFData, nil)
+        )
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let nearPixel = try pixel(from: CIImage(cgImage: image), at: CGPoint(x: 1, y: 0))
+        let farPixel = try pixel(from: CIImage(cgImage: image), at: CGPoint(x: 6, y: 0))
+        XCTAssertLessThan(Int(nearPixel[0]), 16)
+        XCTAssertGreaterThan(Int(farPixel[0]), 239)
+
+        let previewBuffer = try XCTUnwrap(
+            PhotoDepthMapNormalizer.normalizedPixelBuffer(depthBuffer)
+        )
+        XCTAssertEqual(
+            CVPixelBufferGetPixelFormatType(previewBuffer),
+            kCVPixelFormatType_OneComponent8
+        )
+        let previewImage = CIImage(cvPixelBuffer: previewBuffer)
+        let previewNear = try pixel(from: previewImage, at: CGPoint(x: 1, y: 0))
+        let previewFar = try pixel(from: previewImage, at: CGPoint(x: 6, y: 0))
+        XCTAssertLessThan(Int(previewNear[0]), 16)
+        XCTAssertGreaterThan(Int(previewFar[0]), 239)
+    }
+
+    func testCinematicPhotoSourceAppliesEXIFOrientationBeforeDepthMasking() throws {
+        let pixels: [UInt8] = [
+            255, 0, 0, 255,
+            0, 0, 255, 255
+        ]
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try XCTUnwrap(CGImage(
+            width: 2,
+            height: 1,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: 8,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let encoded = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            encoded,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, [
+            kCGImagePropertyOrientation: 6
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        let oriented = try XCTUnwrap(
+            CinematicBackgroundLUTRenderer.orientedSourceImage(from: encoded as Data)
+        )
+        XCTAssertEqual(oriented.extent.width, 1, accuracy: 0.01)
+        XCTAssertEqual(oriented.extent.height, 2, accuracy: 0.01)
     }
 
     func testVideoColorProfileMapsSDRAndHDRTriples() {

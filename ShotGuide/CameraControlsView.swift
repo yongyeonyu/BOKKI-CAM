@@ -1135,41 +1135,53 @@ struct CameraControlsView: View {
     }
 
     private var lensStrip: some View {
-        HStack {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
-            if mode.usesMultiCamSession, !availableLenses.isEmpty {
-                ForEach(availableLenses) { lens in
-                    Button {
-                        settings.dualBackLensID = lens.id
-                        settings.zoomFactor = lens.nativeZoomFactor
-                        notifySettingsChanged()
-                    } label: {
-                        Text(lens.title)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
-                            .frame(width: 42, height: 42)
+                if mode.usesMultiCamSession, !availableLenses.isEmpty {
+                    ForEach(availableLenses) { lens in
+                        Button {
+                            settings.dualBackLensID = lens.id
+                            settings.zoomFactor = lens.nativeZoomFactor
+                            notifySettingsChanged()
+                        } label: {
+                            Text(lens.title)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
+                                .frame(width: 42, height: 42)
+                        }
+                        .accessibilityLabel(lens.accessibilityTitle)
+                        .accessibilityAddTraits(settings.dualBackLensID == lens.id ? .isSelected : [])
                     }
-                    .accessibilityLabel(lens.accessibilityTitle)
-                    .accessibilityAddTraits(settings.dualBackLensID == lens.id ? .isSelected : [])
-                }
-            } else {
-                ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
-                    Button {
-                        settings.zoomFactor = preset.factor
-                        notifySettingsChanged()
-                    } label: {
-                        Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
-                            .frame(width: 42, height: 42)
+                } else {
+                    ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
+                        Button {
+                            settings.zoomFactor = preset.factor
+                            notifySettingsChanged()
+                        } label: {
+                            Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
+                                .frame(width: 42, height: 42)
+                        }
+                        .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
+                        .accessibilityIdentifier(
+                            "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
+                        )
+                        .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                     }
-                    .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
-                    .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }
             }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 4)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 4)
+            if mode == .cinematic {
+                Text(cinematicZoomReadbackTitle)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+                    .accessibilityLabel(cameraUIString("camera.cinematic.zoomReadback"))
+                    .accessibilityValue(cinematicZoomReadbackAccessibilityValue)
+                    .accessibilityIdentifier("shotguide.camera.cinematic.zoomReadback")
+            }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
@@ -2489,6 +2501,32 @@ struct CameraControlsView: View {
             number = factor.formatted(.number.precision(.fractionLength(1)))
         }
         return selected ? "\(number)x" : number
+    }
+
+    private var cinematicZoomReadbackTitle: String {
+        let readback = capability.zoomReadback
+        let lens = switch readback.activeLensKind {
+        case .ultraWide: cameraUIString("camera.lens.ultraWide.short")
+        case .wide: cameraUIString("camera.lens.wide.short")
+        case .telephoto: cameraUIString("camera.lens.telephoto.short")
+        case .trueDepth: cameraUIString("camera.lens.trueDepth.short")
+        case .dual, .dualWide, .triple: readback.activeLensName ?? cameraUIString("camera.lens.auto")
+        case .unknown, nil: cameraUIString("camera.lens.auto")
+        }
+        let factor = readback.appliedDisplayFactor.formatted(
+            .number.precision(.fractionLength(0...1))
+        )
+        let source = switch readback.source {
+        case .physical: cameraUIString("camera.zoom.source.physical")
+        case .digital: cameraUIString("camera.zoom.source.digital")
+        case .clamped: cameraUIString("camera.zoom.source.clamped")
+        case .unavailable: cameraUIString("camera.zoom.source.unavailable")
+        }
+        return "\(lens) · \(factor)x · \(source)"
+    }
+
+    private var cinematicZoomReadbackAccessibilityValue: String {
+        cinematicZoomReadbackTitle
     }
 
     private var lightEnabled: Bool {
