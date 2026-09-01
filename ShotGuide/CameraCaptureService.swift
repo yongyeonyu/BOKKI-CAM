@@ -817,6 +817,7 @@ actor CameraCaptureService {
             metadata: metadata.merging(metadataSnapshot.mediaFields) { current, _ in current }
         )
         if saveToPhotos ?? currentSettings.saveToPhotos {
+            try Task.checkCancellation()
             result.savedToPhotos = try await savePhotoToLibrary(
                 embeddedData,
                 pairedVideoURL: nil,
@@ -3429,6 +3430,7 @@ actor CameraCaptureService {
                 continuation.resume(returning: status)
             }
         }
+        try Task.checkCancellation()
         guard status == .authorized || status == .limited else { return false }
         var identifier: String?
         var mutationError: Error?

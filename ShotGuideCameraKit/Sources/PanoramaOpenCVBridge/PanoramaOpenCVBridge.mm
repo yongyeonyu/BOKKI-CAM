@@ -5,6 +5,8 @@
 #include <OpenCV/stitching/warpers.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -12,12 +14,17 @@ namespace {
 
 constexpr int kPreviewMaxDimension = 720;
 constexpr int kFullMaxDimension = 2048;
+constexpr size_t kMaximumFrameCount = 48;
+constexpr auto kMinimumPreviewInterval = std::chrono::milliseconds(250);
 
 struct PanoramaState {
     std::vector<cv::Mat> fullFrames;
     std::vector<cv::Mat> previewFrames;
     NSData *lastPreviewJPEG = nil;
     bool reverse = false;
+    std::atomic_bool cancellationRequested {false};
+    std::chrono::steady_clock::time_point lastPreviewTime;
+    bool hasPreviewTime = false;
 };
 
 cv::Mat imageFromPixelBuffer(CVPixelBufferRef pixelBuffer, int maximumDimension) {
@@ -82,8 +89,13 @@ NSData *jpegData(const cv::Mat &image, int quality) {
     return [NSData dataWithBytes:encoded.data() length:encoded.size()];
 }
 
-NSData *stitchFrames(const std::vector<cv::Mat> &frames, bool preview, bool reverse) {
-    if (frames.size() < 2) return nil;
+NSData *stitchFrames(
+    const std::vector<cv::Mat> &frames,
+    bool preview,
+    bool reverse,
+    const std::atomic_bool &cancellationRequested
+) {
+    if (frames.size() < 2 || cancellationRequested.load(std::memory_order_relaxed)) return nil;
     std::vector<cv::Mat> ordered = reverse
         ? std::vector<cv::Mat>(frames.rbegin(), frames.rend())
         : frames;
@@ -93,14 +105,24 @@ NSData *stitchFrames(const std::vector<cv::Mat> &frames, bool preview, bool reve
     stitcher->setSeamEstimationResol(preview ? 0.05 : 0.1);
     stitcher->setCompositingResol(preview ? 0.6 : -1);
     stitcher->setPanoConfidenceThresh(0.6);
+    if (stitcher->estimateTransform(ordered) != cv::Stitcher::OK
+        || cancellationRequested.load(std::memory_order_relaxed)) {
+        return nil;
+    }
     cv::Mat panorama;
-    if (stitcher->stitch(ordered, panorama) != cv::Stitcher::OK || panorama.empty()) {
+    if (stitcher->composePanorama(panorama) != cv::Stitcher::OK
+        || panorama.empty()
+        || cancellationRequested.load(std::memory_order_relaxed)) {
         return nil;
     }
     return jpegData(panorama, preview ? 82 : 94);
 }
 
 } // namespace
+
+extern "C" NSUInteger sgPanoramaMaximumFrameCount(void) {
+    return kMaximumFrameCount;
+}
 
 extern "C" SGPanoramaHandle sgPanoramaCreate(void) {
     return new PanoramaState();
@@ -116,6 +138,21 @@ extern "C" void sgPanoramaReset(SGPanoramaHandle handle) {
     state->fullFrames.clear();
     state->previewFrames.clear();
     state->lastPreviewJPEG = nil;
+    state->cancellationRequested.store(false, std::memory_order_relaxed);
+    state->hasPreviewTime = false;
+}
+
+extern "C" void sgPanoramaRequestCancel(SGPanoramaHandle handle) {
+    auto *state = static_cast<PanoramaState *>(handle);
+    if (state != nullptr) {
+        state->cancellationRequested.store(true, std::memory_order_relaxed);
+    }
+}
+
+extern "C" BOOL sgPanoramaIsCancellationRequested(SGPanoramaHandle handle) {
+    auto *state = static_cast<PanoramaState *>(handle);
+    return state != nullptr
+        && state->cancellationRequested.load(std::memory_order_relaxed);
 }
 
 extern "C" void sgPanoramaSetReverse(SGPanoramaHandle handle, BOOL reverse) {
@@ -129,14 +166,30 @@ extern "C" BOOL sgPanoramaAppend(
     BOOL preview
 ) {
     auto *state = static_cast<PanoramaState *>(handle);
-    if (state == nullptr || pixelBuffer == nullptr || state->fullFrames.size() >= 48) return false;
+    if (state == nullptr
+        || pixelBuffer == nullptr
+        || state->cancellationRequested.load(std::memory_order_relaxed)
+        || state->fullFrames.size() >= kMaximumFrameCount) return false;
     cv::Mat full = imageFromPixelBuffer(pixelBuffer, kFullMaxDimension);
     cv::Mat low = imageFromPixelBuffer(pixelBuffer, kPreviewMaxDimension);
     if (full.empty() || low.empty()) return false;
     state->fullFrames.push_back(std::move(full));
     state->previewFrames.push_back(std::move(low));
-    if (preview && state->previewFrames.size() >= 3 && state->previewFrames.size() % 3 == 0) {
-        if (NSData *data = stitchFrames(state->previewFrames, true, state->reverse)) {
+    const auto now = std::chrono::steady_clock::now();
+    const bool previewIntervalElapsed = !state->hasPreviewTime
+        || now - state->lastPreviewTime >= kMinimumPreviewInterval;
+    if (preview
+        && state->previewFrames.size() >= 3
+        && state->previewFrames.size() % 3 == 0
+        && previewIntervalElapsed) {
+        state->lastPreviewTime = now;
+        state->hasPreviewTime = true;
+        if (NSData *data = stitchFrames(
+                state->previewFrames,
+                true,
+                state->reverse,
+                state->cancellationRequested
+            )) {
             state->lastPreviewJPEG = data;
         }
     }
@@ -151,7 +204,10 @@ extern "C" NSData *sgPanoramaPreviewJPEG(SGPanoramaHandle handle) {
 extern "C" NSData *sgPanoramaFinishJPEG(SGPanoramaHandle handle) {
     auto *state = static_cast<PanoramaState *>(handle);
     if (state == nullptr) return nil;
-    NSData *result = stitchFrames(state->fullFrames, false, state->reverse);
-    sgPanoramaReset(handle);
-    return result;
+    return stitchFrames(
+        state->fullFrames,
+        false,
+        state->reverse,
+        state->cancellationRequested
+    );
 }

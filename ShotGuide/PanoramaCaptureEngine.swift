@@ -20,6 +20,16 @@ struct PanoramaCaptureProgress: Equatable, Sendable {
     static let zero = PanoramaCaptureProgress(fraction: 0, direction: 1)
 }
 
+struct PanoramaCaptureUpdate: Sendable {
+    let progress: PanoramaCaptureProgress
+    let previewJPEG: Data?
+}
+
+struct PanoramaCaptureOutput: Sendable {
+    let data: Data
+    let progress: PanoramaCaptureProgress
+}
+
 enum PanoramaCaptureError: LocalizedError {
     case insufficientFrames
     case renderFailed
@@ -34,10 +44,25 @@ enum PanoramaCaptureError: LocalizedError {
     }
 }
 
-/// A bounded, public-API panorama builder. It retains only selected frames,
-/// extracts overlapping center strips, and composites them in a linear space.
-/// The native camera remains the quality reference; no private ISP data is used.
-final class PanoramaCaptureEngine {
+private final class PanoramaNativeHandle: @unchecked Sendable {
+    let rawValue = sgPanoramaCreate()
+
+    deinit {
+        sgPanoramaDestroy(rawValue)
+    }
+
+    func requestCancel() {
+        sgPanoramaRequestCancel(rawValue)
+    }
+
+    var isCancellationRequested: Bool {
+        sgPanoramaIsCancellationRequested(rawValue)
+    }
+}
+
+/// A bounded, actor-isolated panorama builder. OpenCV stitching and the Core Image
+/// fallback stay off the main actor while generation checks reject stale work.
+actor PanoramaCaptureEngine {
     private struct Frame {
         let id: Int
         let timestamp: CFTimeInterval
@@ -49,51 +74,77 @@ final class PanoramaCaptureEngine {
 
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private let openCVHandle = sgPanoramaCreate()
+    nonisolated private let nativeHandle = PanoramaNativeHandle()
+    private let maximumFrameCount = max(2, Int(sgPanoramaMaximumFrameCount()))
+    private let maximumFrameTravelRadians = Double.pi / 12
+    private let frameTravelToleranceRadians = 1e-8
     private var frames: [Frame] = []
     private var nextFrameID = 0
-    private(set) var latestPreviewJPEG: Data?
+    private var latestPreviewJPEG: Data?
     private var initialYaw: Double?
     private var previousYaw: Double?
     private var previousTimestamp: CFTimeInterval?
     private var initialLevel: Double?
     private var direction = 1.0
     private var maximumTravel = 0.0
+    private var latestProgress = PanoramaCaptureProgress.zero
+    private var activeGeneration: UInt64 = 0
+    private var requiresSweepRecovery = false
 
-    deinit {
-        sgPanoramaDestroy(openCVHandle)
+    private var minimumFrameTravelRadians: Double {
+        (.pi / 2) / Double(maximumFrameCount - 1)
     }
 
-    func start(yaw: Double, level: Double = 0, direction: Double = 1) {
-        frames.removeAll(keepingCapacity: true)
-        nextFrameID = 0
-        latestPreviewJPEG = nil
+    nonisolated func requestCancel() {
+        nativeHandle.requestCancel()
+    }
+
+    @discardableResult
+    func start(
+        generation: UInt64,
+        yaw: Double,
+        level: Double = 0,
+        direction: Double = 1
+    ) -> Bool {
+        guard generation > activeGeneration else { return false }
+        activeGeneration = generation
+        resetCaptureState(keepingCapacity: true)
         initialYaw = yaw
         previousYaw = yaw
-        previousTimestamp = nil
         initialLevel = level
-        maximumTravel = 0
         self.direction = direction < 0 ? -1 : 1
-        sgPanoramaReset(openCVHandle)
-        sgPanoramaSetReverse(openCVHandle, self.direction < 0)
+        latestProgress = PanoramaCaptureProgress(fraction: 0, direction: self.direction)
+        sgPanoramaReset(nativeHandle.rawValue)
+        sgPanoramaSetReverse(nativeHandle.rawValue, self.direction < 0)
+        return true
     }
 
     @discardableResult
     func append(
+        generation: UInt64,
         pixelBuffer: CVPixelBuffer,
         yaw: Double,
         level: Double = 0,
         timestamp: CFTimeInterval = CACurrentMediaTime()
-    ) -> PanoramaCaptureProgress {
+    ) -> PanoramaCaptureUpdate? {
+        guard generation == activeGeneration, initialYaw != nil else { return nil }
         let normalizedYaw = Self.unwrapped(yaw, relativeTo: previousYaw ?? yaw)
         let signedTravel = normalizedYaw - (initialYaw ?? normalizedYaw)
         let directionalTravel = signedTravel * direction
-        maximumTravel = max(maximumTravel, directionalTravel)
         let delta = normalizedYaw - (previousYaw ?? normalizedYaw)
         let elapsed = max(1.0 / 120.0, timestamp - (previousTimestamp ?? timestamp))
         let angularVelocity = abs(delta) / elapsed
         let movingWrongDirection = directionalTravel < -0.018
-        let movingTooFast = angularVelocity > 1.25
+        let frameTravel = frames.last.map { (normalizedYaw - $0.yaw) * direction } ?? 0
+        let exceedsSpeedLimit = angularVelocity > 1.25
+        if exceedsSpeedLimit {
+            requiresSweepRecovery = true
+        } else if requiresSweepRecovery,
+                  frameTravel >= 0,
+                  frameTravel <= maximumFrameTravelRadians {
+            requiresSweepRecovery = false
+        }
+        let movingTooFast = exceedsSpeedLimit || requiresSweepRecovery
         let levelDeviation = abs(level - (initialLevel ?? level))
         let offLevel = levelDeviation > 0.10
         let alignmentConfidence = max(
@@ -103,16 +154,17 @@ final class PanoramaCaptureEngine {
 
         let shouldAppend: Bool
         if let last = frames.last {
-            shouldAppend = (normalizedYaw - last.yaw) * direction >= 0.010
+            shouldAppend = (normalizedYaw - last.yaw) * direction
+                + frameTravelToleranceRadians >= minimumFrameTravelRadians
                 && !movingWrongDirection
-                && angularVelocity < 2.5
+                && !movingTooFast
         } else {
             shouldAppend = true
         }
 
-        if shouldAppend, frames.count < 96,
+        if shouldAppend, frames.count < maximumFrameCount,
            let image = copiedStrip(from: pixelBuffer, isFirst: frames.isEmpty) {
-            let nativeAppendSucceeded = sgPanoramaAppend(openCVHandle, pixelBuffer, true)
+            let nativeAppendSucceeded = sgPanoramaAppend(nativeHandle.rawValue, pixelBuffer, true)
             nextFrameID += 1
             frames.append(Frame(
                 id: nextFrameID,
@@ -122,13 +174,17 @@ final class PanoramaCaptureEngine {
                 level: level,
                 alignmentConfidence: alignmentConfidence
             ))
-            if nativeAppendSucceeded, let preview = sgPanoramaPreviewJPEG(openCVHandle) {
+            maximumTravel = max(maximumTravel, directionalTravel)
+            if frames.count == maximumFrameCount {
+                maximumTravel = max(maximumTravel, .pi / 2)
+            }
+            if nativeAppendSucceeded, let preview = sgPanoramaPreviewJPEG(nativeHandle.rawValue) {
                 latestPreviewJPEG = Data(preview)
             }
         }
         previousYaw = normalizedYaw
         previousTimestamp = timestamp
-        return PanoramaCaptureProgress(
+        let progress = PanoramaCaptureProgress(
             fraction: min(max(maximumTravel, 0) / (.pi / 2), 1),
             direction: direction,
             acceptedFrameCount: frames.count,
@@ -140,28 +196,28 @@ final class PanoramaCaptureEngine {
             isMovingWrongDirection: movingWrongDirection,
             isOffLevel: offLevel
         )
+        latestProgress = progress
+        return PanoramaCaptureUpdate(progress: progress, previewJPEG: latestPreviewJPEG)
     }
 
     var canFinish: Bool {
         frames.count >= 2 && maximumTravel >= 0.02
     }
 
-    func finish() throws -> Data {
+    func finish(generation: UInt64) throws -> PanoramaCaptureOutput? {
+        guard generation == activeGeneration, initialYaw != nil else { return nil }
+        let finalProgress = latestProgress
         defer {
-            frames.removeAll()
-            nextFrameID = 0
-            latestPreviewJPEG = nil
-            initialYaw = nil
-            previousYaw = nil
-            previousTimestamp = nil
-            initialLevel = nil
-            maximumTravel = 0
+            resetCaptureState()
+            sgPanoramaReset(nativeHandle.rawValue)
         }
         guard canFinish else { throw PanoramaCaptureError.insufficientFrames }
 
-        if let stitched = sgPanoramaFinishJPEG(openCVHandle) {
-            return Data(stitched)
+        if let stitched = sgPanoramaFinishJPEG(nativeHandle.rawValue) {
+            return PanoramaCaptureOutput(data: Data(stitched), progress: finalProgress)
         }
+        guard !nativeHandle.isCancellationRequested else { throw CancellationError() }
+        try Task.checkCancellation()
 
         let orderedFrames = frames
         guard let first = orderedFrames.first else { throw PanoramaCaptureError.insufficientFrames }
@@ -178,6 +234,7 @@ final class PanoramaCaptureEngine {
         var composite = CIImage(color: .black).cropped(to: canvasExtent)
 
         for (index, frame) in orderedFrames.enumerated() {
+            try Task.checkCancellation()
             let crop = frame.image
             let destinationX: CGFloat
             if direction < 0 {
@@ -213,7 +270,7 @@ final class PanoramaCaptureEngine {
         ) else {
             throw PanoramaCaptureError.renderFailed
         }
-        return data
+        return PanoramaCaptureOutput(data: data, progress: finalProgress)
     }
 
     private func featheredComposite(
@@ -257,16 +314,24 @@ final class PanoramaCaptureEngine {
         return CIImage(cgImage: copied)
     }
 
-    func cancel() {
-        frames.removeAll()
+    func cancel(generation: UInt64) {
+        guard generation >= activeGeneration else { return }
+        activeGeneration = generation
+        resetCaptureState()
+        sgPanoramaReset(nativeHandle.rawValue)
+    }
+
+    private func resetCaptureState(keepingCapacity: Bool = false) {
+        frames.removeAll(keepingCapacity: keepingCapacity)
         nextFrameID = 0
         latestPreviewJPEG = nil
-        sgPanoramaReset(openCVHandle)
         initialYaw = nil
         previousYaw = nil
         previousTimestamp = nil
         initialLevel = nil
         maximumTravel = 0
+        latestProgress = PanoramaCaptureProgress.zero
+        requiresSweepRecovery = false
     }
 
     private static func unwrapped(_ yaw: Double, relativeTo previous: Double) -> Double {

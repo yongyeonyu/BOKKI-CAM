@@ -7,9 +7,12 @@ extern "C" {
 
 typedef void * _Nullable SGPanoramaHandle;
 
+NSUInteger sgPanoramaMaximumFrameCount(void);
 SGPanoramaHandle _Nullable sgPanoramaCreate(void);
 void sgPanoramaDestroy(SGPanoramaHandle _Nullable handle);
 void sgPanoramaReset(SGPanoramaHandle _Nullable handle);
+void sgPanoramaRequestCancel(SGPanoramaHandle _Nullable handle);
+BOOL sgPanoramaIsCancellationRequested(SGPanoramaHandle _Nullable handle);
 void sgPanoramaSetReverse(
     SGPanoramaHandle _Nullable handle,
     BOOL reverse

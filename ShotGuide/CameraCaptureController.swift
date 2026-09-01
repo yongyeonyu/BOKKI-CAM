@@ -703,6 +703,11 @@ final class CameraCaptureController: ObservableObject {
     private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
+    private var panoramaStartTask: Task<Void, Never>?
+    private var panoramaAppendTask: Task<Void, Never>?
+    private var panoramaFinishTask: Task<Void, Never>?
+    private var panoramaGeneration: UInt64 = 0
+    private var panoramaAppendOperation: UInt64 = 0
     private var panoramaDirection = 1.0
     private var panoramaMetadataSnapshot: CaptureMetadataSnapshot?
     private var sessionObservers: [NSObjectProtocol] = []
@@ -1216,6 +1221,9 @@ final class CameraCaptureController: ObservableObject {
         recordingStartTask?.cancel()
         pendingVideoSaveTask?.cancel()
         deferredControlTask?.cancel()
+        panoramaStartTask?.cancel()
+        panoramaAppendTask?.cancel()
+        panoramaFinishTask?.cancel()
         recordingTimer?.invalidate()
         panoramaTimer?.invalidate()
         photoLibrarySync.stop()
@@ -6847,11 +6855,11 @@ final class CameraCaptureController: ObservableObject {
 
     private func startPanorama() {
         guard accessState == .ready, !isBusy, !isPanoramaCapturing else { return }
-        panoramaEngine.start(
-            yaw: levelMonitor.yaw,
-            level: levelMonitor.angle.radians,
-            direction: panoramaDirection
-        )
+        panoramaGeneration &+= 1
+        let generation = panoramaGeneration
+        let yaw = levelMonitor.yaw
+        let level = levelMonitor.angle.radians
+        let direction = panoramaDirection
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
         panoramaPreviewImage = nil
         panoramaMetadataSnapshot = captureMetadataSnapshot(
@@ -6862,27 +6870,67 @@ final class CameraCaptureController: ObservableObject {
             "direction": panoramaDirection < 0 ? "left" : "right"
         ])
         panoramaTimer?.invalidate()
+        panoramaStartTask?.cancel()
+        panoramaStartTask = Task { [weak self] in
+            guard let self else { return }
+            let didStart = await panoramaEngine.start(
+                generation: generation,
+                yaw: yaw,
+                level: level,
+                direction: direction
+            )
+            guard !Task.isCancelled,
+                  didStart,
+                  generation == panoramaGeneration,
+                  isPanoramaCapturing else { return }
+            panoramaStartTask = nil
+            startPanoramaTimer(generation: generation)
+        }
+    }
+
+    private func startPanoramaTimer(generation: UInt64) {
+        panoramaTimer?.invalidate()
         panoramaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let buffer = sensorDriver.currentPixelBuffer() else { return }
+                guard let self,
+                      generation == panoramaGeneration,
+                      isPanoramaCapturing,
+                      panoramaAppendTask == nil,
+                      let buffer = sensorDriver.currentPixelBuffer() else { return }
                 let previousFrameCount = panoramaProgress.acceptedFrameCount
-                panoramaProgress = panoramaEngine.append(
-                    pixelBuffer: buffer,
-                    yaw: levelMonitor.yaw,
-                    level: levelMonitor.angle.radians,
-                    timestamp: CACurrentMediaTime()
-                )
-                if let preview = panoramaEngine.latestPreviewJPEG {
-                    panoramaPreviewImage = UIImage(data: preview)
+                let yaw = levelMonitor.yaw
+                let level = levelMonitor.angle.radians
+                let timestamp = CACurrentMediaTime()
+                panoramaAppendOperation &+= 1
+                let operation = panoramaAppendOperation
+                panoramaAppendTask = Task { [weak self] in
+                    guard let self else { return }
+                    let update = await panoramaEngine.append(
+                        generation: generation,
+                        pixelBuffer: buffer,
+                        yaw: yaw,
+                        level: level,
+                        timestamp: timestamp
+                    )
+                    guard operation == panoramaAppendOperation else { return }
+                    panoramaAppendTask = nil
+                    guard !Task.isCancelled,
+                          generation == panoramaGeneration,
+                          isPanoramaCapturing,
+                          let update else { return }
+                    panoramaProgress = update.progress
+                    if let preview = update.previewJPEG {
+                        panoramaPreviewImage = UIImage(data: preview)
+                    }
+                    if panoramaProgress.acceptedFrameCount != previousFrameCount {
+                        CameraDiagnostics.shared.record("panorama_frame_accepted", fields: [
+                            "frame_count": String(panoramaProgress.acceptedFrameCount),
+                            "travel_radians": String(panoramaProgress.travelRadians),
+                            "angular_velocity": String(panoramaProgress.angularVelocity)
+                        ])
+                    }
+                    if panoramaProgress.fraction >= 1 { finishPanorama() }
                 }
-                if panoramaProgress.acceptedFrameCount != previousFrameCount {
-                    CameraDiagnostics.shared.record("panorama_frame_accepted", fields: [
-                        "frame_count": String(panoramaProgress.acceptedFrameCount),
-                        "travel_radians": String(panoramaProgress.travelRadians),
-                        "angular_velocity": String(panoramaProgress.angularVelocity)
-                    ])
-                }
-                if panoramaProgress.fraction >= 1 { finishPanorama() }
             }
         }
     }
@@ -6897,22 +6945,37 @@ final class CameraCaptureController: ObservableObject {
         guard isPanoramaCapturing else { return }
         panoramaTimer?.invalidate()
         panoramaTimer = nil
+        panoramaStartTask?.cancel()
+        panoramaStartTask = nil
         isPanoramaCapturing = false
+        let generation = panoramaGeneration
+        let pendingAppend = panoramaAppendTask
         let metadataSnapshot = panoramaMetadataSnapshot
         panoramaMetadataSnapshot = nil
-        guard panoramaEngine.canFinish else {
-            panoramaEngine.cancel()
-            panoramaPreviewImage = nil
-            panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
-            publishError(PanoramaCaptureError.insufficientFrames)
-            CameraDiagnostics.shared.record("panorama_cancelled_no_travel")
-            return
-        }
         isBusy = true
-        Task { [weak self] in
+        panoramaFinishTask?.cancel()
+        panoramaFinishTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if generation == panoramaGeneration {
+                    panoramaProgress = PanoramaCaptureProgress(
+                        fraction: 0,
+                        direction: panoramaDirection
+                    )
+                    panoramaPreviewImage = nil
+                    isBusy = false
+                    panoramaAppendTask = nil
+                    panoramaFinishTask = nil
+                }
+            }
+            await pendingAppend?.value
+            guard !Task.isCancelled, generation == panoramaGeneration else { return }
             do {
-                let data = try panoramaEngine.finish()
+                guard let output = try await panoramaEngine.finish(generation: generation) else {
+                    return
+                }
+                guard !Task.isCancelled, generation == panoramaGeneration else { return }
+                let data = output.data
                 let result = try await captureService.saveProcessedPhoto(
                     data,
                     mode: .pano,
@@ -6923,32 +6986,49 @@ final class CameraCaptureController: ObservableObject {
                     codec: .jpeg,
                     metadataSnapshot: metadataSnapshot
                 )
+                guard !Task.isCancelled, generation == panoramaGeneration else { return }
                 recentResult = result
                 recentThumbnail = UIImage(data: data)
                 photoLibrarySync.refresh()
                 CameraDiagnostics.shared.record("panorama_saved", fields: [
-                    "frame_count": String(panoramaProgress.acceptedFrameCount),
-                    "travel_radians": String(panoramaProgress.travelRadians),
+                    "frame_count": String(output.progress.acceptedFrameCount),
+                    "travel_radians": String(output.progress.travelRadians),
                     "byte_count": String(data.count)
                 ])
+            } catch PanoramaCaptureError.insufficientFrames {
+                guard generation == panoramaGeneration else { return }
+                CameraDiagnostics.shared.record("panorama_cancelled_no_travel")
+                publishError(PanoramaCaptureError.insufficientFrames)
             } catch {
+                guard generation == panoramaGeneration else { return }
                 CameraDiagnostics.shared.record(error: error, event: "panorama_failed")
                 publishError(error)
             }
-            panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
-            panoramaPreviewImage = nil
-            isBusy = false
         }
     }
 
     private func cancelPanorama() {
+        let wasFinishingPanorama = panoramaFinishTask != nil
+        panoramaEngine.requestCancel()
+        panoramaGeneration &+= 1
+        panoramaAppendOperation &+= 1
+        let generation = panoramaGeneration
         panoramaTimer?.invalidate()
         panoramaTimer = nil
-        panoramaEngine.cancel()
+        panoramaStartTask?.cancel()
+        panoramaStartTask = nil
+        panoramaAppendTask?.cancel()
+        panoramaAppendTask = nil
+        panoramaFinishTask?.cancel()
+        panoramaFinishTask = nil
+        Task { [panoramaEngine] in
+            await panoramaEngine.cancel(generation: generation)
+        }
         panoramaPreviewImage = nil
         panoramaMetadataSnapshot = nil
         isPanoramaCapturing = false
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
+        if wasFinishingPanorama { isBusy = false }
     }
 
     private func recordQualitySampleIfEnabled() {
