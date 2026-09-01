@@ -144,6 +144,23 @@ enum CameraInterfaceOrientation: String, CaseIterable, Sendable {
     var isLandscape: Bool {
         self == .landscapeLeft || self == .landscapeRight
     }
+
+    func contentRotationDegrees(
+        for physicalOrientation: CameraPhysicalOrientation
+    ) -> Double {
+        let expectedPhysicalAngle: Double
+        switch self {
+        case .portrait: expectedPhysicalAngle = 0
+        case .portraitUpsideDown: expectedPhysicalAngle = 180
+        case .landscapeLeft: expectedPhysicalAngle = -90
+        case .landscapeRight: expectedPhysicalAngle = 90
+        }
+        let difference = (physicalOrientation.modeTextRotationAngle - expectedPhysicalAngle)
+            .truncatingRemainder(dividingBy: 360)
+        if difference > 180 { return difference - 360 }
+        if difference <= -180 { return difference + 360 }
+        return difference
+    }
 }
 
 struct CameraOrientationState: Equatable, Sendable {

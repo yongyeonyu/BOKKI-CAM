@@ -1,5 +1,4 @@
 import enum CameraCore.CameraMode
-import enum CameraCore.CameraPhysicalOrientation
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiPhotoCompositionFOV
 import CameraUI
@@ -156,7 +155,7 @@ struct CameraControlsView: View {
     let dualBackVideoOptions: [DualCaptureVideoOption]
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     let outputIsPortrait: Bool
-    let physicalOrientation: CameraPhysicalOrientation
+    let contentRotationDegrees: Double
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
@@ -201,7 +200,7 @@ struct CameraControlsView: View {
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
         outputIsPortrait: Bool = false,
-        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        contentRotationDegrees: Double = 0,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
@@ -241,7 +240,7 @@ struct CameraControlsView: View {
         self.dualBackVideoOptions = dualBackVideoOptions
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
         self.outputIsPortrait = outputIsPortrait
-        self.physicalOrientation = physicalOrientation
+        self.contentRotationDegrees = contentRotationDegrees
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
@@ -270,20 +269,26 @@ struct CameraControlsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            if isExpanded {
-                expandedPanel
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        GeometryReader { proxy in
+            let expandedHeight = CameraUIControlMetrics.expandedPanelHeight(
+                availableHeight: proxy.size.height
+            )
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                if isExpanded, expandedHeight > 0 {
+                    expandedPanel(maxHeight: expandedHeight)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                bottomControls
             }
-            bottomControls
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .foregroundStyle(.white)
         .safeAreaPadding(.top, 0)
         .dynamicTypeSize(.xSmall ... .xxxLarge)
         .animation(.snappy(duration: 0.24), value: isExpanded)
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
         .sheet(isPresented: $showingGridDimensionPicker) {
             gridDimensionPicker
@@ -978,7 +983,7 @@ struct CameraControlsView: View {
         .accessibilityLabel(isRecording ? "\(cameraUIString("camera.status.recording")), \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
     }
 
-    private var expandedPanel: some View {
+    private func expandedPanel(maxHeight: CGFloat) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 14) {
                 settingMenu(
@@ -1092,10 +1097,11 @@ struct CameraControlsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
-        .frame(maxHeight: 300)
+        .frame(height: maxHeight)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .accessibilityIdentifier(CameraUIAccessibilityID.expandedPanel)
         .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        .padding(.bottom, CameraUIControlMetrics.expandedPanelBottomSpacing)
     }
 
     private var photoCameraControls: some View {
@@ -1714,7 +1720,7 @@ struct CameraControlsView: View {
             title: modeDisplayTitle(candidate),
             selectionProgress: selectionProgress,
             selectedUsesLightText: candidate.usesVideoShutter,
-            contentRotationDegrees: physicalOrientation.modeTextRotationAngle
+            contentRotationDegrees: contentRotationDegrees
         )
     }
 
@@ -2070,7 +2076,7 @@ struct CameraControlsView: View {
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .font(.system(size: 23, weight: .semibold))
-                        .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
+                        .rotationEffect(.degrees(contentRotationDegrees))
                         .frame(width: 52, height: 52)
                         .background(.black.opacity(0.42), in: Circle())
                 }
@@ -2105,12 +2111,12 @@ struct CameraControlsView: View {
                 recentThumbnail
                     .resizable()
                     .scaledToFill()
-                    .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
+                    .rotationEffect(.degrees(contentRotationDegrees))
             } else {
                 Image(systemName: "photo.on.rectangle")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.82))
-                    .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
         }
         .frame(width: 52, height: 52)
@@ -2130,7 +2136,7 @@ struct CameraControlsView: View {
             .allowsTightening(true)
             .multilineTextAlignment(.center)
             .frame(width: CameraUIControlMetrics.modeTextWidth)
-            .rotationEffect(.degrees(physicalOrientation.modeTextRotationAngle))
+            .rotationEffect(.degrees(contentRotationDegrees))
             .allowsHitTesting(false)
             .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
             .accessibilityValue(mode.rawValue)

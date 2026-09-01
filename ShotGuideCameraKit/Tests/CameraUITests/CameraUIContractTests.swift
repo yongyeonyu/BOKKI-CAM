@@ -14,12 +14,23 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIControlMetrics.photoShutterOuterDiameter, 82)
         XCTAssertEqual(CameraUIControlMetrics.photoShutterInnerDiameter, 68)
         XCTAssertEqual(CameraUIControlMetrics.videoShutterDiameter, 78)
+        XCTAssertEqual(CameraUIControlMetrics.topBarHeight, 68)
+        XCTAssertEqual(CameraUIControlMetrics.bottomControlsHeight, 218)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelMaximumHeight, 300)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelBottomSpacing, 10)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 900), 300)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 372), 76)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 280), 0)
     }
 
     func testCameraUIAccessibilityContractKeepsStableIdentifiers() {
         XCTAssertEqual(CameraUIAccessibilityID.controls, "shotguide.camera.controls")
         XCTAssertEqual(CameraUIAccessibilityID.modePicker, "shotguide.camera.modePicker")
         XCTAssertEqual(CameraUIAccessibilityID.capture, "shotguide.capture")
+        XCTAssertEqual(
+            CameraUIAccessibilityID.expandedPanel,
+            "shotguide.camera.expandedPanel"
+        )
         XCTAssertEqual(
             CameraUIAccessibilityID.photoDuringRecording,
             "shotguide.capture.photoDuringRecording"

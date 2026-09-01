@@ -41,6 +41,7 @@ struct GuideEditorView: View {
     @State private var creatorPromptEditing = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var uiScreenInstanceID = UUID()
+    @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -89,6 +90,7 @@ struct GuideEditorView: View {
 
                 SceneOrientationReader { orientation in
                     camera.updateInterfaceOrientation(orientation)
+                    updateSceneInterfaceOrientation(orientation)
                 }
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
@@ -512,6 +514,8 @@ struct GuideEditorView: View {
                             "\(camera.physicalDeviceOrientation.rawValue)|"
                                 + "\(Int(camera.physicalDeviceOrientation.modeTextRotationAngle))|"
                                 + camera.cameraOrientationState.interfaceOrientation.rawValue
+                                + "|\(sceneInterfaceOrientation.rawValue)"
+                                + "|\(Int(cameraContentRotationDegrees))"
                         )
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)
@@ -724,7 +728,7 @@ struct GuideEditorView: View {
             dualBackVideoOptions: camera.availableDualBackVideoOptions,
             appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
             outputIsPortrait: isPortrait,
-            physicalOrientation: camera.physicalDeviceOrientation,
+            contentRotationDegrees: cameraContentRotationDegrees,
             recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
             recentResult: camera.recentResult,
             isCaptureDisabled: camera.accessState != .ready
@@ -758,6 +762,27 @@ struct GuideEditorView: View {
         )
         .frame(width: width, height: height)
         .position(x: width / 2, y: top + height / 2)
+    }
+
+    private var cameraContentRotationDegrees: Double {
+        sceneInterfaceOrientation.contentRotationDegrees(
+            for: camera.physicalDeviceOrientation
+        )
+    }
+
+    private func updateSceneInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
+        let mapped: CameraInterfaceOrientation
+        switch orientation {
+        case .portrait: mapped = .portrait
+        case .portraitUpsideDown: mapped = .portraitUpsideDown
+        case .landscapeLeft: mapped = .landscapeLeft
+        case .landscapeRight: mapped = .landscapeRight
+        default: return
+        }
+        guard mapped != sceneInterfaceOrientation else { return }
+        DispatchQueue.main.async {
+            sceneInterfaceOrientation = mapped
+        }
     }
 
     private func handleCameraModeChange(_ oldMode: CameraMode, _ newMode: CameraMode) {

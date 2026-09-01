@@ -319,6 +319,23 @@ public enum CameraUIControlMetrics {
     public static let photoShutterOuterDiameter: CGFloat = 82
     public static let photoShutterInnerDiameter: CGFloat = 68
     public static let videoShutterDiameter: CGFloat = 78
+    public static let topBarHeight: CGFloat = 68
+    public static let bottomControlsHeight: CGFloat = 218
+    public static let expandedPanelMaximumHeight: CGFloat = 300
+    public static let expandedPanelBottomSpacing: CGFloat = 10
+
+    public static func expandedPanelHeight(availableHeight: CGFloat) -> CGFloat {
+        min(
+            expandedPanelMaximumHeight,
+            max(
+                0,
+                availableHeight
+                    - topBarHeight
+                    - bottomControlsHeight
+                    - expandedPanelBottomSpacing
+            )
+        )
+    }
 
     public static func modePickerContentWidth(itemCount: Int) -> CGFloat {
         guard itemCount > 0 else { return modeItemWidth }
@@ -333,6 +350,7 @@ public enum CameraUIAccessibilityID {
     public static let capture = "shotguide.capture"
     public static let photoDuringRecording = "shotguide.capture.photoDuringRecording"
     public static let captureModeLabel = "shotguide.camera.capture.modeLabel"
+    public static let expandedPanel = "shotguide.camera.expandedPanel"
     public static let overlayGridPreview = "shotguide.camera.overlayGrid.preview"
 
     public static func modeButton(modeID: String) -> String {

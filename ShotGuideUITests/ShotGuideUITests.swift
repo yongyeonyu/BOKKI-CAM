@@ -143,7 +143,7 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
     }
 
-    func testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator() throws {
+    func testCameraUIRotatesAsOneSurfaceWithoutControlOverlapOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "방향 UI geometry 검증은 simulator에서 실행합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
 
@@ -153,7 +153,9 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideCameraDemo",
             "-ShotGuideInitialMode",
             "photo",
-            "-ShotGuideUITestOrientation"
+            "-ShotGuideUITestOrientation",
+            "-camera.orientation.lock",
+            "portrait"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -168,40 +170,46 @@ final class ShotGuideUITests: XCTestCase {
         let topActions = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.topActions")
             .firstMatch
+        let expandedPanel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.expandedPanel")
+            .firstMatch
         let readback = app.staticTexts["shotguide.camera.orientationReadback"]
-        for element in [controls, capture, modePicker, topActions, readback] {
+        for element in [controls, capture, modePicker, topActions, expandedPanel, readback] {
             XCTAssertTrue(element.waitForExistence(timeout: 10))
         }
 
         XCTAssertTrue(waitForAccessibilityValue(
-            "portrait|0|portrait",
+            "portrait|0|portrait|portrait|0",
             in: readback,
             timeout: 10
         ))
-        let referenceFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
-        keepScreenshot("ORI31TXT01 portrait fixed UI")
+        XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
+        keepScreenshot("CAMUI82902 portrait whole UI")
 
         let cases: [(UIDeviceOrientation, String, Int, String)] = [
             (.landscapeLeft, "landscapeLeft", 90, "landscapeRight"),
-            (.landscapeRight, "landscapeRight", -90, "landscapeLeft"),
-            (.portraitUpsideDown, "portraitUpsideDown", 180, "portraitUpsideDown")
+            (.landscapeRight, "landscapeRight", -90, "landscapeLeft")
         ]
-        for (orientation, physical, modeTextAngle, captureOrientation) in cases {
+        for (orientation, physical, physicalAngle, interfaceOrientation) in cases {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(waitForAccessibilityValue(
-                "\(physical)|\(modeTextAngle)|\(captureOrientation)",
+                "\(physical)|\(physicalAngle)|portrait|\(interfaceOrientation)|0",
                 in: readback,
                 timeout: 10
             ))
-            let currentFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
-            for (current, reference) in zip(currentFrames, referenceFrames) {
-                XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
-                XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
-                XCTAssertEqual(current.width, reference.width, accuracy: 1)
-                XCTAssertEqual(current.height, reference.height, accuracy: 1)
+            let screen = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(screen.width, screen.height)
+            XCTAssertGreaterThan(controls.frame.width, controls.frame.height)
+            for element in [controls, capture, modePicker, topActions, expandedPanel] {
+                XCTAssertTrue(
+                    screen.insetBy(dx: -1, dy: -1).contains(element.frame),
+                    "가로 화면 밖으로 벗어난 컨트롤: \(element.identifier)"
+                )
             }
-            XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
-            keepScreenshot("ORI31TXT01 \(physical) fixed UI")
+            XCTAssertFalse(capture.frame.intersects(modePicker.frame))
+            XCTAssertLessThanOrEqual(expandedPanel.frame.height, 100)
+            XCTAssertLessThanOrEqual(expandedPanel.frame.maxY, modePicker.frame.minY + 1)
+            keepScreenshot("CAMUI82902 \(physical) whole UI")
         }
     }
 

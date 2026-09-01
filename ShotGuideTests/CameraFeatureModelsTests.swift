@@ -1784,6 +1784,33 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraInterfaceOrientation.landscapeLeft.isLandscape)
         XCTAssertFalse(CameraInterfaceOrientation.portrait.isLandscape)
 
+        XCTAssertEqual(
+            CameraInterfaceOrientation.portrait.contentRotationDegrees(for: .portrait),
+            0
+        )
+        XCTAssertEqual(
+            CameraInterfaceOrientation.portraitUpsideDown.contentRotationDegrees(
+                for: .portraitUpsideDown
+            ),
+            0
+        )
+        XCTAssertEqual(
+            CameraInterfaceOrientation.landscapeLeft.contentRotationDegrees(for: .landscapeRight),
+            0
+        )
+        XCTAssertEqual(
+            CameraInterfaceOrientation.landscapeRight.contentRotationDegrees(for: .landscapeLeft),
+            0
+        )
+        XCTAssertEqual(
+            CameraInterfaceOrientation.portrait.contentRotationDegrees(for: .landscapeLeft),
+            90
+        )
+        XCTAssertEqual(
+            CameraInterfaceOrientation.portrait.contentRotationDegrees(for: .landscapeRight),
+            -90
+        )
+
         let state = CameraOrientationState(
             interfaceOrientation: .landscapeLeft,
             epoch: 4,
