@@ -18,6 +18,78 @@ enum AudioWaveformInputReadiness: Equatable {
     case live
 }
 
+struct CameraPreviewProcessingCadence: Equatable {
+    let maximumFramesPerSecond: Double
+    let analysisSampleStride: Int
+    let segmentationSampleStride: Int
+
+    var minimumFrameInterval: TimeInterval {
+        1 / max(1, maximumFramesPerSecond)
+    }
+
+    func acceptsFrame(
+        at uptime: TimeInterval,
+        nextEligibleUptime: inout TimeInterval?
+    ) -> Bool {
+        let interval = minimumFrameInterval
+        guard let deadline = nextEligibleUptime else {
+            nextEligibleUptime = uptime + interval
+            return true
+        }
+        guard uptime + interval * 0.1 >= deadline else { return false }
+        if uptime - deadline > interval {
+            nextEligibleUptime = uptime + interval
+        } else {
+            nextEligibleUptime = deadline + interval
+        }
+        return true
+    }
+
+    static func resolve(
+        thermalState: ProcessInfo.ThermalState,
+        lowPowerMode: Bool
+    ) -> CameraPreviewProcessingCadence {
+        switch thermalState {
+        case .critical:
+            CameraPreviewProcessingCadence(
+                maximumFramesPerSecond: 10,
+                analysisSampleStride: 10,
+                segmentationSampleStride: 20
+            )
+        case .serious:
+            CameraPreviewProcessingCadence(
+                maximumFramesPerSecond: 15,
+                analysisSampleStride: 6,
+                segmentationSampleStride: 15
+            )
+        case .fair:
+            CameraPreviewProcessingCadence(
+                maximumFramesPerSecond: 20,
+                analysisSampleStride: 5,
+                segmentationSampleStride: 10
+            )
+        case .nominal:
+            lowPowerMode
+                ? CameraPreviewProcessingCadence(
+                    maximumFramesPerSecond: 20,
+                    analysisSampleStride: 5,
+                    segmentationSampleStride: 10
+                )
+                : CameraPreviewProcessingCadence(
+                    maximumFramesPerSecond: 30,
+                    analysisSampleStride: 6,
+                    segmentationSampleStride: 6
+                )
+        @unknown default:
+            CameraPreviewProcessingCadence(
+                maximumFramesPerSecond: 15,
+                analysisSampleStride: 6,
+                segmentationSampleStride: 15
+            )
+        }
+    }
+}
+
 private func overlayVectorBezierPath(
     _ document: OverlayVectorDocument,
     in rect: CGRect
@@ -1467,7 +1539,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private let renderLock = NSLock()
     private let segmentationQueue = DispatchQueue(
         label: "com.taption.shotguide.cinematic-segmentation",
-        qos: .userInitiated
+        qos: .utility
     )
     private let metalView: MTKView
     private let context: CIContext?
@@ -1483,6 +1555,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var backgroundOnly = false
     private var latestBackgroundMask: CIImage?
     private var segmentationInFlight = false
+    private var segmentationGeneration: UInt64 = 0
     private var fillsBounds = false
     private var displayRequestPending = false
     private var renderInFlight = false
@@ -1491,6 +1564,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var onRendererFailure: (() -> Void)?
     private var rendererFailureReported = false
     private var receivedFrameCount = 0
+    private var acceptedFrameCount = 0
     private var submittedFrameCount = 0
     private var completedFrameCount = 0
     private var droppedFrameCount = 0
@@ -1500,7 +1574,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var firstRenderFailureUptime: TimeInterval?
     private var lastInputTimestamp: CMTime?
     private var lastInputUptime = ProcessInfo.processInfo.systemUptime
+    private var nextEligibleInputUptime: TimeInterval?
     private var lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
+    private var processingCadence = CameraPreviewProcessingCadence.resolve(
+        thermalState: .nominal,
+        lowPowerMode: false
+    )
     private var watchdogTimer: Timer?
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
@@ -1540,22 +1619,37 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         fillsBounds: Bool = false,
         onRendererFailure: (() -> Void)? = nil
     ) {
+        let driverChanged = self.sensorDriver !== sensorDriver
         renderLock.lock()
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
         let transformChanged = self.rotationAngle != rotationAngle || self.mirrored != mirrored
         let scopeChanged = self.backgroundOnly != backgroundOnly
+        let clampedIntensity = min(max(intensity, 0), 1)
+        let intensityChanged = self.intensity != clampedIntensity
+        let fillChanged = self.fillsBounds != fillsBounds
+        let visualConfigurationChanged = itemChanged
+            || transformChanged
+            || scopeChanged
+            || intensityChanged
+            || fillChanged
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
         }
         let cubeByteCount = preparedCubeData?.rgbaFloatData.count ?? 0
-        self.intensity = min(max(intensity, 0), 1)
+        self.intensity = clampedIntensity
         self.rotationAngle = rotationAngle
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
-        if scopeChanged {
+        if scopeChanged || transformChanged || driverChanged {
+            segmentationGeneration &+= 1
             latestBackgroundMask = nil
             segmentationInFlight = false
+        }
+        if driverChanged {
+            latestImage = nil
+            acceptedFrameCount = 0
+            nextEligibleInputUptime = nil
         }
         self.fillsBounds = fillsBounds
         self.onRendererFailure = onRendererFailure
@@ -1567,16 +1661,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
         }
         renderLock.unlock()
-        if itemChanged || transformChanged || scopeChanged {
+        if visualConfigurationChanged {
             CameraDiagnostics.shared.record("lut_preview_configuration_changed", fields: [
                 "lut": item?.id ?? "none",
                 "cube_bytes": String(cubeByteCount),
+                "intensity": String(format: "%.3f", clampedIntensity),
                 "renderer_rotation_angle": String(describing: rotationAngle),
                 "renderer_mirrored": String(mirrored),
-                "lut_scope": backgroundOnly ? "depth_background" : "full_frame"
+                "lut_scope": backgroundOnly ? "depth_background" : "full_frame",
+                "fills_bounds": String(fillsBounds)
             ])
         }
-        if self.sensorDriver !== sensorDriver {
+        if driverChanged {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
             reportedFirstFrame = false
@@ -1585,7 +1681,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             }
         }
         startWatchdogIfNeeded()
-        metalView.setNeedsDisplay()
+        if visualConfigurationChanged || driverChanged {
+            metalView.setNeedsDisplay()
+        }
     }
 
     func disconnect() {
@@ -1594,9 +1692,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         removeLiveFrameHandler()
         sensorDriver = nil
         renderLock.lock()
+        segmentationGeneration &+= 1
         latestImage = nil
         latestBackgroundMask = nil
         segmentationInFlight = false
+        acceptedFrameCount = 0
+        nextEligibleInputUptime = nil
         preparedCubeData = nil
         displayRequestPending = false
         redrawAfterFlight = false
@@ -1616,17 +1717,38 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+        let processInfo = ProcessInfo.processInfo
+        let cadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: processInfo.thermalState,
+            lowPowerMode: processInfo.isLowPowerModeEnabled
+        )
+        let now = processInfo.systemUptime
         renderLock.lock()
         receivedFrameCount += 1
         lastInputTimestamp = timestamp
-        lastInputUptime = ProcessInfo.processInfo.systemUptime
+        lastInputUptime = now
+        if processingCadence != cadence {
+            processingCadence = cadence
+            nextEligibleInputUptime = nil
+        }
+        guard cadence.acceptsFrame(
+            at: now,
+            nextEligibleUptime: &nextEligibleInputUptime
+        ) else {
+            droppedFrameCount += 1
+            renderLock.unlock()
+            recordHeartbeatIfNeeded()
+            return
+        }
+        acceptedFrameCount += 1
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         let shouldSegment = backgroundOnly
-            && receivedFrameCount % 6 == 1
+            && acceptedFrameCount % cadence.segmentationSampleStride == 1
             && !segmentationInFlight
         let segmentationSource = shouldSegment ? latestImage : nil
         let segmentationRotation = rotationAngle
         let segmentationMirrored = mirrored
+        let segmentationGeneration = self.segmentationGeneration
         if shouldSegment { segmentationInFlight = true }
         if renderInFlight {
             droppedFrameCount += 1
@@ -1635,7 +1757,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             scheduleSegmentation(
                 source: segmentationSource,
                 rotationAngle: segmentationRotation,
-                mirrored: segmentationMirrored
+                mirrored: segmentationMirrored,
+                generation: segmentationGeneration
             )
             recordHeartbeatIfNeeded()
             return
@@ -1646,7 +1769,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             scheduleSegmentation(
                 source: segmentationSource,
                 rotationAngle: segmentationRotation,
-                mirrored: segmentationMirrored
+                mirrored: segmentationMirrored,
+                generation: segmentationGeneration
             )
             recordHeartbeatIfNeeded()
             return
@@ -1656,7 +1780,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         scheduleSegmentation(
             source: segmentationSource,
             rotationAngle: segmentationRotation,
-            mirrored: segmentationMirrored
+            mirrored: segmentationMirrored,
+            generation: segmentationGeneration
         )
         recordHeartbeatIfNeeded()
         DispatchQueue.main.async { [weak self] in
@@ -1757,7 +1882,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private func scheduleSegmentation(
         source: CIImage?,
         rotationAngle: CGFloat,
-        mirrored: Bool
+        mirrored: Bool,
+        generation: UInt64
     ) {
         guard let source else { return }
         segmentationQueue.async { [weak self] in
@@ -1772,6 +1898,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 quality: .fast
             )
             self.renderLock.lock()
+            guard self.segmentationGeneration == generation,
+                  self.backgroundOnly else {
+                self.renderLock.unlock()
+                return
+            }
             self.latestBackgroundMask = mask
             self.segmentationInFlight = false
             self.renderLock.unlock()
@@ -1911,6 +2042,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         lastHeartbeatUptime = now
         let fields: [String: String] = [
             "received_frames": String(receivedFrameCount),
+            "accepted_frames": String(acceptedFrameCount),
             "submitted_frames": String(submittedFrameCount),
             "completed_frames": String(completedFrameCount),
             "dropped_frames": String(droppedFrameCount),
@@ -1921,6 +2053,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "input_age_ms": String(format: "%.1f", max(0, now - lastInputUptime) * 1_000),
             "render_completion_age_ms": String(format: "%.1f", max(0, now - lastRenderCompletionUptime) * 1_000),
             "last_pts_seconds": lastInputTimestamp.map { String(CMTimeGetSeconds($0)) } ?? "unknown",
+            "processing_fps_cap": String(format: "%.0f", processingCadence.maximumFramesPerSecond),
+            "analysis_stride": String(processingCadence.analysisSampleStride),
+            "segmentation_stride": String(processingCadence.segmentationSampleStride),
             "renderer_fallback_reported": String(rendererFailureReported)
         ]
         renderLock.unlock()
@@ -1992,7 +2127,13 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private var waveformEnabled = false
     private var rgbParadeEnabled = false
     private var vectorscopeEnabled = false
-    private var frameIndex = 0
+    private var acceptedFrameIndex = 0
+    private var nextEligibleFrameUptime: TimeInterval?
+    private var processingCadence = CameraPreviewProcessingCadence.resolve(
+        thermalState: .nominal,
+        lowPowerMode: false
+    )
+    private var displayRequestPending = false
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
 
@@ -2108,26 +2249,41 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         rgbParadeEnabled: Bool,
         vectorscopeEnabled: Bool
     ) {
+        let driverChanged = self.sensorDriver !== sensorDriver
         stateLock.lock()
+        let configurationChanged = self.histogramEnabled != histogramEnabled
+            || self.zebraEnabled != zebraEnabled
+            || self.focusPeakingEnabled != focusPeakingEnabled
+            || self.waveformEnabled != waveformEnabled
+            || self.rgbParadeEnabled != rgbParadeEnabled
+            || self.vectorscopeEnabled != vectorscopeEnabled
         self.histogramEnabled = histogramEnabled
         self.zebraEnabled = zebraEnabled
         self.focusPeakingEnabled = focusPeakingEnabled
         self.waveformEnabled = waveformEnabled
         self.rgbParadeEnabled = rgbParadeEnabled
         self.vectorscopeEnabled = vectorscopeEnabled
+        if driverChanged {
+            latestImage = nil
+            acceptedFrameIndex = 0
+            nextEligibleFrameUptime = nil
+            displayRequestPending = false
+        }
         stateLock.unlock()
         histogramBackdrop.isHidden = !histogramEnabled
         histogramLayer.isHidden = !histogramEnabled
         metalView.isHidden = !zebraEnabled && !focusPeakingEnabled
         setNeedsLayout()
-        if self.sensorDriver !== sensorDriver {
+        if driverChanged {
             removeLiveFrameHandler()
             self.sensorDriver = sensorDriver
             liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
                 self?.receive(pixelBuffer, timestamp: timestamp)
             }
         }
-        metalView.setNeedsDisplay()
+        if configurationChanged || driverChanged {
+            metalView.setNeedsDisplay()
+        }
     }
 
     func disconnect() {
@@ -2135,6 +2291,9 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         sensorDriver = nil
         stateLock.lock()
         latestImage = nil
+        acceptedFrameIndex = 0
+        nextEligibleFrameUptime = nil
+        displayRequestPending = false
         stateLock.unlock()
     }
 
@@ -2149,21 +2308,51 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     }
 
     private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+        let processInfo = ProcessInfo.processInfo
+        let cadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: processInfo.thermalState,
+            lowPowerMode: processInfo.isLowPowerModeEnabled
+        )
+        let now = processInfo.systemUptime
         stateLock.lock()
-        latestImage = CIImage(cvPixelBuffer: pixelBuffer)
-        frameIndex += 1
-        let shouldMeasureHistogram = histogramEnabled && frameIndex.isMultiple(of: 6)
+        if processingCadence != cadence {
+            processingCadence = cadence
+            nextEligibleFrameUptime = nil
+        }
+        guard cadence.acceptsFrame(
+            at: now,
+            nextEligibleUptime: &nextEligibleFrameUptime
+        ) else {
+            stateLock.unlock()
+            return
+        }
+        acceptedFrameIndex += 1
+        let shouldMeasureHistogram = histogramEnabled
+            && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
         let shouldMeasureScopes = (waveformEnabled || rgbParadeEnabled || vectorscopeEnabled)
-            && frameIndex.isMultiple(of: 6)
+            && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
         let shouldDraw = zebraEnabled || focusPeakingEnabled
+        if shouldDraw {
+            latestImage = CIImage(cvPixelBuffer: pixelBuffer)
+        }
+        let shouldScheduleDisplay = shouldDraw && !displayRequestPending
+        if shouldScheduleDisplay {
+            displayRequestPending = true
+        }
         stateLock.unlock()
         let histogram = shouldMeasureHistogram ? Self.luminanceHistogram(pixelBuffer) : nil
         let scopes = shouldMeasureScopes ? Self.scopeMeasurements(pixelBuffer) : nil
+        guard histogram != nil || scopes != nil || shouldScheduleDisplay else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if let histogram { updateHistogram(histogram) }
             if let scopes { updateScopes(scopes) }
-            if shouldDraw { metalView.setNeedsDisplay() }
+            if shouldScheduleDisplay {
+                stateLock.lock()
+                displayRequestPending = false
+                stateLock.unlock()
+                metalView.setNeedsDisplay()
+            }
         }
     }
 

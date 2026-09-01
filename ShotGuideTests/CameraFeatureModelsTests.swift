@@ -84,6 +84,61 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
+    func testPreviewProcessingCadenceReducesWorkForPowerAndThermalPressure() {
+        let nominal = CameraPreviewProcessingCadence.resolve(
+            thermalState: .nominal,
+            lowPowerMode: false
+        )
+        let lowPower = CameraPreviewProcessingCadence.resolve(
+            thermalState: .nominal,
+            lowPowerMode: true
+        )
+        let fair = CameraPreviewProcessingCadence.resolve(
+            thermalState: .fair,
+            lowPowerMode: false
+        )
+        let serious = CameraPreviewProcessingCadence.resolve(
+            thermalState: .serious,
+            lowPowerMode: false
+        )
+        let critical = CameraPreviewProcessingCadence.resolve(
+            thermalState: .critical,
+            lowPowerMode: false
+        )
+
+        XCTAssertEqual(nominal.maximumFramesPerSecond, 30)
+        XCTAssertEqual(lowPower, fair)
+        XCTAssertEqual(fair.maximumFramesPerSecond, 20)
+        XCTAssertEqual(serious.maximumFramesPerSecond, 15)
+        XCTAssertEqual(critical.maximumFramesPerSecond, 10)
+        XCTAssertGreaterThan(critical.analysisSampleStride, nominal.analysisSampleStride)
+        XCTAssertGreaterThan(critical.segmentationSampleStride, nominal.segmentationSampleStride)
+        var nextEligibleUptime: TimeInterval?
+        XCTAssertTrue(nominal.acceptsFrame(
+            at: 10,
+            nextEligibleUptime: &nextEligibleUptime
+        ))
+        XCTAssertFalse(nominal.acceptsFrame(
+            at: 10 + nominal.minimumFrameInterval / 2,
+            nextEligibleUptime: &nextEligibleUptime
+        ))
+        XCTAssertTrue(nominal.acceptsFrame(
+            at: 10 + nominal.minimumFrameInterval * 1.01,
+            nextEligibleUptime: &nextEligibleUptime
+        ))
+
+        var fairNextEligibleUptime: TimeInterval?
+        let acceptedAtThirtyFPS = (0...30).reduce(into: 0) { count, frame in
+            if fair.acceptsFrame(
+                at: Double(frame) / 30,
+                nextEligibleUptime: &fairNextEligibleUptime
+            ) {
+                count += 1
+            }
+        }
+        XCTAssertTrue((20...21).contains(acceptedAtThirtyFPS))
+    }
+
     func testVideoOutputStoragePolicyAddsOnlyDistinctProcessingOriginals() {
         let frontProcessed = URL(fileURLWithPath: "/tmp/front-processed.mov")
         let backProcessed = URL(fileURLWithPath: "/tmp/back-processed.mov")
