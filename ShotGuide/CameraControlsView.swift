@@ -1417,6 +1417,8 @@ struct CameraControlsView: View {
         .accessibilityIdentifier(CameraUIAccessibilityID.modePicker)
         .accessibilityLabel(cameraUIString("camera.accessibility.modes"))
         .accessibilityValue(mode.rawValue)
+        .contentShape(Rectangle())
+        .simultaneousGesture(bottomModeDragGesture, including: .all)
         .onAppear {
             modePickerCenteredID = mode.rawValue
         }
@@ -1822,7 +1824,7 @@ struct CameraControlsView: View {
 
                 modePicker
                     .frame(height: 72)
-                    .offset(y: -shutterRadius)
+                    .offset(y: 25)
             }
             .frame(height: 108)
             .contentShape(Rectangle())
@@ -1848,7 +1850,7 @@ struct CameraControlsView: View {
             }
         }
         .frame(height: 176)
-        .offset(y: 40)
+        .offset(y: -6)
         .ignoresSafeArea(edges: .bottom)
         .contentShape(Rectangle())
     }

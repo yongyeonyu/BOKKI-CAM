@@ -539,7 +539,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
-    func testPhotoModePickerSwipeAndLowerShutterLayoutOnSimulatorPreview() throws {
+    func testPhotoModePickerSwipeKeepsShutterSeparatedOnSimulatorPreview() throws {
         try XCTSkipUnless(isSimulator, "Photo UI preview layout check is simulator-only.")
 
         app = XCUIApplication()
@@ -568,9 +568,13 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(lensStrip.waitForExistence(timeout: 10))
         XCTAssertEqual(modePicker.value as? String, "photo")
         XCTAssertLessThan(lensStrip.frame.midY, modePicker.frame.midY)
-        XCTAssertLessThan(abs(lensStrip.frame.midX - modePicker.frame.midX), 30)
+        XCTAssertLessThan(abs(lensStrip.frame.midX - app.frame.midX), 30)
         XCTAssertGreaterThan(modePicker.frame.width, app.frame.width - 4)
-        XCTAssertLessThan(abs(capture.frame.midY - modePicker.frame.midY), 4)
+        XCTAssertGreaterThanOrEqual(
+            modePicker.frame.minY,
+            capture.frame.maxY,
+            "모드 변경 영역이 중앙 녹화 버튼과 겹치면 안 됩니다."
+        )
         XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
         XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
 
@@ -602,13 +606,18 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
         XCTAssertEqual(modeLabel.value as? String, "portrait")
+        XCTAssertGreaterThanOrEqual(
+            modePicker.frame.minY,
+            capture.frame.maxY,
+            "모드 변경 영역이 모드 전환 후에도 중앙 녹화 버튼과 겹치면 안 됩니다."
+        )
         XCTAssertLessThan(abs(portraitMode.frame.midX - capture.frame.midX), 4)
         XCTAssertEqual(
             photoMode.frame.midX - portraitMode.frame.midX,
             -70,
             accuracy: 2
         )
-        keepScreenshot("MOD31ANM01-portrait-pill-inside-shutter")
+        keepScreenshot("MOD31ANM01-portrait-pill-below-shutter")
     }
 
     func testModeDragStartsFromLeftShutterAndRightControlsOnSimulator() throws {
