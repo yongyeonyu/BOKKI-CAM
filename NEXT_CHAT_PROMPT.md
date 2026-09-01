@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `REL91HOF01`
-- 갱신일: 2026-09-01 KST
+- 인계 ID: `DLPRM83101`
+- 갱신일: 2026-09-01 20:27 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -17,10 +17,10 @@
 
 ## 현재 기준선
 
-- 최신 기능 구현: `5da6e033aa194f01be9c64971b51bdf8be5234c4` — `CAM91SHT14 restore shutter tap through mode picker`
-- build 57 release source: `074cc1f3d05df815a5045ead1a61897120cbfa56`
-- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (57)`이다.
-- 이 문서의 최종 배포 증거 커밋은 release source보다 한 개 뒤의 docs-only 커밋이다. 다음 채팅은 `HEAD == origin/main`을 live 확인하고 release archive의 소스는 위 SHA로 판정한다.
+- canonical `main`: `80be30312ade42daabb6698cb0f065d0e15cdaaf` — `TFRFIX8311 restore center shutter touch and build 58`
+- build 58 release source: `80be30312ade42daabb6698cb0f065d0e15cdaaf`
+- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (58)`이다.
+- build 58 배포 archive와 직접 설치에 사용한 signed app은 위 SHA에서 생성됐다. 다음 채팅은 `HEAD == origin/main`과 원격 `main`을 live 확인한다.
 
 ## 완료된 최신 실기기 증거
 
@@ -31,10 +31,11 @@
 - MultiPhoto focus/LOCK: 14.766초, 1/1 pass; 중앙 AF 약 369ms, stale/runtime error 0.
 - `CAM91SHT14`: 셔터와 mode-picker gesture 충돌을 수정했다. MultiPhoto 실제 촬영 15.056초 1/1 pass로 3-role 저장과 idle 복귀를 확인했고, recent/shutter/flip 시작 모드 drag도 14.701초 1/1 pass였다.
 - 핵심 증거: `/tmp/CAM91GAT05-modes.xcresult`, `/tmp/CAM91LUT09-lut.xcresult`, `/tmp/CAM91MUL12-multiphoto.xcresult`, `/tmp/CAM91AFF13-focus.xcresult`, `/tmp/CAM91SHT16-capture.xcresult`, `/tmp/CAM91SHT16-mode-drag.xcresult`.
+- build 58 직접 설치·launch: iPhone `C44AF739-127D-572D-AD83-417C7E879045`와 iPad `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`에 `com.taption.shotguide 1.0.0 (58)` 설치를 readback했고, launch PID `19594`·`10753`을 확인한 뒤 발열 방지를 위해 프로세스만 종료했다. 실제 touch·sensor frame·사진/영상 저장 gate는 별도 미완료다.
 
 ## 다음 원자 아이템
 
-`BTNFIX8311`의 남은 일반 사진·영상 셔터 gate 하나만 먼저 처리한다.
+`BTNFIX8311`의 남은 일반 사진·영상 셔터 gate 하나만 먼저 처리한다. build 58의 iPhone/iPad 설치·launch는 통과했지만 촬영 결과 gate는 닫지 않았다.
 
 - 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
@@ -55,13 +56,15 @@
 - TestFlight는 upload 성공으로 닫지 않는다. `VALID`, `ShotGuide Internal` 연결, 그룹 빌드 목록과 내부 테스터 화면 노출을 readback한다.
 - `temp.md`는 문서의 구현·자동·실기기·배포 합격 기준을 모두 통과한 section만 삭제한다.
 
-## build 57 배포 readback
+## build 58 배포·기기 readback
 
-- release source SHA: `074cc1f3d05df815a5045ead1a61897120cbfa56`
-- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build57-074cc1f.xcarchive`
-- archive 앱 실행 파일 SHA-256: `03913981b38cb0c2aebf3f106763bcb03c5459d22c20e4e2ed05bd173e8e20fb`; Apple Development 서명과 `codesign --deep --strict` 통과.
-- App Store export: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build57-074cc1f-Export/ShotGuide.ipa`; SHA-256 `e149cfe22f6186c9b00755a7bc2eb64c5231503692539f102eb47cb4c4db5594`; Apple Distribution 서명과 deep strict 통과.
-- iPhone 14 Pro(iOS 26.6.1)에 동일 archive의 `com.taption.shotguide 1.0.0 (57)` 설치를 readback했다. launch PID `14753`은 5초 후에도 실행 중이었고 ShotGuide crash 목록은 61→61로 신규 0건이었다. 미리보기 발열 방지를 위해 검증 뒤 프로세스만 종료했으며 설치는 유지했다.
-- ASC build ID/Delivery UUID: `39d1009d-9baf-4979-943c-6005b2b64e06`; `VALID`, `expired=false`, `usesNonExemptEncryption=false`, 내부 상태 `IN_BETA_TESTING`.
-- `ShotGuide Internal` 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`; API에서 build 57 포함·52개 빌드·테스터 1명 `INSTALLED`를 확인했다.
-- App Store Connect UI의 그룹 빌드 탭에서 `1.0.0 (57) · 테스트 중 · 90일 후 만료`, 테스터 탭에서 `1명의 테스터 · 52개의 빌드`와 `axony99@gmail.com · 설치됨 1.0.0 (57)`을 readback했다.
+- release source SHA: `80be30312ade42daabb6698cb0f065d0e15cdaaf`
+- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build58-TFRFIX8311.xcarchive`
+- archive 앱 실행 파일 SHA-256: `938124c5a2206c3ebbf58fd24e2386e592b712a6ee52d33c23a22b67e64d1165`; Apple Development 서명과 `codesign --deep --strict` 통과.
+- App Store export: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-01/ShotGuide-build58-TFRFIX8311-IPA-Export/ShotGuide.ipa`; SHA-256 `eafd7bb99b8f9dccfee91ad6a57362255a6fef57828127afafedcc84b23a3d03`; Apple Distribution 서명과 deep strict 통과.
+- ASC build ID/Delivery UUID: `d9704633-2b78-4787-882b-56b13db680e6`; `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, 내부 상태 `IN_BETA_TESTING`.
+- `ShotGuide Internal` 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`; API에서 build 58 연결·53개 빌드·테스터 1명 `INSTALLED`를 readback했다. build 58 UI 직접 readback은 다음 채팅에서 필요 시 별도 확인한다.
+- iPhone 14 Pro: CoreDevice `C44AF739-127D-572D-AD83-417C7E879045`, UDID `00008120-00092C3E14F0201E`, iOS `26.6.1`, Developer Mode/DDI/tunnel connected. `com.taption.shotguide 1.0.0 (58)` 설치와 launch PID `19594`을 확인 후 프로세스 종료.
+- iPad Pro 12.9-inch 6th generation: CoreDevice `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`, UDID `00008112-000964980E45401E`, iOS `26.6.1`, Developer Mode/DDI/tunnel connected. `com.taption.shotguide 1.0.0 (58)` 설치와 launch PID `10753`을 확인 후 프로세스 종료.
+- 설치·launch는 통과했지만 센서 frame·실제 touch·Photos 원본·MOV decode/audio/A·V PTS는 이 작업에서 수행하지 않았다.
+- 업로드 시 `MapLibre.framework` dSYM 누락 경고가 있었으나 ASC processing은 `VALID`로 완료됐다.
