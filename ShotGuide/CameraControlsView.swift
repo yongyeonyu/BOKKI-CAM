@@ -137,7 +137,6 @@ struct CameraControlsView: View {
     @State private var modePickerLastPredictedEndTranslation: CGSize = .zero
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
-    @State private var showingVideoFormatPicker = false
     @State private var videoRulerDragOffset: CGFloat = 0
     @State private var videoRulerBaseIndex: Int?
     @State private var videoRulerDragging = false
@@ -384,9 +383,8 @@ struct CameraControlsView: View {
     }
 
     private var dualVideoSummaryControl: some View {
-        Button {
-            recordControlAction("open_format_picker", surface: "dual_video_summary")
-            showingVideoFormatPicker = true
+        Menu {
+            videoFormatPickerContent
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text(dualVideoSummaryLine(for: .front))
@@ -400,11 +398,7 @@ struct CameraControlsView: View {
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("camera.dual.video.format.summary")
-        .popover(isPresented: $showingVideoFormatPicker) {
-            videoFormatPickerContent
-        }
         .accessibilityLabel(
             "\(cameraUIString("camera.accessibility.videoFormat")), "
                 + "\(dualVideoSummaryLine(for: .front)), "
@@ -497,8 +491,8 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        Button {
-            showingVideoFormatPicker = true
+        Menu {
+            videoFormatPickerContent
         } label: {
             Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
             .font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -509,10 +503,6 @@ struct CameraControlsView: View {
             .frame(width: topFormatControlWidth, height: 38)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showingVideoFormatPicker) {
-            videoFormatPickerContent
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
@@ -548,7 +538,6 @@ struct CameraControlsView: View {
                     selected: settings.videoResolution == resolution
                 ) {
                     setVideoResolution(resolution)
-                    showingVideoFormatPicker = false
                 }
             }
             Divider().padding(.vertical, 4)
@@ -560,7 +549,6 @@ struct CameraControlsView: View {
                 ) {
                     settings.frameRate = frameRate
                     notifySettingsChanged()
-                    showingVideoFormatPicker = false
                 }
             }
         }
@@ -577,7 +565,6 @@ struct CameraControlsView: View {
                     selected: dualResolution(for: side) == resolution
                 ) {
                     setDualResolution(resolution, side: side)
-                    showingVideoFormatPicker = false
                 }
             }
             formatPickerHeader(cameraUIString(
@@ -589,7 +576,6 @@ struct CameraControlsView: View {
                     selected: abs(dualFrameRate(for: side) - frameRate) < 0.1
                 ) {
                     setDualFrameRate(frameRate, side: side)
-                    showingVideoFormatPicker = false
                 }
             }
         }
@@ -1582,6 +1568,11 @@ struct CameraControlsView: View {
                             candidate,
                             selectionProgress: selectionProgress
                         )
+                        .accessibilityIdentifier(
+                            candidate == mode
+                                ? CameraUIAccessibilityID.captureModeLabel
+                                : CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
+                        )
                     }
                     .buttonStyle(.plain)
                     .allowsHitTesting(selectionProgress < 0.9)
@@ -1972,7 +1963,9 @@ struct CameraControlsView: View {
                     if showsResolutionRuler {
                         videoResolutionRuler
                     }
-                    captureButton
+                    ZStack {
+                        captureButton
+                    }
                 }
             }
             .frame(height: showsResolutionRuler ? 108 : 82)
