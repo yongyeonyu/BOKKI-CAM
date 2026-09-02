@@ -35,6 +35,7 @@
 - iPad build 61 실제 touch 추가 검증: `IPADCAP904` capability/resource/sensor 3/3(`/private/tmp/IPADCAP904-result-r1.xcresult`) 및 `IPADUI9041` 전체 mode ready·Dual Aspect source controls·셔터 내부 mode label 3/3(`/private/tmp/IPADUI904-result-r1.xcresult`)을 `main@c3fea40`에서 확인했다. capability attachment는 `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 미지원, tier maximum·buffer 8·encoder 2를 기록한다. 화면 첨부는 2048×2732이며 상단 설정과 셔터/모드 rail 비중첩을 육안 확인했다.
 - `GRDMX8311` iPad 실제 도형 편집은 `1/1`(`/private/tmp/IPADGRDMX904-result-r1.xcresult`), `GRDPH9042X` iPad 사진 fixture·50% 표시·도형 입력·저장·photo toggle 해제·재실행 경로 readback은 `1/1`(`/private/tmp/IPADGRDPH904-result-r10.xcresult`)이다. native Menu row는 화면 노출을 첨부로 확인했고, iPad OS hit-test clipping 때문에 동일 action의 인앱 확장 메뉴 visible row를 실제 좌표 터치해 사진 없음·경로 1개를 readback했다.
 - `BTNFIX8311` iPad 실기기 셔터는 사진 `1/1`(`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`)으로 실제 중앙 탭·Photos 원본 저장·preview 복귀·오류 0, 영상 `1/1`(`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`)으로 `idle → recording → idle`·validated MOV/audio/PTS readback을 확인했다.
+- `CAMERR9041` iPad 실기기 회귀는 MultiCam 녹화 중 사진 명시적 비활성 정책 `1/1`(`/private/tmp/MERGE904-multicam-policy.xcresult`)과 백그라운드 녹화 복구 `1/1`(`/private/tmp/MERGE904-background-recovery.xcresult`)을 확인했다.
 
 ## 다음 원자 아이템
 
@@ -44,6 +45,7 @@
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
 - mode drag 직후 셔터 탭이 누락되지 않는지 확인한다.
 - MultiCam 녹화 중 사진이 미지원이면 무음 반환하지 말고 명시적 비활성 또는 안내 정책을 확정한다.
+- iPad MultiCam 정책과 백그라운드 복구는 통과했으므로 동일 gate를 완료로 취급하고, iPhone에서만 남은 실제 touch/저장·장시간 안정성 결과를 별도로 닫는다.
 - 실패 시 같은 원자 아이템 안에서 로그 원인 → 최소 수정 → focused test → 동일 실기기 재검증 순서로 닫는다.
 
 이 gate 뒤에는 `CAM91BEN01`의 망원 AF·화질, 나머지 모드별 저장 방향, 30분 영상 에이징을 성능 → 화질 → 발열 순으로 직렬 진행한다. 다른 `temp.md` 항목은 완료 근거 없이 삭제하거나 중복 구현하지 않는다.
