@@ -1,7 +1,7 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`
 
 ## Current release evidence
 
@@ -14,6 +14,7 @@ Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, 
 - iPad physical XCTest: photo, video, LUT/orientation `3/3` pass with portrait `2048×2732` screenshot evidence. iPhone runner stopped before the test body with `Timed out while enabling automation mode`; no iPhone touch/sensor result is claimed.
 - iPad capability/UI XCTest: capability/resource/sensor `3/3` and all available mode ready + Dual Aspect source controls + shutter mode label `3/3` pass on `main@c3fea40`; results are `/private/tmp/IPADCAP904-result-r1.xcresult` and `/private/tmp/IPADUI904-result-r1.xcresult`. Attachments read back iPad `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 unavailable, tier maximum, buffer 8, encoder 2; screenshots are 2048×2732.
 - iPad overlay XCTest: `GRDMX8311` shape editor `1/1` (`/private/tmp/IPADGRDMX904-result-r1.xcresult`) and `GRDPH9042X` photo fixture/drawing/50% preview/save/photo removal/relaunch path readback `1/1` (`/private/tmp/IPADGRDPH904-result-r10.xcresult`). The iPad native Menu row is visible in the preserved screenshot but its hit-test frame is invalid at the parent clipping boundary; the equivalent in-app expanded menu action was touched at the visible row coordinate and read back as photo absent with one saved vector path.
+- iPad shutter XCTest: `BTNFIX8311` photo `1/1` (`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`) verified a real center tap, `state=completed;kind=photo`, Photos original save, preview return, and `errorCount=0`; video `1/1` (`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`) verified center-tap recording entry/exit and validated MOV/audio/PTS readback. iPhone touch/automation and long-duration thermal/quality gates remain separate.
 - Signing readback: Apple Development identity, team `4FWG8XXYM7`, bundle identifier `com.taption.shotguide`.
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction remain separate gates.

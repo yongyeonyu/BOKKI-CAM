@@ -34,13 +34,14 @@
 - build 58 직접 설치·launch: iPhone `C44AF739-127D-572D-AD83-417C7E879045`와 iPad `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`에 `com.taption.shotguide 1.0.0 (58)` 설치를 readback했고, launch PID `19594`·`10753`을 확인한 뒤 발열 방지를 위해 프로세스만 종료했다. 실제 touch·sensor frame·사진/영상 저장 gate는 별도 미완료다.
 - iPad build 61 실제 touch 추가 검증: `IPADCAP904` capability/resource/sensor 3/3(`/private/tmp/IPADCAP904-result-r1.xcresult`) 및 `IPADUI9041` 전체 mode ready·Dual Aspect source controls·셔터 내부 mode label 3/3(`/private/tmp/IPADUI904-result-r1.xcresult`)을 `main@c3fea40`에서 확인했다. capability attachment는 `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 미지원, tier maximum·buffer 8·encoder 2를 기록한다. 화면 첨부는 2048×2732이며 상단 설정과 셔터/모드 rail 비중첩을 육안 확인했다.
 - `GRDMX8311` iPad 실제 도형 편집은 `1/1`(`/private/tmp/IPADGRDMX904-result-r1.xcresult`), `GRDPH9042X` iPad 사진 fixture·50% 표시·도형 입력·저장·photo toggle 해제·재실행 경로 readback은 `1/1`(`/private/tmp/IPADGRDPH904-result-r10.xcresult`)이다. native Menu row는 화면 노출을 첨부로 확인했고, iPad OS hit-test clipping 때문에 동일 action의 인앱 확장 메뉴 visible row를 실제 좌표 터치해 사진 없음·경로 1개를 readback했다.
+- `BTNFIX8311` iPad 실기기 셔터는 사진 `1/1`(`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`)으로 실제 중앙 탭·Photos 원본 저장·preview 복귀·오류 0, 영상 `1/1`(`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`)으로 `idle → recording → idle`·validated MOV/audio/PTS readback을 확인했다.
 
 ## 다음 원자 아이템
 
-`BTNFIX8311`의 남은 일반 사진·영상 셔터 gate와 build 61 `ShotGuide Internal` 연결 readback을 먼저 처리한다. iPad의 사진·영상·LUT/방향 3/3은 통과했지만 iPhone Automation Mode timeout으로 iPhone 촬영·touch 결과 gate는 닫지 않았다.
+`BTNFIX8311`에서 iPad 사진·영상 셔터 gate는 닫혔다. 다음은 연결 상태가 `connected`로 readback되는 시점의 iPhone 사진·영상 실제 touch/저장 gate와 build 61 `ShotGuide Internal` 연결 readback이다. 현재 iPhone Automation Mode timeout 이력 때문에 iPhone 결과는 닫힌 것으로 처리하지 않는다.
 
-- 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
-- 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
+- iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
+- iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
 - mode drag 직후 셔터 탭이 누락되지 않는지 확인한다.
 - MultiCam 녹화 중 사진이 미지원이면 무음 반환하지 말고 명시적 비활성 또는 안내 정책을 확정한다.
 - 실패 시 같은 원자 아이템 안에서 로그 원인 → 최소 수정 → focused test → 동일 실기기 재검증 순서로 닫는다.
