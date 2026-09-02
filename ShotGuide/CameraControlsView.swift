@@ -279,6 +279,7 @@ struct CameraControlsView: View {
     var body: some View {
         GeometryReader { proxy in
             let expandedHeight = CameraUIControlMetrics.expandedPanelHeight(
+                availableWidth: proxy.size.width,
                 availableHeight: proxy.size.height
             )
             VStack(spacing: 0) {
@@ -1561,6 +1562,7 @@ struct CameraControlsView: View {
 
                 ForEach(visibleModes) { candidate in
                     let selectionProgress = modePickerSelectionProgress(candidate)
+                    let hidesSelectedModeLabel = !modePickerDragging && mode == candidate
                     Button {
                         handleModePickerTap(candidate)
                     } label: {
@@ -1568,11 +1570,7 @@ struct CameraControlsView: View {
                             candidate,
                             selectionProgress: selectionProgress
                         )
-                        .accessibilityIdentifier(
-                            candidate == mode
-                                ? CameraUIAccessibilityID.captureModeLabel
-                                : CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
-                        )
+                        .opacity(hidesSelectedModeLabel ? 0 : 1)
                     }
                     .buttonStyle(.plain)
                     .allowsHitTesting(selectionProgress < 0.9)
@@ -1724,7 +1722,7 @@ struct CameraControlsView: View {
             title: modeDisplayTitle(candidate),
             selectionProgress: selectionProgress,
             selectedUsesLightText: candidate.usesVideoShutter,
-            contentRotationDegrees: 0
+            contentRotationDegrees: contentRotationDegrees
         )
     }
 
@@ -1965,6 +1963,11 @@ struct CameraControlsView: View {
                     }
                     ZStack {
                         captureButton
+                        shutterModeTitle
+                            .frame(
+                                width: CameraUIControlMetrics.modeItemWidth,
+                                height: CameraUIControlMetrics.modeItemHeight
+                            )
                     }
                 }
             }
@@ -2129,6 +2132,45 @@ struct CameraControlsView: View {
         .clipShape(Circle())
         .overlay {
             Circle().stroke(.white.opacity(0.34), lineWidth: 1)
+        }
+    }
+
+    private var shutterModeTitle: some View {
+        Text(displayedShutterMode.title)
+            .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
+            .foregroundStyle(
+                displayedShutterMode.usesVideoShutter || isRecording
+                    ? Color.white
+                    : Color.black.opacity(0.78)
+            )
+            .lineLimit(2)
+            .minimumScaleFactor(0.65)
+            .allowsTightening(true)
+            .multilineTextAlignment(.center)
+            .frame(width: CameraUIControlMetrics.modeTextWidth)
+            .rotationEffect(.degrees(contentRotationDegrees))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
+            .accessibilityValue(mode.rawValue)
+    }
+
+    private var displayedShutterMode: CameraMode {
+        guard modePickerDragging,
+              let centeredID = modePickerCenteredID,
+              let centeredMode = CameraMode(rawValue: centeredID) else {
+            return mode
+        }
+        return centeredMode
+    }
+
+    private func shutterModeTitleFontSize(for mode: CameraMode) -> CGFloat {
+        switch mode {
+        case .dualCapture, .creator, .dualAspect:
+            10
+        case .video, .cinematic, .slowMotion, .timeLapse, .spatialVideo, .multiPhoto:
+            11
+        default:
+            13
         }
     }
 

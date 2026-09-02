@@ -336,17 +336,39 @@ public enum CameraUIControlMetrics {
     public static let topBarHeight: CGFloat = 68
     public static let bottomControlsHeight: CGFloat = 218
     public static let expandedPanelMaximumHeight: CGFloat = 300
+    public static let expandedPanelLandscapeMaximumHeight: CGFloat = 100
     public static let expandedPanelBottomSpacing: CGFloat = 10
 
     // CameraUI owns the bottom control geometry; feature flows must not reposition it.
-    public static let sideControlVerticalOffset: CGFloat = 42
-    public static let shutterVerticalOffset: CGFloat = 19
-    public static let modePickerVerticalOffset: CGFloat = 70
-    public static let captureModeGap: CGFloat = 10
+    public static let sideControlVerticalOffset: CGFloat = -41
+    public static let shutterVerticalOffset: CGFloat = -22
+    public static let modePickerVerticalOffset: CGFloat = 25
 
     public static func expandedPanelHeight(availableHeight: CGFloat) -> CGFloat {
+        expandedPanelHeight(
+            availableHeight: availableHeight,
+            maximumHeight: expandedPanelMaximumHeight
+        )
+    }
+
+    public static func expandedPanelHeight(
+        availableWidth: CGFloat,
+        availableHeight: CGFloat
+    ) -> CGFloat {
+        expandedPanelHeight(
+            availableHeight: availableHeight,
+            maximumHeight: availableWidth > availableHeight
+                ? expandedPanelLandscapeMaximumHeight
+                : expandedPanelMaximumHeight
+        )
+    }
+
+    private static func expandedPanelHeight(
+        availableHeight: CGFloat,
+        maximumHeight: CGFloat
+    ) -> CGFloat {
         min(
-            expandedPanelMaximumHeight,
+            maximumHeight,
             max(
                 0,
                 availableHeight
