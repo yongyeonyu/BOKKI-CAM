@@ -1137,6 +1137,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var frontFirst: CMTime?
     private var backFirst: CMTime?
     private var audioFirstByRoute: [String: CMTime] = [:]
+    private var frontWrittenFirst: CMTime?
+    private var backWrittenFirst: CMTime?
+    private var audioWrittenFirstByRoute: [String: CMTime] = [:]
     private var commonStart: CMTime?
     private var frontPending: [CMSampleBuffer] = []
     private var backPending: [CMSampleBuffer] = []
@@ -1265,7 +1268,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 }
             }
             writerLock = frontWriterLock
-            frontCount += 1
         case .back:
             if backFirst == nil {
                 backFirst = timestamp
@@ -1281,7 +1283,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 }
             }
             writerLock = backWriterLock
-            backCount += 1
         }
         if !didStart {
             startIfReadyLocked()
@@ -1321,16 +1322,20 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if let count = audioPendingByRoute[routeID]?.count, count > pendingAudioLimit {
                 audioPendingByRoute[routeID]?.removeFirst(count - pendingAudioLimit)
             }
-            audioCounts[routeID, default: 0] += 1
             startIfReadyLocked()
             lock.unlock()
             return .queued
         }
-        audioCounts[routeID, default: 0] += 1
         audioAppendGroup.enter()
         lock.unlock()
         defer { audioAppendGroup.leave() }
-        return appendAudioSampleConcurrently(sampleBuffer, routeID: routeID)
+        let result = appendAudioSampleConcurrently(sampleBuffer, routeID: routeID)
+        if result == .accepted {
+            lock.withLock {
+                recordAcceptedAudioLocked(routeID: routeID, timestamp: timestamp)
+            }
+        }
+        return result
     }
 
     func finish() async throws -> DualCaptureSyncManifest {
@@ -1362,8 +1367,6 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
         }
         let recordingStart = finishContext.commonStart
-        let frontFirstSample = finishContext.frontFirst
-        let backFirstSample = finishContext.backFirst
         let writers = finishContext.writers
 
         let videoDrainBeganAt = ProcessInfo.processInfo.systemUptime
@@ -1407,8 +1410,10 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let snapshot = (
                 frontCount: frontCount,
                 backCount: backCount,
+                frontWrittenFirst: frontWrittenFirst,
+                backWrittenFirst: backWrittenFirst,
                 audioCounts: audioCounts,
-                audioFirstByRoute: audioFirstByRoute,
+                audioWrittenFirstByRoute: audioWrittenFirstByRoute,
                 videoAppendFailureReasons: videoAppendFailureReasons,
                 videoAppendAttempts: videoAppendAttempts,
                 audioAppendAttempts: audioAppendAttempts,
@@ -1434,6 +1439,11 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             throw error
         }
 
+        guard let frontFirstSample = statistics.frontWrittenFirst,
+              let backFirstSample = statistics.backWrittenFirst else {
+            throw CaptureError.captureFailed("멀티캠의 실제 기록 영상 첫 프레임을 받지 못했습니다.")
+        }
+
         try await mergeVideoSegments(
             finishContext.frontSegmentURLs,
             to: frontURL,
@@ -1447,7 +1457,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         try await alignMovieAudioToVideo(at: frontURL, side: "front")
         try await alignMovieAudioToVideo(at: backURL, side: "back")
 
-        let audioFirstSeconds = statistics.audioFirstByRoute.values.map(\.seconds)
+        let audioFirstSeconds = statistics.audioWrittenFirstByRoute.values.map(\.seconds)
         let audioFirstMinimum = audioFirstSeconds.min()
         let audioFirstMaximum = audioFirstSeconds.max()
         let videoAppendFailures = statistics.videoAppendFailureReasons
@@ -1466,7 +1476,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 format: "%.3f",
                 max(0, (audioFirstMaximum ?? 0) - (audioFirstMinimum ?? 0)) * 1_000
             ),
-            "audio_route_count": String(statistics.audioFirstByRoute.count),
+            "audio_route_count": String(statistics.audioWrittenFirstByRoute.count),
             "front_frame_count": String(statistics.frontCount),
             "back_frame_count": String(statistics.backCount),
             "audio_sample_count": String(statistics.audioCounts.values.reduce(0, +)),
@@ -1482,7 +1492,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         ])
         let exportsPerRouteWAV = recordingConfiguration?.audio.savePerRouteWAV == true
         let audioStems = audioRoutes.compactMap { route -> DualCaptureAudioStem? in
-            guard let first = statistics.audioFirstByRoute[route.routeID] else { return nil }
+            guard let first = statistics.audioWrittenFirstByRoute[route.routeID] else { return nil }
             return DualCaptureAudioStem(
                 routeID: route.routeID,
                 role: route.role,
@@ -1773,10 +1783,20 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             commonStart = epoch
             didStart = true
             frontPending.forEach { sample in
-                appendVideoIfAtOrAfterEpoch(sample, to: self.frontInput, epoch: epoch)
+                appendVideoIfAtOrAfterEpoch(
+                    sample,
+                    to: self.frontInput,
+                    epoch: epoch,
+                    side: .front
+                )
             }
             backPending.forEach { sample in
-                appendVideoIfAtOrAfterEpoch(sample, to: self.backInput, epoch: epoch)
+                appendVideoIfAtOrAfterEpoch(
+                    sample,
+                    to: self.backInput,
+                    epoch: epoch,
+                    side: .back
+                )
             }
             for (routeID, samples) in audioPendingByRoute {
                 samples.forEach { sample in
@@ -1819,7 +1839,18 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendLocked(sampleBuffer, to: stemInput) { acceptedCount += 1 }
         }
         guard targetCount > 0 else { return .ignored }
-        return acceptedCount == targetCount ? .accepted : .dropped
+        let result = acceptedCount == targetCount ? DualCaptureAudioAppendResult.accepted : .dropped
+        if result == .accepted, let timestamp = sampleTimestamp(sampleBuffer) {
+            recordAcceptedAudioLocked(routeID: routeID, timestamp: timestamp)
+        }
+        return result
+    }
+
+    private func recordAcceptedAudioLocked(routeID: String, timestamp: CMTime) {
+        if audioWrittenFirstByRoute[routeID] == nil {
+            audioWrittenFirstByRoute[routeID] = timestamp
+        }
+        audioCounts[routeID, default: 0] += 1
     }
 
     private func appendAudioSampleConcurrently(
@@ -2010,8 +2041,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
         if case .accepted = result, let timestamp {
             switch side {
-            case .front: frontLastOutputPTS = timestamp
-            case .back: backLastOutputPTS = timestamp
+            case .front:
+                frontLastOutputPTS = timestamp
+                recordAcceptedVideoLocked(side: .front, timestamp: timestamp)
+            case .back:
+                backLastOutputPTS = timestamp
+                recordAcceptedVideoLocked(side: .back, timestamp: timestamp)
             }
         }
         lock.unlock()
@@ -2723,7 +2758,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if let minimumTimestamp = minimumTimestamp,
            let timestamp = sampleTimestamp(sampleBuffer),
            timestamp < minimumTimestamp {
-            return true
+            return false
         }
         lock.lock()
         let canAppend = !didFinish && startupError == nil
@@ -2740,10 +2775,23 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private func appendVideoIfAtOrAfterEpoch(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
-        epoch: CMTime
+        epoch: CMTime,
+        side: DualCaptureCameraSide
     ) {
         guard let timestamp = sampleTimestamp(sampleBuffer), timestamp >= epoch else { return }
-        _ = appendVideoLocked(sampleBuffer, to: input)
+        guard appendVideoLocked(sampleBuffer, to: input) else { return }
+        recordAcceptedVideoLocked(side: side, timestamp: timestamp)
+    }
+
+    private func recordAcceptedVideoLocked(side: DualCaptureCameraSide, timestamp: CMTime) {
+        switch side {
+        case .front:
+            if frontWrittenFirst == nil { frontWrittenFirst = timestamp }
+            frontCount += 1
+        case .back:
+            if backWrittenFirst == nil { backWrittenFirst = timestamp }
+            backCount += 1
+        }
     }
 
     private func sampleTimestamp(_ sampleBuffer: CMSampleBuffer) -> CMTime? {
@@ -5452,6 +5500,7 @@ actor DualAspectLensCaptureService {
     private var usesHorizonLevelRotation = true
     private var orientationEpoch: UInt64 = 0
     private var recordingCommonEpoch: UInt64?
+    private var recordingAppliedConfiguration: DualAspectCaptureReadback?
     private var appliedConfiguration: DualAspectCaptureReadback?
     private let sensorOrientationRegistry = SensorOrientationRegistry()
 
@@ -5491,6 +5540,7 @@ actor DualAspectLensCaptureService {
         verticalOrientation: CameraPhysicalOrientation,
         horizontalOrientation: CameraPhysicalOrientation
     ) {
+        guard !isRecording else { return }
         guard self.verticalMirror != verticalMirror
             || self.horizontalMirror != horizontalMirror
             || self.verticalOrientation != verticalOrientation
@@ -5774,6 +5824,7 @@ actor DualAspectLensCaptureService {
         let sharedAudioRouteID = audioInput == nil ? nil : "dualAspect.shared"
         recordingCommonEpoch = commonEpoch ?? orientationEpoch
         appliedConfiguration = appliedConfiguration?.applyingCommonEpoch(recordingCommonEpoch)
+        recordingAppliedConfiguration = appliedConfiguration
         let audioRoutes = sharedAudioRouteID.map {
             [DualCaptureAudioRouteDescriptor(
                 routeID: $0,
@@ -5872,6 +5923,7 @@ actor DualAspectLensCaptureService {
         self.recorder = nil
         let metadataSnapshot = recordingMetadataSnapshot
         recordingMetadataSnapshot = nil
+        let appliedConfigurationSnapshot = recordingAppliedConfiguration ?? appliedConfiguration
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
         audioOutput.setSampleBufferDelegate(nil, queue: nil)
@@ -5907,7 +5959,7 @@ actor DualAspectLensCaptureService {
             commonEpoch: recordingCommonEpoch,
             sourcePolicy: sourcePolicy,
             resultRoles: ["vertical", "horizontal"],
-            appliedConfiguration: appliedConfiguration
+            appliedConfiguration: appliedConfigurationSnapshot
         )
         let manifestURL = derivatives.vertical.fileURL.deletingLastPathComponent().appendingPathComponent("sync.json")
         try CameraPrivacySanitizer.sanitizedJSONData(processedManifest).write(
@@ -5950,6 +6002,7 @@ actor DualAspectLensCaptureService {
         audioConnection = nil
         recordingMetadataSnapshot = nil
         recordingCommonEpoch = nil
+        recordingAppliedConfiguration = nil
         appliedConfiguration = nil
         configured = false
         verticalSensorDriver.setOrientationResolution(nil)
