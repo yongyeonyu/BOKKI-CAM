@@ -1,6 +1,6 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 06:45 KST
+Updated: 2026-09-03 06:27 KST
 Source baseline: `main@9ea6dc5d18ac676dc564c31f6111604b6598bb6f` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
@@ -39,7 +39,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 | ID | Gate | Current evidence | Required next evidence |
 | --- | --- | --- | --- |
-| `IPH904XCT1` | iPhone UI/touch/sensor/save XCTest | `/tmp/BTNFIX8311-iphone-r1.xcresult`; runner timed out enabling automation mode before body | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
+| `IPH904XCT2` | iPhone UI/touch/sensor/save XCTest | `/tmp/MRG904-iphone-r2.xcresult`; iPhone 14 Pro is paired with DDI/tunnel connected, but runner timed out enabling automation mode before body | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
 | `CAMUI90301` | iPhone LUT, orientation, mode rail and shutter interaction | iPhone automation timeout; no body result | iPhone physical screenshots, touch, orientation and no-overlap readback |
 | `CAM91BEN01` | iPhone all-mode, AF, lens, quality, thermal/aging | earlier selected tests pass, full current matrix and long soak incomplete | iPhone current build sensor/AF/FOV, saved raster, writer, thermal and duration evidence |
 | `MIC29ALL03` | three microphone widget independent touch transforms | source/package tests pass; no physical gesture readback | iPad/iPhone long-press, drag, pinch, rotation and bounds evidence |

@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `UIAUD90301`
-- 갱신일: 2026-09-03 06:45 KST
+- 갱신일: 2026-09-03 06:27 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -44,6 +44,7 @@
 - `CAM91BEN01` iPad 현재 노출 모드 전체 순차 전환·mode readback·graph idle 복귀도 `1/1`(`/private/tmp/MERGE904-all-modes.xcresult`) 통과했다. iPhone 센서/AF와 iPad에서 capability가 없는 MultiPhoto 4-role은 여전히 별도 미완료다.
 - `DUA831CFG1` iPad Dual Aspect source-controls도 `1/1`(`/private/tmp/MERGE904-dual-source-controls.xcresult`) 통과했다. 독립 센서↔공통 센서 크롭 전환, pane별 lens·해상도·FPS·mirror·orientation 컨트롤, 상단 겹침 없는 shared waveform을 실제 touch/readback했다. 독립 rear/rear·front/rear 두 결과 PTS·orientation·mirror·Photos 저장과 미지원 조합은 계속 별도 검증한다.
 - `UIAUD90301` 후속 iPad UI audit은 접근성 XXXL portrait, landscape readback, Dual Aspect source controls, Dual Capture audio lanes, Time-lapse preview를 `4/4`(`/private/tmp/UIAUD903-final-ui.xcresult`) 통과했다. mode rail 부분 라벨과 원형 PiP 확대 경계 이탈을 수정했고 compact audio/layout UI의 Dynamic Type 줄임표·겹침도 해소했다. 최종 2048×2732 캡처는 `/private/tmp/UIAUD903-final-attachments`에 export했다. mode/capture 접근성 semantic tree는 readback했지만 실제 VoiceOver 실행·읽기 순서는 별도 수동 gate다.
+- iPhone retry `IPH904XCT2` again reached the paired iPhone 14 Pro runner but failed before test-body execution with `Timed out while enabling automation mode`; result `/tmp/MRG904-iphone-r2.xcresult`. The device still reports paired, DDI available, and local-network tunnel connected; no iPhone touch/sensor/save pass is claimed.
 - iPad follow-up capability plan `/private/tmp/IPAD904-capability-next.xcresult` passed `3/3`: standalone rear 4K60 is available while rear MultiCam 4K60 is unavailable, resource tier is maximum, and sensor bootstrap is ready with 4 physical and 2 virtual devices. This closes the iPad `CAM28IP4K2` capability-condition check; writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 
