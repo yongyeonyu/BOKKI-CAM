@@ -1758,6 +1758,7 @@ private struct DualPreviewLayoutBar: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .foregroundStyle(.white)
+        .dynamicTypeSize(.xSmall ... .large)
         .background(.black.opacity(0.52), in: Capsule())
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

@@ -567,17 +567,11 @@ struct MultiCamAudioWaveformOverlay: View {
         guard !bounds.isEmpty else { return [.front: .zero, .back: .zero] }
         switch configuration.mode {
         case .pictureInPicture:
-            let pipBounds = bounds.insetBy(dx: 12, dy: 12)
-            var pipFrame = configuration.pipRect.resolved(in: pipBounds)
-            if configuration.pipMask == .circle {
-                let side = min(pipFrame.width, pipFrame.height)
-                pipFrame = CGRect(
-                    x: pipFrame.midX - side / 2,
-                    y: pipFrame.midY - side / 2,
-                    width: side,
-                    height: side
-                )
-            }
+            let pipFrame = configuration.pipRect.resolvedPiP(
+                in: bounds,
+                mask: configuration.pipMask ?? .roundedRectangle,
+                presentationScale: configuration.pipMask == .circle ? 1.12 : 1
+            )
             return [configuration.mainPane: bounds, configuration.mainPane.opposite: pipFrame]
         case .speaker:
             return splitFrames(in: bounds, mainFraction: 0.70)
@@ -895,6 +889,7 @@ struct AudioWaveformCard: View {
             .minimumScaleFactor(0.72)
         }
         .foregroundStyle(.white)
+        .dynamicTypeSize(.xSmall ... .large)
         .padding(.horizontal, compact ? 7 : 9)
         .padding(.vertical, compact ? 8 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3896,6 +3891,53 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         )
     }
 
+    func resolvedPiP(
+        in bounds: CGRect,
+        mask: MultiCamPreviewMask,
+        presentationScale: CGFloat = 1,
+        edgeInset: CGFloat = 12
+    ) -> CGRect {
+        guard !bounds.isEmpty else { return .zero }
+        let requestedInset = edgeInset.isFinite ? max(edgeInset, 0) : 0
+        let horizontalInset = min(requestedInset, bounds.width / 2)
+        let verticalInset = min(requestedInset, bounds.height / 2)
+        let safeBounds = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
+        let scale = presentationScale.isFinite ? max(1, presentationScale) : 1
+        var frame = resolved(in: safeBounds)
+
+        if mask == .circle {
+            let side = min(frame.width, frame.height)
+            frame = CGRect(
+                x: frame.midX - side / 2,
+                y: frame.midY - side / 2,
+                width: side,
+                height: side
+            )
+        }
+
+        let maximumWidth = safeBounds.width / scale
+        let maximumHeight = safeBounds.height / scale
+        if mask == .circle {
+            let side = min(frame.width, frame.height, maximumWidth, maximumHeight)
+            frame.size = CGSize(width: side, height: side)
+        } else {
+            frame.size.width = min(frame.width, maximumWidth)
+            frame.size.height = min(frame.height, maximumHeight)
+        }
+
+        let minimumCenterX = safeBounds.minX + frame.width * scale / 2
+        let maximumCenterX = safeBounds.maxX - frame.width * scale / 2
+        let minimumCenterY = safeBounds.minY + frame.height * scale / 2
+        let maximumCenterY = safeBounds.maxY - frame.height * scale / 2
+        let centerX = min(max(frame.midX, minimumCenterX), maximumCenterX)
+        let centerY = min(max(frame.midY, minimumCenterY), maximumCenterY)
+        frame.origin = CGPoint(
+            x: centerX - frame.width / 2,
+            y: centerY - frame.height / 2
+        )
+        return frame
+    }
+
     init(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
         self.x = x
         self.y = y
@@ -4391,17 +4433,11 @@ final class MultiCamPreviewView: UIView {
         switch configuration.mode {
         case .pictureInPicture:
             let mainFrame = bounds
-            let pipBounds = bounds.insetBy(dx: 12, dy: 12)
-            var pipFrame = configuration.pipRect.resolved(in: pipBounds)
-            if configuration.pipMask == .circle {
-                let side = min(pipFrame.width, pipFrame.height)
-                pipFrame = CGRect(
-                    x: pipFrame.midX - side / 2,
-                    y: pipFrame.midY - side / 2,
-                    width: side,
-                    height: side
-                )
-            }
+            let pipFrame = configuration.pipRect.resolvedPiP(
+                in: bounds,
+                mask: configuration.pipMask ?? .roundedRectangle,
+                presentationScale: configuration.pipMask == .circle ? 1.12 : 1
+            )
             return [
                 configuration.mainPane: mainFrame,
                 configuration.mainPane.opposite: pipFrame

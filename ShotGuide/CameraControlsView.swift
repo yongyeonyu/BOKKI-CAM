@@ -1563,6 +1563,14 @@ struct CameraControlsView: View {
                 ForEach(visibleModes) { candidate in
                     let selectionProgress = modePickerSelectionProgress(candidate)
                     let hidesSelectedModeLabel = !modePickerDragging && mode == candidate
+                    let itemCenter = modePickerItemCenter(
+                        candidate,
+                        viewportWidth: proxy.size.width
+                    )
+                    let isFullyVisible = modePickerItemIsFullyVisible(
+                        itemCenter,
+                        viewportWidth: proxy.size.width
+                    )
                     Button {
                         handleModePickerTap(candidate)
                     } label: {
@@ -1573,12 +1581,10 @@ struct CameraControlsView: View {
                         .opacity(hidesSelectedModeLabel ? 0 : 1)
                     }
                     .buttonStyle(.plain)
-                    .allowsHitTesting(selectionProgress < 0.9)
+                    .opacity(isFullyVisible ? 1 : 0)
+                    .allowsHitTesting(selectionProgress < 0.9 && isFullyVisible)
                     .position(
-                        x: modePickerItemCenter(
-                            candidate,
-                            viewportWidth: proxy.size.width
-                        ),
+                        x: itemCenter,
                         y: proxy.size.height / 2
                     )
                     .zIndex(selectionProgress)
@@ -1610,6 +1616,14 @@ struct CameraControlsView: View {
                 modePickerCenteredID = newMode.rawValue
             }
         }
+    }
+
+    private func modePickerItemIsFullyVisible(
+        _ center: CGFloat,
+        viewportWidth: CGFloat
+    ) -> Bool {
+        let halfWidth = CameraUIControlMetrics.modeItemWidth / 2
+        return center >= halfWidth && center <= viewportWidth - halfWidth
     }
 
     private func modePickerItemCenter(

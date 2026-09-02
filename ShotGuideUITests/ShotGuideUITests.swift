@@ -2012,6 +2012,66 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testCameraControlsAccessibilityAndLandscapeLayoutOnIPad() throws {
+        try XCTSkipIf(isSimulator, "iPad 접근성·가로 방향 화면은 실기기에서 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestOrientation",
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        launchAndAssertSurface()
+
+        let controls = app.otherElements["shotguide.camera.controls"]
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions")
+            .firstMatch
+        let orientationReadback = app.staticTexts["shotguide.camera.orientationReadback"]
+        for element in [controls, modePicker, capture, topActions, orientationReadback] {
+            XCTAssertTrue(element.waitForExistence(timeout: 20))
+        }
+
+        let modeButtons = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.mode.")
+        )
+        XCTAssertGreaterThan(modeButtons.count, 0)
+        XCTAssertTrue(modeButtons.allElementsBoundByIndex.allSatisfy { !$0.label.isEmpty })
+        let liveWaveforms = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertTrue(
+            liveWaveforms.allElementsBoundByIndex.allSatisfy { !$0.label.contains("…") },
+            "접근성 글자 크기에서 waveform 라벨이 잘렸습니다."
+        )
+        XCTAssertTrue(modePicker.label.contains("모드"))
+        XCTAssertFalse(capture.label.isEmpty)
+        XCTAssertFalse((capture.value as? String ?? "").isEmpty)
+        keepScreenshot("UIAUD90301 accessibility portrait accessibility-xxxl")
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(waitForAccessibilityValuePrefix(
+            "landscapeRight|",
+            in: orientationReadback,
+            timeout: 15
+        ) != nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        let screen = app.windows.firstMatch.frame
+        for element in [controls, modePicker, capture, topActions] {
+            XCTAssertTrue(screen.contains(element.frame), "화면 밖으로 벗어난 접근성 요소: \(element.identifier)")
+        }
+        XCTAssertFalse(capture.frame.intersects(modePicker.frame))
+        keepScreenshot("UIAUD90301 accessibility landscape accessibility-xxxl")
+    }
+
     func testRelaunchDoesNotEnterCrashLoop() throws {
         launchAndAssertSurface()
         app.terminate()

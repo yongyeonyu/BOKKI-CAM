@@ -1902,6 +1902,33 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(legacyDecoded.pipMask)
     }
 
+    func testMultiCamPreviewCirclePiPFrameStaysInsideSafeBoundsAfterPresentationScale() {
+        let bounds = CGRect(x: 0, y: 0, width: 1_000, height: 1_500)
+        let frame = MultiCamPreviewNormalizedRect(
+            x: 0.92,
+            y: 0.90,
+            width: 0.60,
+            height: 0.60
+        ).resolvedPiP(
+            in: bounds,
+            mask: .circle,
+            presentationScale: 1.12
+        )
+        let safeBounds = bounds.insetBy(dx: 12, dy: 12)
+        let presentedFrame = CGRect(
+            x: frame.midX - frame.width * 1.12 / 2,
+            y: frame.midY - frame.height * 1.12 / 2,
+            width: frame.width * 1.12,
+            height: frame.height * 1.12
+        )
+
+        XCTAssertEqual(frame.width, frame.height, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(presentedFrame.minX, safeBounds.minX - 0.001)
+        XCTAssertGreaterThanOrEqual(presentedFrame.minY, safeBounds.minY - 0.001)
+        XCTAssertLessThanOrEqual(presentedFrame.maxX, safeBounds.maxX + 0.001)
+        XCTAssertLessThanOrEqual(presentedFrame.maxY, safeBounds.maxY + 0.001)
+    }
+
     func testDualAspectCropConfigurationClampsAndRoundTrips() throws {
         let center = DualAspectCropCenter(x: 1.4, y: -0.2).clamped()
         XCTAssertEqual(center, DualAspectCropCenter(x: 1, y: 0))
