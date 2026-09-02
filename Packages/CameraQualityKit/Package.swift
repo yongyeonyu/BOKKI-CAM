@@ -30,6 +30,7 @@ let package = Package(
         .target(
             name: "CameraMediaProcessing",
             dependencies: [
+                "CameraQualityCore",
                 "CameraQualityRender",
                 .product(name: "CameraContracts", package: "CameraContracts"),
                 .product(name: "CameraLUTCore", package: "CameraLUTKit"),
@@ -41,6 +42,8 @@ let package = Package(
             name: "CameraQualityRenderTests",
             dependencies: [
                 "CameraQualityRender",
+                "CameraQualityCore",
+                .product(name: "CameraContracts", package: "CameraContracts"),
                 .product(name: "CameraLUTCore", package: "CameraLUTKit")
             ]
         ),
@@ -48,6 +51,7 @@ let package = Package(
             name: "CameraMediaProcessingTests",
             dependencies: [
                 "CameraMediaProcessing",
+                "CameraQualityCore",
                 .product(name: "CameraContracts", package: "CameraContracts"),
                 .product(name: "CameraLUTCore", package: "CameraLUTKit")
             ]

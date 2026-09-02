@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreImage
 import CoreVideo
+import CameraQualityCore
 import ImageIO
 import LUTKit
 import PanoramaOpenCVBridge
@@ -357,8 +358,32 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(result.data.count, 100)
     }
 
+    func testProcessingOptionsDecodesLegacyPayloadWithQualityDefaults() throws {
+        let legacyPayload = Data(#"{"quality":"economy"}"#.utf8)
+        let options = try JSONDecoder().decode(
+            CameraProcessingOptions.self,
+            from: legacyPayload
+        )
+
+        XCTAssertEqual(options.quality, .economy)
+        XCTAssertTrue(options.automaticAdjustment)
+        XCTAssertTrue(options.hdrLikeTone)
+        XCTAssertTrue(options.lowLightRecovery)
+        XCTAssertTrue(options.portraitDepth)
+        XCTAssertEqual(options.style, .natural)
+        XCTAssertEqual(options.pipeline, .shotGuideCoreImage)
+        XCTAssertEqual(options.fallbackReason, .none)
+        XCTAssertNil(options.noiseProfile)
+        XCTAssertNil(options.qualityPlan)
+        XCTAssertEqual(options.thermal, .nominal)
+        XCTAssertNil(options.motionScore)
+        XCTAssertNil(options.ghostConfidence)
+        XCTAssertNil(options.occlusionConfidence)
+    }
+
     func testProcessorDoesNotMutateSourceAndReportsDimensions() throws {
         let buffer = try makePixelBuffer(width: 8, height: 6)
+        let before = try pixelData(from: buffer)
         let result = try CameraFrameProcessor().process(
             pixelBuffer: buffer,
             options: CameraProcessingOptions(quality: .economy)
@@ -366,8 +391,232 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(result.metadata.inputWidth, 8)
         XCTAssertEqual(result.metadata.inputHeight, 6)
         XCTAssertTrue(result.metadata.sourceIsUnmodified)
+        XCTAssertEqual(result.metadata.qualityDecision.appliedLevel, .q0)
         XCTAssertEqual(result.image.extent.width, 8)
         XCTAssertEqual(result.image.extent.height, 6)
+        XCTAssertEqual(try pixelData(from: buffer), before)
+    }
+
+    func testExplicitQualityContextAppliesQ1AndQ2Readback() throws {
+        let sourceBuffer = try makePatternedPixelBuffer(width: 16, height: 12)
+        let source = CIImage(cvPixelBuffer: sourceBuffer)
+        let profile = NoiseProfileSnapshot.captureStart(
+            captureID: "QLTY902141-q1-q2",
+            mediaKind: .video,
+            inputKind: .video,
+            estimatedVariance: 0.25,
+            strength: .standard,
+            maximumFrameWindow: 5
+        )
+        let q1 = QualityProcessingPlan(
+            tier: .reduced,
+            stages: [.spatialDenoise, .temporalDenoise, .colorManagement, .outputEncode],
+            maximumFrameCount: 2,
+            preservesNativeISPResult: true,
+            reason: "realtime_pipeline",
+            qualityLevel: .q1,
+            inputKind: .video,
+            noiseProfile: profile,
+            maximumInFlightFrames: 2
+        )
+        let q2 = QualityProcessingPlan(
+            tier: .enhanced,
+            stages: [.spatialDenoise, .temporalDenoise, .colorManagement, .outputEncode],
+            maximumFrameCount: 3,
+            preservesNativeISPResult: true,
+            reason: "saved_quality_pipeline",
+            qualityLevel: .q2,
+            inputKind: .video,
+            noiseProfile: profile,
+            maximumInFlightFrames: 3
+        )
+        let frames = CameraProcessingFrameWindow(
+            frames: [source, source, source],
+            orientation: .up
+        )
+
+        let q1Result = try CameraFrameProcessor().process(
+            pixelBuffer: sourceBuffer,
+            options: CameraProcessingOptions(
+                automaticAdjustment: false,
+                hdrLikeTone: false,
+                lowLightRecovery: false,
+                portraitDepth: false,
+                qualityPlan: q1,
+                ghostConfidence: 0.95,
+                occlusionConfidence: 0.95
+            ),
+            frameWindow: frames
+        )
+        XCTAssertEqual(q1Result.metadata.qualityDecision.appliedLevel, .q1)
+        XCTAssertEqual(q1Result.metadata.qualityDecision.selectedFrameCount, 2)
+        XCTAssertTrue(q1Result.metadata.appliedFeatures.contains("shotguide_spatial_denoise"))
+        XCTAssertTrue(q1Result.metadata.appliedFeatures.contains("shotguide_temporal_denoise"))
+
+        let q2Result = try CameraFrameProcessor().process(
+            pixelBuffer: sourceBuffer,
+            options: CameraProcessingOptions(
+                automaticAdjustment: false,
+                hdrLikeTone: false,
+                lowLightRecovery: false,
+                portraitDepth: false,
+                qualityPlan: q2,
+                ghostConfidence: 0.95,
+                occlusionConfidence: 0.95
+            ),
+            frameWindow: frames
+        )
+        XCTAssertEqual(q2Result.metadata.qualityDecision.appliedLevel, .q2)
+        XCTAssertEqual(q2Result.metadata.qualityDecision.selectedFrameCount, 3)
+        let decodedMetadata = try JSONDecoder().decode(
+            FrameProcessingMetadata.self,
+            from: JSONEncoder().encode(q2Result.metadata)
+        )
+        XCTAssertEqual(decodedMetadata.qualityDecision, q2Result.metadata.qualityDecision)
+    }
+
+    func testQualityWindowMismatchFallsBackAtomicallyToQ0() throws {
+        let sourceBuffer = try makePatternedPixelBuffer(width: 16, height: 12)
+        let source = CIImage(cvPixelBuffer: sourceBuffer)
+        let wrongSizeBuffer = try makePatternedPixelBuffer(width: 8, height: 12)
+        let profile = NoiseProfileSnapshot.captureStart(
+            captureID: "QLTY902141-window",
+            mediaKind: .video,
+            inputKind: .video,
+            estimatedVariance: 0.25,
+            strength: .standard
+        )
+        let plan = QualityProcessingPlan(
+            tier: .reduced,
+            stages: [.spatialDenoise, .temporalDenoise, .colorManagement, .outputEncode],
+            maximumFrameCount: 2,
+            preservesNativeISPResult: true,
+            reason: "realtime_pipeline",
+            qualityLevel: .q1,
+            inputKind: .video,
+            noiseProfile: profile,
+            maximumInFlightFrames: 2
+        )
+        let options = CameraProcessingOptions(
+            automaticAdjustment: false,
+            hdrLikeTone: false,
+            lowLightRecovery: false,
+            portraitDepth: false,
+            qualityPlan: plan,
+            ghostConfidence: 0.95,
+            occlusionConfidence: 0.95
+        )
+
+        let missing = try CameraFrameProcessor().process(
+            pixelBuffer: sourceBuffer,
+            options: options
+        )
+        XCTAssertEqual(missing.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(missing.metadata.qualityDecision.reason, "quality_frame_window_mismatch")
+        XCTAssertEqual(missing.metadata.fallbackReason, .qualityFrameWindowMismatch)
+        XCTAssertTrue(missing.metadata.appliedFeatures.isEmpty)
+
+        let wrongSize = try CameraFrameProcessor().process(
+            pixelBuffer: sourceBuffer,
+            options: options,
+            frameWindow: CameraProcessingFrameWindow(
+                frames: [source, CIImage(cvPixelBuffer: wrongSizeBuffer)],
+                orientation: .up
+            )
+        )
+        XCTAssertEqual(wrongSize.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(wrongSize.metadata.qualityDecision.reason, "quality_frame_window_mismatch")
+        XCTAssertEqual(wrongSize.metadata.fallbackReason, .qualityFrameWindowMismatch)
+
+        let wrongDirection = try CameraFrameProcessor().process(
+            pixelBuffer: sourceBuffer,
+            options: options,
+            frameWindow: CameraProcessingFrameWindow(
+                frames: [source, source],
+                orientation: .right
+            )
+        )
+        XCTAssertEqual(wrongDirection.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(wrongDirection.metadata.qualityDecision.reason, "quality_frame_window_mismatch")
+        XCTAssertEqual(wrongDirection.metadata.fallbackReason, .qualityFrameWindowMismatch)
+    }
+
+    func testQualityThermalMotionAndUnknownConfidenceGatesAreReadBack() throws {
+        let buffer = try makePatternedPixelBuffer(width: 16, height: 12)
+        let source = CIImage(cvPixelBuffer: buffer)
+        let profile = NoiseProfileSnapshot.captureStart(
+            captureID: "QLTY902141-gates",
+            mediaKind: .video,
+            inputKind: .video,
+            estimatedVariance: 0.25,
+            strength: .standard
+        )
+        let plan = QualityProcessingPlan(
+            tier: .enhanced,
+            stages: [.spatialDenoise, .temporalDenoise, .colorManagement, .outputEncode],
+            maximumFrameCount: 2,
+            preservesNativeISPResult: true,
+            reason: "saved_quality_pipeline",
+            qualityLevel: .q2,
+            inputKind: .video,
+            noiseProfile: profile,
+            maximumInFlightFrames: 2
+        )
+        let frames = CameraProcessingFrameWindow(frames: [source, source])
+        let makeOptions: (ThermalState, Double?, Double?, Double?) -> CameraProcessingOptions = {
+            thermal,
+            motion,
+            ghost,
+            occlusion in
+            CameraProcessingOptions(
+                automaticAdjustment: false,
+                hdrLikeTone: false,
+                lowLightRecovery: false,
+                portraitDepth: false,
+                qualityPlan: plan,
+                thermal: thermal,
+                motionScore: motion,
+                ghostConfidence: ghost,
+                occlusionConfidence: occlusion
+            )
+        }
+
+        let thermal = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: makeOptions(.serious, 0, 0.95, 0.95),
+            frameWindow: frames
+        )
+        XCTAssertEqual(thermal.metadata.qualityDecision.appliedLevel, .q1)
+        XCTAssertEqual(thermal.metadata.qualityDecision.reason, "thermal_reduction")
+        XCTAssertEqual(thermal.metadata.fallbackReason, .thermalPressure)
+
+        let motion = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: makeOptions(.nominal, 0.9, 0.95, 0.95),
+            frameWindow: frames
+        )
+        XCTAssertEqual(motion.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(motion.metadata.qualityDecision.reason, "motion_limit")
+        XCTAssertEqual(motion.metadata.fallbackReason, .motionOrGhosting)
+
+        let ghost = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: makeOptions(.nominal, 0, 0.05, 0.95),
+            frameWindow: frames
+        )
+        XCTAssertEqual(ghost.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(ghost.metadata.qualityDecision.reason, "ghost_or_occlusion")
+        XCTAssertEqual(ghost.metadata.fallbackReason, .motionOrGhosting)
+
+        let unknown = try CameraFrameProcessor().process(
+            pixelBuffer: buffer,
+            options: makeOptions(.nominal, 0, nil, 0.95),
+            frameWindow: frames
+        )
+        XCTAssertEqual(unknown.metadata.qualityDecision.appliedLevel, .q0)
+        XCTAssertEqual(unknown.metadata.qualityDecision.reason, "quality_confidence_unknown")
+        XCTAssertEqual(unknown.metadata.qualityDecision.ghostConfidence, 0)
+        XCTAssertEqual(unknown.metadata.fallbackReason, .qualityConfidenceUnknown)
     }
 
     func testFrameProcessorKeepsSharedQualityFeatureOrder() throws {
@@ -426,6 +675,61 @@ final class CameraProcessingTests: XCTestCase {
 
         XCTAssertEqual(try pixel(from: zero), [255, 0, 0, 255])
         XCTAssertEqual(try pixel(from: full), [0, 0, 255, 255])
+    }
+
+    func testSavedLUTDerivativePreservesOriginalAndCarriesQualityReadback() throws {
+        let original = try makePlainJPEG()
+        let originalCopy = original
+        let cube = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "QLTY902141-saved"
+        )
+        let snapshot = NoiseProfileSnapshot.captureStart(
+            captureID: "QLTY902141-saved",
+            mediaKind: .photo,
+            inputKind: .photo,
+            estimatedVariance: 0.25,
+            strength: .standard,
+            maximumFrameWindow: 3
+        )
+        let plan = QualityProcessingPlan(
+            tier: .enhanced,
+            stages: [.spatialDenoise, .colorManagement, .outputEncode],
+            maximumFrameCount: 1,
+            preservesNativeISPResult: true,
+            reason: "saved_quality_pipeline",
+            qualityLevel: .q2,
+            inputKind: .photo,
+            noiseProfile: snapshot,
+            maximumInFlightFrames: 1
+        )
+        let result = try CameraLUTRenderer.applyWithReadback(
+            CameraLUTItem(cube: cube),
+            intensity: 0,
+            to: original,
+            codec: .jpeg,
+            qualityContext: CameraProcessingQualityContext(
+                noiseProfile: snapshot,
+                qualityPlan: plan,
+                ghostConfidence: 0.95,
+                occlusionConfidence: 0.95
+            )
+        )
+
+        XCTAssertEqual(original, originalCopy)
+        XCTAssertEqual(result.qualityDecision.appliedLevel, .q2)
+        XCTAssertTrue(result.qualityDecision.appliedStages.contains(.spatialDenoise))
+        XCTAssertFalse(result.data.isEmpty)
     }
 
     func testDepthBackgroundMaskKeepsNearSubjectAndColorsFarBackground() throws {
@@ -1396,6 +1700,25 @@ final class CameraProcessingTests: XCTestCase {
             }
         }
         return buffer
+    }
+
+    private func pixelData(from buffer: CVPixelBuffer) throws -> Data {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let baseAddress = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        return Data(bytes: baseAddress, count: CVPixelBufferGetDataSize(buffer))
+    }
+
+    private func makePlainJPEG() throws -> Data {
+        let image = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.8))
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 6))
+        return try XCTUnwrap(
+            CIContext(options: [.cacheIntermediates: false]).jpegRepresentation(
+                of: image,
+                colorSpace: CGColorSpaceCreateDeviceRGB(),
+                options: [:]
+            )
+        )
     }
 
     private func pixel(from image: CIImage) throws -> [UInt8] {

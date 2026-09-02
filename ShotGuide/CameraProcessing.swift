@@ -1936,36 +1936,232 @@ actor CameraLUTLibrary {
     }
 }
 
+fileprivate struct CameraResolvedQualityContext {
+    let originalPlan: QualityProcessingPlan
+    let qualityPlan: QualityProcessingPlan
+    let noiseProfile: NoiseProfileSnapshot?
+    let thermal: ThermalState
+    let motionScore: Double?
+    let frameWindow: [CIImage]
+    let ghostConfidence: Double
+    let occlusionConfidence: Double
+    let fallbackReason: CameraProcessingFallbackReason
+}
+
+fileprivate enum CameraQualityProcessingBridge {
+    static func resolve(
+        source: CIImage,
+        context: CameraProcessingQualityContext
+    ) -> CameraResolvedQualityContext? {
+        guard context.isExplicit else { return nil }
+
+        let noiseProfile = context.qualityPlan?.noiseProfile ?? context.noiseProfile
+        let thermal = context.thermal ?? noiseProfile?.thermalBudget ?? .nominal
+        let originalPlan = context.qualityPlan ?? noiseProfile.map {
+            QualityPlanBuilder().makePlan(
+                settings: .default,
+                snapshot: $0,
+                thermal: thermal,
+                motionScore: context.motionScore
+            )
+        }
+        guard let originalPlan else { return nil }
+
+        let suppliedFrames = context.frameWindow?.frames ?? []
+        let frames = suppliedFrames.isEmpty ? [source] : suppliedFrames
+        let boundedFrames = Array(frames.prefix(originalPlan.maximumFrameCount))
+        let requiresMultipleFrames = originalPlan.stages.contains {
+            switch $0 {
+            case .frameAlignment, .temporalDenoise, .exposureFusion, .focusStack:
+                true
+            default:
+                false
+            }
+        }
+        let hasWindowMismatch = (requiresMultipleFrames && boundedFrames.count < 2)
+            || (context.frameWindow != nil && (
+                context.frameWindow?.orientation != CGImagePropertyOrientation.up
+                    || boundedFrames.contains {
+                        $0.extent != source.extent || !hasNormalizedOrientation($0)
+                    }
+            ))
+        let requiresQualityConfidence = requiresMultipleFrames && originalPlan.qualityLevel != .q0
+        let missingConfidence = requiresQualityConfidence && (
+            context.ghostConfidence == nil || context.occlusionConfidence == nil
+        )
+        let fallbackReason: CameraProcessingFallbackReason = hasWindowMismatch
+            ? .qualityFrameWindowMismatch
+            : (missingConfidence ? .qualityConfidenceUnknown : .none)
+        let qualityPlan = fallbackReason == .qualityFrameWindowMismatch
+            ? nativeFallbackPlan(from: originalPlan, reason: "quality_frame_window_mismatch")
+            : originalPlan
+
+        return CameraResolvedQualityContext(
+            originalPlan: originalPlan,
+            qualityPlan: qualityPlan,
+            noiseProfile: noiseProfile,
+            thermal: thermal,
+            motionScore: context.motionScore,
+            frameWindow: fallbackReason == .qualityFrameWindowMismatch ? [source] : boundedFrames,
+            ghostConfidence: context.ghostConfidence ?? (requiresQualityConfidence ? 0 : 1),
+            occlusionConfidence: context.occlusionConfidence ?? (requiresQualityConfidence ? 0 : 1),
+            fallbackReason: fallbackReason
+        )
+    }
+
+    static func correctedDecision(
+        _ decision: QualityDecisionReadback,
+        for context: CameraResolvedQualityContext
+    ) -> QualityDecisionReadback {
+        guard context.fallbackReason != .none else { return decision }
+        return QualityDecisionResolver().makeReadback(
+            plan: context.originalPlan,
+            appliedLevel: .q0,
+            reason: readbackReason(for: context.fallbackReason),
+            selectedFrameCount: 1,
+            ghostConfidence: context.ghostConfidence,
+            occlusionConfidence: context.occlusionConfidence,
+            outputColor: decision.outputColor,
+            appliedStages: decision.appliedStages
+        )
+    }
+
+    static func metadataFallbackReason(
+        existing: CameraProcessingFallbackReason,
+        decision: QualityDecisionReadback,
+        context: CameraResolvedQualityContext?
+    ) -> CameraProcessingFallbackReason {
+        guard existing == .none, let context else { return existing }
+        if context.fallbackReason != .none { return context.fallbackReason }
+        switch decision.reason {
+        case "thermal_critical", "thermal_limit", "thermal_reduction":
+            return .thermalPressure
+        case "motion_limit", "motion_reduction":
+            return .motionOrGhosting
+        case "ghost_or_occlusion":
+            return context.originalPlan.qualityLevel == .q0 ? .none : .motionOrGhosting
+        case "noise_snapshot_missing", "processing_unavailable":
+            return .qualitySnapshotMissing
+        default:
+            return .none
+        }
+    }
+
+    private static func nativeFallbackPlan(
+        from plan: QualityProcessingPlan,
+        reason: String
+    ) -> QualityProcessingPlan {
+        QualityProcessingPlan(
+            tier: .realtimeSafe,
+            stages: [.colorManagement, .outputEncode],
+            maximumFrameCount: 1,
+            preservesNativeISPResult: plan.preservesNativeISPResult,
+            reason: reason,
+            qualityLevel: .q0,
+            inputKind: plan.inputKind,
+            inputSource: plan.inputSource,
+            noiseProfile: plan.noiseProfile,
+            preservesOriginalInput: plan.preservesOriginalInput,
+            maximumInFlightFrames: 1
+        )
+    }
+
+    private static func readbackReason(
+        for reason: CameraProcessingFallbackReason
+    ) -> String {
+        switch reason {
+        case .qualityFrameWindowMismatch: "quality_frame_window_mismatch"
+        case .qualityConfidenceUnknown: "quality_confidence_unknown"
+        default: reason.rawValue
+        }
+    }
+
+    private static func hasNormalizedOrientation(_ image: CIImage) -> Bool {
+        guard let raw = image.properties[kCGImagePropertyOrientation as String] else { return true }
+        return (raw as? NSNumber)?.intValue == 1
+    }
+}
+
+struct CameraLUTProcessingResult {
+    let data: Data
+    let qualityDecision: QualityDecisionReadback
+}
+
 enum CameraLUTRenderer {
     static func apply(
         _ item: CameraLUTItem,
         intensity: Double,
         to imageData: Data,
-        codec: CapturePhotoCodec
+        codec: CapturePhotoCodec,
+        qualityContext: CameraProcessingQualityContext? = nil
     ) throws -> Data {
+        try applyWithReadback(
+            item,
+            intensity: intensity,
+            to: imageData,
+            codec: codec,
+            qualityContext: qualityContext
+        ).data
+    }
+
+    static func applyWithReadback(
+        _ item: CameraLUTItem,
+        intensity: Double,
+        to imageData: Data,
+        codec: CapturePhotoCodec,
+        qualityContext: CameraProcessingQualityContext? = nil
+    ) throws -> CameraLUTProcessingResult {
         guard item.cube.descriptor.dimension == .threeD else {
             throw CaptureError.unsupported("1D LUT은 사진 저장 처리에 아직 사용할 수 없습니다.")
         }
+        let resolvedQuality: CameraResolvedQualityContext? = qualityContext.flatMap { context in
+            guard let source = CIImage(
+                data: imageData,
+                options: [.applyOrientationProperty: true]
+            ) else { return nil }
+            return CameraQualityProcessingBridge.resolve(source: source, context: context)
+        }
+        let processed: CameraEncodedImageProcessingResult
         switch codec {
         case .jpeg:
-            return try CameraEncodedImageProcessor().process(
+            processed = try CameraEncodedImageProcessor().process(
                 originalData: imageData,
                 lut: item.cube,
                 intensity: intensity,
                 outputFormat: .jpeg,
-                colorContract: .displayP3SDR
-            ).data
+                colorContract: .displayP3SDR,
+                noiseProfile: resolvedQuality?.noiseProfile,
+                qualityPlan: resolvedQuality?.qualityPlan,
+                thermal: resolvedQuality?.thermal ?? .nominal,
+                motionScore: resolvedQuality?.motionScore,
+                frameWindow: resolvedQuality?.frameWindow ?? [],
+                ghostConfidence: resolvedQuality?.ghostConfidence ?? 1,
+                occlusionConfidence: resolvedQuality?.occlusionConfidence ?? 1
+            )
         case .heif:
-            return try CameraEncodedImageProcessor().process(
+            processed = try CameraEncodedImageProcessor().process(
                 originalData: imageData,
                 lut: item.cube,
                 intensity: intensity,
                 outputFormat: .heif,
-                colorContract: .displayP3SDR
-            ).data
+                colorContract: .displayP3SDR,
+                noiseProfile: resolvedQuality?.noiseProfile,
+                qualityPlan: resolvedQuality?.qualityPlan,
+                thermal: resolvedQuality?.thermal ?? .nominal,
+                motionScore: resolvedQuality?.motionScore,
+                frameWindow: resolvedQuality?.frameWindow ?? [],
+                ghostConfidence: resolvedQuality?.ghostConfidence ?? 1,
+                occlusionConfidence: resolvedQuality?.occlusionConfidence ?? 1
+            )
         case .raw:
             throw CaptureError.unsupported("RAW 원본에는 LUT를 직접 합성하지 않습니다.")
         }
+        return CameraLUTProcessingResult(
+            data: processed.data,
+            qualityDecision: resolvedQuality.map {
+                CameraQualityProcessingBridge.correctedDecision(processed.qualityDecision, for: $0)
+            } ?? processed.qualityDecision
+        )
     }
 
     static func filteredImage(
@@ -1973,9 +2169,32 @@ enum CameraLUTRenderer {
         item: CameraLUTItem,
         intensity: Double,
         colorContract: CameraImageColorContract,
-        preparedCubeData: CameraPreparedLUTCube? = nil
+        preparedCubeData: CameraPreparedLUTCube? = nil,
+        qualityContext: CameraProcessingQualityContext? = nil
     ) -> CIImage? {
-        try? SharedCameraLUTRenderer.shared.filteredImage(
+        if let qualityContext,
+           let resolvedQuality = CameraQualityProcessingBridge.resolve(
+               source: source,
+               context: qualityContext
+           ) {
+            guard let rendered = try? CameraQualityRenderer.shared.process(
+                source,
+                options: CameraQualityRenderOptions(),
+                lut: item.cube,
+                lutIntensity: intensity,
+                preparedCube: preparedCubeData,
+                colorContract: colorContract,
+                noiseProfile: resolvedQuality.noiseProfile,
+                qualityPlan: resolvedQuality.qualityPlan,
+                thermal: resolvedQuality.thermal,
+                motionScore: resolvedQuality.motionScore,
+                frameWindow: resolvedQuality.frameWindow,
+                ghostConfidence: resolvedQuality.ghostConfidence,
+                occlusionConfidence: resolvedQuality.occlusionConfidence
+            ) else { return nil }
+            return rendered.image
+        }
+        return try? SharedCameraLUTRenderer.shared.filteredImage(
             source,
             lut: item.cube,
             intensity: intensity,
@@ -1989,7 +2208,8 @@ enum CameraLUTRenderer {
         item: CameraLUTItem,
         intensity: Double,
         colorSpace: CGColorSpace? = nil,
-        preparedCubeData: CameraPreparedLUTCube? = nil
+        preparedCubeData: CameraPreparedLUTCube? = nil,
+        qualityContext: CameraProcessingQualityContext? = nil
     ) -> CIImage? {
         let descriptor = colorDescriptor(for: colorSpace)
         let contract = CameraImageColorContract(
@@ -2002,7 +2222,8 @@ enum CameraLUTRenderer {
             item: item,
             intensity: intensity,
             colorContract: contract,
-            preparedCubeData: preparedCubeData
+            preparedCubeData: preparedCubeData,
+            qualityContext: qualityContext
         )
     }
 
@@ -2612,7 +2833,8 @@ enum CinematicBackgroundLUTRenderer {
         depthData: Data?,
         depthIsDisparity: Bool,
         portraitEffectsMatte: Data?,
-        codec: CapturePhotoCodec
+        codec: CapturePhotoCodec,
+        qualityContext: CameraProcessingQualityContext? = nil
     ) throws -> (data: Data, maskSource: String) {
         guard codec != .raw,
               let source = orientedSourceImage(from: imageData) else {
@@ -2622,7 +2844,8 @@ enum CinematicBackgroundLUTRenderer {
             source,
             item: item,
             intensity: intensity,
-            colorContract: .displayP3SDR
+            colorContract: .displayP3SDR,
+            qualityContext: qualityContext
         ) else {
             throw CaptureError.captureFailed("배경 LUT를 적용할 수 없습니다.")
         }
@@ -3008,7 +3231,55 @@ enum CameraProcessingFallbackReason: String, Codable, Hashable {
     case memoryPressure
     case unsupportedFormat
     case motionOrGhosting
+    case qualityFrameWindowMismatch
+    case qualityConfidenceUnknown
+    case qualitySnapshotMissing
     case processingFailure
+}
+
+struct CameraProcessingFrameWindow {
+    let frames: [CIImage]
+    let orientation: CGImagePropertyOrientation
+
+    init(
+        frames: [CIImage],
+        orientation: CGImagePropertyOrientation = .up
+    ) {
+        self.frames = frames
+        self.orientation = orientation
+    }
+}
+
+struct CameraProcessingQualityContext {
+    let noiseProfile: NoiseProfileSnapshot?
+    let qualityPlan: QualityProcessingPlan?
+    let thermal: ThermalState?
+    let motionScore: Double?
+    let frameWindow: CameraProcessingFrameWindow?
+    let ghostConfidence: Double?
+    let occlusionConfidence: Double?
+
+    init(
+        noiseProfile: NoiseProfileSnapshot? = nil,
+        qualityPlan: QualityProcessingPlan? = nil,
+        thermal: ThermalState? = nil,
+        motionScore: Double? = nil,
+        frameWindow: CameraProcessingFrameWindow? = nil,
+        ghostConfidence: Double? = nil,
+        occlusionConfidence: Double? = nil
+    ) {
+        self.noiseProfile = noiseProfile
+        self.qualityPlan = qualityPlan
+        self.thermal = thermal
+        self.motionScore = motionScore
+        self.frameWindow = frameWindow
+        self.ghostConfidence = ghostConfidence
+        self.occlusionConfidence = occlusionConfidence
+    }
+
+    var isExplicit: Bool {
+        noiseProfile != nil || qualityPlan != nil
+    }
 }
 
 /// Explicit opt-in controls for the on-device processing pipeline.
@@ -3021,6 +3292,12 @@ struct CameraProcessingOptions: Codable {
     var style: CameraProcessingStyle = .natural
     var pipeline: CameraProcessingPipeline = .shotGuideCoreImage
     var fallbackReason: CameraProcessingFallbackReason = .none
+    var noiseProfile: NoiseProfileSnapshot?
+    var qualityPlan: QualityProcessingPlan?
+    var thermal: ThermalState = .nominal
+    var motionScore: Double?
+    var ghostConfidence: Double?
+    var occlusionConfidence: Double?
 
     init(
         quality: CameraProcessingQuality = .balanced,
@@ -3030,7 +3307,13 @@ struct CameraProcessingOptions: Codable {
         portraitDepth: Bool = true,
         style: CameraProcessingStyle = .natural,
         pipeline: CameraProcessingPipeline = .shotGuideCoreImage,
-        fallbackReason: CameraProcessingFallbackReason = .none
+        fallbackReason: CameraProcessingFallbackReason = .none,
+        noiseProfile: NoiseProfileSnapshot? = nil,
+        qualityPlan: QualityProcessingPlan? = nil,
+        thermal: ThermalState = .nominal,
+        motionScore: Double? = nil,
+        ghostConfidence: Double? = nil,
+        occlusionConfidence: Double? = nil
     ) {
         self.quality = quality
         self.automaticAdjustment = automaticAdjustment
@@ -3040,6 +3323,64 @@ struct CameraProcessingOptions: Codable {
         self.style = style
         self.pipeline = pipeline
         self.fallbackReason = fallbackReason
+        self.noiseProfile = noiseProfile
+        self.qualityPlan = qualityPlan
+        self.thermal = thermal
+        self.motionScore = motionScore
+        self.ghostConfidence = ghostConfidence
+        self.occlusionConfidence = occlusionConfidence
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case quality
+        case automaticAdjustment
+        case hdrLikeTone
+        case lowLightRecovery
+        case portraitDepth
+        case style
+        case pipeline
+        case fallbackReason
+        case noiseProfile
+        case qualityPlan
+        case thermal
+        case motionScore
+        case ghostConfidence
+        case occlusionConfidence
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Self()
+        quality = try values.decodeIfPresent(CameraProcessingQuality.self, forKey: .quality)
+            ?? defaults.quality
+        automaticAdjustment = try values.decodeIfPresent(Bool.self, forKey: .automaticAdjustment)
+            ?? defaults.automaticAdjustment
+        hdrLikeTone = try values.decodeIfPresent(Bool.self, forKey: .hdrLikeTone)
+            ?? defaults.hdrLikeTone
+        lowLightRecovery = try values.decodeIfPresent(Bool.self, forKey: .lowLightRecovery)
+            ?? defaults.lowLightRecovery
+        portraitDepth = try values.decodeIfPresent(Bool.self, forKey: .portraitDepth)
+            ?? defaults.portraitDepth
+        style = try values.decodeIfPresent(CameraProcessingStyle.self, forKey: .style)
+            ?? defaults.style
+        pipeline = try values.decodeIfPresent(CameraProcessingPipeline.self, forKey: .pipeline)
+            ?? defaults.pipeline
+        fallbackReason = try values.decodeIfPresent(
+            CameraProcessingFallbackReason.self,
+            forKey: .fallbackReason
+        ) ?? defaults.fallbackReason
+        noiseProfile = try values.decodeIfPresent(
+            NoiseProfileSnapshot.self,
+            forKey: .noiseProfile
+        )
+        qualityPlan = try values.decodeIfPresent(
+            QualityProcessingPlan.self,
+            forKey: .qualityPlan
+        )
+        thermal = try values.decodeIfPresent(ThermalState.self, forKey: .thermal) ?? .nominal
+        motionScore = try values.decodeIfPresent(Double.self, forKey: .motionScore)
+        ghostConfidence = try values.decodeIfPresent(Double.self, forKey: .ghostConfidence)
+        occlusionConfidence = try values.decodeIfPresent(Double.self, forKey: .occlusionConfidence)
     }
 }
 
@@ -3156,6 +3497,7 @@ struct FrameProcessingMetadata: Codable {
     let sourceIsUnmodified: Bool
     let pipeline: CameraProcessingPipeline
     let fallbackReason: CameraProcessingFallbackReason
+    let qualityDecision: QualityDecisionReadback
 
     init(
         identifier: UUID = UUID(),
@@ -3166,7 +3508,8 @@ struct FrameProcessingMetadata: Codable {
         appliedFeatures: [String],
         portraitDepthApplied: Bool,
         pipeline: CameraProcessingPipeline = .shotGuideCoreImage,
-        fallbackReason: CameraProcessingFallbackReason = .none
+        fallbackReason: CameraProcessingFallbackReason = .none,
+        qualityDecision: QualityDecisionReadback? = nil
     ) {
         self.identifier = identifier
         self.createdAt = createdAt
@@ -3180,6 +3523,43 @@ struct FrameProcessingMetadata: Codable {
         self.sourceIsUnmodified = true
         self.pipeline = pipeline
         self.fallbackReason = fallbackReason
+        self.qualityDecision = qualityDecision ?? .native(outputColor: .displayP3SDR8Full)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case identifier
+        case createdAt
+        case inputWidth
+        case inputHeight
+        case effectiveQuality
+        case thermalState
+        case lowPowerMode
+        case appliedFeatures
+        case portraitDepthApplied
+        case sourceIsUnmodified
+        case pipeline
+        case fallbackReason
+        case qualityDecision
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        identifier = try values.decode(UUID.self, forKey: .identifier)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        inputWidth = try values.decode(Int.self, forKey: .inputWidth)
+        inputHeight = try values.decode(Int.self, forKey: .inputHeight)
+        effectiveQuality = try values.decode(CameraProcessingQuality.self, forKey: .effectiveQuality)
+        thermalState = try values.decode(String.self, forKey: .thermalState)
+        lowPowerMode = try values.decode(Bool.self, forKey: .lowPowerMode)
+        appliedFeatures = try values.decode([String].self, forKey: .appliedFeatures)
+        portraitDepthApplied = try values.decode(Bool.self, forKey: .portraitDepthApplied)
+        sourceIsUnmodified = try values.decode(Bool.self, forKey: .sourceIsUnmodified)
+        pipeline = try values.decode(CameraProcessingPipeline.self, forKey: .pipeline)
+        fallbackReason = try values.decode(CameraProcessingFallbackReason.self, forKey: .fallbackReason)
+        qualityDecision = try values.decodeIfPresent(
+            QualityDecisionReadback.self,
+            forKey: .qualityDecision
+        ) ?? .native(outputColor: .displayP3SDR8Full)
     }
 }
 
@@ -3854,6 +4234,20 @@ final class CameraFrameProcessor: FrameProcessor {
         depthPixelBuffer: CVPixelBuffer? = nil,
         options: CameraProcessingOptions = CameraProcessingOptions()
     ) throws -> FrameProcessingResult {
+        try process(
+            pixelBuffer: pixelBuffer,
+            depthPixelBuffer: depthPixelBuffer,
+            options: options,
+            frameWindow: nil
+        )
+    }
+
+    func process(
+        pixelBuffer: CVPixelBuffer,
+        depthPixelBuffer: CVPixelBuffer? = nil,
+        options: CameraProcessingOptions = CameraProcessingOptions(),
+        frameWindow: CameraProcessingFrameWindow?
+    ) throws -> FrameProcessingResult {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { throw FrameProcessingError.invalidPixelBuffer }
@@ -3870,10 +4264,24 @@ final class CameraFrameProcessor: FrameProcessor {
                 appliedFeatures: [],
                 portraitDepthApplied: false,
                 pipeline: .nativeFallback,
-                fallbackReason: options.fallbackReason == .none ? .processingFailure : options.fallbackReason
+                fallbackReason: options.fallbackReason == .none ? .processingFailure : options.fallbackReason,
+                qualityDecision: .native(outputColor: .displayP3SDR8Full)
             )
             return FrameProcessingResult(image: input, metadata: metadata)
         }
+        let qualityContext = CameraProcessingQualityContext(
+            noiseProfile: options.noiseProfile,
+            qualityPlan: options.qualityPlan,
+            thermal: options.thermal == .nominal ? nil : options.thermal,
+            motionScore: options.motionScore,
+            frameWindow: frameWindow,
+            ghostConfidence: options.ghostConfidence,
+            occlusionConfidence: options.occlusionConfidence
+        )
+        let resolvedQuality = CameraQualityProcessingBridge.resolve(
+            source: input,
+            context: qualityContext
+        )
         let baseResult = try qualityRenderer.process(
             input,
             options: CameraQualityRenderOptions(
@@ -3883,14 +4291,25 @@ final class CameraFrameProcessor: FrameProcessor {
                 hdrLikeTone: options.hdrLikeTone,
                 lowLightRecovery: options.lowLightRecovery
             ),
-            colorContract: .displayP3SDR
+            colorContract: .displayP3SDR,
+            noiseProfile: resolvedQuality?.noiseProfile,
+            qualityPlan: resolvedQuality?.qualityPlan,
+            thermal: resolvedQuality?.thermal ?? .nominal,
+            motionScore: resolvedQuality?.motionScore,
+            frameWindow: resolvedQuality?.frameWindow ?? [],
+            ghostConfidence: resolvedQuality?.ghostConfidence ?? 1,
+            occlusionConfidence: resolvedQuality?.occlusionConfidence ?? 1
         )
+        let qualityDecision = resolvedQuality.map {
+            CameraQualityProcessingBridge.correctedDecision(baseResult.decision, for: $0)
+        } ?? baseResult.decision
         var image = baseResult.image
         var appliedFeatures = baseResult.appliedFeatures
 
         var portraitDepthApplied = false
         if options.portraitDepth,
            decision.shouldUsePortraitDepth,
+           (resolvedQuality == nil || qualityDecision.appliedLevel != .q0),
            let depthPixelBuffer,
            let portraitImage = applyPortraitDepth(to: image, depthPixelBuffer: depthPixelBuffer) {
             image = portraitImage
@@ -3916,7 +4335,12 @@ final class CameraFrameProcessor: FrameProcessor {
             appliedFeatures: appliedFeatures,
             portraitDepthApplied: portraitDepthApplied,
             pipeline: options.pipeline,
-            fallbackReason: .none
+            fallbackReason: CameraQualityProcessingBridge.metadataFallbackReason(
+                existing: options.fallbackReason,
+                decision: qualityDecision,
+                context: resolvedQuality
+            ),
+            qualityDecision: qualityDecision
         )
         return FrameProcessingResult(image: image, metadata: metadata)
     }

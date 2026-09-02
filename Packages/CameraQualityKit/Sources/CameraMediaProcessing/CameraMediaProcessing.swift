@@ -1,4 +1,5 @@
 import CameraContracts
+import CameraQualityCore
 import CameraLUTCore
 import CameraLUTRender
 import CameraQualityRender
@@ -18,19 +19,22 @@ public struct CameraEncodedImageProcessingResult: Sendable {
     public let lutIntensity: Double
     public let colorContract: CameraImageColorContract
     public let sourceMetadataPreserved: Bool
+    public let qualityDecision: QualityDecisionReadback
 
     public init(
         data: Data,
         lutIdentifier: String,
         lutIntensity: Double,
         colorContract: CameraImageColorContract,
-        sourceMetadataPreserved: Bool
+        sourceMetadataPreserved: Bool,
+        qualityDecision: QualityDecisionReadback? = nil
     ) {
         self.data = data
         self.lutIdentifier = lutIdentifier
         self.lutIntensity = min(max(lutIntensity, 0), 1)
         self.colorContract = colorContract
         self.sourceMetadataPreserved = sourceMetadataPreserved
+        self.qualityDecision = qualityDecision ?? .native(outputColor: colorContract.output)
     }
 }
 
@@ -66,7 +70,14 @@ public struct CameraEncodedImageProcessor: Sendable {
         intensity: Double,
         outputFormat: CameraImageOutputFormat,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        qualityOptions: CameraQualityRenderOptions = CameraQualityRenderOptions()
+        qualityOptions: CameraQualityRenderOptions = CameraQualityRenderOptions(),
+        noiseProfile: NoiseProfileSnapshot? = nil,
+        qualityPlan: QualityProcessingPlan? = nil,
+        thermal: ThermalState = .nominal,
+        motionScore: Double? = nil,
+        frameWindow: [CIImage] = [],
+        ghostConfidence: Double? = nil,
+        occlusionConfidence: Double? = nil
     ) throws -> CameraEncodedImageProcessingResult {
         guard colorContract.output.bitDepth == .eight else {
             throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
@@ -83,7 +94,14 @@ public struct CameraEncodedImageProcessor: Sendable {
             options: qualityOptions,
             lut: lut,
             lutIntensity: intensity,
-            colorContract: colorContract
+            colorContract: colorContract,
+            noiseProfile: noiseProfile,
+            qualityPlan: qualityPlan,
+            thermal: thermal,
+            motionScore: motionScore,
+            frameWindow: frameWindow,
+            ghostConfidence: ghostConfidence,
+            occlusionConfidence: occlusionConfidence
         )
         let cgImage = try lutRenderer.createCGImage(
             rendered.image,
@@ -114,7 +132,8 @@ public struct CameraEncodedImageProcessor: Sendable {
             lutIdentifier: lut.descriptor.identifier,
             lutIntensity: intensity,
             colorContract: colorContract,
-            sourceMetadataPreserved: preservedMetadata
+            sourceMetadataPreserved: preservedMetadata,
+            qualityDecision: rendered.decision
         )
     }
 }
@@ -127,19 +146,22 @@ public struct MultiPhotoImageProcessingResult: Sendable {
     public let lutIntensity: Double
     public let colorContract: CameraImageColorContract
     public let sourceMetadataPreserved: Bool
+    public let qualityDecision: QualityDecisionReadback
 
     public init(
         data: Data,
         lutIdentifier: String,
         lutIntensity: Double,
         colorContract: CameraImageColorContract,
-        sourceMetadataPreserved: Bool
+        sourceMetadataPreserved: Bool,
+        qualityDecision: QualityDecisionReadback? = nil
     ) {
         self.data = data
         self.lutIdentifier = lutIdentifier
         self.lutIntensity = min(max(lutIntensity, 0), 1)
         self.colorContract = colorContract
         self.sourceMetadataPreserved = sourceMetadataPreserved
+        self.qualityDecision = qualityDecision ?? .native(outputColor: colorContract.output)
     }
 }
 
@@ -175,7 +197,14 @@ public struct MultiPhotoImageProcessor: Sendable {
         selection: MultiPhotoLUTSelection,
         library: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat = .heif,
-        colorContract: CameraImageColorContract = .displayP3SDR
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        qualityOptions: CameraQualityRenderOptions = CameraQualityRenderOptions(),
+        noiseProfile: NoiseProfileSnapshot? = nil,
+        qualityPlan: QualityProcessingPlan? = nil,
+        thermal: ThermalState = .nominal,
+        motionScore: Double? = nil,
+        ghostConfidence: Double? = nil,
+        occlusionConfidence: Double? = nil
     ) throws -> MultiPhotoImageProcessingResult {
         guard let identifier = selection.identifier, !identifier.isEmpty else {
             throw MultiPhotoImageProcessingError.missingLUTIdentifier
@@ -189,14 +218,22 @@ public struct MultiPhotoImageProcessor: Sendable {
                 lut: lut,
                 intensity: selection.intensity,
                 outputFormat: outputFormat,
-                colorContract: colorContract
+                colorContract: colorContract,
+                qualityOptions: qualityOptions,
+                noiseProfile: noiseProfile,
+                qualityPlan: qualityPlan,
+                thermal: thermal,
+                motionScore: motionScore,
+                ghostConfidence: ghostConfidence,
+                occlusionConfidence: occlusionConfidence
             )
             return MultiPhotoImageProcessingResult(
                 data: result.data,
                 lutIdentifier: result.lutIdentifier,
                 lutIntensity: result.lutIntensity,
                 colorContract: result.colorContract,
-                sourceMetadataPreserved: result.sourceMetadataPreserved
+                sourceMetadataPreserved: result.sourceMetadataPreserved,
+                qualityDecision: result.qualityDecision
             )
         } catch CameraEncodedImageProcessingError.invalidImageData {
             throw MultiPhotoImageProcessingError.invalidImageData

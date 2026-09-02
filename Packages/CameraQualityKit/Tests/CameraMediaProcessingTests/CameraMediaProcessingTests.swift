@@ -1,5 +1,6 @@
 import CameraContracts
 import CameraLUTCore
+import CameraQualityCore
 import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
@@ -71,6 +72,42 @@ final class CameraMediaProcessingTests: XCTestCase {
         XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.heic.identifier)
         let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
         XCTAssertEqual(decoded.colorSpace?.name, CGColorSpace.displayP3)
+    }
+
+    func testEncodedPhotoCarriesCaptureQualityDecisionReadback() throws {
+        let profile = NoiseProfileSnapshot.captureStart(
+            captureID: "DENOI82801-photo",
+            mediaKind: .photo,
+            inputKind: .photo,
+            inputSource: .nativeISP,
+            estimatedVariance: 0.2,
+            strength: .standard,
+            maximumFrameWindow: 5
+        )
+        let qualityPlan = QualityPlanBuilder().makePlan(
+            settings: CaptureSettings(hdrEnabled: false),
+            snapshot: profile,
+            lowLight: true
+        )
+        let result = try CameraEncodedImageProcessor().process(
+            originalData: makePlainJPEG(),
+            lut: LUTCatalog.identity3D(),
+            intensity: 0,
+            outputFormat: .jpeg,
+            colorContract: .displayP3SDR,
+            noiseProfile: profile,
+            qualityPlan: qualityPlan,
+            ghostConfidence: 0.95,
+            occlusionConfidence: 0.95
+        )
+
+        XCTAssertFalse(result.data.isEmpty)
+        XCTAssertEqual(result.qualityDecision.requestedLevel, .q2)
+        XCTAssertEqual(result.qualityDecision.appliedLevel, .q2)
+        XCTAssertEqual(result.qualityDecision.algorithmGeneration, NoiseProfileSnapshot.algorithmGeneration)
+        XCTAssertTrue(result.qualityDecision.preservesOriginalInput)
+        XCTAssertTrue(result.qualityDecision.appliedStages.contains(.spatialDenoise))
+        XCTAssertEqual(result.qualityDecision.outputColor, CameraImageColorContract.displayP3SDR.output)
     }
 
     func testMultiPhotoRejectsMissingUnknownAndTenBitLUTRequests() throws {
