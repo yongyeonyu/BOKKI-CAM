@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import enum CameraCore.CameraMode
+import enum CameraCore.CameraPhysicalOrientation
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.OverlayNormalizedPoint
 import struct CameraCore.OverlayVectorColor
@@ -179,10 +180,13 @@ struct GuideEditorView: View {
                                     configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
                                     previewConfiguration: camera.dualAspectPreviewConfiguration,
                                     onSelect: camera.setDualAspectLens,
+                                    onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
                                     onSelectResolution: camera.setDualAspectResolution,
-                                    onSelectFrameRate: camera.setDualAspectFrameRate
+                                    onSelectFrameRate: camera.setDualAspectFrameRate,
+                                    onSetMirror: camera.setDualAspectMirror,
+                                    onSetOrientation: camera.setDualAspectOrientation
                                 )
-                                .padding(.top, 86)
+                                .padding(.top, 96)
                             }
                         }
                     } else if camera.activeCaptureGraph == .multiCam {
@@ -439,7 +443,8 @@ struct GuideEditorView: View {
                     AdjustableAudioWaveformOverlay(
                         snapshots: camera.audioWaveforms,
                         readiness: camera.audioWaveformInputReadiness,
-                        isGlobalEditing: isWaveformEditing
+                        isGlobalEditing: isWaveformEditing,
+                        minimumTop: camera.settings.mode == .dualAspect ? safeTop + 220 : 0
                     )
                 }
 
@@ -3104,23 +3109,49 @@ private struct DualAspectLensPickerBar: View {
     let configuration: DualAspectLensConfiguration
     let previewConfiguration: DualAspectPreviewConfiguration
     let onSelect: (String, DualAspectPreviewPane) -> Void
+    let onSelectSourcePolicy: (DualAspectSourcePolicy) -> Void
     let onSelectResolution: (CaptureVideoResolution, DualAspectPreviewPane) -> Void
     let onSelectFrameRate: (Double, DualAspectPreviewPane) -> Void
+    let onSetMirror: (Bool, DualAspectPreviewPane) -> Void
+    let onSetOrientation: (CameraPhysicalOrientation, DualAspectPreviewPane) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            picker(
-                title: cameraUIString("camera.dualAspect.vertical"),
-                selectedID: configuration.verticalLensID,
-                pane: .vertical,
-                videoOptions: verticalVideoOptions
-            )
-            picker(
-                title: cameraUIString("camera.dualAspect.horizontal"),
-                selectedID: configuration.horizontalLensID,
-                pane: .horizontal,
-                videoOptions: horizontalVideoOptions
-            )
+        VStack(spacing: 6) {
+            Menu {
+                ForEach(DualAspectSourcePolicy.allCases, id: \.rawValue) { policy in
+                    Button {
+                        onSelectSourcePolicy(policy)
+                    } label: {
+                        Label(policy.displayLabel, systemImage: policy == configuration.sourcePolicy ? "checkmark" : "camera.metering.center.weighted")
+                    }
+                }
+            } label: {
+                menuLabel(
+                    title: dualAspectUIString(
+                        "camera.dualAspect.source",
+                        fallback: "소스"
+                    ),
+                    value: configuration.sourcePolicy.displayLabel
+                )
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel(dualAspectUIString("camera.dualAspect.source", fallback: "소스"))
+            .accessibilityIdentifier("shotguide.dualAspect.sourcePolicy")
+            .accessibilityValue(configuration.sourcePolicy.rawValue)
+            HStack(spacing: 10) {
+                picker(
+                    title: cameraUIString("camera.dualAspect.vertical"),
+                    selectedID: configuration.verticalLensID,
+                    pane: .vertical,
+                    videoOptions: verticalVideoOptions
+                )
+                picker(
+                    title: cameraUIString("camera.dualAspect.horizontal"),
+                    selectedID: configuration.horizontalLensID,
+                    pane: .horizontal,
+                    videoOptions: horizontalVideoOptions
+                )
+            }
         }
         .padding(8)
         .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -3148,6 +3179,9 @@ private struct DualAspectLensPickerBar: View {
                         ?? cameraUIString("camera.value.select")
                 )
             }
+            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.lens", fallback: "렌즈"))")
+            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).lens")
+            .accessibilityValue(selectedID ?? "none")
 
             Menu {
                 ForEach(
@@ -3160,26 +3194,84 @@ private struct DualAspectLensPickerBar: View {
                 }
             } label: {
                 menuLabel(
-                    title: "해상도",
+                    title: cameraUIString("camera.menu.resolution"),
                     value: previewConfiguration.resolution(for: pane)
                         .displayLabel(portrait: pane == .vertical)
                 )
             }
+            .accessibilityLabel("\(title) \(cameraUIString("camera.menu.resolution"))")
+            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).resolution")
+            .accessibilityValue(previewConfiguration.resolution(for: pane).rawValue)
 
             Menu {
                 ForEach(frameRates(for: pane, options: videoOptions), id: \.self) { frameRate in
-                    Button("\(Int(frameRate)) fps") {
+                    Button("\(Int(frameRate)) \(cameraUIString("camera.menu.fps"))") {
                         onSelectFrameRate(frameRate, pane)
                     }
                 }
             } label: {
                 menuLabel(
-                    title: "FPS",
+                    title: cameraUIString("camera.menu.fps"),
                     value: "\(Int(previewConfiguration.frameRate(for: pane)))"
                 )
             }
+            .accessibilityLabel("\(title) \(cameraUIString("camera.menu.fps"))")
+            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).fps")
+            .accessibilityValue(String(Int(previewConfiguration.frameRate(for: pane))))
+
+            Menu {
+                Button {
+                    onSetMirror(!previewConfiguration.mirror(for: pane), pane)
+                } label: {
+                    Label(
+                        previewConfiguration.mirror(for: pane)
+                            ? dualAspectUIString(
+                                "camera.dualAspect.mirror.disable",
+                                fallback: "반전 끔"
+                            )
+                            : dualAspectUIString(
+                                "camera.dualAspect.mirror.enable",
+                                fallback: "반전 켬"
+                            ),
+                        systemImage: previewConfiguration.mirror(for: pane) ? "checkmark" : "arrow.left.and.right"
+                    )
+                }
+            } label: {
+                menuLabel(
+                    title: dualAspectUIString(
+                        "camera.dualAspect.mirror",
+                        fallback: "미러"
+                    ),
+                    value: previewConfiguration.mirror(for: pane)
+                        ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "켬")
+                        : cameraUIString("camera.value.off")
+                )
+            }
+            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.mirror", fallback: "미러"))")
+            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).mirror")
+            .accessibilityValue(previewConfiguration.mirror(for: pane) ? "on" : "off")
+
+            Menu {
+                ForEach(CameraPhysicalOrientation.allCases, id: \.rawValue) { orientation in
+                    Button {
+                        onSetOrientation(orientation, pane)
+                    } label: {
+                        Label(
+                            orientationLabel(orientation),
+                            systemImage: orientation == previewConfiguration.orientation(for: pane) ? "checkmark" : "rotate.right"
+                        )
+                    }
+                }
+            } label: {
+                menuLabel(
+                    title: cameraUIString("camera.control.orientation"),
+                    value: orientationLabel(previewConfiguration.orientation(for: pane))
+                )
+            }
+            .accessibilityLabel("\(title) \(cameraUIString("camera.control.orientation"))")
+            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).orientation")
+            .accessibilityValue(previewConfiguration.orientation(for: pane).rawValue)
         }
-        .accessibilityLabel("\(title) \(cameraUIString("camera.dualAspect.rearLens"))")
     }
 
     private func menuLabel(title: String, value: String) -> some View {
@@ -3203,6 +3295,29 @@ private struct DualAspectLensPickerBar: View {
     ) -> [Double] {
         let resolution = previewConfiguration.resolution(for: pane)
         return Array(Set(options.filter { $0.resolution == resolution }.map(\.frameRate))).sorted()
+    }
+
+    private func orientationLabel(_ orientation: CameraPhysicalOrientation) -> String {
+        switch orientation {
+        case .portrait: cameraUIString("camera.orientation.portrait")
+        case .portraitUpsideDown: dualAspectUIString(
+            "camera.dualAspect.orientation.portraitUpsideDown",
+            fallback: "세로 반전"
+        )
+        case .landscapeLeft: dualAspectUIString(
+            "camera.dualAspect.orientation.landscapeLeft",
+            fallback: "가로 왼쪽"
+        )
+        case .landscapeRight: dualAspectUIString(
+            "camera.dualAspect.orientation.landscapeRight",
+            fallback: "가로 오른쪽"
+        )
+        }
+    }
+
+    private func dualAspectUIString(_ key: String, fallback: String) -> String {
+        let localized = cameraUIString(key)
+        return localized == key ? fallback : localized
     }
 }
 

@@ -521,6 +521,85 @@ final class CameraCaptureController: ObservableObject {
         configuration.usesIndependentLenses && support.isSupported
     }
 
+    nonisolated static func dualAspectSharedSourceResolution(
+        vertical: CaptureVideoResolution,
+        horizontal: CaptureVideoResolution
+    ) -> CaptureVideoResolution {
+        vertical.pixelCount >= horizontal.pixelCount ? vertical : horizontal
+    }
+
+    nonisolated static func dualAspectSharedLensSupportReport(
+        configuration: DualAspectPreviewConfiguration,
+        capability: CaptureCapability,
+        commonEpoch: UInt64?
+    ) -> DualAspectLensSupportReport {
+        let lensConfiguration = configuration.lensConfiguration
+        guard let verticalLensID = lensConfiguration.verticalLensID,
+              let horizontalLensID = lensConfiguration.horizontalLensID else {
+            return .unavailable("세로·가로 렌즈를 각각 선택해야 합니다.")
+        }
+        let requestedSourceResolution = dualAspectSharedSourceResolution(
+            vertical: configuration.verticalResolution,
+            horizontal: configuration.horizontalResolution
+        )
+        let appliedResolution = capability.activeVideoResolution
+        let appliedFrameRate = capability.activeVideoFrameRate
+        let formatID = appliedResolution.flatMap { resolution in
+            capability.formats.first {
+                $0.deviceID == capability.activeVideoDeviceID
+                    && $0.width == resolution.width
+                    && $0.height == resolution.height
+            }?.id
+        }
+        var fallbackReasons: [String] = []
+        if let appliedResolution, appliedResolution != requestedSourceResolution {
+            fallbackReasons.append(
+                "shared source format fallback: requested=\(requestedSourceResolution.rawValue), applied=\(appliedResolution.rawValue)"
+            )
+        }
+        let requestedFrameRate = max(
+            configuration.verticalFrameRate,
+            configuration.horizontalFrameRate
+        )
+        if let appliedFrameRate,
+           abs(appliedFrameRate - requestedFrameRate) > 0.01 {
+            fallbackReasons.append(
+                "shared source FPS fallback: requested=\(requestedFrameRate), applied=\(appliedFrameRate)"
+            )
+        }
+        let readback = DualAspectCaptureReadback(
+            sourcePolicy: .sharedSensorCrop,
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID,
+            requestedVerticalResolution: configuration.verticalResolution,
+            requestedHorizontalResolution: configuration.horizontalResolution,
+            appliedVerticalResolution: appliedResolution,
+            appliedHorizontalResolution: appliedResolution,
+            requestedVerticalFrameRate: configuration.verticalFrameRate,
+            requestedHorizontalFrameRate: configuration.horizontalFrameRate,
+            appliedVerticalFrameRate: appliedFrameRate,
+            appliedHorizontalFrameRate: appliedFrameRate,
+            verticalFormatID: formatID,
+            horizontalFormatID: formatID,
+            verticalMirror: configuration.verticalMirror,
+            horizontalMirror: configuration.horizontalMirror,
+            verticalOrientation: configuration.verticalOrientation,
+            horizontalOrientation: configuration.horizontalOrientation,
+            commonEpoch: commonEpoch,
+            fallbackReasons: fallbackReasons
+        )
+        return DualAspectLensSupportReport(
+            isSupported: appliedResolution != nil,
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID,
+            hardwareCost: nil,
+            systemPressureCost: nil,
+            reason: appliedResolution == nil ? "공통 센서의 실제 적용 포맷을 읽을 수 없습니다." : nil,
+            sourcePolicy: .sharedSensorCrop,
+            appliedConfiguration: readback
+        )
+    }
+
     nonisolated static func usesBackgroundOnlyPhotoLUT(for mode: CameraMode) -> Bool {
         mode == .portrait || mode == .cinematic
     }
@@ -590,7 +669,7 @@ final class CameraCaptureController: ObservableObject {
         didSet { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) }
     }
     @Published private(set) var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
-        "세로·가로 후면 렌즈를 각각 선택해야 합니다."
+        "세로·가로 렌즈를 각각 선택해야 합니다."
     )
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
     @Published private(set) var dualPreviewGeneration = 0
@@ -774,17 +853,25 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var dualAspectLensOptions: [CameraLens] {
-        capability.lenses.filter {
-            $0.position == .back && !$0.isVirtualDevice
-                && [.wide, .ultraWide, .telephoto].contains($0.kind)
-        }
+        capability.lenses
+            .filter { !$0.isVirtualDevice }
+            .filter {
+                [.wide, .ultraWide, .telephoto, .trueDepth].contains($0.kind)
+            }
+            .sorted {
+                if $0.position != $1.position { return $0.position == .back }
+                return $0.localizedName < $1.localizedName
+            }
     }
 
     var dualAspectLensCaptureEnabled: Bool {
-        settings.mode != .dualAspect
-            || (dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection
-                && (!dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
-                    || (dualAspectLensSupport.isSupported && dualAspectIndependentGraphActive)))
+        guard settings.mode == .dualAspect else { return true }
+        let configuration = dualAspectPreviewConfiguration.lensConfiguration
+        guard configuration.hasLensSelection else { return false }
+        if configuration.sourcePolicy == .sharedSensorCrop {
+            return configuration.verticalLensID == configuration.horizontalLensID
+        }
+        return dualAspectLensSupport.isSupported && dualAspectIndependentGraphActive
     }
 
     private var dualAspectIndependentGraphActive: Bool {
@@ -1816,11 +1903,12 @@ final class CameraCaptureController: ObservableObject {
         if mode == .dualAspect,
            !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {
             let options = dualAspectLensOptions
-            if options.count >= 2 {
+            if let defaultLens = options.first(where: { $0.position == .back }) ?? options.first {
                 var configuration = dualAspectPreviewConfiguration
                 configuration.lensConfiguration = DualAspectLensConfiguration(
-                    verticalLensID: options[0].id,
-                    horizontalLensID: options[1].id
+                    verticalLensID: defaultLens.id,
+                    horizontalLensID: defaultLens.id,
+                    sourcePolicy: .sharedSensorCrop
                 )
                 dualAspectPreviewConfiguration = configuration
             }
@@ -2248,10 +2336,37 @@ final class CameraCaptureController: ObservableObject {
             || configuration.verticalFrameRate != dualAspectPreviewConfiguration.verticalFrameRate
             || configuration.horizontalFrameRate != dualAspectPreviewConfiguration.horizontalFrameRate
         dualAspectPreviewConfiguration = configuration
+        Task { [weak self] in
+            guard let self else { return }
+            await dualAspectLensService.setPanePresentation(
+                verticalMirror: configuration.verticalMirror,
+                horizontalMirror: configuration.horizontalMirror,
+                verticalOrientation: configuration.verticalOrientation,
+                horizontalOrientation: configuration.horizontalOrientation
+            )
+        }
         if graphConfigurationChanged {
             refreshDualAspectLensSupport()
             if settings.mode == .dualAspect, !isRecording {
-                applySettings(settings, requiresReconfiguration: true)
+                var captureSettings = settings
+                if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop,
+                   let sharedLensID = configuration.lensConfiguration.verticalLensID {
+                    captureSettings.lensID = sharedLensID
+                    captureSettings.videoResolution = Self.dualAspectSharedSourceResolution(
+                        vertical: configuration.verticalResolution,
+                        horizontal: configuration.horizontalResolution
+                    )
+                    captureSettings.frameRate = max(
+                        configuration.verticalFrameRate,
+                        configuration.horizontalFrameRate
+                    )
+                    captureSettings.mirrorFrontCamera = false
+                    captureSettings.position = capability.lenses
+                        .first(where: { $0.id == sharedLensID })
+                        .map { $0.position == .front ? .front : .back }
+                        ?? captureSettings.position
+                }
+                applySettings(captureSettings, requiresReconfiguration: true)
             }
         }
     }
@@ -2259,13 +2374,62 @@ final class CameraCaptureController: ObservableObject {
     func setDualAspectLens(_ lensID: String, pane: DualAspectPreviewPane) {
         guard dualAspectLensOptions.contains(where: { $0.id == lensID }) else { return }
         var configuration = dualAspectPreviewConfiguration
-        switch pane {
-        case .vertical:
+        if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop {
             configuration.lensConfiguration.verticalLensID = lensID
-        case .horizontal:
             configuration.lensConfiguration.horizontalLensID = lensID
+        } else {
+            switch pane {
+            case .vertical:
+                configuration.lensConfiguration.verticalLensID = lensID
+            case .horizontal:
+                configuration.lensConfiguration.horizontalLensID = lensID
+            }
         }
         reconcileDualAspectFormat(for: pane, configuration: &configuration)
+        if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop {
+            reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
+            reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
+        }
+        updateDualAspectPreviewConfiguration(configuration)
+    }
+
+    func setDualAspectSourcePolicy(_ sourcePolicy: DualAspectSourcePolicy) {
+        var configuration = dualAspectPreviewConfiguration
+        configuration.lensConfiguration.sourcePolicy = sourcePolicy
+        if sourcePolicy == .sharedSensorCrop,
+           let lensID = configuration.lensConfiguration.verticalLensID {
+            configuration.lensConfiguration.horizontalLensID = lensID
+        } else if sourcePolicy == .independentSensors,
+                  configuration.lensConfiguration.verticalLensID
+                    == configuration.lensConfiguration.horizontalLensID {
+            let replacement = dualAspectLensOptions.first {
+                $0.id != configuration.lensConfiguration.verticalLensID
+            }?.id
+            configuration.lensConfiguration.horizontalLensID = replacement
+        }
+        reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
+        reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
+        updateDualAspectPreviewConfiguration(configuration)
+    }
+
+    func setDualAspectMirror(_ mirrored: Bool, pane: DualAspectPreviewPane) {
+        var configuration = dualAspectPreviewConfiguration
+        switch pane {
+        case .vertical: configuration.verticalMirror = mirrored
+        case .horizontal: configuration.horizontalMirror = mirrored
+        }
+        updateDualAspectPreviewConfiguration(configuration)
+    }
+
+    func setDualAspectOrientation(
+        _ orientation: CameraPhysicalOrientation,
+        pane: DualAspectPreviewPane
+    ) {
+        var configuration = dualAspectPreviewConfiguration
+        switch pane {
+        case .vertical: configuration.verticalOrientation = orientation
+        case .horizontal: configuration.horizontalOrientation = orientation
+        }
         updateDualAspectPreviewConfiguration(configuration)
     }
 
@@ -2309,7 +2473,7 @@ final class CameraCaptureController: ObservableObject {
             ? configuration.lensConfiguration.verticalLensID
             : configuration.lensConfiguration.horizontalLensID
         guard let lensID else { return [] }
-        let requiresMultiCamFormat = configuration.lensConfiguration.usesIndependentLenses
+        let requiresMultiCamFormat = configuration.lensConfiguration.sourcePolicy == .independentSensors
         let frameRateCandidates: [Double] = [24, 25, 30, 48, 50, 60, 120, 240]
         let options = capability.formats
             .filter { format in
@@ -2372,11 +2536,13 @@ final class CameraCaptureController: ObservableObject {
 
     private func refreshDualAspectLensSupport() {
         let configuration = dualAspectPreviewConfiguration.lensConfiguration
+        let sourcePolicy = configuration.sourcePolicy
         Task { [weak self] in
             guard let self else { return }
             dualAspectLensSupport = await dualAspectLensService.supportReport(
                 verticalLensID: configuration.verticalLensID,
-                horizontalLensID: configuration.horizontalLensID
+                horizontalLensID: configuration.horizontalLensID,
+                sourcePolicy: sourcePolicy
             )
         }
     }
@@ -2384,16 +2550,28 @@ final class CameraCaptureController: ObservableObject {
     private func ensureDualAspectLensSelection(from capability: CaptureCapability) {
         guard settings.mode == .dualAspect else { return }
         let options = capability.lenses.filter {
-            $0.position == .back && !$0.isVirtualDevice
-                && [.wide, .ultraWide, .telephoto].contains($0.kind)
+            !$0.isVirtualDevice
+                && [.wide, .ultraWide, .telephoto, .trueDepth].contains($0.kind)
+        }.sorted {
+            if $0.position != $1.position { return $0.position == .back }
+            return $0.localizedName < $1.localizedName
         }
         guard !options.isEmpty else { return }
         var configuration = dualAspectPreviewConfiguration
         if !configuration.lensConfiguration.hasLensSelection {
+            let primary = options.first(where: { $0.position == .back }) ?? options[0]
+            let secondary = configuration.lensConfiguration.sourcePolicy == .independentSensors
+                ? options.first(where: { $0.id != primary.id })?.id ?? primary.id
+                : primary.id
             configuration.lensConfiguration = DualAspectLensConfiguration(
-                verticalLensID: options[0].id,
-                horizontalLensID: options.count > 1 ? options[1].id : options[0].id
+                verticalLensID: primary.id,
+                horizontalLensID: secondary,
+                sourcePolicy: configuration.lensConfiguration.sourcePolicy
             )
+        } else if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop,
+                  configuration.lensConfiguration.verticalLensID
+                    != configuration.lensConfiguration.horizontalLensID {
+            configuration.lensConfiguration.horizontalLensID = configuration.lensConfiguration.verticalLensID
         }
         reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
         reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
@@ -2521,7 +2699,7 @@ final class CameraCaptureController: ObservableObject {
         }
         guard settings.mode != .dualAspect || dualAspectLensCaptureEnabled || isRecording else {
             publishError(CaptureError.unsupported(
-                dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
+                dualAspectLensSupport.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."
             ))
             return
         }
@@ -3880,14 +4058,18 @@ final class CameraCaptureController: ObservableObject {
                     if requestedMode == .dualAspect,
                        !lensConfiguration.usesIndependentLenses,
                        let sharedLensID = lensConfiguration.verticalLensID {
-                        singleCaptureSettings.position = .back
+                        singleCaptureSettings.position = capability.lenses
+                            .first(where: { $0.id == sharedLensID })
+                            .map { $0.position == .front ? .front : .back }
+                            ?? .back
+                        singleCaptureSettings.mirrorFrontCamera = false
                         singleCaptureSettings.lensID = sharedLensID
                         let verticalResolution = dualAspectPreviewConfiguration.verticalResolution
                         let horizontalResolution = dualAspectPreviewConfiguration.horizontalResolution
-                        singleCaptureSettings.videoResolution = verticalResolution.pixelCount
-                            >= horizontalResolution.pixelCount
-                            ? verticalResolution
-                            : horizontalResolution
+                        singleCaptureSettings.videoResolution = Self.dualAspectSharedSourceResolution(
+                            vertical: verticalResolution,
+                            horizontal: horizontalResolution
+                        )
                         singleCaptureSettings.frameRate = max(
                             dualAspectPreviewConfiguration.verticalFrameRate,
                             dualAspectPreviewConfiguration.horizontalFrameRate
@@ -3903,6 +4085,14 @@ final class CameraCaptureController: ObservableObject {
                         generation: plan.generation
                     ) { _ in
                         try await service.start(settings: preparedSingleSettings)
+                    }
+                    if requestedMode == .dualAspect,
+                       !requestedIndependentDualAspect {
+                        dualAspectLensSupport = Self.dualAspectSharedLensSupportReport(
+                            configuration: dualAspectPreviewConfiguration,
+                            capability: discovered,
+                            commonEpoch: cameraOrientationState.epoch
+                        )
                     }
                     if requestedMode != .dualAspect {
                         await reconcileSingleCaptureSettings()
@@ -3994,13 +4184,14 @@ final class CameraCaptureController: ObservableObject {
                 if requestedIndependentDualAspect {
                     let report = await dualAspectLensService.supportReport(
                         verticalLensID: lensConfiguration.verticalLensID,
-                        horizontalLensID: lensConfiguration.horizontalLensID
+                        horizontalLensID: lensConfiguration.horizontalLensID,
+                        sourcePolicy: lensConfiguration.sourcePolicy
                     )
                     dualAspectLensSupport = report
                     guard report.isSupported else {
                         hasActiveCaptureSession = false
                         accessState = .unavailable
-                        publishError(CaptureError.unsupported(report.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."))
+                        publishError(CaptureError.unsupported(report.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."))
                         return
                     }
                     let plan = try await prepareCaptureGraph(
@@ -4022,7 +4213,12 @@ final class CameraCaptureController: ObservableObject {
                             horizontalFrameRate: previewConfiguration.horizontalFrameRate,
                             verticalCropCenter: previewConfiguration.verticalCenter.point,
                             horizontalCropCenter: previewConfiguration.horizontalCenter.point,
-                            rotationAngle: rotationAngle
+                            rotationAngle: rotationAngle,
+                            sourcePolicy: previewConfiguration.lensConfiguration.sourcePolicy,
+                            verticalMirror: previewConfiguration.verticalMirror,
+                            horizontalMirror: previewConfiguration.horizontalMirror,
+                            verticalOrientation: previewConfiguration.verticalOrientation,
+                            horizontalOrientation: previewConfiguration.horizontalOrientation
                         )
                     }
                     dualAspectLensSupport = started
@@ -5021,6 +5217,7 @@ final class CameraCaptureController: ObservableObject {
             captureSettings.videoCodec = .hevc
         }
         let generation = lifecycleGeneration
+        let commonEpoch = recordingEpoch &+ 1
         let usesIndependentDualAspect = captureSettings.mode == .dualAspect
             && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
@@ -5056,11 +5253,12 @@ final class CameraCaptureController: ObservableObject {
                 if usesIndependentDualAspect {
                     guard dualAspectLensCaptureEnabled else {
                         throw CaptureError.unsupported(
-                            dualAspectLensSupport.reason ?? "선택한 후면 렌즈 조합을 사용할 수 없습니다."
+                            dualAspectLensSupport.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."
                         )
                     }
                     try await dualAspectLensService.startRecording(
-                        metadataSnapshot: metadataSnapshot
+                        metadataSnapshot: metadataSnapshot,
+                        commonEpoch: commonEpoch
                     )
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
@@ -5186,6 +5384,7 @@ final class CameraCaptureController: ObservableObject {
         if let recordingFinalizeTask { return recordingFinalizeTask }
         let recordingMode = settings.mode
         recordingEpoch &+= 1
+        let commonEpoch = recordingEpoch
         isBusy = true
         setCaptureReliabilityState("finalizing", mode: recordingMode)
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
@@ -5249,15 +5448,23 @@ final class CameraCaptureController: ObservableObject {
                     let manifestURL = take.frontVideoURL.deletingLastPathComponent()
                         .appendingPathComponent("sync.json")
                     let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                    let appliedReadback = take.manifest.appliedConfiguration
                     var metadata: [String: String] = [
                         "vertical9x16URL": verticalURL.path,
                         "horizontal16x9URL": horizontalURL.path,
                         "dualAspectManifestURL": manifestURL.path,
                         "verticalLensID": lensConfiguration.verticalLensID ?? "",
                         "horizontalLensID": lensConfiguration.horizontalLensID ?? "",
+                        "dualAspectSourcePolicy": lensConfiguration.sourcePolicy.rawValue,
+                        "dualAspectCommonEpoch": String(take.manifest.commonEpoch ?? commonEpoch),
+                        "dualAspectResultRoles": "vertical,horizontal",
                         "independentLensGraph": "true",
                         "guideComposited": "false"
                     ]
+                    if let appliedReadback {
+                        metadata["dualAspectAppliedReadback"] = appliedReadback.readbackValue
+                        metadata["dualAspectFallbackReasons"] = appliedReadback.fallbackReasons.joined(separator: ";")
+                    }
                     if let item = colorEffectSnapshot.item {
                         do {
                             async let vertical = lutVideoProcessor.process(
@@ -5295,6 +5502,29 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
+                    let finalManifest = DualCaptureSyncManifest(
+                        commonStartSeconds: take.manifest.commonStartSeconds,
+                        frontFirstSampleSeconds: take.manifest.frontFirstSampleSeconds,
+                        backFirstSampleSeconds: take.manifest.backFirstSampleSeconds,
+                        audioFirstSampleSeconds: take.manifest.audioFirstSampleSeconds,
+                        frontFrameCount: take.manifest.frontFrameCount,
+                        backFrameCount: take.manifest.backFrameCount,
+                        audioSampleCount: take.manifest.audioSampleCount,
+                        frontVideoURL: verticalURL,
+                        backVideoURL: horizontalURL,
+                        audioURL: take.manifest.audioURL,
+                        audioStems: take.manifest.audioStems,
+                        recordingConfiguration: take.manifest.recordingConfiguration,
+                        audioOutputs: take.manifest.audioOutputs,
+                        commonEpoch: take.manifest.commonEpoch ?? commonEpoch,
+                        sourcePolicy: take.manifest.sourcePolicy ?? lensConfiguration.sourcePolicy,
+                        resultRoles: take.manifest.resultRoles ?? ["vertical", "horizontal"],
+                        appliedConfiguration: take.manifest.appliedConfiguration
+                    )
+                    try CameraPrivacySanitizer.sanitizedJSONData(finalManifest).write(
+                        to: manifestURL,
+                        options: .atomic
+                    )
                     let processedVideoURLs = Self.videoOutputURLs(
                         processed: [verticalURL, horizontalURL],
                         processingOriginals: [],
@@ -5627,14 +5857,33 @@ final class CameraCaptureController: ObservableObject {
                                 horizontalResolution: cropConfiguration.horizontalResolution,
                                 verticalCenter: cropConfiguration.verticalCenter.point,
                                 horizontalCenter: cropConfiguration.horizontalCenter.point,
+                                verticalMirrored: cropConfiguration.verticalMirror,
+                                horizontalMirrored: cropConfiguration.horizontalMirror,
+                                verticalOrientation: cropConfiguration.verticalOrientation,
+                                horizontalOrientation: cropConfiguration.horizontalOrientation,
                                 metadataSnapshot: metadataSnapshot
+                            )
+                            try CameraPrivacySanitizer.sanitizedJSONData(set).write(
+                                to: set.manifestURL,
+                                options: .atomic
                             )
                             stagingDirectories.insert(set.masterURL.deletingLastPathComponent())
                             var verticalURL = set.vertical.fileURL
                             var horizontalURL = set.horizontal.fileURL
+                            let lensConfiguration = cropConfiguration.lensConfiguration
+                            let syncManifestURL = set.masterURL.deletingLastPathComponent()
+                                .appendingPathComponent("sync.json")
                             var metadata = result.metadata
                             metadata["masterURL"] = set.masterURL.path
-                            metadata["dualAspectManifestURL"] = set.manifestURL.path
+                            metadata["dualAspectManifestURL"] = syncManifestURL.path
+                            metadata["dualAspectSourceManifestURL"] = set.manifestURL.path
+                            metadata["dualAspectSourcePolicy"] = lensConfiguration.sourcePolicy.rawValue
+                            metadata["dualAspectCommonEpoch"] = String(commonEpoch)
+                            metadata["dualAspectResultRoles"] = "vertical,horizontal"
+                            if let appliedReadback = dualAspectLensSupport.appliedConfiguration {
+                                metadata["dualAspectAppliedReadback"] = appliedReadback.readbackValue
+                                metadata["dualAspectFallbackReasons"] = appliedReadback.fallbackReasons.joined(separator: ";")
+                            }
                             metadata["guideComposited"] = "false"
                             if let item = colorEffectSnapshot.item {
                                 do {
@@ -5671,6 +5920,27 @@ final class CameraCaptureController: ObservableObject {
                                     metadata["lutFallback"] = "apple_default_color"
                                 }
                             }
+                            let syncManifest = DualAspectCommonEpochManifest(
+                                commonEpoch: commonEpoch,
+                                sourcePolicy: .sharedSensorCrop,
+                                verticalLensID: lensConfiguration.verticalLensID,
+                                horizontalLensID: lensConfiguration.horizontalLensID,
+                                verticalURL: verticalURL,
+                                horizontalURL: horizontalURL,
+                                commonStartSeconds: result.metadata["recordingVideoStartPTS"].flatMap(Double.init),
+                                verticalFirstSampleSeconds: result.metadata["recordingVideoStartPTS"].flatMap(Double.init),
+                                horizontalFirstSampleSeconds: result.metadata["recordingVideoStartPTS"].flatMap(Double.init),
+                                verticalFrameCount: result.metadata["recordingVideoSampleCount"].flatMap(Int.init),
+                                horizontalFrameCount: result.metadata["recordingVideoSampleCount"].flatMap(Int.init),
+                                audioFirstSampleSeconds: result.metadata["recordingAudioStartPTS"].flatMap(Double.init),
+                                audioSampleCount: result.metadata["recordingAudioSampleCount"].flatMap(Int.init),
+                                appliedConfiguration: dualAspectLensSupport.appliedConfiguration?
+                                    .applyingCommonEpoch(commonEpoch)
+                            )
+                            try CameraPrivacySanitizer.sanitizedJSONData(syncManifest).write(
+                                to: syncManifestURL,
+                                options: .atomic
+                            )
                             let processedVideoURLs = Self.videoOutputURLs(
                                 processed: [verticalURL, horizontalURL],
                                 processingOriginals: [],

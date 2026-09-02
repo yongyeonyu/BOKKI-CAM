@@ -1428,6 +1428,10 @@ actor DualAspectVideoProcessor {
         horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        verticalMirrored: Bool = false,
+        horizontalMirrored: Bool = false,
+        verticalOrientation: CameraPhysicalOrientation = .portrait,
+        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString
@@ -1452,6 +1456,9 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: verticalOutput.size,
             expectsPortrait: true,
             center: verticalCenter,
+            presentationRotationDegrees: verticalOrientation.modeTextRotationAngle
+                - CameraPhysicalOrientation.portrait.modeTextRotationAngle,
+            mirrored: verticalMirrored,
             outputURL: verticalURL,
             metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
         )
@@ -1462,6 +1469,9 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: horizontalOutput.size,
             expectsPortrait: false,
             center: horizontalCenter,
+            presentationRotationDegrees: horizontalOrientation.modeTextRotationAngle
+                - CameraPhysicalOrientation.landscapeRight.modeTextRotationAngle,
+            mirrored: horizontalMirrored,
             outputURL: horizontalURL,
             metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
         )
@@ -1536,6 +1546,8 @@ actor DualAspectVideoProcessor {
         preferredOutputSize: CGSize?,
         expectsPortrait: Bool?,
         center: CGPoint,
+        presentationRotationDegrees: Double = 0,
+        mirrored: Bool = false,
         outputURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> DualAspectDerivative {
@@ -1594,7 +1606,13 @@ actor DualAspectVideoProcessor {
             CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
         )
         let scale = outputSize.width / crop.width
-        let transform = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+        let scaledCrop = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+        let presentation = Self.presentationTransform(
+            outputSize: outputSize,
+            rotationDegrees: presentationRotationDegrees,
+            mirrored: mirrored
+        )
+        let transform = scaledCrop.concatenating(presentation)
 
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
         layerInstruction.setTransform(transform, at: .zero)
@@ -1631,6 +1649,41 @@ actor DualAspectVideoProcessor {
             cropHeight: crop.height,
             outputWidth: Int(outputSize.width),
             outputHeight: Int(outputSize.height)
+        )
+    }
+
+    nonisolated static func presentationTransform(
+        outputSize: CGSize,
+        rotationDegrees: Double,
+        mirrored: Bool
+    ) -> CGAffineTransform {
+        guard outputSize.width > 0, outputSize.height > 0 else { return .identity }
+        let radians = rotationDegrees * .pi / 180
+        let cosine = CGFloat(cos(radians))
+        let sine = CGFloat(sin(radians))
+        var a = mirrored ? -cosine : cosine
+        var b = mirrored ? -sine : sine
+        var c = -sine
+        var d = cosine
+        let rotatedWidth = abs(a) * outputSize.width + abs(c) * outputSize.height
+        let rotatedHeight = abs(b) * outputSize.width + abs(d) * outputSize.height
+        let fillScale = max(
+            outputSize.width / max(rotatedWidth, 1),
+            outputSize.height / max(rotatedHeight, 1)
+        )
+        a *= fillScale
+        b *= fillScale
+        c *= fillScale
+        d *= fillScale
+        let centerX = outputSize.width / 2
+        let centerY = outputSize.height / 2
+        return CGAffineTransform(
+            a: a,
+            b: b,
+            c: c,
+            d: d,
+            tx: centerX - a * centerX - c * centerY,
+            ty: centerY - b * centerX - d * centerY
         )
     }
 

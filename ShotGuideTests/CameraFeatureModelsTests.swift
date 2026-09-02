@@ -43,6 +43,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             configuration: configuration,
             support: supported
         ))
+        XCTAssertEqual(supported.sourcePolicy, .independentSensors)
         XCTAssertFalse(CameraCaptureController.dualAspectReadinessUsesIndependentDrivers(
             configuration: DualAspectLensConfiguration(
                 verticalLensID: "rear-wide",
@@ -1802,6 +1803,22 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertTrue(configuration.hasLensSelection)
         XCTAssertFalse(configuration.usesIndependentLenses)
+        XCTAssertEqual(configuration.sourcePolicy, .sharedSensorCrop)
+    }
+
+    func testDualAspectSourcePolicyMigratesLegacyDistinctLensPayload() throws {
+        let legacy = Data(#"{"verticalLensID":"front-wide","horizontalLensID":"rear-wide"}"#.utf8)
+        let decoded = try JSONDecoder().decode(DualAspectLensConfiguration.self, from: legacy)
+
+        XCTAssertEqual(decoded.sourcePolicy, .independentSensors)
+        XCTAssertTrue(decoded.usesIndependentLenses)
+
+        let explicitShared = DualAspectLensConfiguration(
+            verticalLensID: "front-wide",
+            horizontalLensID: "rear-wide",
+            sourcePolicy: .sharedSensorCrop
+        )
+        XCTAssertFalse(explicitShared.usesIndependentLenses)
     }
 
     func testCameraOrientationLockHasStablePersistedValues() {
@@ -1857,12 +1874,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {
-        let data = try JSONEncoder().encode(
-            DualAspectPreviewConfiguration(
-                verticalCenter: .init(x: 0.2, y: 0.3),
-                horizontalCenter: .init(x: 0.7, y: 0.8)
-            )
-        )
+        let data = Data(#"{"verticalCenter":{"x":0.2,"y":0.3},"horizontalCenter":{"x":0.7,"y":0.8}}"#.utf8)
         let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
         XCTAssertEqual(decoded.verticalCenter.x, 0.2)
         XCTAssertNil(decoded.lensConfiguration.verticalLensID)
@@ -1926,6 +1938,141 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.resolution(for: .horizontal), CaptureVideoResolution(width: 3_840, height: 2_160))
         XCTAssertEqual(decoded.frameRate(for: .vertical), 60)
         XCTAssertEqual(decoded.frameRate(for: .horizontal), 30)
+    }
+
+    func testDualAspectConfigurationPersistsPaneMirrorAndOrientation() throws {
+        let configuration = DualAspectPreviewConfiguration(
+            lensConfiguration: DualAspectLensConfiguration(
+                verticalLensID: "front-wide",
+                horizontalLensID: "rear-wide",
+                sourcePolicy: .independentSensors
+            ),
+            verticalMirror: true,
+            horizontalMirror: false,
+            verticalOrientation: .portraitUpsideDown,
+            horizontalOrientation: .landscapeLeft
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectPreviewConfiguration.self,
+            from: JSONEncoder().encode(configuration)
+        )
+
+        XCTAssertEqual(decoded, configuration)
+        XCTAssertTrue(decoded.mirror(for: .vertical))
+        XCTAssertEqual(decoded.orientation(for: .horizontal), .landscapeLeft)
+    }
+
+    func testDualAspectSharedSourcePresentationTransformKeepsCenterAndAppliesMirror() {
+        let outputSize = CGSize(width: 1_080, height: 1_920)
+        let center = CGPoint(x: outputSize.width / 2, y: outputSize.height / 2)
+        let mirrored = DualAspectVideoProcessor.presentationTransform(
+            outputSize: outputSize,
+            rotationDegrees: 0,
+            mirrored: true
+        )
+        let rotated = DualAspectVideoProcessor.presentationTransform(
+            outputSize: outputSize,
+            rotationDegrees: 90,
+            mirrored: false
+        )
+
+        XCTAssertEqual(center.applying(mirrored).x, center.x, accuracy: 0.001)
+        XCTAssertEqual(center.applying(mirrored).y, center.y, accuracy: 0.001)
+        XCTAssertLessThan(CGPoint(x: center.x + 100, y: center.y).applying(mirrored).x, center.x)
+        XCTAssertEqual(center.applying(rotated).x, center.x, accuracy: 0.001)
+        XCTAssertEqual(center.applying(rotated).y, center.y, accuracy: 0.001)
+        XCTAssertGreaterThan(CGPoint(x: center.x + 100, y: center.y).applying(rotated).y, center.y)
+    }
+
+    func testDualAspectSharedSourceUsesTheLargestRequestedPaneFormat() {
+        let vertical = CaptureVideoResolution(width: 1_920, height: 1_080)
+        let horizontal = CaptureVideoResolution(width: 3_840, height: 2_160)
+
+        XCTAssertEqual(
+            CameraCaptureController.dualAspectSharedSourceResolution(
+                vertical: vertical,
+                horizontal: horizontal
+            ),
+            horizontal
+        )
+    }
+
+    func testDualAspectCommonEpochManifestKeepsBothResultRoles() {
+        let manifest = DualAspectCommonEpochManifest(
+            commonEpoch: 17,
+            sourcePolicy: .sharedSensorCrop,
+            verticalLensID: "rear-wide",
+            horizontalLensID: "rear-wide",
+            verticalURL: URL(fileURLWithPath: "/tmp/vertical.mov"),
+            horizontalURL: URL(fileURLWithPath: "/tmp/horizontal.mov"),
+            commonStartSeconds: 12.5,
+            verticalFirstSampleSeconds: 12.5,
+            horizontalFirstSampleSeconds: 12.5,
+            verticalFrameCount: 300,
+            horizontalFrameCount: 300,
+            audioFirstSampleSeconds: 12.5,
+            audioSampleCount: 480_000
+        )
+
+        XCTAssertEqual(manifest.commonEpoch, 17)
+        XCTAssertEqual(manifest.commonStartSeconds, 12.5)
+        XCTAssertEqual(manifest.verticalFirstSampleSeconds, manifest.horizontalFirstSampleSeconds)
+        XCTAssertEqual(manifest.verticalFrameCount, 300)
+        XCTAssertEqual(manifest.audioSampleCount, 480_000)
+        XCTAssertEqual(manifest.results.map(\.role), ["vertical", "horizontal"])
+        XCTAssertEqual(manifest.results.map(\.url.lastPathComponent), ["vertical.mov", "horizontal.mov"])
+    }
+
+    func testDualAspectCommonEpochManifestSanitizesRoleURLs() throws {
+        let manifest = DualAspectCommonEpochManifest(
+            commonEpoch: 18,
+            sourcePolicy: .sharedSensorCrop,
+            verticalLensID: "rear-wide",
+            horizontalLensID: "rear-wide",
+            verticalURL: URL(fileURLWithPath: "/private/var/mobile/vertical.mov"),
+            horizontalURL: URL(fileURLWithPath: "/private/var/mobile/horizontal.mov")
+        )
+
+        let sanitized = try CameraPrivacySanitizer.sanitizedJSONData(manifest)
+        let text = try XCTUnwrap(String(data: sanitized, encoding: .utf8))
+        XCTAssertFalse(text.contains("/private/var/mobile"))
+        XCTAssertFalse(text.contains("vertical.mov"))
+        XCTAssertFalse(text.contains("horizontal.mov"))
+        XCTAssertTrue(text.contains("\"commonEpoch\""))
+    }
+
+    func testDualAspectCaptureReadbackKeepsAppliedFormatAndFallbackReason() throws {
+        let readback = DualAspectCaptureReadback(
+            sourcePolicy: .independentSensors,
+            verticalLensID: "front-wide",
+            horizontalLensID: "rear-wide",
+            requestedVerticalResolution: .uhd4K,
+            requestedHorizontalResolution: .hd1080,
+            appliedVerticalResolution: .hd1080,
+            appliedHorizontalResolution: .hd1080,
+            requestedVerticalFrameRate: 60,
+            requestedHorizontalFrameRate: 30,
+            appliedVerticalFrameRate: 30,
+            appliedHorizontalFrameRate: 30,
+            verticalFormatID: "front-format-1",
+            horizontalFormatID: "rear-format-2",
+            verticalMirror: true,
+            horizontalMirror: false,
+            verticalOrientation: .portrait,
+            horizontalOrientation: .landscapeRight,
+            commonEpoch: 9,
+            fallbackReasons: ["front format/FPS fallback"]
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectCaptureReadback.self,
+            from: JSONEncoder().encode(readback)
+        )
+
+        XCTAssertEqual(decoded, readback)
+        XCTAssertTrue(decoded.didFallback)
+        XCTAssertTrue(decoded.readbackValue.contains("fallback=true"))
     }
 
     func testAudioWaveformMeterMeasuresPCMAndClipping() throws {

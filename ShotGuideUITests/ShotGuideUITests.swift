@@ -1832,7 +1832,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideUITestSkipPhotoSave"
         ]
         launchAndAssertSurface()
-        assertShortRecording(modeName: "세로·가로", minimumWaveformCount: 2)
+        assertShortRecording(modeName: "세로·가로", minimumWaveformCount: 1)
     }
 
     func testDualAspectShowsSharedAudioInputLane() throws {
@@ -1855,6 +1855,82 @@ final class ShotGuideUITests: XCTestCase {
         screenshot.name = "ShotGuide dual aspect shared audio waveform placement"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    func testDualAspectSourceControlsApplyWithoutTopBarOverlapOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "세로·가로 소스 UI는 실기기에서 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let source = app.buttons["shotguide.dualAspect.sourcePolicy"]
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions")
+            .firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 20))
+        XCTAssertTrue(topActions.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(source.frame.minY, topActions.frame.maxY + 4)
+
+        let accessibilityLabels = [
+            "shotguide.dualAspect.vertical.lens": "세로 렌즈",
+            "shotguide.dualAspect.vertical.resolution": "세로 해상도",
+            "shotguide.dualAspect.vertical.fps": "세로 FPS",
+            "shotguide.dualAspect.vertical.mirror": "세로 미러",
+            "shotguide.dualAspect.vertical.orientation": "세로 방향",
+            "shotguide.dualAspect.horizontal.lens": "가로 렌즈",
+            "shotguide.dualAspect.horizontal.resolution": "가로 해상도",
+            "shotguide.dualAspect.horizontal.fps": "가로 FPS",
+            "shotguide.dualAspect.horizontal.mirror": "가로 미러",
+            "shotguide.dualAspect.horizontal.orientation": "가로 방향"
+        ]
+        for (identifier, expectedLabel) in accessibilityLabels {
+            let control = app.buttons[identifier]
+            XCTAssertTrue(control.waitForExistence(timeout: 10), "\(identifier)이 없습니다.")
+            XCTAssertEqual(control.label, expectedLabel)
+        }
+
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        let initialPolicy = source.value as? String ?? "independentSensors"
+
+        func selectPolicy(_ policy: String) -> Bool {
+            guard waitForCaptureState("idle", capture: capture, timeout: 30) else {
+                XCTFail("정책 전환 전 세로·가로 capture가 idle이 아닙니다.")
+                return false
+            }
+            source.tap()
+            let label = policy == "sharedSensorCrop" ? "공통 센서 크롭" : "독립 센서"
+            let target = app.buttons[label]
+            guard target.waitForExistence(timeout: 5) else {
+                XCTFail("세로·가로 소스 메뉴에 \(label)이 없습니다.")
+                return false
+            }
+            target.tap()
+            return waitForAccessibilityValue(policy, in: source, timeout: 30)
+        }
+
+        if initialPolicy == "sharedSensorCrop" {
+            guard selectPolicy("independentSensors") else { return }
+        }
+        guard selectPolicy("sharedSensorCrop") else { return }
+        let direction = app.buttons["shotguide.dualAspect.vertical.orientation"]
+        let waveform = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+            .firstMatch
+        XCTAssertTrue(direction.waitForExistence(timeout: 10))
+        XCTAssertTrue(waveform.waitForExistence(timeout: 20))
+        XCTAssertGreaterThanOrEqual(waveform.frame.minY, direction.frame.maxY + 8)
+        keepScreenshot("DUAUI90201 dual aspect source controls")
+
+        if initialPolicy == "independentSensors" {
+            XCTAssertTrue(selectPolicy("independentSensors"))
+        }
     }
 
     func testRelaunchDoesNotEnterCrashLoop() throws {

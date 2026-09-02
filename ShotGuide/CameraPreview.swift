@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
@@ -670,6 +671,7 @@ struct AdjustableAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
     let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
+    let minimumTop: CGFloat
 
     var body: some View {
         GeometryReader { proxy in
@@ -684,7 +686,8 @@ struct AdjustableAudioWaveformOverlay: View {
                         index: index,
                         slotCount: visibleSnapshots.count,
                         containerSize: proxy.size,
-                        isGlobalEditing: isGlobalEditing
+                        isGlobalEditing: isGlobalEditing,
+                        minimumTop: minimumTop
                     )
                 }
             }
@@ -711,6 +714,7 @@ private struct AdjustableAudioWaveformCard: View {
     let index: Int
     let containerSize: CGSize
     let isGlobalEditing: Bool
+    let minimumTop: CGFloat
 
     @AppStorage private var normalizedX: Double
     @AppStorage private var normalizedY: Double
@@ -724,12 +728,14 @@ private struct AdjustableAudioWaveformCard: View {
         index: Int,
         slotCount: Int,
         containerSize: CGSize,
-        isGlobalEditing: Bool
+        isGlobalEditing: Bool,
+        minimumTop: CGFloat
     ) {
         self.snapshot = snapshot
         self.index = index
         self.containerSize = containerSize
         self.isGlobalEditing = isGlobalEditing
+        self.minimumTop = minimumTop
         let key = Self.storageKey(for: snapshot.routeID)
         _normalizedX = AppStorage(
             wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
@@ -754,7 +760,9 @@ private struct AdjustableAudioWaveformCard: View {
         let height = baseHeight * scale
         let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
         let x = min(max(normalizedX * containerSize.width, width / 2 + edgeMargin), containerSize.width - width / 2 - edgeMargin)
-        let y = min(max(normalizedY * containerSize.height, height / 2 + edgeMargin), containerSize.height - height / 2 - edgeMargin)
+        let maximumY = containerSize.height - height / 2 - edgeMargin
+        let minimumY = min(maximumY, max(height / 2 + edgeMargin, minimumTop + height / 2))
+        let y = min(max(normalizedY * containerSize.height, minimumY), maximumY)
 
         AudioWaveformCard(snapshot: snapshot, compact: true)
             .frame(width: baseWidth, height: baseHeight)
@@ -2880,13 +2888,78 @@ struct DualAspectCropCenter: Equatable, Codable, Sendable {
     }
 }
 
+enum DualAspectSourcePolicy: String, CaseIterable, Codable, Hashable, Sendable {
+    case sharedSensorCrop
+    case independentSensors
+
+    private var localizationKey: String {
+        switch self {
+        case .sharedSensorCrop: "camera.dualAspect.source.sharedSensorCrop"
+        case .independentSensors: "camera.dualAspect.source.independentSensors"
+        }
+    }
+
+    private var fallbackLabel: String {
+        switch self {
+        case .sharedSensorCrop: "공통 센서 crop"
+        case .independentSensors: "독립 센서"
+        }
+    }
+
+    var displayLabel: String {
+        let localized = cameraUIString(localizationKey)
+        return localized == localizationKey ? fallbackLabel : localized
+    }
+}
+
 struct DualAspectLensConfiguration: Equatable, Codable, Sendable {
     var verticalLensID: String?
     var horizontalLensID: String?
+    var sourcePolicy: DualAspectSourcePolicy
 
-    init(verticalLensID: String? = nil, horizontalLensID: String? = nil) {
+    init(
+        verticalLensID: String? = nil,
+        horizontalLensID: String? = nil,
+        sourcePolicy: DualAspectSourcePolicy? = nil
+    ) {
         self.verticalLensID = verticalLensID
         self.horizontalLensID = horizontalLensID
+        self.sourcePolicy = sourcePolicy ?? Self.inferredSourcePolicy(
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case verticalLensID
+        case horizontalLensID
+        case sourcePolicy
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let verticalLensID = try container.decodeIfPresent(String.self, forKey: .verticalLensID)
+        let horizontalLensID = try container.decodeIfPresent(String.self, forKey: .horizontalLensID)
+        self.init(
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID,
+            sourcePolicy: try container.decodeIfPresent(
+                DualAspectSourcePolicy.self,
+                forKey: .sourcePolicy
+            )
+        )
+    }
+
+    private static func inferredSourcePolicy(
+        verticalLensID: String?,
+        horizontalLensID: String?
+    ) -> DualAspectSourcePolicy {
+        guard let verticalLensID,
+              let horizontalLensID,
+              verticalLensID != horizontalLensID else {
+            return .sharedSensorCrop
+        }
+        return .independentSensors
     }
 
     /// A single physical lens is valid for both panes. In that case the
@@ -2897,10 +2970,7 @@ struct DualAspectLensConfiguration: Equatable, Codable, Sendable {
     }
 
     var usesIndependentLenses: Bool {
-        guard hasLensSelection,
-              let verticalLensID,
-              let horizontalLensID else { return false }
-        return verticalLensID != horizontalLensID
+        sourcePolicy == .independentSensors
     }
 }
 
@@ -2916,16 +2986,193 @@ struct DualAspectLensSupportReport: Equatable, Sendable {
     let hardwareCost: Float?
     let systemPressureCost: Float?
     let reason: String?
+    let sourcePolicy: DualAspectSourcePolicy
+    let appliedConfiguration: DualAspectCaptureReadback?
 
-    static func unavailable(_ reason: String) -> Self {
+    init(
+        isSupported: Bool,
+        verticalLensID: String?,
+        horizontalLensID: String?,
+        hardwareCost: Float?,
+        systemPressureCost: Float?,
+        reason: String?,
+        sourcePolicy: DualAspectSourcePolicy? = nil,
+        appliedConfiguration: DualAspectCaptureReadback? = nil
+    ) {
+        self.isSupported = isSupported
+        self.verticalLensID = verticalLensID
+        self.horizontalLensID = horizontalLensID
+        self.hardwareCost = hardwareCost
+        self.systemPressureCost = systemPressureCost
+        self.reason = reason
+        self.sourcePolicy = sourcePolicy ?? (
+            verticalLensID != nil
+                && horizontalLensID != nil
+                && verticalLensID != horizontalLensID
+                ? .independentSensors
+                : .sharedSensorCrop
+        )
+        self.appliedConfiguration = appliedConfiguration
+    }
+
+    static func unavailable(
+        _ reason: String,
+        sourcePolicy: DualAspectSourcePolicy = .sharedSensorCrop
+    ) -> Self {
         Self(
             isSupported: false,
             verticalLensID: nil,
             horizontalLensID: nil,
             hardwareCost: nil,
             systemPressureCost: nil,
-            reason: reason
+            reason: reason,
+            sourcePolicy: sourcePolicy,
+            appliedConfiguration: nil
         )
+    }
+}
+
+struct DualAspectCaptureReadback: Codable, Equatable, Sendable {
+    let sourcePolicy: DualAspectSourcePolicy
+    let verticalLensID: String?
+    let horizontalLensID: String?
+    let requestedVerticalResolution: CaptureVideoResolution
+    let requestedHorizontalResolution: CaptureVideoResolution
+    let appliedVerticalResolution: CaptureVideoResolution?
+    let appliedHorizontalResolution: CaptureVideoResolution?
+    let requestedVerticalFrameRate: Double
+    let requestedHorizontalFrameRate: Double
+    let appliedVerticalFrameRate: Double?
+    let appliedHorizontalFrameRate: Double?
+    let verticalFormatID: String?
+    let horizontalFormatID: String?
+    let verticalMirror: Bool
+    let horizontalMirror: Bool
+    let verticalOrientation: CameraPhysicalOrientation
+    let horizontalOrientation: CameraPhysicalOrientation
+    let commonEpoch: UInt64?
+    let fallbackReasons: [String]
+
+    var didFallback: Bool { !fallbackReasons.isEmpty }
+
+    var readbackValue: String {
+        let verticalResolution = appliedVerticalResolution.map { "\($0.width)x\($0.height)" } ?? "none"
+        let horizontalResolution = appliedHorizontalResolution.map { "\($0.width)x\($0.height)" } ?? "none"
+        let verticalFPS = appliedVerticalFrameRate.map { String(Int($0.rounded())) } ?? "none"
+        let horizontalFPS = appliedHorizontalFrameRate.map { String(Int($0.rounded())) } ?? "none"
+        let epoch = commonEpoch.map(String.init) ?? "none"
+        return "policy=\(sourcePolicy.rawValue);vertical=\(verticalResolution)@\(verticalFPS);horizontal=\(horizontalResolution)@\(horizontalFPS);epoch=\(epoch);fallback=\(didFallback)"
+    }
+
+    func applyingPresentation(
+        verticalMirror: Bool,
+        horizontalMirror: Bool,
+        verticalOrientation: CameraPhysicalOrientation,
+        horizontalOrientation: CameraPhysicalOrientation,
+        commonEpoch: UInt64?
+    ) -> Self {
+        Self(
+            sourcePolicy: sourcePolicy,
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID,
+            requestedVerticalResolution: requestedVerticalResolution,
+            requestedHorizontalResolution: requestedHorizontalResolution,
+            appliedVerticalResolution: appliedVerticalResolution,
+            appliedHorizontalResolution: appliedHorizontalResolution,
+            requestedVerticalFrameRate: requestedVerticalFrameRate,
+            requestedHorizontalFrameRate: requestedHorizontalFrameRate,
+            appliedVerticalFrameRate: appliedVerticalFrameRate,
+            appliedHorizontalFrameRate: appliedHorizontalFrameRate,
+            verticalFormatID: verticalFormatID,
+            horizontalFormatID: horizontalFormatID,
+            verticalMirror: verticalMirror,
+            horizontalMirror: horizontalMirror,
+            verticalOrientation: verticalOrientation,
+            horizontalOrientation: horizontalOrientation,
+            commonEpoch: commonEpoch,
+            fallbackReasons: fallbackReasons
+        )
+    }
+
+    func applyingCommonEpoch(_ commonEpoch: UInt64?) -> Self {
+        Self(
+            sourcePolicy: sourcePolicy,
+            verticalLensID: verticalLensID,
+            horizontalLensID: horizontalLensID,
+            requestedVerticalResolution: requestedVerticalResolution,
+            requestedHorizontalResolution: requestedHorizontalResolution,
+            appliedVerticalResolution: appliedVerticalResolution,
+            appliedHorizontalResolution: appliedHorizontalResolution,
+            requestedVerticalFrameRate: requestedVerticalFrameRate,
+            requestedHorizontalFrameRate: requestedHorizontalFrameRate,
+            appliedVerticalFrameRate: appliedVerticalFrameRate,
+            appliedHorizontalFrameRate: appliedHorizontalFrameRate,
+            verticalFormatID: verticalFormatID,
+            horizontalFormatID: horizontalFormatID,
+            verticalMirror: verticalMirror,
+            horizontalMirror: horizontalMirror,
+            verticalOrientation: verticalOrientation,
+            horizontalOrientation: horizontalOrientation,
+            commonEpoch: commonEpoch,
+            fallbackReasons: fallbackReasons
+        )
+    }
+}
+
+struct DualAspectManifestResult: Codable, Equatable, Sendable {
+    let role: String
+    let url: URL
+}
+
+struct DualAspectCommonEpochManifest: Codable, Equatable, Sendable {
+    let schemaVersion: Int
+    let commonEpoch: UInt64
+    let commonStartSeconds: Double?
+    let verticalFirstSampleSeconds: Double?
+    let horizontalFirstSampleSeconds: Double?
+    let verticalFrameCount: Int?
+    let horizontalFrameCount: Int?
+    let audioFirstSampleSeconds: Double?
+    let audioSampleCount: Int?
+    let sourcePolicy: DualAspectSourcePolicy
+    let verticalLensID: String?
+    let horizontalLensID: String?
+    let appliedConfiguration: DualAspectCaptureReadback?
+    let results: [DualAspectManifestResult]
+
+    init(
+        commonEpoch: UInt64,
+        sourcePolicy: DualAspectSourcePolicy,
+        verticalLensID: String?,
+        horizontalLensID: String?,
+        verticalURL: URL,
+        horizontalURL: URL,
+        commonStartSeconds: Double? = nil,
+        verticalFirstSampleSeconds: Double? = nil,
+        horizontalFirstSampleSeconds: Double? = nil,
+        verticalFrameCount: Int? = nil,
+        horizontalFrameCount: Int? = nil,
+        audioFirstSampleSeconds: Double? = nil,
+        audioSampleCount: Int? = nil,
+        appliedConfiguration: DualAspectCaptureReadback? = nil
+    ) {
+        schemaVersion = 1
+        self.commonEpoch = commonEpoch
+        self.commonStartSeconds = commonStartSeconds
+        self.verticalFirstSampleSeconds = verticalFirstSampleSeconds
+        self.horizontalFirstSampleSeconds = horizontalFirstSampleSeconds
+        self.verticalFrameCount = verticalFrameCount
+        self.horizontalFrameCount = horizontalFrameCount
+        self.audioFirstSampleSeconds = audioFirstSampleSeconds
+        self.audioSampleCount = audioSampleCount
+        self.sourcePolicy = sourcePolicy
+        self.verticalLensID = verticalLensID
+        self.horizontalLensID = horizontalLensID
+        self.appliedConfiguration = appliedConfiguration
+        results = [
+            DualAspectManifestResult(role: "vertical", url: verticalURL),
+            DualAspectManifestResult(role: "horizontal", url: horizontalURL)
+        ]
     }
 }
 
@@ -2937,6 +3184,10 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var horizontalResolution: CaptureVideoResolution = .hd1080
     var verticalFrameRate: Double = 30
     var horizontalFrameRate: Double = 30
+    var verticalMirror = false
+    var horizontalMirror = false
+    var verticalOrientation = CameraPhysicalOrientation.portrait
+    var horizontalOrientation = CameraPhysicalOrientation.landscapeRight
 
     private enum CodingKeys: String, CodingKey {
         case verticalCenter
@@ -2946,6 +3197,10 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         case horizontalResolution
         case verticalFrameRate
         case horizontalFrameRate
+        case verticalMirror
+        case horizontalMirror
+        case verticalOrientation
+        case horizontalOrientation
     }
 
     init(
@@ -2955,7 +3210,11 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         verticalResolution: CaptureVideoResolution = .hd1080,
         horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalFrameRate: Double = 30,
-        horizontalFrameRate: Double = 30
+        horizontalFrameRate: Double = 30,
+        verticalMirror: Bool = false,
+        horizontalMirror: Bool = false,
+        verticalOrientation: CameraPhysicalOrientation = .portrait,
+        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight
     ) {
         self.verticalCenter = verticalCenter
         self.horizontalCenter = horizontalCenter
@@ -2964,6 +3223,10 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         self.horizontalResolution = horizontalResolution
         self.verticalFrameRate = verticalFrameRate
         self.horizontalFrameRate = horizontalFrameRate
+        self.verticalMirror = verticalMirror
+        self.horizontalMirror = horizontalMirror
+        self.verticalOrientation = verticalOrientation
+        self.horizontalOrientation = horizontalOrientation
     }
 
     init(from decoder: Decoder) throws {
@@ -2981,6 +3244,16 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         ) ?? .hd1080
         verticalFrameRate = try container.decodeIfPresent(Double.self, forKey: .verticalFrameRate) ?? 30
         horizontalFrameRate = try container.decodeIfPresent(Double.self, forKey: .horizontalFrameRate) ?? 30
+        verticalMirror = try container.decodeIfPresent(Bool.self, forKey: .verticalMirror) ?? false
+        horizontalMirror = try container.decodeIfPresent(Bool.self, forKey: .horizontalMirror) ?? false
+        verticalOrientation = try container.decodeIfPresent(
+            CameraPhysicalOrientation.self,
+            forKey: .verticalOrientation
+        ) ?? .portrait
+        horizontalOrientation = try container.decodeIfPresent(
+            CameraPhysicalOrientation.self,
+            forKey: .horizontalOrientation
+        ) ?? .landscapeRight
     }
 
     func resolution(for pane: DualAspectPreviewPane) -> CaptureVideoResolution {
@@ -2989,6 +3262,14 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 
     func frameRate(for pane: DualAspectPreviewPane) -> Double {
         pane == .vertical ? verticalFrameRate : horizontalFrameRate
+    }
+
+    func mirror(for pane: DualAspectPreviewPane) -> Bool {
+        pane == .vertical ? verticalMirror : horizontalMirror
+    }
+
+    func orientation(for pane: DualAspectPreviewPane) -> CameraPhysicalOrientation {
+        pane == .vertical ? verticalOrientation : horizontalOrientation
     }
 }
 
@@ -3182,7 +3463,7 @@ final class DualAspectPreviewView: UIView {
         horizontalFrameHandlerID = nil
     }
 
-    private enum PreviewPane { case vertical, horizontal }
+    private enum PreviewPane: Equatable { case vertical, horizontal }
 
     private func display(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime, in pane: PreviewPane) {
         let image = CIImage(cvPixelBuffer: pixelBuffer)
@@ -3198,9 +3479,24 @@ final class DualAspectPreviewView: UIView {
                     ?? Double(rotationAngle)
             )
         }
-        let displayedImage = sourceFramesNeedOrientation
+        var displayedImage = sourceFramesNeedOrientation
             ? Self.orientedImage(image, rotationAngle: sensorRotationAngle)
             : image
+        let configurationPane: DualAspectPreviewPane = pane == .vertical ? .vertical : .horizontal
+        let defaultOrientation: CameraPhysicalOrientation = pane == .vertical
+            ? .portrait
+            : .landscapeRight
+        let orientationOffset = configuration.orientation(for: configurationPane).modeTextRotationAngle
+            - defaultOrientation.modeTextRotationAngle
+        if orientationOffset != 0 {
+            displayedImage = Self.orientedImage(
+                displayedImage,
+                rotationAngle: CGFloat(orientationOffset)
+            )
+        }
+        if configuration.mirror(for: configurationPane) {
+            displayedImage = Self.mirroredImage(displayedImage)
+        }
         switch pane {
         case .vertical:
             verticalPane.display(displayedImage, timestamp: timestamp)
@@ -3226,6 +3522,18 @@ final class DualAspectPreviewView: UIView {
         return rotated.transformed(by: CGAffineTransform(
             translationX: -rotated.extent.minX,
             y: -rotated.extent.minY
+        ))
+    }
+
+    private static func mirroredImage(_ image: CIImage) -> CIImage {
+        let extent = image.extent
+        let mirrored = image.transformed(by: CGAffineTransform(
+            translationX: extent.minX + extent.maxX,
+            y: 0
+        ).scaledBy(x: -1, y: 1))
+        return mirrored.transformed(by: CGAffineTransform(
+            translationX: -mirrored.extent.minX,
+            y: -mirrored.extent.minY
         ))
     }
 
@@ -3318,7 +3626,6 @@ final class DualAspectPreviewView: UIView {
         private let photoLayer = CALayer()
         private let gridLayer = CAShapeLayer()
         private let overlayLayer = CAShapeLayer()
-        private let titleLayer = CATextLayer()
         private let ratio: CGFloat
         private var latestImage: CIImage?
         private var latestTimestamp = CMTime.invalid
@@ -3381,13 +3688,6 @@ final class DualAspectPreviewView: UIView {
             overlayLayer.fillColor = UIColor.clear.cgColor
             overlayLayer.isHidden = true
             contentView.layer.addSublayer(overlayLayer)
-            titleLayer.string = title
-            titleLayer.fontSize = 13
-            titleLayer.alignmentMode = .center
-            titleLayer.foregroundColor = UIColor.white.cgColor
-            titleLayer.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor
-            titleLayer.contentsScale = traitCollection.displayScale
-            layer.addSublayer(titleLayer)
             isAccessibilityElement = true
             accessibilityLabel = "\(title) 촬영 결과 미리보기"
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -3426,8 +3726,6 @@ final class DualAspectPreviewView: UIView {
                 to: overlayLayer,
                 in: contentView.bounds
             )
-            titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
-            titleLayer.cornerRadius = 11
         }
 
         func display(_ image: CIImage, timestamp: CMTime) {
