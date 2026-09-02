@@ -6,6 +6,7 @@ import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
+import PhotosUI
 import SwiftUI
 
 func cameraUIString(_ key: String) -> String {
@@ -162,6 +163,7 @@ struct CameraControlsView: View {
     let isCaptureReady: Bool
     let resourceHealth: CameraResourceHealth
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
+    let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
     let multiPhotoCompositionFOV: MultiPhotoCompositionFOV
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
@@ -177,6 +179,8 @@ struct CameraControlsView: View {
     let onEdit: () -> Void
     let onResourceStatus: () -> Void
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
+    let onOverlayGridPhotoSelected: (CameraOverlayGridSlot, PhotosPickerItem) -> Void
+    let onOverlayGridPhotoRemoved: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
     let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
     let orientationLock: CameraOrientationLock
@@ -207,6 +211,7 @@ struct CameraControlsView: View {
         isCaptureReady: Bool = false,
         resourceHealth: CameraResourceHealth = .unavailable,
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
+        configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
         multiPhotoCompositionFOV: MultiPhotoCompositionFOV = .ultraWide,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
@@ -222,6 +227,8 @@ struct CameraControlsView: View {
         onEdit: @escaping () -> Void = {},
         onResourceStatus: @escaping () -> Void = {},
         onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
+        onOverlayGridPhotoSelected: @escaping (CameraOverlayGridSlot, PhotosPickerItem) -> Void = { _, _ in },
+        onOverlayGridPhotoRemoved: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
         onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
@@ -247,6 +254,7 @@ struct CameraControlsView: View {
         self.isCaptureReady = isCaptureReady
         self.resourceHealth = resourceHealth
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
+        self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
         self.multiPhotoCompositionFOV = multiPhotoCompositionFOV
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
@@ -262,6 +270,8 @@ struct CameraControlsView: View {
         self.onEdit = onEdit
         self.onResourceStatus = onResourceStatus
         self.onOverlayGridSlot = onOverlayGridSlot
+        self.onOverlayGridPhotoSelected = onOverlayGridPhotoSelected
+        self.onOverlayGridPhotoRemoved = onOverlayGridPhotoRemoved
         self.onSettingsChanged = onSettingsChanged
         self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
         self.orientationLock = orientationLock
@@ -2859,13 +2869,42 @@ struct CameraControlsView: View {
 
         Section("오버레이") {
             ForEach(CameraOverlayGridSlot.allCases) { slot in
-                Button {
-                    onOverlayGridSlot(slot)
-                } label: {
-                    Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+                ControlGroup {
+                    Button {
+                        onOverlayGridSlot(slot)
+                    } label: {
+                        Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+                    }
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
+                    .accessibilityValue(overlayGridSlotAccessibilityValue(slot))
+
+                    if configuredOverlayPhotoSlots.contains(slot) {
+                        Button {
+                            onOverlayGridPhotoRemoved(slot)
+                        } label: {
+                            Label("\(slot.title) 앨범 사진 체크 해제", systemImage: "checkmark.square.fill")
+                        }
+                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
+                        .accessibilityValue("가져옴 · 50% 표시")
+                    } else {
+                        PhotosPicker(
+                            selection: Binding<PhotosPickerItem?>(
+                                get: { nil },
+                                set: { item in
+                                    guard let item else { return }
+                                    onOverlayGridPhotoSelected(slot, item)
+                                }
+                            ),
+                            matching: .images,
+                            preferredItemEncoding: .current,
+                            photoLibrary: .shared()
+                        ) {
+                            Label("\(slot.title) 앨범 사진 선택", systemImage: "photo.on.rectangle")
+                        }
+                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
+                        .accessibilityValue("없음")
+                    }
                 }
-                .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
-                .accessibilityValue(configuredOverlayGridSlots.contains(slot) ? "저장됨" : "비어 있음")
             }
             Button {
                 clearOverlayGridSelection()
@@ -2933,6 +2972,12 @@ struct CameraControlsView: View {
     private func overlayGridSlotSymbolName(_ slot: CameraOverlayGridSlot) -> String {
         if settings.overlayGridSlot == slot { return "checkmark.square.fill" }
         return configuredOverlayGridSlots.contains(slot) ? "square.grid.3x3.fill" : "square.dashed"
+    }
+
+    private func overlayGridSlotAccessibilityValue(_ slot: CameraOverlayGridSlot) -> String {
+        let shape = configuredOverlayGridSlots.contains(slot) ? "도형 저장됨" : "도형 비어 있음"
+        let photo = configuredOverlayPhotoSlots.contains(slot) ? "앨범 사진 체크됨" : "앨범 사진 없음"
+        return "\(shape), \(photo)"
     }
 
     private func setGridPreset(_ preset: CameraGridPreset) {

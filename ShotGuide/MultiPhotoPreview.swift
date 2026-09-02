@@ -35,6 +35,7 @@ struct MultiPhotoPreview: View {
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
+    let overlayPhoto: CGImage?
     let videoRotationAngle: CGFloat
     let onToggleSelection: (MultiCameraRole) -> Void
     let onFocus: (MultiCameraRole, CGPoint) -> Void
@@ -58,6 +59,7 @@ struct MultiPhotoPreview: View {
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
         gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
+        overlayPhoto: CGImage? = nil,
         videoRotationAngle: CGFloat = 90,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
@@ -81,6 +83,7 @@ struct MultiPhotoPreview: View {
         self.focusStates = focusStates
         self.gridLayers = gridLayers
         self.overlayDocument = overlayDocument
+        self.overlayPhoto = overlayPhoto
         self.videoRotationAngle = videoRotationAngle
         self.onToggleSelection = onToggleSelection
         self.onFocus = onFocus
@@ -406,6 +409,7 @@ struct MultiPhotoPreview: View {
                 CameraFramingOverlay(
                     gridLayers: gridLayers,
                     overlayDocument: overlayDocument,
+                    overlayPhoto: overlayPhoto,
                     levelEnabled: false
                 )
                 .frame(width: content.width, height: content.height)

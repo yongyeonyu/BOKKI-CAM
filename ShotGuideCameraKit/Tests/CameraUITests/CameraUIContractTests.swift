@@ -5,6 +5,7 @@ import XCTest
 
 final class CameraUIContractTests: XCTestCase {
     func testCameraUILayoutMetricsKeepCaptureRailGeometry() {
+        XCTAssertEqual(CameraFramingOverlay.overlayPhotoOpacity, 0.5)
         XCTAssertEqual(CameraUIControlMetrics.captureRailGap, 2)
         XCTAssertEqual(CameraUIControlMetrics.modeItemWidth, 68)
         XCTAssertEqual(CameraUIControlMetrics.modeItemSpacing, 2)

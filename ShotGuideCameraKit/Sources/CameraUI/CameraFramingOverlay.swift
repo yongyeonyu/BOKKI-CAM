@@ -1,11 +1,15 @@
 import CameraContracts
 import CameraOverlayCore
+import CoreGraphics
 import Foundation
 import SwiftUI
 
 public struct CameraFramingOverlay: View {
+    public nonisolated static let overlayPhotoOpacity = 0.5
+
     private let gridPreset: CameraGridPreset
     private let overlayDocument: OverlayVectorDocument?
+    private let overlayPhoto: CGImage?
     private let gridLayers: [CameraGridLayer]
     private let pathStrokeStyles: CameraOverlayPathStrokeOverrides
     private let usesLayerComposition: Bool
@@ -16,12 +20,14 @@ public struct CameraFramingOverlay: View {
     public init(
         gridPreset: CameraGridPreset = .off,
         overlayDocument: OverlayVectorDocument? = nil,
+        overlayPhoto: CGImage? = nil,
         levelEnabled: Bool,
         levelAngle: Angle = .zero,
         visibleAspectRatio: CGFloat? = nil
     ) {
         self.gridPreset = gridPreset
         self.overlayDocument = overlayDocument
+        self.overlayPhoto = overlayPhoto
         self.gridLayers = []
         self.pathStrokeStyles = [:]
         self.usesLayerComposition = false
@@ -33,6 +39,7 @@ public struct CameraFramingOverlay: View {
     public init(
         gridLayers: [CameraGridLayer],
         overlayDocument: OverlayVectorDocument? = nil,
+        overlayPhoto: CGImage? = nil,
         levelEnabled: Bool,
         levelAngle: Angle = .zero,
         visibleAspectRatio: CGFloat? = nil,
@@ -40,6 +47,7 @@ public struct CameraFramingOverlay: View {
     ) {
         self.gridPreset = .off
         self.overlayDocument = overlayDocument
+        self.overlayPhoto = overlayPhoto
         self.gridLayers = gridLayers
         self.pathStrokeStyles = pathStrokeStyles
         self.usesLayerComposition = true
@@ -52,6 +60,7 @@ public struct CameraFramingOverlay: View {
         self.init(
             gridPreset: gridEnabled ? .thirds : .off,
             overlayDocument: nil,
+            overlayPhoto: nil,
             levelEnabled: levelEnabled,
             levelAngle: levelAngle
         )
@@ -61,6 +70,14 @@ public struct CameraFramingOverlay: View {
         GeometryReader { proxy in
             let visibleRect = aspectFitRect(in: proxy.size)
             ZStack {
+                if let overlayPhoto {
+                    Image(decorative: overlayPhoto, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: visibleRect.width, height: visibleRect.height)
+                        .position(x: visibleRect.midX, y: visibleRect.midY)
+                        .opacity(Self.overlayPhotoOpacity)
+                }
                 if usesLayerComposition {
                     if !visibleGridLayers.isEmpty {
                         composedGridLayers(in: visibleRect)
@@ -103,15 +120,24 @@ public struct CameraFramingOverlay: View {
 
     private var hasVisibleFraming: Bool {
         if usesLayerComposition {
-            return !visibleGridLayers.isEmpty || overlayDocument?.isEmpty == false || levelEnabled
+            return overlayPhoto != nil
+                || !visibleGridLayers.isEmpty
+                || overlayDocument?.isEmpty == false
+                || levelEnabled
         }
-        return gridPreset.isVisible || overlayDocument?.isEmpty == false || levelEnabled
+        return overlayPhoto != nil
+            || gridPreset.isVisible
+            || overlayDocument?.isEmpty == false
+            || levelEnabled
     }
 
     private var accessibilityValue: String {
         var values: [String] = []
         if usesLayerComposition, !visibleGridLayers.isEmpty {
             values.append("그리드 레이어 \(visibleGridLayers.count)개")
+        }
+        if overlayPhoto != nil {
+            values.append("50% 오버레이 사진")
         }
         if let overlayDocument {
             values.append("사용자 오버레이 경로 \(overlayDocument.paths.count)개")

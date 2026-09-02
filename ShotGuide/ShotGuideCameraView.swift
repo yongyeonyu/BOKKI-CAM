@@ -11,6 +11,7 @@ import CameraOverlayKit
 import CameraUI
 import CoreImage
 import CoreLocation
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -22,11 +23,17 @@ struct GuideEditorView: View {
     @StateObject private var camera = CameraCaptureController()
     private let store: GuideStore
     private let overlayGridStore: OverlayGridStore
+    private let overlayGridPhotoStore: OverlayGridPhotoStore
 
     @State private var document: GuideDocument
     @State private var overlayGridLibrary: OverlayGridLibrary
+    @State private var overlayGridPhotoLibrary: OverlayGridPhotoLibrary
+    @State private var activeOverlayPhoto: CGImage?
+    @State private var editingOverlayPhoto: CGImage?
+    @State private var overlayGridPhotoImportTask: Task<Void, Never>?
     @State private var editingOverlayGridSlot: CameraOverlayGridSlot?
     @State private var overlayGridLoadError: String?
+    @State private var overlayGridPhotoLoadError: String?
     @State private var showingEditor = false
     @State private var showingGuides = false
     @State private var showingRecentCapture = false
@@ -57,8 +64,11 @@ struct GuideEditorView: View {
         let arguments = ProcessInfo.processInfo.arguments
         let store = UserDefaultsGuideStore()
         let overlayGridStore = OverlayGridStore()
+        let overlayGridPhotoStore = OverlayGridPhotoStore()
         var overlayGridLibrary = OverlayGridLibrary.empty
+        var overlayGridPhotoLibrary = OverlayGridPhotoLibrary.empty
         var overlayGridLoadError: String?
+        var overlayGridPhotoLoadError: String?
         do {
             if arguments.contains("-ShotGuideUITestResetOverlayGrid") {
                 try overlayGridStore.reset()
@@ -67,15 +77,38 @@ struct GuideEditorView: View {
         } catch {
             overlayGridLoadError = error.localizedDescription
         }
+        do {
+            if arguments.contains("-ShotGuideUITestResetOverlayGrid") {
+                try overlayGridPhotoStore.reset()
+            }
+            overlayGridPhotoLibrary = try overlayGridPhotoStore.load()
+            if let slot = Self.overlayPhotoFixtureSlot(arguments: arguments) {
+                overlayGridPhotoLibrary = try overlayGridPhotoStore.replace(
+                    Self.overlayPhotoFixtureData(),
+                    in: slot,
+                    library: overlayGridPhotoLibrary
+                )
+            }
+        } catch {
+            overlayGridPhotoLoadError = error.localizedDescription
+        }
         self.store = store
         self.overlayGridStore = overlayGridStore
+        self.overlayGridPhotoStore = overlayGridPhotoStore
         _document = State(initialValue: (try? store.load().first) ?? GuideDocument(name: "Guide 01"))
         _overlayGridLibrary = State(initialValue: overlayGridLibrary)
+        _overlayGridPhotoLibrary = State(initialValue: overlayGridPhotoLibrary)
+        _activeOverlayPhoto = State(initialValue: nil)
+        _overlayGridPhotoImportTask = State(initialValue: nil)
         let testOverlayGridSlot = arguments.firstIndex(of: "-ShotGuideUITestOpenOverlayGridSlot").flatMap {
             arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil
         }.flatMap(CameraOverlayGridSlot.init(rawValue:))
         _editingOverlayGridSlot = State(initialValue: testOverlayGridSlot)
+        _editingOverlayPhoto = State(initialValue: testOverlayGridSlot.flatMap { slot in
+            overlayGridPhotoStore.previewImage(for: slot, library: overlayGridPhotoLibrary)
+        })
         _overlayGridLoadError = State(initialValue: overlayGridLoadError)
+        _overlayGridPhotoLoadError = State(initialValue: overlayGridPhotoLoadError)
         _controlsExpanded = State(
             initialValue: arguments.contains("-ShotGuideControlsExpanded")
         )
@@ -118,6 +151,7 @@ struct GuideEditorView: View {
                             focusStates: camera.multiPhotoFocusStates,
                             gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
+                            overlayPhoto: activeOverlayPhoto,
                             videoRotationAngle: camera.videoRotationAngle,
                             onToggleSelection: camera.toggleMultiPhotoRole,
                             onFocus: camera.focusMultiPhotoRole,
@@ -131,6 +165,7 @@ struct GuideEditorView: View {
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
                             gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
+                            overlayPhoto: activeOverlayPhoto,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
@@ -160,6 +195,7 @@ struct GuideEditorView: View {
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
+                            overlayPhoto: activeOverlayPhoto,
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
                             lutItem: camera.activeDualPreviewLUT,
@@ -236,6 +272,10 @@ struct GuideEditorView: View {
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? nil : activeOverlayDocument,
+                    overlayPhoto: camera.settings.mode.usesMultiCamSession
+                        || camera.settings.mode == .dualAspect
+                        || camera.settings.mode == .multiPhoto
+                        ? nil : activeOverlayPhoto,
                     levelEnabled: camera.settings.mode.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
@@ -422,7 +462,11 @@ struct GuideEditorView: View {
                     OverlayGridEditorView(
                         slot: editingOverlayGridSlot,
                         initialDocument: overlayGridLibrary.document(for: editingOverlayGridSlot),
-                        onCancel: { self.editingOverlayGridSlot = nil },
+                        overlayPhoto: editingOverlayPhoto,
+                        onCancel: {
+                            self.editingOverlayGridSlot = nil
+                            self.editingOverlayPhoto = nil
+                        },
                         onSave: { document in
                             try saveOverlayGrid(document, in: editingOverlayGridSlot)
                         }
@@ -430,6 +474,19 @@ struct GuideEditorView: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .ignoresSafeArea()
                     .zIndex(9)
+                }
+
+                ForEach(CameraOverlayGridSlot.allCases) { slot in
+                    Text("overlay photo state")
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.state.\(slot.rawValue)")
+                        .accessibilityValue(
+                            overlayGridPhotoLibrary.configuredSlots.contains(slot)
+                                ? "가져옴 · 50% 표시" : "없음"
+                        )
                 }
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
@@ -706,10 +763,17 @@ struct GuideEditorView: View {
         uiScreenInstanceID = UUID()
         recordCameraScreenEvent("camera_ui_screen_appeared")
         reconcileOverlayGridSelection()
+        if let slot = Self.overlayPhotoFixtureSlot(arguments: ProcessInfo.processInfo.arguments) {
+            var updated = camera.settings
+            updated.overlayGridSlot = slot
+            camera.applySettings(updated)
+        }
+        refreshActiveOverlayPhoto()
         camera.start()
     }
 
     private func handleCameraDisappear() {
+        overlayGridPhotoImportTask?.cancel()
         recordCameraScreenEvent("camera_ui_screen_disappeared")
         camera.stop()
     }
@@ -747,6 +811,7 @@ struct GuideEditorView: View {
             isCaptureReady: camera.accessState == .ready,
             resourceHealth: camera.resourceHealth,
             configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
+            configuredOverlayPhotoSlots: overlayGridPhotoLibrary.configuredSlots,
             multiPhotoCompositionFOV: camera.multiPhotoCompositionFOV,
             onCapture: camera.capture,
             onFlipCamera: camera.flipCamera,
@@ -762,6 +827,8 @@ struct GuideEditorView: View {
             onEdit: { isWaveformEditing.toggle() },
             onResourceStatus: { showingResourceStatus = true },
             onOverlayGridSlot: selectOverlayGridSlot,
+            onOverlayGridPhotoSelected: importOverlayGridPhoto,
+            onOverlayGridPhotoRemoved: removeOverlayGridPhoto,
             onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock
@@ -831,6 +898,28 @@ struct GuideEditorView: View {
         return arguments[index + 1]
     }
 
+    private static func overlayPhotoFixtureSlot(arguments: [String]) -> CameraOverlayGridSlot? {
+        guard let index = arguments.firstIndex(of: "-ShotGuideUITestOverlayGridPhotoFixture"),
+              arguments.indices.contains(index + 1),
+              let rawValue = Int(arguments[index + 1]) else { return nil }
+        return CameraOverlayGridSlot(rawValue: rawValue)
+    }
+
+    private static func overlayPhotoFixtureData() -> Data {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1_200, height: 800))
+        return renderer.jpegData(withCompressionQuality: 0.95) { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 600, y: 0, width: 600, height: 800))
+            UIColor.white.setStroke()
+            context.cgContext.setLineWidth(24)
+            context.cgContext.move(to: CGPoint(x: 80, y: 80))
+            context.cgContext.addLine(to: CGPoint(x: 1_120, y: 720))
+            context.cgContext.strokePath()
+        }
+    }
+
     private var modeBinding: Binding<CameraMode> {
         Binding(
             get: { camera.settings.mode },
@@ -841,7 +930,13 @@ struct GuideEditorView: View {
     private var settingsBinding: Binding<ShotGuideCaptureSettings> {
         Binding(
             get: { camera.settings },
-            set: { camera.applySettings($0) }
+            set: { updated in
+                let previousSlot = camera.settings.overlayGridSlot
+                camera.applySettings(updated)
+                if updated.overlayGridSlot != previousSlot {
+                    refreshActiveOverlayPhoto(for: updated.overlayGridSlot)
+                }
+            }
         )
     }
 
@@ -874,6 +969,10 @@ struct GuideEditorView: View {
         guard overlayGridLibrary.document(for: slot) != nil else {
             controlsExpanded = false
             editingOverlayGridSlot = slot
+            editingOverlayPhoto = overlayGridPhotoStore.previewImage(
+                for: slot,
+                library: overlayGridPhotoLibrary
+            )
             CameraDiagnostics.shared.record("overlay_grid_editor_opened", fields: [
                 "slot": String(slot.rawValue),
                 "source": "empty_slot"
@@ -883,6 +982,10 @@ struct GuideEditorView: View {
         if camera.settings.overlayGridSlot == slot {
             controlsExpanded = false
             editingOverlayGridSlot = slot
+            editingOverlayPhoto = overlayGridPhotoStore.previewImage(
+                for: slot,
+                library: overlayGridPhotoLibrary
+            )
             CameraDiagnostics.shared.record("overlay_grid_editor_opened", fields: [
                 "slot": String(slot.rawValue),
                 "source": "selected_slot"
@@ -892,6 +995,7 @@ struct GuideEditorView: View {
         var updated = camera.settings
         updated.overlayGridSlot = slot
         camera.applySettings(updated)
+        refreshActiveOverlayPhoto(for: slot)
         CameraDiagnostics.shared.record("overlay_grid_selected", fields: [
             "slot": String(slot.rawValue),
             "mode": camera.settings.mode.rawValue,
@@ -912,7 +1016,9 @@ struct GuideEditorView: View {
         var updatedSettings = camera.settings
         updatedSettings.overlayGridSlot = slot
         camera.applySettings(updatedSettings)
+        refreshActiveOverlayPhoto(for: slot)
         editingOverlayGridSlot = nil
+        editingOverlayPhoto = nil
         CameraDiagnostics.shared.record("overlay_grid_saved", fields: [
             "slot": String(slot.rawValue),
             "path_count": String(document.paths.count),
@@ -928,14 +1034,94 @@ struct GuideEditorView: View {
             ])
             self.overlayGridLoadError = nil
         }
+        if let overlayGridPhotoLoadError {
+            CameraDiagnostics.shared.record("overlay_grid_photo_load_failed", fields: [
+                "error": overlayGridPhotoLoadError
+            ])
+            self.overlayGridPhotoLoadError = nil
+        }
         guard let slot = camera.settings.overlayGridSlot,
-              overlayGridLibrary.document(for: slot) == nil else { return }
+              overlayGridLibrary.document(for: slot) == nil,
+              !overlayGridPhotoLibrary.configuredSlots.contains(slot) else { return }
         var updated = camera.settings
         updated.overlayGridSlot = nil
         camera.applySettings(updated)
         CameraDiagnostics.shared.record("overlay_grid_missing_selection_recovered", fields: [
             "slot": String(slot.rawValue)
         ])
+    }
+
+    private func importOverlayGridPhoto(
+        _ slot: CameraOverlayGridSlot,
+        _ item: PhotosPickerItem
+    ) {
+        overlayGridPhotoImportTask?.cancel()
+        overlayGridPhotoImportTask = Task { @MainActor in
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw OverlayGridPhotoStoreError.invalidImage
+                }
+                try Task.checkCancellation()
+                overlayGridPhotoLibrary = try overlayGridPhotoStore.replace(
+                    data,
+                    in: slot,
+                    library: overlayGridPhotoLibrary
+                )
+                var updated = camera.settings
+                updated.overlayGridSlot = slot
+                camera.applySettings(updated)
+                refreshActiveOverlayPhoto(for: slot)
+                controlsExpanded = false
+                CameraDiagnostics.shared.record("overlay_grid_photo_imported", fields: [
+                    "slot": String(slot.rawValue),
+                    "byte_count": String(data.count)
+                ])
+            } catch is CancellationError {
+                return
+            } catch {
+                camera.lastError = error.localizedDescription
+                CameraDiagnostics.shared.record("overlay_grid_photo_import_failed", fields: [
+                    "slot": String(slot.rawValue),
+                    "error": error.localizedDescription
+                ])
+            }
+        }
+    }
+
+    private func removeOverlayGridPhoto(_ slot: CameraOverlayGridSlot) {
+        do {
+            overlayGridPhotoLibrary = try overlayGridPhotoStore.remove(
+                from: slot,
+                library: overlayGridPhotoLibrary
+            )
+            if camera.settings.overlayGridSlot == slot,
+               overlayGridLibrary.document(for: slot) == nil {
+                var updated = camera.settings
+                updated.overlayGridSlot = nil
+                camera.applySettings(updated)
+            }
+            refreshActiveOverlayPhoto()
+            CameraDiagnostics.shared.record("overlay_grid_photo_removed", fields: [
+                "slot": String(slot.rawValue)
+            ])
+        } catch {
+            camera.lastError = error.localizedDescription
+            CameraDiagnostics.shared.record("overlay_grid_photo_remove_failed", fields: [
+                "slot": String(slot.rawValue),
+                "error": error.localizedDescription
+            ])
+        }
+    }
+
+    private func refreshActiveOverlayPhoto(for slot: CameraOverlayGridSlot? = nil) {
+        guard let selectedSlot = slot ?? camera.settings.overlayGridSlot else {
+            activeOverlayPhoto = nil
+            return
+        }
+        activeOverlayPhoto = overlayGridPhotoStore.previewImage(
+            for: selectedSlot,
+            library: overlayGridPhotoLibrary
+        )
     }
 
     private func setRideHUDEnabled(_ enabled: Bool) {
@@ -1838,6 +2024,7 @@ private struct OverlayGridEditorState {
 
 private struct OverlayGridEditorView: View {
     let slot: CameraOverlayGridSlot
+    let overlayPhoto: CGImage?
     let onCancel: () -> Void
     let onSave: (OverlayVectorDocument) throws -> Void
 
@@ -1854,10 +2041,12 @@ private struct OverlayGridEditorView: View {
     init(
         slot: CameraOverlayGridSlot,
         initialDocument: OverlayVectorDocument?,
+        overlayPhoto: CGImage? = nil,
         onCancel: @escaping () -> Void,
         onSave: @escaping (OverlayVectorDocument) throws -> Void
     ) {
         self.slot = slot
+        self.overlayPhoto = overlayPhoto
         self.onCancel = onCancel
         self.onSave = onSave
         let initialPaths = initialDocument?.paths.filter(\.isRenderable) ?? []
@@ -1882,6 +2071,7 @@ private struct OverlayGridEditorView: View {
                 CameraFramingOverlay(
                     gridLayers: [],
                     overlayDocument: displayDocument,
+                    overlayPhoto: overlayPhoto,
                     levelEnabled: false,
                     pathStrokeStyles: selectedPathStrokeStyles
                 )
@@ -2654,6 +2844,7 @@ private struct OverlayGridEditorView: View {
 private struct CameraLevelFramingOverlay: View {
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
+    let overlayPhoto: CGImage?
     let levelEnabled: Bool
     @ObservedObject var monitor: CameraLevelMonitor
     let visibleAspectRatio: CGFloat?
@@ -2662,6 +2853,7 @@ private struct CameraLevelFramingOverlay: View {
         CameraFramingOverlay(
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
+            overlayPhoto: overlayPhoto,
             levelEnabled: levelEnabled && monitor.isAvailable,
             levelAngle: monitor.angle,
             visibleAspectRatio: visibleAspectRatio

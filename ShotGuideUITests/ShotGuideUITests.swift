@@ -513,6 +513,96 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shotguide.capture"].isHittable)
     }
 
+    func testOverlayGridPhotoPersistsAtHalfOpacitySupportsDrawingAndRemovesPerSlot() throws {
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestResetOverlayGrid",
+            "-ShotGuideUITestOverlayGridPhotoFixture",
+            "2",
+            "-ShotGuideUITestOpenOverlayGridSlot",
+            "2"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let photoState = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.photo.state.2")
+            .firstMatch
+        let editor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor")
+            .firstMatch
+        let canvas = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.canvas")
+            .firstMatch
+        let pathCount = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.pathCount")
+            .firstMatch
+        XCTAssertTrue(photoState.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("가져옴 · 50% 표시", in: photoState, timeout: 10))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+
+        let start = canvas.coordinate(withNormalizedOffset: isSimulator
+            ? CGVector(dx: 0.24, dy: 0.34)
+            : CGVector(dx: 0.12, dy: 0.25))
+        let end = canvas.coordinate(withNormalizedOffset: isSimulator
+            ? CGVector(dx: 0.76, dy: 0.62)
+            : CGVector(dx: 0.60, dy: 0.60))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: end,
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        keepScreenshot("GRDPH8311-photo-under-vector-editor")
+        app.buttons["shotguide.camera.overlayGrid.save"].tap()
+
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.preview")
+            .firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            waitForAccessibilityValue(
+                "50% 오버레이 사진, 사용자 오버레이 경로 1개",
+                in: preview,
+                timeout: 10
+            )
+        )
+        keepScreenshot("GRDPH8311-photo-vector-live-preview")
+
+        let grid = app.buttons["shotguide.camera.grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 10))
+        grid.tap()
+        let photoToggle = app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"]
+        XCTAssertTrue(photoToggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(photoToggle.isHittable)
+        photoToggle.tap()
+        XCTAssertTrue(waitForAccessibilityValue("없음", in: photoState, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 10))
+
+        app.terminate()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestOpenOverlayGridSlot",
+            "2"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(photoState.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("없음", in: photoState, timeout: 10))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
+    }
+
     func testPhotoIdlePreviewThermalBaselineOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Photo idle thermal baseline은 실제 iPhone에서 확인합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }

@@ -305,6 +305,36 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(try store.load(), reloaded)
     }
 
+    func testOverlayGridPhotoStorePersistsReplacesRemovesAndRecoversCorruption() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GRDPH8311-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = OverlayGridPhotoStore(
+            manifestURL: directory.appendingPathComponent("manifest.json")
+        )
+        let firstPhoto = try makeJPEGFixture()
+
+        var library = try store.replace(firstPhoto, in: .one, library: .empty)
+        XCTAssertEqual(library.configuredSlots, [.one])
+        XCTAssertEqual(try store.data(for: .one, library: library), firstPhoto)
+        XCTAssertNotNil(store.previewImage(for: .one, library: library))
+
+        library = try store.replace(firstPhoto, in: .five, library: library)
+        XCTAssertEqual(try store.load().configuredSlots, [.one, .five])
+        XCTAssertThrowsError(try store.replace(Data("not an image".utf8), in: .one, library: library))
+        XCTAssertEqual(try store.data(for: .one, library: library), firstPhoto)
+
+        library = try store.remove(from: .one, library: library)
+        XCTAssertEqual(library.configuredSlots, [.five])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.photoFileURL(for: .one).path))
+
+        try Data("corrupt".utf8).write(to: store.photoFileURL(for: .five), options: .atomic)
+        let recovered = try store.load()
+        XCTAssertTrue(recovered.configuredSlots.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.photoFileURL(for: .five).path))
+        XCTAssertEqual(try store.load(), .empty)
+    }
+
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
         var reducer = ModePickerInteractionReducer()
         let gestureID = UUID()
