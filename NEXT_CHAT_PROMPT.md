@@ -40,6 +40,7 @@
 - `MICWF82701` iPad 일반 비디오 waveform/finalization도 `1/1`(`/private/tmp/MERGE904-video-waveform.xcresult`) 통과했다.
 - `CAMUI82905` iPad 추가 UI smoke는 photo shutter-label `1/1`(`/private/tmp/MERGE904-photo-label.xcresult`), resource/Creator/album `3/3`(`/private/tmp/MERGE904-ui-smoke.xcresult`), time-lapse layout `1/1`(`/private/tmp/MERGE904-timelapse-layout.xcresult`)을 통과했고, `CAM28ERR01` 3회 relaunch crash-loop도 `1/1`(`/private/tmp/MERGE904-relaunch-smoke.xcresult`) 통과했다.
 - `CAM91BEN01` iPad 현재 노출 모드 전체 순차 전환·mode readback·graph idle 복귀도 `1/1`(`/private/tmp/MERGE904-all-modes.xcresult`) 통과했다. iPhone 센서/AF와 iPad에서 capability가 없는 MultiPhoto 4-role은 여전히 별도 미완료다.
+- `DUA831CFG1` iPad Dual Aspect source-controls도 `1/1`(`/private/tmp/MERGE904-dual-source-controls.xcresult`) 통과했다. 독립 센서↔공통 센서 크롭 전환, pane별 lens·해상도·FPS·mirror·orientation 컨트롤, 상단 겹침 없는 shared waveform을 실제 touch/readback했다. 독립 rear/rear·front/rear 두 결과 PTS·orientation·mirror·Photos 저장과 미지원 조합은 계속 별도 검증한다.
 
 ## 다음 원자 아이템
 
