@@ -637,10 +637,13 @@ import Testing
                 .init(x: 0.75, y: 0.25),
                 .init(x: 1, y: 1)
             ],
+            closed: true,
             lineWidth: 2,
-            kind: .cubicBezier
+            kind: .cubicBezier,
+            strokeColor: .red,
+            dashPattern: [8, 5]
         )
-    ], version: 2)
+    ], version: 3)
     let encoded = try JSONEncoder().encode(document)
     #expect(try JSONDecoder().decode(OverlayVectorDocument.self, from: encoded) == document)
     #expect(document.isEmpty == false)
@@ -648,8 +651,15 @@ import Testing
     let legacy = Data(#"{"points":[{"x":0,"y":0},{"x":1,"y":1}],"closed":false,"lineWidth":1}"#.utf8)
     let decodedLegacy = try JSONDecoder().decode(OverlayVectorPath.self, from: legacy)
     #expect(decodedLegacy.kind == .freehand)
+    #expect(decodedLegacy.strokeColor == .pathYellow)
+    #expect(decodedLegacy.dashPattern.isEmpty)
     #expect(decodedLegacy.isRenderable)
     #expect(OverlayVectorDocument(paths: []).isEmpty)
+
+    let styledPath = document.paths[0]
+    #expect(styledPath.closed)
+    #expect(styledPath.strokeColor == .red)
+    #expect(styledPath.dashPattern == [8, 5])
 }
 
 @Test func lockedRoleRemainsInEveryEligibleRollingWindow() {

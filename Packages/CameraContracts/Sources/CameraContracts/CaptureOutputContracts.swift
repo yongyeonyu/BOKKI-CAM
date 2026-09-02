@@ -254,22 +254,56 @@ public enum OverlayVectorPathKind: String, Codable, CaseIterable, Sendable {
     case cubicBezier
 }
 
+public struct OverlayVectorColor: Codable, Equatable, Sendable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+    public let alpha: Double
+
+    public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
+        self.red = Self.clamp(red)
+        self.green = Self.clamp(green)
+        self.blue = Self.clamp(blue)
+        self.alpha = Self.clamp(alpha)
+    }
+
+    public static let pathYellow = OverlayVectorColor(red: 1, green: 1, blue: 0, alpha: 0.88)
+    public static let white = OverlayVectorColor(red: 1, green: 1, blue: 1)
+    public static let red = OverlayVectorColor(red: 1, green: 0.18, blue: 0.14)
+    public static let green = OverlayVectorColor(red: 0.20, green: 0.92, blue: 0.35)
+    public static let cyan = OverlayVectorColor(red: 0.16, green: 0.86, blue: 1)
+    public static let blue = OverlayVectorColor(red: 0.18, green: 0.45, blue: 1)
+
+    private static func clamp(_ value: Double) -> Double {
+        min(max(value.isFinite ? value : 0, 0), 1)
+    }
+}
+
 public struct OverlayVectorPath: Codable, Equatable, Sendable {
     public let points: [OverlayNormalizedPoint]
     public let closed: Bool
     public let lineWidth: Double
     public let kind: OverlayVectorPathKind
+    public let strokeColor: OverlayVectorColor
+    public let dashPattern: [Double]
 
     public init(
         points: [OverlayNormalizedPoint],
         closed: Bool = false,
         lineWidth: Double = 1,
-        kind: OverlayVectorPathKind = .freehand
+        kind: OverlayVectorPathKind = .freehand,
+        strokeColor: OverlayVectorColor = .pathYellow,
+        dashPattern: [Double] = []
     ) {
         self.points = points
         self.closed = closed
         self.lineWidth = min(max(lineWidth.isFinite ? lineWidth : 1, 0), 100)
         self.kind = kind
+        self.strokeColor = strokeColor
+        self.dashPattern = dashPattern.compactMap { value in
+            guard value.isFinite, value > 0 else { return nil }
+            return min(value, 100)
+        }
     }
 
     public var isRenderable: Bool {
@@ -286,6 +320,8 @@ public struct OverlayVectorPath: Codable, Equatable, Sendable {
         case closed
         case lineWidth
         case kind
+        case strokeColor
+        case dashPattern
     }
 
     public init(from decoder: Decoder) throws {
@@ -294,7 +330,9 @@ public struct OverlayVectorPath: Codable, Equatable, Sendable {
             points: try container.decode([OverlayNormalizedPoint].self, forKey: .points),
             closed: try container.decodeIfPresent(Bool.self, forKey: .closed) ?? false,
             lineWidth: try container.decodeIfPresent(Double.self, forKey: .lineWidth) ?? 1,
-            kind: try container.decodeIfPresent(OverlayVectorPathKind.self, forKey: .kind) ?? .freehand
+            kind: try container.decodeIfPresent(OverlayVectorPathKind.self, forKey: .kind) ?? .freehand,
+            strokeColor: try container.decodeIfPresent(OverlayVectorColor.self, forKey: .strokeColor) ?? .pathYellow,
+            dashPattern: try container.decodeIfPresent([Double].self, forKey: .dashPattern) ?? []
         )
     }
 }

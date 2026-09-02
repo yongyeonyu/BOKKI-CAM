@@ -90,21 +90,24 @@ struct CameraPreviewProcessingCadence: Equatable {
     }
 }
 
-private func overlayVectorBezierPath(
+private func overlayVectorBezierPaths(
     _ document: OverlayVectorDocument,
     in rect: CGRect
-) -> UIBezierPath {
-    let result = UIBezierPath()
-    for projected in OverlayVectorProjector().project(
-        document,
-        in: OverlayProjectionRect(
-            x: rect.minX,
-            y: rect.minY,
-            width: rect.width,
-            height: rect.height
-        )
-    ) {
-        guard let first = projected.points.first else { continue }
+) -> [(path: UIBezierPath, style: CameraOverlayStrokeStyle)] {
+    let projectionRect = OverlayProjectionRect(
+        x: rect.minX,
+        y: rect.minY,
+        width: rect.width,
+        height: rect.height
+    )
+    return document.paths.compactMap { sourcePath in
+        guard sourcePath.isRenderable,
+              let projected = OverlayVectorProjector().project(
+                OverlayVectorDocument(paths: [sourcePath], version: document.version),
+                in: projectionRect
+              ).first else { return nil }
+        let result = UIBezierPath()
+        guard let first = projected.points.first else { return nil }
         result.move(to: CGPoint(x: first.x, y: first.y))
         if projected.kind == .cubicBezier, projected.points.count >= 4 {
             result.addCurve(
@@ -118,8 +121,35 @@ private func overlayVectorBezierPath(
             }
         }
         if projected.closed { result.close() }
+        return (result, CameraOverlayStrokeStyle(vectorPath: sourcePath))
     }
-    return result
+}
+
+private func applyOverlayDocument(
+    _ document: OverlayVectorDocument?,
+    to container: CALayer,
+    in rect: CGRect
+) {
+    let rendered = document.map { overlayVectorBezierPaths($0, in: rect) } ?? []
+    var pathLayers = (container.sublayers ?? []).compactMap { $0 as? CAShapeLayer }
+    while pathLayers.count < rendered.count {
+        let pathLayer = CAShapeLayer()
+        pathLayer.fillColor = UIColor.clear.cgColor
+        container.addSublayer(pathLayer)
+        pathLayers.append(pathLayer)
+    }
+    for (index, pathLayer) in pathLayers.enumerated() {
+        guard rendered.indices.contains(index) else {
+            pathLayer.path = nil
+            pathLayer.isHidden = true
+            continue
+        }
+        let item = rendered[index]
+        pathLayer.path = item.path.cgPath
+        applyGridStrokeStyle(pathLayer, style: item.style)
+        pathLayer.isHidden = false
+    }
+    container.isHidden = rendered.isEmpty
 }
 
 private func cameraGridBezierPath(
@@ -3369,21 +3399,11 @@ final class DualAspectPreviewView: UIView {
                 applyGridStrokeStyle(gridLayer, style: gridStyle)
             }
             overlayLayer.frame = contentView.bounds
-            if let overlayDocument, !overlayDocument.isEmpty {
-                overlayLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
-                overlayLayer.lineWidth = 1.5
-                overlayLayer.lineDashPattern = nil
-                overlayLayer.lineCap = .round
-                overlayLayer.lineJoin = .round
-                overlayLayer.path = overlayVectorBezierPath(
-                    overlayDocument,
-                    in: contentView.bounds
-                ).cgPath
-                overlayLayer.isHidden = false
-            } else {
-                overlayLayer.path = nil
-                overlayLayer.isHidden = true
-            }
+            applyOverlayDocument(
+                overlayDocument,
+                to: overlayLayer,
+                in: contentView.bounds
+            )
             titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
             titleLayer.cornerRadius = 11
         }
@@ -4443,18 +4463,7 @@ final class MultiCamPreviewView: UIView {
                 applyGridStrokeStyle(gridLayer)
             }
             overlayLayer.frame = bounds
-            if let overlayDocument, !overlayDocument.isEmpty {
-                overlayLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.88).cgColor
-                overlayLayer.lineWidth = 1.5
-                overlayLayer.lineDashPattern = nil
-                overlayLayer.lineCap = .round
-                overlayLayer.lineJoin = .round
-                overlayLayer.path = overlayVectorBezierPath(overlayDocument, in: bounds).cgPath
-                overlayLayer.isHidden = false
-            } else {
-                overlayLayer.path = nil
-                overlayLayer.isHidden = true
-            }
+            applyOverlayDocument(overlayDocument, to: overlayLayer, in: bounds)
         }
 
         func installContentOverlay(_ overlay: UIView) {

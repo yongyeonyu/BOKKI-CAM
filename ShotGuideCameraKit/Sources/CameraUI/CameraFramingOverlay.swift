@@ -182,7 +182,8 @@ public struct CameraFramingOverlay: View {
                     }
                 }
                 if projectedPath.closed { path.closeSubpath() }
-                let style = pathStrokeStyles[pathIndex] ?? .defaultPath
+                let style = pathStrokeStyles[pathIndex]
+                    ?? CameraOverlayStrokeStyle(vectorPath: sourcePath)
                 context.stroke(
                     path,
                     with: .color(style.color.swiftUIColor),

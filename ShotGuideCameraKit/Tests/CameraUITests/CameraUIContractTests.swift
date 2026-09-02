@@ -1,3 +1,4 @@
+import CameraContracts
 import CoreGraphics
 import XCTest
 @testable import CameraUI
@@ -120,5 +121,17 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(decoded, layers)
         XCTAssertEqual(style.dash, [7, 2])
         XCTAssertEqual(style.lineWidth, 3.5)
+
+        let vectorStyle = CameraOverlayStrokeStyle(vectorPath: OverlayVectorPath(
+            points: [.init(x: 0, y: 0), .init(x: 1, y: 1)],
+            closed: true,
+            lineWidth: 4,
+            kind: .line,
+            strokeColor: .cyan,
+            dashPattern: [2, 4]
+        ))
+        XCTAssertEqual(vectorStyle.color, CameraOverlayColor(red: 0.16, green: 0.86, blue: 1))
+        XCTAssertEqual(vectorStyle.lineWidth, 4)
+        XCTAssertEqual(vectorStyle.dash, [2, 4])
     }
 }

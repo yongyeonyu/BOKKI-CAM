@@ -3,6 +3,7 @@ import AVKit
 import enum CameraCore.CameraMode
 import enum CameraCore.MultiCameraRole
 import struct CameraCore.OverlayNormalizedPoint
+import struct CameraCore.OverlayVectorColor
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
@@ -1825,7 +1826,7 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
     }
 }
 
-private struct OverlayBezierHandle: Equatable {
+private struct OverlayPathPointHandle: Equatable {
     let pathIndex: Int
     let pointIndex: Int
 }
@@ -1846,7 +1847,7 @@ private struct OverlayGridEditorView: View {
     @State private var redoHistory: [OverlayGridEditorState] = []
     @State private var gestureStart: OverlayNormalizedPoint?
     @State private var livePoints: [OverlayNormalizedPoint] = []
-    @State private var movingBezierHandle: OverlayBezierHandle?
+    @State private var movingPathPoint: OverlayPathPointHandle?
     @State private var selectedPathIndex: Int?
     @State private var errorMessage: String?
 
@@ -1862,7 +1863,7 @@ private struct OverlayGridEditorView: View {
         let initialPaths = initialDocument?.paths.filter(\.isRenderable) ?? []
         _paths = State(initialValue: initialPaths)
         _selectedPathIndex = State(
-            initialValue: initialPaths.lastIndex(where: { $0.kind == .cubicBezier })
+            initialValue: initialPaths.indices.last
         )
     }
 
@@ -1886,7 +1887,9 @@ private struct OverlayGridEditorView: View {
                 )
                 .accessibilityHidden(true)
 
-                bezierHandles(in: proxy.size)
+                pathPointHandles(in: proxy.size)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                 VStack {
                     editorTopBar
@@ -1910,6 +1913,20 @@ private struct OverlayGridEditorView: View {
                     .frame(width: 1, height: 1)
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.selectedPath")
                     .accessibilityValue(selectedPathIndex.map { String($0 + 1) } ?? "none")
+
+                Text("overlay path style")
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.style")
+                    .accessibilityValue(selectedPathStyleReadback)
+
+                Text("selected path first anchor")
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.anchor0")
+                    .accessibilityValue(selectedPathFirstAnchorReadback)
             }
         }
         .accessibilityElement(children: .contain)
@@ -1962,6 +1979,7 @@ private struct OverlayGridEditorView: View {
                         .padding(.vertical, 5)
                         .background(.black.opacity(0.72), in: Capsule())
                 }
+                strokeControls
                 HStack(spacing: 6) {
                     ForEach(OverlayGridEditorTool.allCases) { candidate in
                         toolButton(candidate)
@@ -1990,6 +2008,7 @@ private struct OverlayGridEditorView: View {
                             .font(.caption2.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.yellow)
                     }
+                    strokeControls
                     ForEach(OverlayGridEditorTool.allCases) { candidate in
                         toolButton(candidate)
                     }
@@ -2051,10 +2070,84 @@ private struct OverlayGridEditorView: View {
         .accessibilityIdentifier("shotguide.camera.overlayGrid.\(identifier)")
     }
 
+    private var strokeControls: some View {
+        HStack(spacing: 5) {
+            ColorPicker(
+                "선 색상",
+                selection: selectedPathColorBinding,
+                supportsOpacity: true
+            )
+            .labelsHidden()
+            .frame(width: 36, height: 40)
+            .disabled(selectedPathIndex == nil)
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPicker")
+
+            Button(action: cycleSelectedPathColor) {
+                Circle()
+                    .fill(swiftUIColor(activeStrokeColor))
+                    .frame(width: 24, height: 24)
+                    .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedPathIndex == nil)
+            .accessibilityLabel("선 색상 빠른 선택")
+            .accessibilityValue(activeStrokeColorName)
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPreset")
+
+            Button(action: decreaseSelectedPathWidth) {
+                Image(systemName: "minus")
+                    .frame(width: 30, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedPathIndex == nil || activeLineWidth <= 0.5)
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width.decrease")
+
+            Text(String(format: "%.1f", activeLineWidth))
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .frame(width: 38)
+                .accessibilityLabel("선 굵기")
+                .accessibilityValue(String(format: "%.1f", activeLineWidth))
+
+            Button(action: increaseSelectedPathWidth) {
+                Image(systemName: "plus")
+                    .frame(width: 30, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedPathIndex == nil || activeLineWidth >= 12)
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width.increase")
+
+            Button(action: cycleSelectedPathDash) {
+                Image(systemName: activeDashPattern.isEmpty ? "line.diagonal" : "ellipsis")
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedPathIndex == nil)
+            .accessibilityLabel("선 종류")
+            .accessibilityValue(activeDashName)
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.dash")
+
+            Button(action: toggleSelectedPathClosed) {
+                Image(systemName: selectedPathIsClosed ? "link.circle.fill" : "link.circle")
+                    .frame(width: 36, height: 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(!selectedPathCanClose)
+            .accessibilityLabel("경로 닫기")
+            .accessibilityValue(selectedPathIsClosed ? "닫힘" : "열림")
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.closed")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .background(.black.opacity(0.72), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+        .opacity(selectedPathIndex == nil ? 0.35 : 1)
+    }
+
     private var displayDocument: OverlayVectorDocument {
         var displayed = paths
         if let livePath { displayed.append(livePath) }
-        return OverlayVectorDocument(paths: displayed, version: 2)
+        return OverlayVectorDocument(paths: displayed, version: 3)
     }
 
     private var selectedPathStrokeStyles: CameraOverlayPathStrokeOverrides {
@@ -2062,9 +2155,144 @@ private struct OverlayGridEditorView: View {
         return [
             selectedPathIndex: CameraOverlayStrokeStyle(
                 color: .white,
-                lineWidth: max(4, paths[selectedPathIndex].lineWidth + 2.5)
+                lineWidth: max(4, paths[selectedPathIndex].lineWidth + 2.5),
+                dash: paths[selectedPathIndex].dashPattern
             )
         ]
+    }
+
+    private var activeStrokeColor: OverlayVectorColor {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return .pathYellow }
+        return paths[selectedPathIndex].strokeColor
+    }
+
+    private var activeLineWidth: Double {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return 1.5 }
+        return paths[selectedPathIndex].lineWidth
+    }
+
+    private var activeDashPattern: [Double] {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return [] }
+        return paths[selectedPathIndex].dashPattern
+    }
+
+    private var quickStrokeColors: [(name: String, color: OverlayVectorColor)] {
+        [
+            ("노랑", .pathYellow),
+            ("흰색", .white),
+            ("빨강", .red),
+            ("초록", .green),
+            ("청록", .cyan),
+            ("파랑", .blue)
+        ]
+    }
+
+    private var activeStrokeColorName: String {
+        quickStrokeColors.first(where: { $0.color == activeStrokeColor })?.name ?? "사용자 색상"
+    }
+
+    private var activeDashName: String {
+        switch activeDashPattern {
+        case []: "실선"
+        case [8, 5]: "점선"
+        case [2, 4]: "도트"
+        default: "사용자 패턴"
+        }
+    }
+
+    private var selectedPathIsClosed: Bool {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return false }
+        return paths[selectedPathIndex].closed
+    }
+
+    private var selectedPathCanClose: Bool {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return false }
+        return paths[selectedPathIndex].points.count >= 3
+    }
+
+    private var selectedPathStyleReadback: String {
+        guard selectedPathIndex != nil else { return "none" }
+        return "\(activeStrokeColorName)|\(String(format: "%.1f", activeLineWidth))|\(activeDashName)|\(selectedPathIsClosed ? "닫힘" : "열림")"
+    }
+
+    private var selectedPathFirstAnchorReadback: String {
+        guard let selectedPathIndex,
+              paths.indices.contains(selectedPathIndex),
+              let point = paths[selectedPathIndex].points.first else { return "none" }
+        return String(format: "%.3f,%.3f", point.x, point.y)
+    }
+
+    private var selectedPathColorBinding: Binding<Color> {
+        Binding(
+            get: { swiftUIColor(activeStrokeColor) },
+            set: { setSelectedPathColor($0) }
+        )
+    }
+
+    private func swiftUIColor(_ color: OverlayVectorColor) -> Color {
+        Color(
+            red: color.red,
+            green: color.green,
+            blue: color.blue,
+            opacity: color.alpha
+        )
+    }
+
+    private func setSelectedPathColor(_ color: Color) {
+        let resolved = UIColor(color)
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return }
+        updateSelectedPath { path in
+            replacing(
+                path,
+                strokeColor: OverlayVectorColor(
+                    red: red,
+                    green: green,
+                    blue: blue,
+                    alpha: alpha
+                )
+            )
+        }
+    }
+
+    private func cycleSelectedPathColor() {
+        let nextColor: OverlayVectorColor
+        if let index = quickStrokeColors.firstIndex(where: { $0.color == activeStrokeColor }) {
+            nextColor = quickStrokeColors[(index + 1) % quickStrokeColors.count].color
+        } else {
+            nextColor = quickStrokeColors[0].color
+        }
+        updateSelectedPath { replacing($0, strokeColor: nextColor) }
+    }
+
+    private func decreaseSelectedPathWidth() {
+        updateSelectedPath {
+            replacing($0, lineWidth: max(0.5, ($0.lineWidth * 2).rounded() / 2 - 0.5))
+        }
+    }
+
+    private func increaseSelectedPathWidth() {
+        updateSelectedPath {
+            replacing($0, lineWidth: min(12, ($0.lineWidth * 2).rounded() / 2 + 0.5))
+        }
+    }
+
+    private func cycleSelectedPathDash() {
+        let nextPattern: [Double]
+        switch activeDashPattern {
+        case []: nextPattern = [8, 5]
+        case [8, 5]: nextPattern = [2, 4]
+        default: nextPattern = []
+        }
+        updateSelectedPath { replacing($0, dashPattern: nextPattern) }
+    }
+
+    private func toggleSelectedPathClosed() {
+        guard selectedPathCanClose else { return }
+        updateSelectedPath { replacing($0, closed: !$0.closed) }
     }
 
     private var livePath: OverlayVectorPath? {
@@ -2073,16 +2301,30 @@ private struct OverlayGridEditorView: View {
             return nil
         case .freehand:
             guard livePoints.count >= 2 else { return nil }
-            return OverlayVectorPath(points: livePoints, lineWidth: 1.5, kind: .freehand)
+            return OverlayVectorPath(
+                points: livePoints,
+                lineWidth: activeLineWidth,
+                kind: .freehand,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
+            )
         case .line:
             guard livePoints.count == 2 else { return nil }
-            return OverlayVectorPath(points: livePoints, lineWidth: 1.5, kind: .line)
+            return OverlayVectorPath(
+                points: livePoints,
+                lineWidth: activeLineWidth,
+                kind: .line,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
+            )
         case .bezier:
             guard livePoints.count == 2 else { return nil }
             return OverlayVectorPath(
                 points: bezierPoints(from: livePoints[0], to: livePoints[1]),
-                lineWidth: 1.5,
-                kind: .cubicBezier
+                lineWidth: activeLineWidth,
+                kind: .cubicBezier,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
             )
         }
     }
@@ -2094,26 +2336,46 @@ private struct OverlayGridEditorView: View {
                 if tool == .select {
                     if gestureStart == nil {
                         gestureStart = point
-                        selectedPathIndex = OverlayVectorHitTester().topmostPathIndex(
-                            in: OverlayVectorDocument(paths: paths, version: 2),
-                            at: OverlayProjectedPoint(
-                                x: value.location.x,
-                                y: value.location.y
-                            ),
-                            projectionRect: OverlayProjectionRect(
-                                x: 0,
-                                y: 0,
-                                width: size.width,
-                                height: size.height
+                        if let selectedPathIndex,
+                           let handle = nearestPathPointHandle(
+                            to: value.location,
+                            in: size,
+                            pathIndices: [selectedPathIndex]
+                           ) {
+                            movingPathPoint = handle
+                            pushUndoState()
+                        } else {
+                            selectedPathIndex = OverlayVectorHitTester().topmostPathIndex(
+                                in: OverlayVectorDocument(paths: paths, version: 3),
+                                at: OverlayProjectedPoint(
+                                    x: value.location.x,
+                                    y: value.location.y
+                                ),
+                                projectionRect: OverlayProjectionRect(
+                                    x: 0,
+                                    y: 0,
+                                    width: size.width,
+                                    height: size.height
+                                )
                             )
+                        }
+                    }
+                    if let movingPathPoint {
+                        replacePathPoint(
+                            movingPathPoint,
+                            with: snapped(point, relativeTo: nil)
                         )
                     }
                     return
                 }
-                if gestureStart == nil, movingBezierHandle == nil {
+                if gestureStart == nil, movingPathPoint == nil {
                     if tool == .bezier,
-                       let handle = nearestBezierHandle(to: value.location, in: size) {
-                        movingBezierHandle = handle
+                       let handle = nearestPathPointHandle(
+                        to: value.location,
+                        in: size,
+                        pathIndices: paths.indices.filter { paths[$0].kind == .cubicBezier }
+                       ) {
+                        movingPathPoint = handle
                         selectedPathIndex = handle.pathIndex
                         pushUndoState()
                     } else {
@@ -2122,9 +2384,9 @@ private struct OverlayGridEditorView: View {
                         livePoints = [snapped]
                     }
                 }
-                if let movingBezierHandle {
-                    replaceBezierPoint(
-                        movingBezierHandle,
+                if let movingPathPoint {
+                    replacePathPoint(
+                        movingPathPoint,
                         with: snapped(point, relativeTo: nil)
                     )
                     return
@@ -2144,12 +2406,13 @@ private struct OverlayGridEditorView: View {
             }
             .onEnded { _ in
                 if tool == .select {
+                    movingPathPoint = nil
                     gestureStart = nil
                     livePoints.removeAll(keepingCapacity: false)
                     return
                 }
-                if movingBezierHandle != nil {
-                    movingBezierHandle = nil
+                if movingPathPoint != nil {
+                    movingPathPoint = nil
                     gestureStart = nil
                     livePoints.removeAll(keepingCapacity: false)
                     return
@@ -2202,8 +2465,36 @@ private struct OverlayGridEditorView: View {
         self.selectedPathIndex = paths.isEmpty ? nil : min(selectedPathIndex, paths.count - 1)
     }
 
+    private func updateSelectedPath(
+        _ transform: (OverlayVectorPath) -> OverlayVectorPath
+    ) {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return }
+        let updated = transform(paths[selectedPathIndex])
+        guard updated != paths[selectedPathIndex] else { return }
+        pushUndoState()
+        paths[selectedPathIndex] = updated
+    }
+
+    private func replacing(
+        _ path: OverlayVectorPath,
+        points: [OverlayNormalizedPoint]? = nil,
+        closed: Bool? = nil,
+        lineWidth: Double? = nil,
+        strokeColor: OverlayVectorColor? = nil,
+        dashPattern: [Double]? = nil
+    ) -> OverlayVectorPath {
+        OverlayVectorPath(
+            points: points ?? path.points,
+            closed: closed ?? path.closed,
+            lineWidth: lineWidth ?? path.lineWidth,
+            kind: path.kind,
+            strokeColor: strokeColor ?? path.strokeColor,
+            dashPattern: dashPattern ?? path.dashPattern
+        )
+    }
+
     private func save() {
-        let document = OverlayVectorDocument(paths: paths, version: 2)
+        let document = OverlayVectorDocument(paths: paths, version: 3)
         guard !document.isEmpty else { return }
         do {
             try onSave(document)
@@ -2226,48 +2517,68 @@ private struct OverlayGridEditorView: View {
     }
 
     @ViewBuilder
-    private func bezierHandles(in size: CGSize) -> some View {
+    private func pathPointHandles(in size: CGSize) -> some View {
         if let index = selectedPathIndex,
            paths.indices.contains(index),
-           paths[index].kind == .cubicBezier,
-           paths[index].points.count >= 4 {
-            let points = paths[index].points.prefix(4).map { displayPoint($0, in: size) }
-            Path { path in
-                path.move(to: points[0])
-                path.addLine(to: points[1])
-                path.move(to: points[2])
-                path.addLine(to: points[3])
+           !paths[index].points.isEmpty {
+            let sourcePath = paths[index]
+            let points = sourcePath.points.map { displayPoint($0, in: size) }
+            let handlePoints = editablePointIndices(for: sourcePath).map {
+                (index: $0, point: points[$0])
             }
-            .stroke(.yellow.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+            if sourcePath.kind == .cubicBezier, points.count >= 4 {
+                Path { path in
+                    path.move(to: points[0])
+                    path.addLine(to: points[1])
+                    path.move(to: points[2])
+                    path.addLine(to: points[3])
+                }
+                .stroke(.yellow.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+            ForEach(handlePoints, id: \.index) { item in
+                let pointIndex = item.index
+                let point = item.point
+                let isBezierControl = sourcePath.kind == .cubicBezier && (pointIndex == 1 || pointIndex == 2)
                 Circle()
-                    .fill(.yellow)
-                    .frame(width: 11, height: 11)
+                    .fill(isBezierControl ? .yellow : .white)
+                    .frame(width: isBezierControl ? 10 : 7, height: isBezierControl ? 10 : 7)
                     .overlay(Circle().stroke(.black, lineWidth: 1))
                     .position(point)
             }
         }
     }
 
-    private func nearestBezierHandle(
+    private func nearestPathPointHandle(
         to location: CGPoint,
-        in size: CGSize
-    ) -> OverlayBezierHandle? {
-        var nearest: (handle: OverlayBezierHandle, distance: CGFloat)?
-        for pathIndex in paths.indices where paths[pathIndex].kind == .cubicBezier {
-            for pointIndex in paths[pathIndex].points.indices.prefix(4) {
+        in size: CGSize,
+        pathIndices: [Int]
+    ) -> OverlayPathPointHandle? {
+        var nearest: (handle: OverlayPathPointHandle, distance: CGFloat)?
+        for pathIndex in pathIndices where paths.indices.contains(pathIndex) {
+            for pointIndex in editablePointIndices(for: paths[pathIndex]) {
                 let point = displayPoint(paths[pathIndex].points[pointIndex], in: size)
                 let distance = hypot(point.x - location.x, point.y - location.y)
                 if distance <= 28, distance < (nearest?.distance ?? .greatestFiniteMagnitude) {
-                    nearest = (OverlayBezierHandle(pathIndex: pathIndex, pointIndex: pointIndex), distance)
+                    nearest = (OverlayPathPointHandle(pathIndex: pathIndex, pointIndex: pointIndex), distance)
                 }
             }
         }
         return nearest?.handle
     }
 
-    private func replaceBezierPoint(
-        _ handle: OverlayBezierHandle,
+    private func editablePointIndices(for path: OverlayVectorPath) -> [Int] {
+        guard path.kind == .freehand, path.points.count > 12 else {
+            return Array(path.points.indices)
+        }
+        let lastIndex = path.points.count - 1
+        let stride = max(1, Int(ceil(Double(lastIndex) / 11)))
+        var indices = Array(Swift.stride(from: 0, through: lastIndex, by: stride))
+        if indices.last != lastIndex { indices.append(lastIndex) }
+        return indices
+    }
+
+    private func replacePathPoint(
+        _ handle: OverlayPathPointHandle,
         with point: OverlayNormalizedPoint
     ) {
         guard paths.indices.contains(handle.pathIndex),
@@ -2275,12 +2586,7 @@ private struct OverlayGridEditorView: View {
         let original = paths[handle.pathIndex]
         var points = original.points
         points[handle.pointIndex] = point
-        paths[handle.pathIndex] = OverlayVectorPath(
-            points: points,
-            closed: original.closed,
-            lineWidth: original.lineWidth,
-            kind: original.kind
-        )
+        paths[handle.pathIndex] = replacing(original, points: points)
     }
 
     private var measurementText: String? {

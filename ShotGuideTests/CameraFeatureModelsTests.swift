@@ -273,9 +273,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         let slotOne = OverlayVectorDocument(paths: [
             OverlayVectorPath(
                 points: [.init(x: 0, y: 0), .init(x: 1, y: 1)],
-                kind: .line
+                lineWidth: 3,
+                kind: .line,
+                strokeColor: .cyan,
+                dashPattern: [2, 4]
             )
-        ], version: 2)
+        ], version: 3)
         let slotFive = OverlayVectorDocument(paths: [
             OverlayVectorPath(
                 points: [
@@ -286,7 +289,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 ],
                 kind: .cubicBezier
             )
-        ], version: 2)
+        ], version: 3)
 
         var library = try store.replace(slotOne, in: .one, library: .empty)
         library = try store.replace(slotFive, in: .five, library: library)
@@ -294,6 +297,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(reloaded.configuredSlots, [.one, .five])
         XCTAssertEqual(reloaded.document(for: .one), slotOne)
         XCTAssertEqual(reloaded.document(for: .five), slotFive)
+        XCTAssertEqual(reloaded.document(for: .one)?.paths.first?.strokeColor, .cyan)
+        XCTAssertEqual(reloaded.document(for: .one)?.paths.first?.dashPattern, [2, 4])
         XCTAssertThrowsError(
             try store.replace(.init(), in: .two, library: library)
         )

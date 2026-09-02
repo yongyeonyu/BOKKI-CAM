@@ -1,3 +1,4 @@
+import CameraContracts
 import CoreGraphics
 import Foundation
 
@@ -39,6 +40,19 @@ public struct CameraOverlayStrokeStyle: Codable, Equatable, Sendable {
             guard value.isFinite, value > 0 else { return nil }
             return min(value, 100)
         }
+    }
+
+    public init(vectorPath: OverlayVectorPath) {
+        self.init(
+            color: CameraOverlayColor(
+                red: vectorPath.strokeColor.red,
+                green: vectorPath.strokeColor.green,
+                blue: vectorPath.strokeColor.blue,
+                alpha: vectorPath.strokeColor.alpha
+            ),
+            lineWidth: vectorPath.lineWidth,
+            dash: vectorPath.dashPattern
+        )
     }
 
     public static let defaultGrid = CameraOverlayStrokeStyle(

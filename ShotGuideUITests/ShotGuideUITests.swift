@@ -284,6 +284,12 @@ final class ShotGuideUITests: XCTestCase {
         let selectedPath = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.editor.selectedPath")
             .firstMatch
+        let styleReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.style")
+            .firstMatch
+        let anchorReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.anchor0")
+            .firstMatch
         let header = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.header")
             .firstMatch
@@ -295,17 +301,27 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
         XCTAssertTrue(selectedPath.waitForExistence(timeout: 10))
+        XCTAssertTrue(styleReadback.waitForExistence(timeout: 10))
+        XCTAssertTrue(anchorReadback.waitForExistence(timeout: 10))
         XCTAssertTrue(header.waitForExistence(timeout: 10))
         XCTAssertTrue(topActions.waitForExistence(timeout: 10))
-        XCTAssertGreaterThan(header.frame.minY, topActions.frame.maxY + 8)
         if app.frame.width < 600 {
+            XCTAssertGreaterThan(header.frame.minY, topActions.frame.maxY + 8)
             XCTAssertFalse(app.staticTexts["방향"].exists)
+        } else {
+            XCTAssertFalse(header.frame.insetBy(dx: -8, dy: -8).intersects(topActions.frame))
         }
         XCTAssertTrue(save.waitForExistence(timeout: 10))
         XCTAssertFalse(save.isEnabled)
 
-        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.34))
-        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.62))
+        let startOffset = isSimulator
+            ? CGVector(dx: 0.24, dy: 0.34)
+            : CGVector(dx: 0.12, dy: 0.25)
+        let start = canvas.coordinate(withNormalizedOffset: startOffset)
+        let endOffset = isSimulator
+            ? CGVector(dx: 0.76, dy: 0.62)
+            : CGVector(dx: 0.60, dy: 0.60)
+        let end = canvas.coordinate(withNormalizedOffset: endOffset)
         start.press(
             forDuration: 0.05,
             thenDragTo: end,
@@ -340,8 +356,22 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(select.waitForExistence(timeout: 10))
         XCTAssertTrue(delete.waitForExistence(timeout: 10))
         select.tap()
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)).tap()
+        let selectionOffset = isSimulator
+            ? CGVector(dx: 0.5, dy: 0.48)
+            : CGVector(dx: 0.36, dy: 0.425)
+        canvas.coordinate(withNormalizedOffset: selectionOffset).tap()
         XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        let anchorDestinationOffset = isSimulator
+            ? CGVector(dx: 0.25, dy: 0.25)
+            : CGVector(dx: 0.16, dy: 0.20)
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: canvas.coordinate(withNormalizedOffset: anchorDestinationOffset),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let expectedAnchor = isSimulator ? "0.250,0.250" : "0.160,0.200"
+        XCTAssertTrue(waitForAccessibilityValue(expectedAnchor, in: anchorReadback, timeout: 10))
         XCTAssertTrue(delete.isEnabled)
         delete.tap()
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
@@ -350,6 +380,20 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
         redo.tap()
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+
+        let colorPreset = app.buttons["shotguide.camera.overlayGrid.style.colorPreset"]
+        let widthIncrease = app.buttons["shotguide.camera.overlayGrid.style.width.increase"]
+        let dash = app.buttons["shotguide.camera.overlayGrid.style.dash"]
+        let closed = app.buttons["shotguide.camera.overlayGrid.style.closed"]
+        XCTAssertTrue(colorPreset.waitForExistence(timeout: 10))
+        XCTAssertTrue(widthIncrease.waitForExistence(timeout: 10))
+        XCTAssertTrue(dash.waitForExistence(timeout: 10))
+        XCTAssertTrue(closed.waitForExistence(timeout: 10))
+        colorPreset.tap()
+        widthIncrease.tap()
+        dash.tap()
+        closed.tap()
+        XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
         keepScreenshot("CAM30GRID1-overlay-grid-editor")
         save.tap()
 
@@ -378,6 +422,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(editor.waitForExistence(timeout: 10))
             XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
             XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+            XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
             app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
             return
         }
@@ -387,6 +432,7 @@ final class ShotGuideUITests: XCTestCase {
         slots[0].tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
         app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
 
         grid.tap()
