@@ -3,6 +3,8 @@ import CameraLUTCore
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum CameraLUTRenderError: Error, Equatable, LocalizedError, Sendable {
     case unsupportedOneDimensionalLUT
@@ -90,6 +92,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         preparedCube: CameraPreparedLUTCube? = nil
     ) throws -> CIImage {
         try validate(colorContract)
+        let amount = LUTIntensity.clamped(intensity)
+        guard amount > 0, lut.descriptor.identifier != "identity" else { return source }
         let expectedFingerprint = Self.fingerprint(of: lut)
         let prepared = if let preparedCube,
                           preparedCube.fingerprint == expectedFingerprint {
@@ -110,7 +114,6 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         guard var output = filter.outputImage else {
             throw CameraLUTRenderError.outputUnavailable
         }
-        let amount = min(max(intensity, 0), 1)
         if amount < 1 {
             guard let blend = CIFilter(name: "CIBlendWithAlphaMask") else {
                 throw CameraLUTRenderError.filterUnavailable
@@ -127,18 +130,47 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         return output.cropped(to: source.extent)
     }
 
+    public func filteredImage(
+        _ source: CIImage,
+        selection: LUTSelectionSnapshot,
+        library: LUTLibrary,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        preparedCube: CameraPreparedLUTCube? = nil
+    ) throws -> CIImage {
+        let resolved = library.resolve(selection)
+        return try filteredImage(
+            source,
+            lut: resolved.lut,
+            intensity: resolved.selection.effectiveIntensity,
+            colorContract: colorContract,
+            preparedCube: preparedCube
+        )
+    }
+
     public func jpegRepresentation(
         of image: CIImage,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        quality: Double = 0.97
+        quality: Double = 0.97,
+        metadata: CGImageMetadata? = nil,
+        properties: [CFString: Any] = [:]
     ) throws -> Data {
         try validate(colorContract)
+        if metadata != nil || !properties.isEmpty {
+            return try encodedRepresentation(
+                of: image,
+                type: UTType.jpeg.identifier as CFString,
+                colorContract: colorContract,
+                quality: quality,
+                metadata: metadata,
+                properties: properties
+            )
+        }
         guard let data = context.jpegRepresentation(
             of: image,
             colorSpace: try colorSpace(for: colorContract.output),
             options: [
                 kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
-                    min(max(quality, 0), 1)
+                    LUTIntensity.clamped(quality)
             ]
         ) else {
             throw CameraLUTRenderError.outputUnavailable
@@ -149,11 +181,23 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     public func heifRepresentation(
         of image: CIImage,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        quality: Double = 0.97
+        quality: Double = 0.97,
+        metadata: CGImageMetadata? = nil,
+        properties: [CFString: Any] = [:]
     ) throws -> Data {
         try validate(colorContract)
         guard colorContract.output.bitDepth == .eight else {
             throw CameraLUTRenderError.tenBitEncodingRequiresFileDestination
+        }
+        if metadata != nil || !properties.isEmpty {
+            return try encodedRepresentation(
+                of: image,
+                type: UTType.heic.identifier as CFString,
+                colorContract: colorContract,
+                quality: quality,
+                metadata: metadata,
+                properties: properties
+            )
         }
         guard let data = context.heifRepresentation(
             of: image,
@@ -161,7 +205,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             colorSpace: try colorSpace(for: colorContract.output),
             options: [
                 kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
-                    min(max(quality, 0), 1)
+                    LUTIntensity.clamped(quality)
             ]
         ) else {
             throw CameraLUTRenderError.outputUnavailable
@@ -254,6 +298,46 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         guard descriptor.dynamicRange == .hdr || !hdrTransfer else {
             throw CameraLUTRenderError.invalidColorContract
         }
+    }
+
+    private func encodedRepresentation(
+        of image: CIImage,
+        type: CFString,
+        colorContract: CameraImageColorContract,
+        quality: Double,
+        metadata: CGImageMetadata?,
+        properties: [CFString: Any]
+    ) throws -> Data {
+        let cgImage = try createCGImage(image, colorContract: colorContract)
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            type,
+            1,
+            nil
+        ) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        var destinationProperties = properties
+        destinationProperties[kCGImageDestinationLossyCompressionQuality] = LUTIntensity.clamped(quality)
+        if let metadata {
+            CGImageDestinationAddImageAndMetadata(
+                destination,
+                cgImage,
+                metadata,
+                destinationProperties as CFDictionary
+            )
+        } else {
+            CGImageDestinationAddImage(
+                destination,
+                cgImage,
+                destinationProperties as CFDictionary
+            )
+        }
+        guard CGImageDestinationFinalize(destination) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return output as Data
     }
 
     private static func fingerprint(of lut: CubeLUT) -> UInt64 {

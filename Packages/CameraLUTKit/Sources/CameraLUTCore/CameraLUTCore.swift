@@ -19,6 +19,13 @@ public struct LUTRGB: Codable, Equatable, Sendable {
     }
 }
 
+public enum LUTIntensity {
+    public static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
+    }
+}
+
 public enum LUTSource: String, Codable, Sendable {
     case builtIn
     case userImported
@@ -48,7 +55,17 @@ public struct CubeLUT: Codable, Equatable, Sendable {
     public let values: [LUTRGB]
 
     public init(descriptor: LUTDescriptor, title: String?, domainMinimum: LUTRGB, domainMaximum: LUTRGB, values: [LUTRGB]) throws {
-        let expected = descriptor.dimension == .oneD ? descriptor.size : descriptor.size * descriptor.size * descriptor.size
+        guard descriptor.size >= 2 else { throw CubeLUTError.invalidSize }
+        let expected: Int
+        switch descriptor.dimension {
+        case .oneD:
+            expected = descriptor.size
+        case .threeD:
+            let (square, squareOverflow) = descriptor.size.multipliedReportingOverflow(by: descriptor.size)
+            let (cube, cubeOverflow) = square.multipliedReportingOverflow(by: descriptor.size)
+            guard !squareOverflow, !cubeOverflow else { throw CubeLUTError.invalidSize }
+            expected = cube
+        }
         guard values.count == expected else { throw CubeLUTError.wrongValueCount(expected: expected, actual: values.count) }
         guard domainMinimum.red < domainMaximum.red, domainMinimum.green < domainMaximum.green, domainMinimum.blue < domainMaximum.blue else { throw CubeLUTError.invalidDomain }
         self.descriptor = descriptor
@@ -173,7 +190,8 @@ public struct LUTProcessor: Sendable {
         guard rgba.count.isMultiple(of: 4) else {
             throw CubeLUTError.invalidPixelData(expected: rgba.count + (4 - rgba.count % 4), actual: rgba.count)
         }
-        let amount = min(max(intensity, 0), 1)
+        let amount = LUTIntensity.clamped(intensity)
+        guard amount > 0, lut.descriptor.identifier != "identity" else { return rgba }
         var output = Data(count: rgba.count)
         rgba.withUnsafeBytes { input in
             output.withUnsafeMutableBytes { destination in
@@ -195,8 +213,77 @@ public struct LUTProcessor: Sendable {
         return output
     }
 
+    public func apply(
+        to rgba: Data,
+        selection: LUTSelectionSnapshot,
+        library: LUTLibrary
+    ) throws -> Data {
+        let resolved = library.resolve(selection)
+        return try apply(
+            to: rgba,
+            lut: resolved.lut,
+            intensity: resolved.selection.effectiveIntensity
+        )
+    }
+
     private static func byte(_ value: Double) -> UInt8 {
         UInt8(min(max((value * 255).rounded(), 0), 255))
+    }
+}
+
+public typealias LUTSelectionSnapshot = CameraLUTSelection
+
+public extension CameraLUTSelection {
+    static func identity(generation: UInt64 = 0) -> Self {
+        Self(identifier: nil, intensity: 0, generation: generation)
+    }
+
+    var normalizedIdentifier: String {
+        guard let identifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !identifier.isEmpty,
+              identifier != "identity" else {
+            return "identity"
+        }
+        return identifier
+    }
+
+    var effectiveIntensity: Double {
+        normalizedIdentifier == "identity" ? 0 : LUTIntensity.clamped(intensity)
+    }
+
+    var canonical: Self {
+        let normalizedIdentifier = normalizedIdentifier
+        let effectiveIntensity = effectiveIntensity
+        guard normalizedIdentifier != "identity", effectiveIntensity > 0 else {
+            return .identity(generation: generation)
+        }
+        return Self(
+            identifier: normalizedIdentifier,
+            intensity: effectiveIntensity,
+            generation: generation
+        )
+    }
+}
+
+public struct LUTResolution: Equatable, Sendable {
+    public let selection: LUTSelectionSnapshot
+    public let lut: CubeLUT
+
+    public init(selection: LUTSelectionSnapshot, lut: CubeLUT) {
+        self.selection = selection
+        self.lut = lut
+    }
+}
+
+public extension MultiPhotoLUTConfiguration {
+    /// Converts the persisted take-wide configuration into the one immutable
+    /// selection consumed by every role. A disabled or missing selection is
+    /// represented by the generated identity/no-effect snapshot.
+    var lutSelectionSnapshot: LUTSelectionSnapshot {
+        CameraLUTSelection(
+            identifier: identifier,
+            intensity: intensity
+        ).canonical
     }
 }
 
@@ -206,13 +293,83 @@ public struct LUTLibrary: Sendable {
     private let values: [String: CubeLUT]
 
     public init(_ luts: [CubeLUT] = []) {
-        var values: [String: CubeLUT] = [:]
-        for lut in luts { values[lut.descriptor.identifier] = lut }
+        let identity = LUTCatalog.identity3D()
+        var values: [String: CubeLUT] = [identity.descriptor.identifier: identity]
+        for lut in luts where lut.descriptor.identifier != identity.descriptor.identifier {
+            values[lut.descriptor.identifier] = lut
+        }
         self.values = values
     }
 
     public func lut(for identifier: String) -> CubeLUT? { values[identifier] }
     public var identifiers: [String] { values.keys.sorted() }
+
+    public func resolve(_ selection: LUTSelectionSnapshot) -> LUTResolution {
+        let canonical = selection.canonical
+        guard let lut = values[canonical.normalizedIdentifier], !canonical.isIdentity else {
+            return LUTResolution(
+                selection: .identity(generation: selection.generation),
+                lut: values["identity"]!
+            )
+        }
+        return LUTResolution(selection: canonical, lut: lut)
+    }
+}
+
+/// Admits one frame at a time and keeps only the newest frame received while
+/// that frame is being processed. A completion with an old sequence cannot
+/// release or replace the current in-flight lease.
+public actor LUTLatestFrameGate<Frame: Sendable> {
+    public struct Lease: Sendable {
+        public let sequence: UInt64
+        public let frame: Frame
+
+        fileprivate init(sequence: UInt64, frame: Frame) {
+            self.sequence = sequence
+            self.frame = frame
+        }
+    }
+
+    private var nextSequence: UInt64 = 0
+    private var inFlight: Lease?
+    private var pending: Lease?
+
+    public init() {}
+
+    /// Returns a lease only when the caller may start processing immediately.
+    /// While another lease is active, the submitted frame replaces the single
+    /// pending frame and is returned by `complete(_:)`.
+    public func submit(_ frame: Frame) -> Lease? {
+        nextSequence &+= 1
+        let lease = Lease(sequence: nextSequence, frame: frame)
+        guard inFlight == nil else {
+            pending = lease
+            return nil
+        }
+        inFlight = lease
+        return lease
+    }
+
+    /// Completes the matching lease and returns the newest pending frame, if
+    /// any. A stale or repeated completion is ignored.
+    public func complete(_ lease: Lease) -> Lease? {
+        guard inFlight?.sequence == lease.sequence else { return nil }
+        if let pending {
+            self.pending = nil
+            inFlight = pending
+            return pending
+        }
+        inFlight = nil
+        return nil
+    }
+
+    public func cancel() {
+        inFlight = nil
+        pending = nil
+    }
+
+    public var isInFlight: Bool { inFlight != nil }
+    public var hasPendingFrame: Bool { pending != nil }
 }
 
 public struct CubeLUTParser: Sendable {

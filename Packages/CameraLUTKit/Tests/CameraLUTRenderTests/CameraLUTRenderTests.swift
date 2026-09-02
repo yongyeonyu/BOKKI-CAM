@@ -2,6 +2,7 @@ import CameraContracts
 import CameraLUTCore
 import CoreGraphics
 import CoreImage
+import ImageIO
 import XCTest
 @testable import CameraLUTRender
 
@@ -60,6 +61,46 @@ final class CameraLUTRenderTests: XCTestCase {
         XCTAssertEqual(half[2], 188, accuracy: 2)
         XCTAssertEqual(full[0], 0, accuracy: 1)
         XCTAssertEqual(full[2], 255, accuracy: 1)
+    }
+
+    func testIdentityAndNonFiniteIntensityReturnSourceWithoutRendering() throws {
+        let renderer = CameraLUTRenderer()
+        let source = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.6))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let identity = LUTCatalog.identity3D()
+
+        let identityOutput = try renderer.filteredImage(
+            source,
+            lut: identity,
+            intensity: 1,
+            colorContract: sRGBContract
+        )
+        let nonFiniteOutput = try renderer.filteredImage(
+            source,
+            lut: try swapRedBlueLUT(),
+            intensity: .nan,
+            colorContract: sRGBContract
+        )
+
+        XCTAssertEqual(identityOutput, source)
+        XCTAssertEqual(nonFiniteOutput, source)
+    }
+
+    func testJPEGRepresentationPreservesSuppliedImageProperties() throws {
+        let renderer = CameraLUTRenderer()
+        let source = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.6))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let data = try renderer.jpegRepresentation(
+            of: source,
+            colorContract: sRGBContract,
+            properties: [kCGImagePropertyOrientation: 6]
+        )
+        let imageSource = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let properties = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]
+        )
+
+        XCTAssertEqual((properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, 6)
     }
 
     func testColorContractsResolveSRGBP3Rec709AndHDRWorkingFormats() throws {
