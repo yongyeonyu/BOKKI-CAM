@@ -125,6 +125,7 @@ public struct ModePickerSwipeResolver {
         currentIndex: Int,
         count: Int,
         translation: Double,
+        predictedEndTranslation: Double? = nil,
         itemStride: Double = 70
     ) -> Int? {
         guard currentIndex >= 0,
@@ -133,7 +134,17 @@ public struct ModePickerSwipeResolver {
               itemStride > 0 else {
             return nil
         }
-        let rawIndex = Double(currentIndex) - translation / itemStride
+        let projectedTranslation: Double
+        if let predictedEndTranslation,
+           (translation == 0
+                || predictedEndTranslation == 0
+                || translation.sign == predictedEndTranslation.sign),
+           abs(predictedEndTranslation) > abs(translation) + itemStride * 0.25 {
+            projectedTranslation = predictedEndTranslation
+        } else {
+            projectedTranslation = translation
+        }
+        let rawIndex = Double(currentIndex) - projectedTranslation / itemStride
         return min(max(Int(rawIndex.rounded()), 0), count - 1)
     }
 }

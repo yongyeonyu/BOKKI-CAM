@@ -126,6 +126,36 @@ final class CameraInteractionReducerTests: XCTestCase {
         )
     }
 
+    func testSnapResolverUsesPredictedEndForFastFling() {
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 1,
+                count: 6,
+                translation: -24,
+                predictedEndTranslation: -220
+            ),
+            4
+        )
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 3,
+                count: 6,
+                translation: 18,
+                predictedEndTranslation: 104
+            ),
+            2
+        )
+        XCTAssertEqual(
+            ModePickerSwipeResolver.targetIndex(
+                currentIndex: 1,
+                count: 6,
+                translation: -40,
+                predictedEndTranslation: 220
+            ),
+            2
+        )
+    }
+
     func testCenterResolverUsesDragDirectionForTies() {
         let centers = ["left": 71.0, "right": 139.0]
         XCTAssertEqual(

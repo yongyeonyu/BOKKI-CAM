@@ -1677,6 +1677,9 @@ struct CameraControlsView: View {
             }
             .onChanged { value in
                 guard !isRecording else { return }
+                if modePickerCommitScheduled {
+                    cancelModePickerSnapForNewDrag()
+                }
                 if !modePickerDragging {
                     let horizontalDistance = abs(value.translation.width)
                     let verticalDistance = abs(value.translation.height)
@@ -1706,6 +1709,7 @@ struct CameraControlsView: View {
                 )
                 finishModePickerSwipe(
                     translation: value.translation.width,
+                    predictedEndTranslation: value.predictedEndTranslation.width,
                     gestureID: gestureID
                 )
             }
@@ -1784,6 +1788,7 @@ struct CameraControlsView: View {
 
     private func finishModePickerSwipe(
         translation: CGFloat,
+        predictedEndTranslation: CGFloat,
         gestureID: UUID
     ) {
         guard !modePickerCommitScheduled else { return }
@@ -1791,7 +1796,8 @@ struct CameraControlsView: View {
               let targetIndex = ModePickerSwipeResolver.targetIndex(
                   currentIndex: currentIndex,
                   count: visibleModes.count,
-                  translation: Double(translation)
+                  translation: Double(translation),
+                  predictedEndTranslation: Double(predictedEndTranslation)
               ) else {
             modePickerInteraction.reduce(
                 .cancelDrag(gestureID: gestureID),
@@ -1811,10 +1817,17 @@ struct CameraControlsView: View {
                 * CameraUIControlMetrics.modeItemStride
             modePickerCenteredID = targetMode.rawValue
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+        recordModePickerEvent(
+            "mode_gesture_snap_scheduled",
+            gestureID: gestureID,
+            source: "drag",
+            pendingMode: targetMode,
+            translation: CGSize(width: translation, height: 0),
+            predictedEndTranslation: CGSize(width: predictedEndTranslation, height: 0)
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
             guard self.modePickerDragging,
                   self.modePickerInteraction.gestureID == gestureID else {
-                self.modePickerCommitScheduled = false
                 return
             }
             self.commitModePickerSnap(targetMode, gestureID: gestureID)
@@ -1854,8 +1867,32 @@ struct CameraControlsView: View {
 
     private func clearModePickerDragOccurrence() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            guard !self.modePickerDragging else { return }
             modePickerDragOccurred = false
         }
+    }
+
+    private func cancelModePickerSnapForNewDrag() {
+        guard let gestureID = modePickerInteraction.gestureID else {
+            modePickerCommitScheduled = false
+            modePickerDragging = false
+            return
+        }
+        recordModePickerEvent(
+            "mode_gesture_cancel",
+            gestureID: gestureID,
+            source: "new_drag_during_snap",
+            pendingMode: modePickerInteraction.state.pendingMode
+        )
+        modePickerInteraction.reduce(
+            .cancelDrag(gestureID: gestureID),
+            currentMode: mode
+        )
+        modePickerCommitScheduled = false
+        modePickerDragging = false
+        modePickerHorizontalDrag = 0
+        modePickerLastTranslation = .zero
+        modePickerLastPredictedEndTranslation = .zero
     }
 
     private func handleModePickerTap(_ candidate: CameraMode) {
@@ -2077,6 +2114,7 @@ struct CameraControlsView: View {
                 )
                 finishModePickerSwipe(
                     translation: modePickerLastTranslation.width,
+                    predictedEndTranslation: modePickerLastPredictedEndTranslation.width,
                     gestureID: gestureID
                 )
             }
