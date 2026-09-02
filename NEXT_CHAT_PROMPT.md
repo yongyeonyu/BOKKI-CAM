@@ -96,4 +96,5 @@
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `c67eec82-3fda-4290-b69d-7e140d483722`; build `1.0.0 (62)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
+- iPad Pro 12.9-inch 6th generation에 build 62 archive 앱을 설치하고 `com.taption.shotguide 1.0.0 (62)` 및 launch PID `12963`을 readback 후 종료했다. 설치·launch는 통과했지만 새 센서 frame·실제 touch·저장 합격은 주장하지 않는다.
 - iPhone 14 Pro XCTest retry `/tmp/BTNFIX8311-iphone-r1.xcresult`는 runner initialization 단계 `Timed out while enabling automation mode`로 테스트 본문 전에 종료됐다. iPhone touch·sensor·save pass는 주장하지 않는다.
