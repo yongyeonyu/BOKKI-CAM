@@ -17,8 +17,8 @@
 
 ## 현재 기준선
 
-- canonical `main`: `33c201b08a9d41785e0ff48f5f219e67ad065176` — `TFREL90301 prepare TestFlight build 61`
-- build 61 release source: `33c201b08a9d41785e0ff48f5f219e67ad065176`; `HEAD == origin/main` 확인 완료.
+- canonical `main`: `4ad4148c15ef292f5b034e071f07fc51b0bc1f1c` — `TFREL90301 update release handoff`
+- build 61 release source parent: `33c201b08a9d41785e0ff48f5f219e67ad065176`; 최신 문서 반영 후에도 `HEAD == origin/main` 확인 완료.
 - 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (61)`이다.
 - build 61 Distribution export와 ASC processing은 통과했지만 `ShotGuide Internal` 연결·그룹 빌드·테스터 화면은 ASC REST API `401 NOT_AUTHORIZED`로 readback하지 못했다. 다음 채팅은 이 gate부터 live 확인한다.
 
@@ -71,7 +71,7 @@
 
 ## build 61 현재 배포 readback
 
-- source SHA: `33c201b08a9d41785e0ff48f5f219e67ad065176`; archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`.
+- source SHA: `33c201b08a9d41785e0ff48f5f219e67ad065176` (canonical main 문서 commit `4ad4148c15ef292f5b034e071f07fc51b0bc1f1c`); archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`.
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.

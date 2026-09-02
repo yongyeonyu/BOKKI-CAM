@@ -6,7 +6,7 @@ Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
-- Current canonical source: `main@33c201b08a9d41785e0ff48f5f219e67ad065176`, with `HEAD == origin/main`.
+- Current canonical source: `main@4ad4148c15ef292f5b034e071f07fc51b0bc1f1c`, with `HEAD == origin/main`; app release parent is `33c201b08a9d41785e0ff48f5f219e67ad065176`.
 - Current release: `ShotGuide 1.0.0 (61)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`.
 - IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
 - ASC readback: Delivery UUID `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`, build `61`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
