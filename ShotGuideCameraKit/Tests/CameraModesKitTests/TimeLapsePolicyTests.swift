@@ -3,15 +3,38 @@ import XCTest
 
 final class TimeLapsePolicyTests: XCTestCase {
     func testCadenceUsesSelectedFixedIntervals() {
-        for interval in [0.5, 1, 2, 5, 10] {
+        XCTAssertEqual(TimeLapseCadence.supportedCaptureIntervals, [0.5, 1, 2, 5, 10])
+        for interval in TimeLapseCadence.supportedCaptureIntervals {
             XCTAssertEqual(TimeLapseCadence(captureInterval: interval).captureInterval, interval)
         }
-        XCTAssertEqual(TimeLapseCadence(captureInterval: 4).captureInterval, 0.5)
+        XCTAssertEqual(
+            TimeLapseCadence(captureInterval: 4).captureInterval,
+            TimeLapseCadence.legacyDefaultCaptureInterval
+        )
+        XCTAssertEqual(
+            TimeLapseCadence(captureInterval: nil).captureInterval,
+            TimeLapseCadence.legacyDefaultCaptureInterval
+        )
+        XCTAssertEqual(
+            TimeLapseCadence().captureInterval,
+            TimeLapseCadence.legacyDefaultCaptureInterval
+        )
     }
 
     func testCadenceClampsPlaybackFrameRate() {
         XCTAssertEqual(TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: 0).playbackFrameRate, 1)
+        XCTAssertEqual(TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: -24).playbackFrameRate, 1)
+        XCTAssertEqual(TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: .nan).playbackFrameRate, 30)
+        XCTAssertEqual(TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: .infinity).playbackFrameRate, 30)
         XCTAssertEqual(TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: 24).playbackFrameRate, 24)
+    }
+
+    func testPlaybackDurationUsesAcceptedFrameCount() {
+        let cadence = TimeLapseCadence(captureInterval: 0.5, playbackFrameRate: 30)
+
+        XCTAssertEqual(cadence.playbackDuration(forAcceptedFrameCount: 3), 0.1, accuracy: 0.000_001)
+        XCTAssertEqual(cadence.playbackDuration(forAcceptedFrameCount: 0), 0)
+        XCTAssertEqual(cadence.playbackDuration(forAcceptedFrameCount: -1), 0)
     }
 
     func testFrameAcceptanceIsPureAndDeterministic() {
@@ -63,5 +86,58 @@ final class TimeLapsePolicyTests: XCTestCase {
             ),
             .rejectedInvalidTimestamp
         )
+        XCTAssertEqual(
+            policy.evaluate(
+                frame: TimeLapseFrameTimestamp(seconds: 2),
+                lastAcceptedFrame: TimeLapseFrameTimestamp(seconds: .nan)
+            ),
+            .rejectedInvalidTimestamp
+        )
+    }
+
+    func testReadbackPreservesCadenceAndRejectsInvalidCaptureRange() {
+        let cadence = TimeLapseCadence(captureInterval: 2, playbackFrameRate: 24)
+        let readback = TimeLapseRecordingReadback(
+            cadence: cadence,
+            firstFrame: TimeLapseFrameTimestamp(seconds: 10),
+            lastFrame: TimeLapseFrameTimestamp(seconds: 16),
+            receivedFrameCount: 100,
+            acceptedFrameCount: 4,
+            droppedFrameCount: 96
+        )
+
+        XCTAssertEqual(readback.captureDurationSeconds, 6)
+        XCTAssertEqual(readback.selectedIntervalSeconds, 2)
+        XCTAssertEqual(readback.playbackFrameRate, 24)
+        XCTAssertEqual(readback.receivedFrameCount, 100)
+        XCTAssertEqual(readback.acceptedFrameCount, 4)
+        XCTAssertEqual(readback.droppedFrameCount, 96)
+        XCTAssertEqual(readback.playbackDurationSeconds, 1.0 / 6.0, accuracy: 0.000_001)
+        XCTAssertEqual(readback.outputDurationSeconds, readback.playbackDurationSeconds)
+
+        let invalidRange = TimeLapseRecordingReadback(
+            cadence: cadence,
+            firstFrame: TimeLapseFrameTimestamp(seconds: 16),
+            lastFrame: TimeLapseFrameTimestamp(seconds: 10),
+            receivedFrameCount: -1,
+            acceptedFrameCount: -2,
+            droppedFrameCount: -3
+        )
+        XCTAssertEqual(invalidRange.captureDurationSeconds, 0)
+        XCTAssertEqual(invalidRange.receivedFrameCount, 0)
+        XCTAssertEqual(invalidRange.acceptedFrameCount, 0)
+        XCTAssertEqual(invalidRange.droppedFrameCount, 0)
+        XCTAssertEqual(invalidRange.playbackDurationSeconds, 0)
+
+        let inconsistentCounts = TimeLapseRecordingReadback(
+            cadence: cadence,
+            receivedFrameCount: 3,
+            acceptedFrameCount: 5,
+            droppedFrameCount: 5
+        )
+        XCTAssertEqual(inconsistentCounts.receivedFrameCount, 3)
+        XCTAssertEqual(inconsistentCounts.acceptedFrameCount, 3)
+        XCTAssertEqual(inconsistentCounts.droppedFrameCount, 0)
+        XCTAssertEqual(inconsistentCounts.playbackDurationSeconds, 0.125, accuracy: 0.000_001)
     }
 }

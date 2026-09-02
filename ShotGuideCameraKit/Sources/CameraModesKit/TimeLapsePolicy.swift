@@ -1,12 +1,36 @@
 public struct TimeLapseCadence: Equatable, Sendable {
+    public static let supportedCaptureIntervals: [Double] = [0.5, 1, 2, 5, 10]
+    public static let legacyDefaultCaptureInterval = 0.5
+    public static let defaultPlaybackFrameRate = 30.0
+
     public let captureInterval: Double
     public let playbackFrameRate: Double
 
-    public init(captureInterval: Double, playbackFrameRate: Double = 30) {
-        self.captureInterval = [0.5, 1, 2, 5, 10].contains(captureInterval)
-            ? captureInterval
-            : 0.5
-        self.playbackFrameRate = max(1, playbackFrameRate)
+    public init(
+        captureInterval: Double? = nil,
+        playbackFrameRate: Double = TimeLapseCadence.defaultPlaybackFrameRate
+    ) {
+        self.captureInterval = Self.resolveCaptureInterval(captureInterval)
+        self.playbackFrameRate = Self.resolvePlaybackFrameRate(playbackFrameRate)
+    }
+
+    public static func resolveCaptureInterval(_ requested: Double?) -> Double {
+        guard let requested,
+              requested.isFinite,
+              supportedCaptureIntervals.contains(requested) else {
+            return legacyDefaultCaptureInterval
+        }
+        return requested
+    }
+
+    private static func resolvePlaybackFrameRate(_ requested: Double) -> Double {
+        guard requested.isFinite else { return defaultPlaybackFrameRate }
+        return max(1, requested)
+    }
+
+    public func playbackDuration(forAcceptedFrameCount count: Int) -> Double {
+        guard count > 0 else { return 0 }
+        return Double(count) / playbackFrameRate
     }
 }
 
@@ -15,6 +39,10 @@ public struct TimeLapseFrameTimestamp: Equatable, Sendable {
 
     public init(seconds: Double) {
         self.seconds = seconds
+    }
+
+    public var isValid: Bool {
+        seconds.isFinite && seconds >= 0
     }
 }
 
@@ -36,7 +64,7 @@ public struct TimeLapseFrameAcceptancePolicy: Equatable, Sendable {
         frame: TimeLapseFrameTimestamp,
         lastAcceptedFrame: TimeLapseFrameTimestamp? = nil
     ) -> TimeLapseFrameAcceptance {
-        guard frame.seconds.isFinite, frame.seconds >= 0 else {
+        guard frame.isValid else {
             return .rejectedInvalidTimestamp
         }
 
@@ -44,14 +72,74 @@ public struct TimeLapseFrameAcceptancePolicy: Equatable, Sendable {
             return .accepted
         }
 
-        guard lastAcceptedFrame.seconds.isFinite, lastAcceptedFrame.seconds >= 0 else {
+        guard lastAcceptedFrame.isValid else {
             return .rejectedInvalidTimestamp
         }
 
         let elapsed = frame.seconds - lastAcceptedFrame.seconds
+        guard elapsed.isFinite else {
+            return .rejectedInvalidTimestamp
+        }
         guard elapsed >= 0 else {
             return .rejectedBeforePreviousFrame
         }
         return elapsed >= cadence.captureInterval ? .accepted : .rejectedBeforeInterval
+    }
+}
+
+public struct TimeLapseRecordingReadback: Codable, Equatable, Sendable {
+    public let captureDurationSeconds: Double
+    public let selectedIntervalSeconds: Double
+    public let playbackFrameRate: Double
+    public let receivedFrameCount: Int
+    public let acceptedFrameCount: Int
+    public let droppedFrameCount: Int
+    public let playbackDurationSeconds: Double
+
+    public var outputDurationSeconds: Double {
+        playbackDurationSeconds
+    }
+
+    public init(
+        cadence: TimeLapseCadence,
+        firstFrame: TimeLapseFrameTimestamp? = nil,
+        lastFrame: TimeLapseFrameTimestamp? = nil,
+        receivedFrameCount: Int,
+        acceptedFrameCount: Int,
+        droppedFrameCount: Int
+    ) {
+        let normalizedReceivedFrameCount = max(0, receivedFrameCount)
+        let normalizedAcceptedFrameCount = min(
+            max(0, acceptedFrameCount),
+            normalizedReceivedFrameCount
+        )
+        let normalizedDroppedFrameCount = min(
+            max(0, droppedFrameCount),
+            normalizedReceivedFrameCount - normalizedAcceptedFrameCount
+        )
+        self.captureDurationSeconds = Self.captureDuration(
+            firstFrame: firstFrame,
+            lastFrame: lastFrame
+        )
+        self.selectedIntervalSeconds = cadence.captureInterval
+        self.playbackFrameRate = cadence.playbackFrameRate
+        self.receivedFrameCount = normalizedReceivedFrameCount
+        self.acceptedFrameCount = normalizedAcceptedFrameCount
+        self.droppedFrameCount = normalizedDroppedFrameCount
+        self.playbackDurationSeconds = cadence.playbackDuration(
+            forAcceptedFrameCount: normalizedAcceptedFrameCount
+        )
+    }
+
+    private static func captureDuration(
+        firstFrame: TimeLapseFrameTimestamp?,
+        lastFrame: TimeLapseFrameTimestamp?
+    ) -> Double {
+        guard let firstFrame, firstFrame.isValid,
+              let lastFrame, lastFrame.isValid,
+              lastFrame.seconds >= firstFrame.seconds else {
+            return 0
+        }
+        return lastFrame.seconds - firstFrame.seconds
     }
 }
