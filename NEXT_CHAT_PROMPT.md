@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `DLPRM83101`
-- 갱신일: 2026-09-01 20:27 KST
+- 갱신일: 2026-09-03 02:55 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -17,10 +17,10 @@
 
 ## 현재 기준선
 
-- canonical `main`: `80be30312ade42daabb6698cb0f065d0e15cdaaf` — `TFRFIX8311 restore center shutter touch and build 58`
-- build 58 release source: `80be30312ade42daabb6698cb0f065d0e15cdaaf`
-- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (58)`이다.
-- build 58 배포 archive와 직접 설치에 사용한 signed app은 위 SHA에서 생성됐다. 다음 채팅은 `HEAD == origin/main`과 원격 `main`을 live 확인한다.
+- canonical `main`: `33c201b08a9d41785e0ff48f5f219e67ad065176` — `TFREL90301 prepare TestFlight build 61`
+- build 61 release source: `33c201b08a9d41785e0ff48f5f219e67ad065176`; `HEAD == origin/main` 확인 완료.
+- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (61)`이다.
+- build 61 Distribution export와 ASC processing은 통과했지만 `ShotGuide Internal` 연결·그룹 빌드·테스터 화면은 ASC REST API `401 NOT_AUTHORIZED`로 readback하지 못했다. 다음 채팅은 이 gate부터 live 확인한다.
 
 ## 완료된 최신 실기기 증거
 
@@ -35,7 +35,7 @@
 
 ## 다음 원자 아이템
 
-`BTNFIX8311`의 남은 일반 사진·영상 셔터 gate 하나만 먼저 처리한다. build 58의 iPhone/iPad 설치·launch는 통과했지만 촬영 결과 gate는 닫지 않았다.
+`BTNFIX8311`의 남은 일반 사진·영상 셔터 gate와 build 61 `ShotGuide Internal` 연결 readback을 먼저 처리한다. iPad의 사진·영상·LUT/방향 3/3은 통과했지만 iPhone Automation Mode timeout으로 iPhone 촬영·touch 결과 gate는 닫지 않았다.
 
 - 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
@@ -68,3 +68,11 @@
 - iPad Pro 12.9-inch 6th generation: CoreDevice `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`, UDID `00008112-000964980E45401E`, iOS `26.6.1`, Developer Mode/DDI/tunnel connected. `com.taption.shotguide 1.0.0 (58)` 설치와 launch PID `10753`을 확인 후 프로세스 종료.
 - 설치·launch는 통과했지만 센서 frame·실제 touch·Photos 원본·MOV decode/audio/A·V PTS는 이 작업에서 수행하지 않았다.
 - 업로드 시 `MapLibre.framework` dSYM 누락 경고가 있었으나 ASC processing은 `VALID`로 완료됐다.
+
+## build 61 현재 배포 readback
+
+- source SHA: `33c201b08a9d41785e0ff48f5f219e67ad065176`; archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`.
+- IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
+- ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
+- 자동 회귀: `/private/tmp/CAM903-current-unit-r1.xcresult` `ShotGuideTests 152/152`; UI 핵심 `/private/tmp/CAMUI82903-current-r3.xcresult` `4/4`; iPad 촬영/방향 `/private/tmp/CAM903-evidence/CAMUI90301/ipad-capture-orientation-r6.xcresult` `3/3`.

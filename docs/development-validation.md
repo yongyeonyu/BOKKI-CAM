@@ -1,15 +1,17 @@
 # ShotGuide development validation
 
-Updated: 2026-08-29
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`
+Updated: 2026-09-03
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`
 
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
-- App version used for direct device validation: `ShotGuide 1.0.0 (34)`.
-- Signed Debug build output: `/private/tmp/REL29NEXT1-signed/Build/Products/Debug-iphoneos/ShotGuide.app`.
-- iPhone 14 Pro direct install/readback: successful for bundle `com.taption.shotguide`; `devicectl device info apps` reported version `1.0.0`, bundle version `34`.
-- Launch readback: successful; `devicectl` reported PID `6658` for `ShotGuide`.
+- Current canonical source: `main@33c201b08a9d41785e0ff48f5f219e67ad065176`, with `HEAD == origin/main`.
+- Current release: `ShotGuide 1.0.0 (61)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`.
+- IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
+- ASC readback: Delivery UUID `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`, build `61`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
+- `ShotGuide Internal` group association, group build list, and tester screen remain unconfirmed because the available ASC REST API credential returned `401 NOT_AUTHORIZED`; upload/processing success does not close those gates.
+- iPad physical XCTest: photo, video, LUT/orientation `3/3` pass with portrait `2048×2732` screenshot evidence. iPhone runner stopped before the test body with `Timed out while enabling automation mode`; no iPhone touch/sensor result is claimed.
 - Signing readback: Apple Development identity, team `4FWG8XXYM7`, bundle identifier `com.taption.shotguide`.
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction remain separate gates.
