@@ -121,19 +121,22 @@ public struct MultiPhotoMemoryResult: Sendable {
     public let dataByAssetID: [String: Data]
     public let dataByDerivedAssetID: [String: Data]
     public let dataByCompositionAssetID: [String: Data]
+    public let fusionProvenance: RearUltraWideFusionProvenance?
 
     public init(
         take: MultiPhotoTake,
         manifest: MultiPhotoCaptureManifest,
         dataByAssetID: [String: Data],
         dataByDerivedAssetID: [String: Data] = [:],
-        dataByCompositionAssetID: [String: Data] = [:]
+        dataByCompositionAssetID: [String: Data] = [:],
+        fusionProvenance: RearUltraWideFusionProvenance? = nil
     ) {
         self.take = take
         self.manifest = manifest
         self.dataByAssetID = dataByAssetID
         self.dataByDerivedAssetID = dataByDerivedAssetID
         self.dataByCompositionAssetID = dataByCompositionAssetID
+        self.fusionProvenance = fusionProvenance
     }
 }
 
@@ -1453,6 +1456,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             var errors = derivativeResult.errors
             var compositionAssets: [MultiPhotoCompositionAsset] = []
             var dataByCompositionAssetID: [String: Data] = [:]
+            var fusionProvenance: RearUltraWideFusionProvenance?
             if let compositionRequest {
                 let requiredRoles: Set<MultiCameraRole> = [
                     .backUltraWide,
@@ -1497,37 +1501,93 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
                         )
                     }
-                    let dataByRole = Dictionary(
-                        uniqueKeysWithValues: capturedCompositionAssets.compactMap { asset -> (MultiCameraRole, Data)? in
-                            guard let data = staged.dataByAssetID[asset.id] else { return nil }
-                            return (asset.role, data)
+                    // baseline-v1 and non-ultra-wide requests retain the established
+                    // processor contract; measured rear fusion is only for a real
+                    // calibration profile targeting the ultra-wide canvas.
+                    if compositionRequest.targetFOV == .ultraWide,
+                       compositionRequest.calibration.version != "baseline-v1" {
+                        do {
+                            let fusion = try RearUltraWideDetailFusionCore().process(
+                                take: staged.take,
+                                dataByAssetID: staged.dataByAssetID,
+                                calibration: compositionRequest.calibration,
+                                outputFormat: outputFormat
+                            )
+                            fusionProvenance = fusion.provenance
+                            guard fusion.isDerived, let asset = fusion.asset else {
+                                errors.append(MultiPhotoManifestError(
+                                    assetID: staged.take.takeID,
+                                    role: .backUltraWide,
+                                    stage: "composition",
+                                    message: "초광각 reference-only fallback: \(fusion.fallbackReason ?? "fusion_unavailable")"
+                                ))
+                                return MultiPhotoMemoryResult(
+                                    take: staged.take,
+                                    manifest: MultiPhotoCaptureManifest(
+                                        takeID: staged.take.takeID,
+                                        plan: staged.take.plan,
+                                        commonStart: staged.take.commonStart,
+                                        phaseTimings: staged.phaseTimings,
+                                        assets: staged.take.assets,
+                                        lutConfiguration: lutConfiguration,
+                                        derivedAssets: derivativeResult.derivedAssets,
+                                        errors: errors,
+                                        fusionProvenance: fusionProvenance?.manifestRecord
+                                    ),
+                                    dataByAssetID: staged.dataByAssetID,
+                                    dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID,
+                                    fusionProvenance: fusionProvenance
+                                )
+                            }
+                            let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
+                                + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
+                            guard retainedBytes <= maximumBytes,
+                                  fusion.data.count <= maximumBytes - retainedBytes else {
+                                throw MultiPhotoCompositionError.memoryLimitExceeded
+                            }
+                            compositionAssets.append(asset)
+                            dataByCompositionAssetID[asset.id] = fusion.data
+                        } catch {
+                            errors.append(MultiPhotoManifestError(
+                                assetID: staged.take.takeID,
+                                role: .backWide,
+                                stage: "composition",
+                                message: error.localizedDescription
+                            ))
                         }
-                    )
-                    let assetIDsByRole = Dictionary(
-                        uniqueKeysWithValues: capturedCompositionAssets.map { ($0.role, $0.id) }
-                    )
-                    do {
-                        let composition = try MultiPhotoCompositionProcessor().process(
-                            originalDataByRole: dataByRole,
-                            assetIDsByRole: assetIDsByRole,
-                            request: compositionRequest,
-                            outputFormat: outputFormat
+                    } else {
+                        let dataByRole = Dictionary(
+                            uniqueKeysWithValues: capturedCompositionAssets.compactMap { asset -> (MultiCameraRole, Data)? in
+                                guard let data = staged.dataByAssetID[asset.id] else { return nil }
+                                return (asset.role, data)
+                            }
                         )
-                        let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
-                            + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
-                        guard retainedBytes <= maximumBytes,
-                              composition.data.count <= maximumBytes - retainedBytes else {
-                            throw MultiPhotoCompositionError.memoryLimitExceeded
+                        let assetIDsByRole = Dictionary(
+                            uniqueKeysWithValues: capturedCompositionAssets.map { ($0.role, $0.id) }
+                        )
+                        do {
+                            let composition = try MultiPhotoCompositionProcessor().process(
+                                originalDataByRole: dataByRole,
+                                assetIDsByRole: assetIDsByRole,
+                                request: compositionRequest,
+                                outputFormat: outputFormat
+                            )
+                            let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
+                                + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
+                            guard retainedBytes <= maximumBytes,
+                                  composition.data.count <= maximumBytes - retainedBytes else {
+                                throw MultiPhotoCompositionError.memoryLimitExceeded
+                            }
+                            compositionAssets.append(composition.asset)
+                            dataByCompositionAssetID[composition.asset.id] = composition.data
+                        } catch {
+                            errors.append(MultiPhotoManifestError(
+                                assetID: staged.take.takeID,
+                                role: .backWide,
+                                stage: "composition",
+                                message: error.localizedDescription
+                            ))
                         }
-                        compositionAssets.append(composition.asset)
-                        dataByCompositionAssetID[composition.asset.id] = composition.data
-                    } catch {
-                        errors.append(MultiPhotoManifestError(
-                            assetID: staged.take.takeID,
-                            role: .backWide,
-                            stage: "composition",
-                            message: error.localizedDescription
-                        ))
                     }
                 }
             }
@@ -1540,14 +1600,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 lutConfiguration: lutConfiguration,
                 derivedAssets: derivativeResult.derivedAssets,
                 compositionAssets: compositionAssets.isEmpty ? nil : compositionAssets,
-                errors: errors
+                errors: errors,
+                fusionProvenance: fusionProvenance?.manifestRecord
             )
             return MultiPhotoMemoryResult(
                 take: staged.take,
                 manifest: manifest,
                 dataByAssetID: staged.dataByAssetID,
                 dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID,
-                dataByCompositionAssetID: dataByCompositionAssetID
+                dataByCompositionAssetID: dataByCompositionAssetID,
+                fusionProvenance: fusionProvenance
             )
         }.value
     }

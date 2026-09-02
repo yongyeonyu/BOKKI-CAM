@@ -126,6 +126,7 @@ let package = Package(
         .target(
             name: "ImagePipeline",
             dependencies: [
+                .product(name: "CameraContracts", package: "CameraContracts"),
                 .product(name: "CameraQualityCore", package: "CameraQualityKit"),
                 .product(name: "CameraQualityRender", package: "CameraQualityKit"),
                 .product(name: "CameraMediaProcessing", package: "CameraQualityKit")

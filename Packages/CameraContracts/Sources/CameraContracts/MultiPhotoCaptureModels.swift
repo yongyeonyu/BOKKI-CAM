@@ -1272,6 +1272,130 @@ public struct MultiPhotoManifestError: Codable, Equatable, Sendable {
     }
 }
 
+/// Serializable provenance for a multi-photo fusion derivative. This contract
+/// intentionally contains no implementation-module types so manifests remain
+/// independent of ImagePipeline.
+public struct MultiPhotoFusionTransferProvenance: Codable, Equatable, Sendable {
+    public let role: MultiCameraRole
+    public let sourceAssetID: String?
+    public let disposition: String
+    public let confidence: Double
+    public let transferWeight: Double
+    public let sourceRegion: String
+    public let rejectionReason: String?
+    public let registrationOffsetX: Double
+    public let registrationOffsetY: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case role, sourceAssetID, disposition, confidence, transferWeight
+        case sourceRegion, rejectionReason, registrationOffsetX, registrationOffsetY
+    }
+
+    public init(
+        role: MultiCameraRole,
+        sourceAssetID: String? = nil,
+        disposition: String,
+        confidence: Double,
+        transferWeight: Double,
+        sourceRegion: String,
+        rejectionReason: String? = nil,
+        registrationOffsetX: Double = 0,
+        registrationOffsetY: Double = 0
+    ) {
+        self.role = role
+        self.sourceAssetID = sourceAssetID
+        self.disposition = disposition
+        self.confidence = confidence.isFinite ? min(max(confidence, 0), 1) : 0
+        self.transferWeight = transferWeight.isFinite ? min(max(transferWeight, 0), 0.78) : 0
+        self.sourceRegion = sourceRegion
+        self.rejectionReason = rejectionReason
+        self.registrationOffsetX = registrationOffsetX.isFinite
+            ? min(max(registrationOffsetX, -1), 1)
+            : 0
+        self.registrationOffsetY = registrationOffsetY.isFinite
+            ? min(max(registrationOffsetY, -1), 1)
+            : 0
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            role: try values.decode(MultiCameraRole.self, forKey: .role),
+            sourceAssetID: try values.decodeIfPresent(String.self, forKey: .sourceAssetID),
+            disposition: try values.decode(String.self, forKey: .disposition),
+            confidence: try values.decodeIfPresent(Double.self, forKey: .confidence) ?? 0,
+            transferWeight: try values.decodeIfPresent(Double.self, forKey: .transferWeight) ?? 0,
+            sourceRegion: try values.decodeIfPresent(String.self, forKey: .sourceRegion) ?? "unknown",
+            rejectionReason: try values.decodeIfPresent(String.self, forKey: .rejectionReason),
+            registrationOffsetX: try values.decodeIfPresent(Double.self, forKey: .registrationOffsetX) ?? 0,
+            registrationOffsetY: try values.decodeIfPresent(Double.self, forKey: .registrationOffsetY) ?? 0
+        )
+    }
+}
+
+/// Optional, legacy-compatible manifest record for a non-destructive rear
+/// ultra-wide detail fusion. `nil` means the take predates this contract or no
+/// fusion attempt was made.
+public struct MultiPhotoFusionProvenance: Codable, Equatable, Sendable {
+    public let algorithmVersion: String
+    public let appliedOutcome: String
+    public let fallbackReason: String?
+    public let targetFOV: MultiPhotoCompositionFOV
+    public let referenceRole: MultiCameraRole
+    public let sourceAssetIDs: [String]
+    public let transferredRoles: [MultiCameraRole]
+    public let rejectedRoles: [MultiCameraRole]
+    public let unsupportedRoles: [MultiCameraRole]
+    public let transfers: [MultiPhotoFusionTransferProvenance]
+    public let calibrationVersion: String?
+    public let referenceDimensions: MultiPhotoDimensions?
+    public let outputDimensions: MultiPhotoDimensions?
+    public let outputScale: Double
+    public let originalAssetsPreserved: Bool
+    public let generatedPixelRatio: Double
+    public let sourceMaskPolicy: String
+
+    public init(
+        algorithmVersion: String,
+        appliedOutcome: String,
+        fallbackReason: String? = nil,
+        targetFOV: MultiPhotoCompositionFOV,
+        referenceRole: MultiCameraRole,
+        sourceAssetIDs: [String],
+        transferredRoles: [MultiCameraRole],
+        rejectedRoles: [MultiCameraRole],
+        unsupportedRoles: [MultiCameraRole] = [],
+        transfers: [MultiPhotoFusionTransferProvenance],
+        calibrationVersion: String? = nil,
+        referenceDimensions: MultiPhotoDimensions? = nil,
+        outputDimensions: MultiPhotoDimensions? = nil,
+        outputScale: Double = 1,
+        originalAssetsPreserved: Bool,
+        generatedPixelRatio: Double = 0,
+        sourceMaskPolicy: String
+    ) {
+        self.algorithmVersion = algorithmVersion
+        self.appliedOutcome = appliedOutcome
+        self.fallbackReason = fallbackReason
+        self.targetFOV = targetFOV
+        self.referenceRole = referenceRole
+        self.sourceAssetIDs = sourceAssetIDs
+        self.transferredRoles = transferredRoles
+        self.rejectedRoles = rejectedRoles
+        self.unsupportedRoles = unsupportedRoles
+        self.transfers = transfers
+        self.calibrationVersion = calibrationVersion
+        self.referenceDimensions = referenceDimensions
+        self.outputDimensions = outputDimensions
+        self.outputScale = outputScale.isFinite ? min(max(outputScale, 0.1), 1) : 1
+        self.originalAssetsPreserved = originalAssetsPreserved
+        self.generatedPixelRatio = generatedPixelRatio.isFinite
+            ? min(max(generatedPixelRatio, 0), 1)
+            : 0
+        self.sourceMaskPolicy = sourceMaskPolicy
+    }
+}
+
 /// A manifest that preserves one take ID while exposing actual phase and
 /// per-sensor timestamps.  It never claims four-sensor simultaneity when the
 /// selected plan is a sequential fallback.
@@ -1285,10 +1409,11 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
     public let derivedAssets: [MultiPhotoDerivedAsset]
     public let compositionAssets: [MultiPhotoCompositionAsset]?
     public let errors: [MultiPhotoManifestError]
+    public let fusionProvenance: MultiPhotoFusionProvenance?
 
     private enum CodingKeys: String, CodingKey {
         case takeID, plan, commonStart, phaseTimings, assets, lutConfiguration
-        case derivedAssets, compositionAssets, errors
+        case derivedAssets, compositionAssets, errors, fusionProvenance
     }
 
     public init(
@@ -1300,7 +1425,8 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         lutConfiguration: MultiPhotoLUTConfiguration = .init(),
         derivedAssets: [MultiPhotoDerivedAsset] = [],
         compositionAssets: [MultiPhotoCompositionAsset]? = nil,
-        errors: [MultiPhotoManifestError] = []
+        errors: [MultiPhotoManifestError] = [],
+        fusionProvenance: MultiPhotoFusionProvenance? = nil
     ) {
         self.takeID = takeID
         self.plan = plan
@@ -1311,6 +1437,7 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         self.derivedAssets = derivedAssets
         self.compositionAssets = compositionAssets
         self.errors = errors
+        self.fusionProvenance = fusionProvenance
     }
 
     public init(from decoder: Decoder) throws {
@@ -1324,6 +1451,10 @@ public struct MultiPhotoCaptureManifest: Codable, Equatable, Sendable {
         derivedAssets = try values.decodeIfPresent([MultiPhotoDerivedAsset].self, forKey: .derivedAssets) ?? []
         compositionAssets = try values.decodeIfPresent([MultiPhotoCompositionAsset].self, forKey: .compositionAssets)
         errors = try values.decodeIfPresent([MultiPhotoManifestError].self, forKey: .errors) ?? []
+        fusionProvenance = try values.decodeIfPresent(
+            MultiPhotoFusionProvenance.self,
+            forKey: .fusionProvenance
+        )
     }
 
     public var isExactSimultaneous: Bool { plan.isExactSimultaneous }

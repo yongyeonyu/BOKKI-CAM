@@ -350,6 +350,75 @@ import Testing
     #expect(migrated.orientationResolution == nil)
 }
 
+@Test func multiPhotoManifestPersistsOptionalFusionProvenanceAndMigratesLegacyPayload() throws {
+    let plan = MultiPhotoCapturePlan(
+        kind: .simultaneous,
+        phases: [MultiPhotoCapturePhase(
+            roles: [.backUltraWide, .backWide, .backTelephoto],
+            deviceIDs: ["uw", "wide", "tele"]
+        )],
+        isExactSimultaneous: true
+    )
+    let provenance = MultiPhotoFusionProvenance(
+        algorithmVersion: "shotguide.rear3.ultrawide-detail.v1",
+        appliedOutcome: "fused",
+        targetFOV: .ultraWide,
+        referenceRole: .backUltraWide,
+        sourceAssetIDs: ["uw-asset", "wide-asset", "tele-asset"],
+        transferredRoles: [.backWide, .backTelephoto],
+        rejectedRoles: [],
+        transfers: [MultiPhotoFusionTransferProvenance(
+            role: .backTelephoto,
+            sourceAssetID: "tele-asset",
+            disposition: "transferred",
+            confidence: 0.91,
+            transferWeight: 0.61,
+            sourceRegion: "central-high-frequency",
+            registrationOffsetX: 0.015,
+            registrationOffsetY: -0.02
+        )],
+        calibrationVersion: "fixture-calibration-v1",
+        referenceDimensions: MultiPhotoDimensions(width: 4_032, height: 3_024),
+        outputDimensions: MultiPhotoDimensions(width: 4_032, height: 3_024),
+        originalAssetsPreserved: true,
+        sourceMaskPolicy: "ultraWide:full-canvas"
+    )
+    let manifest = MultiPhotoCaptureManifest(
+        takeID: "take-fusion",
+        plan: plan,
+        commonStart: CaptureClock(nanoseconds: 1),
+        fusionProvenance: provenance
+    )
+
+    let encoded = try JSONEncoder().encode(manifest)
+    let decoded = try JSONDecoder().decode(MultiPhotoCaptureManifest.self, from: encoded)
+    #expect(decoded.fusionProvenance == provenance)
+
+    var legacyObject = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    var legacyProvenance = try #require(
+        legacyObject["fusionProvenance"] as? [String: Any]
+    )
+    var legacyTransfers = try #require(
+        legacyProvenance["transfers"] as? [[String: Any]]
+    )
+    legacyTransfers[0].removeValue(forKey: "registrationOffsetX")
+    legacyTransfers[0].removeValue(forKey: "registrationOffsetY")
+    legacyProvenance["transfers"] = legacyTransfers
+    legacyObject["fusionProvenance"] = legacyProvenance
+    let legacyOffsetData = try JSONSerialization.data(withJSONObject: legacyObject)
+    let migratedOffset = try JSONDecoder().decode(
+        MultiPhotoCaptureManifest.self,
+        from: legacyOffsetData
+    )
+    #expect(migratedOffset.fusionProvenance?.transfers.first?.registrationOffsetX == 0)
+    #expect(migratedOffset.fusionProvenance?.transfers.first?.registrationOffsetY == 0)
+
+    legacyObject.removeValue(forKey: "fusionProvenance")
+    let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+    let migrated = try JSONDecoder().decode(MultiPhotoCaptureManifest.self, from: legacyData)
+    #expect(migrated.fusionProvenance == nil)
+}
+
 @Test func rollingMultiPhotoPreviewUsesCapabilityQualifiedWindowsInCanonicalOrder() {
     let roles = MultiCameraRole.allCases
     let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }
