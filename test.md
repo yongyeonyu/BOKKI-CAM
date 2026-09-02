@@ -1,0 +1,55 @@
+# ShotGuide physical-device validation ledger
+
+Updated: 2026-09-03 06:20 KST
+Source baseline: `main@5b7c29d92295e4a1e9917123f5e2a40cdef1b3af` (`origin/main` matched)
+Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
+
+## Evidence rules
+
+- Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
+- A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
+- A skipped test is recorded as capability-unavailable, not as a pass. A runner initialization failure has no test-body evidence.
+
+## Device inventory
+
+| Device | CoreDevice | UDID | Live state | Scope |
+| --- | --- | --- | --- | --- |
+| iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | connected | iPad physical gates |
+| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | available (paired), tunnel connected | iPhone physical gates; XCTest automation currently fails before body |
+
+## Verified physical gates
+
+| ID | Gate | Evidence | Result |
+| --- | --- | --- | --- |
+| `UIAUD90301` | iPad mode rail/PiP/Dynamic Type UI audit | `/private/tmp/UIAUD903-final-ui.xcresult`, 4/4; screenshots `/private/tmp/UIAUD903-final-attachments` | pass for inspected UI and semantic tree; actual VoiceOver runtime/read order separate |
+| `CAM91BEN01` | iPad exposed-mode traversal and graph idle recovery | `/private/tmp/MERGE904-all-modes.xcresult`, 1/1 | pass |
+| `DUA831CFG1` | iPad Dual Aspect source controls and shared waveform | `/private/tmp/MERGE904-dual-source-controls.xcresult`, 1/1 | pass for touch/readback; independent output save matrix separate |
+| `BTNFIX8311` | iPad ordinary photo shutter and Photos original | `/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`, 1/1 | pass |
+| `BTNFIX8311` | iPad ordinary video shutter and MOV/audio/PTS | `/private/tmp/IPADBTNFIX8311-video-r1.xcresult`, 1/1 | pass |
+| `GRDMX8311` | iPad overlay shape edit/delete/style/save | `/private/tmp/IPADGRDMX904-result-r1.xcresult`, 1/1 | pass for exercised flow |
+| `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | `/private/tmp/IPADGRDPH904-result-r10.xcresult`, 1/1 | pass for fixture flow; Photos picker source remains separate |
+| `CAMERR9041` | iPad MultiCam photo policy and background recovery | `/private/tmp/MERGE904-multicam-policy.xcresult`, `/private/tmp/MERGE904-background-recovery.xcresult`, 1/1 each | pass |
+| `TFREL90301` | build 62 iPad install and launch | `devicectl device info apps` readback `1.0.0 (62)`, launch PID `12963` | pass for install/launch only |
+
+## Open gates
+
+| ID | Gate | Current evidence | Required next evidence |
+| --- | --- | --- | --- |
+| `IPH904XCT1` | iPhone UI/touch/sensor/save XCTest | `/tmp/BTNFIX8311-iphone-r1.xcresult`; runner timed out enabling automation mode before body | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
+| `CAMUI90301` | iPhone LUT, orientation, mode rail and shutter interaction | iPhone automation timeout; no body result | iPhone physical screenshots, touch, orientation and no-overlap readback |
+| `CAM91BEN01` | iPhone all-mode, AF, lens, quality, thermal/aging | earlier selected tests pass, full current matrix and long soak incomplete | iPhone current build sensor/AF/FOV, saved raster, writer, thermal and duration evidence |
+| `MIC29ALL03` | three microphone widget independent touch transforms | source/package tests pass; no physical gesture readback | iPad/iPhone long-press, drag, pinch, rotation and bounds evidence |
+| `MCOPT82901` | `HW only` and `SW + HW` selection and Metal path | source/package/UI build evidence only | device menu selection, applied mode, preview surface, pressure/thermal/memory readback |
+| `ICL903FIX1` / `ICLOUDLOG1` | iCloud Drive log file and sync completion | exporter tests and entitlement pass; actual container file readback absent | device button touch, `ShotGuide/ShotGuideLogs` file existence, ubiquitous state, completion/error events |
+| `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; prior REST request returned `401 NOT_AUTHORIZED` | add build 62 to group, read group build list and tester screen |
+| `UIAUD90301` | physical VoiceOver runtime/read order | semantic accessibility tree only | VoiceOver enabled runtime focus/order capture |
+| `MUL831ORI1` / `MPREAR8291` | iPhone rear-three MultiPhoto orientation, capture and save | iPad capability skip; iPhone body unavailable | iPhone rear-three sensor frames, orientation, Photos assets and manifest |
+| `DUA831CFG1` | independent front/rear and rear/rear output save matrix | source-control touch pass only | per-pane MOV/Photos orientation, mirror, PTS and unsupported-combination readback |
+| `STAB3X8281` / `THRPRV8291` | long recording and preview-only thermal/power | no current duration/thermal measurement | device duration, pressure, thermal, memory, battery and recovery evidence |
+| `MODROT8311` / `CAM8290D01` / `TLCAL82801` | current orientation logs, cinematic depth/lens and calibration | current source tests pass; physical source payload unavailable | iPhone live logs, x1/x2 lens/depth/calibration payload, photo/video result and fallback reason |
+
+## Release status
+
+- Build 62 archive/export/upload and ASC processing are complete: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, `VALID`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` association, group build list, and tester screen are not complete until read back.
+- `test.md` is the physical validation ledger; implementation/design queue remains in `temp.md`.

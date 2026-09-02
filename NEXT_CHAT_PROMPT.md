@@ -8,7 +8,7 @@
 
 ## 시작 프로토콜
 
-1. 루트 `AGENTS.md`, 이 문서, `temp.md`를 전체 읽는다.
+1. 루트 `AGENTS.md`, 이 문서, `temp.md`, `test.md`를 전체 읽는다.
 2. `git status --short --branch`, `git rev-parse HEAD`, `git rev-parse origin/main`, 원격 `main`을 직접 대조한다.
 3. 임시 브랜치를 만들지 않고 `main`에서 한 번에 하나의 원자 아이템만 처리한다.
 4. dirty 변경은 사용자 소유로 보고 임의 폐기하거나 다른 아이템에 섞지 않는다.

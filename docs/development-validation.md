@@ -1,7 +1,7 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`
 
 ## Current release evidence
 
@@ -25,6 +25,8 @@ Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, 
 - Signing readback: Apple Development identity, team `4FWG8XXYM7`, bundle identifier `com.taption.shotguide`.
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction remain separate gates.
+
+Physical-device gate ledger: [`test.md`](../test.md) records device state, actual touch/sensor/save evidence, thermal/soak, VoiceOver, and TestFlight Internal readback separately from implementation queue state.
 
 ## MCOPT82901 result
 
