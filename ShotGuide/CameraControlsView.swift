@@ -138,7 +138,6 @@ struct CameraControlsView: View {
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
     @State private var showingVideoFormatPicker = false
-    @State private var showingGridDimensionPicker = false
     @State private var videoRulerDragOffset: CGFloat = 0
     @State private var videoRulerBaseIndex: Int?
     @State private var videoRulerDragging = false
@@ -300,10 +299,6 @@ struct CameraControlsView: View {
         .animation(.snappy(duration: 0.24), value: isExpanded)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
-        .sheet(isPresented: $showingGridDimensionPicker) {
-            gridDimensionPicker
-                .presentationDetents([.height(190)])
-        }
     }
 
     private var topBar: some View {
@@ -2054,7 +2049,7 @@ struct CameraControlsView: View {
             ZStack(alignment: .bottom) {
                 bottomBar
                     .frame(height: 72)
-                    .offset(y: 42)
+                    .offset(y: -41)
 
                 shutterBar
                     .offset(y: -22)
@@ -2269,10 +2264,10 @@ struct CameraControlsView: View {
         value: String,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        ScrollableSettingMenu(title: title, value: value, content: content)
+        DropdownSettingMenu(title: title, value: value, content: content)
     }
 
-    private struct ScrollableSettingMenu<Content: View>: View {
+    private struct DropdownSettingMenu<Content: View>: View {
         let title: String
         let value: String
         let content: () -> Content
@@ -2289,31 +2284,45 @@ struct CameraControlsView: View {
         }
 
         var body: some View {
-            Button {
-                isPresented = true
-            } label: {
-                VStack(spacing: 3) {
-                    Text(title)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.66))
-                    Text(value)
-                        .font(.caption.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $isPresented) {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        content()
+            VStack(spacing: 6) {
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        isPresented.toggle()
                     }
-                    .padding(12)
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.66))
+                            Text(value)
+                                .font(.caption.weight(.semibold))
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: isPresented ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .contentShape(Rectangle())
                 }
-                .frame(minWidth: 260, idealWidth: 320, maxWidth: 360, maxHeight: 360)
-                .foregroundStyle(.white)
-                .background(Color.black.opacity(0.94))
+                .buttonStyle(.plain)
+
+                if isPresented {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            content()
+                        }
+                        .padding(8)
+                    }
+                    .frame(maxHeight: 240)
+                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .foregroundStyle(.white)
+            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("\(title), \(value)")
         }
     }
@@ -2940,7 +2949,7 @@ struct CameraControlsView: View {
             }
 
             Button {
-                openGridDimensionPicker()
+                setGridDimension(CameraGridLayerKind.minimumDimension)
             } label: {
                 Label(
                     nByNGridTitle,
@@ -2949,6 +2958,21 @@ struct CameraControlsView: View {
                 )
             }
             .accessibilityIdentifier("shotguide.camera.grid.nByN")
+
+            Section("N×N 크기") {
+                ForEach(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension, id: \.self) { dimension in
+                    Button {
+                        setGridDimension(dimension)
+                    } label: {
+                        Label(
+                            "\(dimension)×\(dimension)",
+                            systemImage: settings.resolvedNByNGridDimension == dimension
+                                ? "checkmark.square.fill" : "square"
+                        )
+                    }
+                    .accessibilityIdentifier("shotguide.camera.grid.dimension.\(dimension)")
+                }
+            }
         }
     }
 
@@ -3003,51 +3027,6 @@ struct CameraControlsView: View {
             return "N×N 격자 (\(dimension)×\(dimension))"
         }
         return "N×N 격자"
-    }
-
-    private var gridDimensionBinding: Binding<Double> {
-        Binding(
-            get: {
-                Double(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)
-            },
-            set: { setGridDimension(Int($0.rounded())) }
-        )
-    }
-
-    private var gridDimensionPicker: some View {
-        VStack(spacing: 14) {
-            Text("N×N 격자")
-                .font(.headline)
-            Text("\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)×\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)")
-                .font(.title3.monospacedDigit().weight(.semibold))
-                .accessibilityValue(
-                    "\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)×\(settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension)"
-                )
-                .accessibilityIdentifier("shotguide.camera.grid.dimension.value")
-            Slider(
-                value: gridDimensionBinding,
-                in: Double(CameraGridLayerKind.minimumDimension)...Double(CameraGridLayerKind.maximumDimension),
-                step: 1
-            )
-            .tint(.white)
-            .accessibilityLabel("N×N 격자 크기")
-            .accessibilityIdentifier("shotguide.camera.grid.dimension")
-            Button("완료") {
-                showingGridDimensionPicker = false
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .padding(22)
-        .presentationBackground(.ultraThinMaterial)
-    }
-
-    private func openGridDimensionPicker() {
-        if settings.resolvedNByNGridDimension == nil {
-            settings.nByNGridDimension = CameraGridLayerKind.minimumDimension
-            settings.gridPreset = .off
-            notifySettingsChanged()
-        }
-        showingGridDimensionPicker = true
     }
 
     private func setGridDimension(_ dimension: Int) {

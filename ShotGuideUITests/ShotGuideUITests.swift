@@ -452,18 +452,9 @@ final class ShotGuideUITests: XCTestCase {
         let nByN = app.buttons["shotguide.camera.grid.nByN"]
         XCTAssertTrue(nByN.waitForExistence(timeout: 10))
         nByN.tap()
-        let dimensionValue = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.grid.dimension.value")
-            .firstMatch
-        let dimensionSlider = app.sliders["shotguide.camera.grid.dimension"]
-        XCTAssertTrue(dimensionValue.waitForExistence(timeout: 10))
-        XCTAssertTrue(dimensionSlider.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("5×5", in: dimensionValue, timeout: 10))
-        dimensionSlider.adjust(toNormalizedSliderPosition: 1)
-        XCTAssertTrue(waitForAccessibilityValue("32×32", in: dimensionValue, timeout: 10))
-        let done = app.buttons["완료"]
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
-        done.tap()
+        let dimension32 = app.buttons["shotguide.camera.grid.dimension.32"]
+        XCTAssertTrue(dimension32.waitForExistence(timeout: 10))
+        dimension32.tap()
         XCTAssertTrue(waitForAccessibilityValue("32×32 + 오버레이 그리드 1", in: grid, timeout: 10))
 
         grid.tap()
@@ -776,10 +767,14 @@ final class ShotGuideUITests: XCTestCase {
         let lensStrip = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.lensStrip")
             .firstMatch
+        let recent = app.buttons["shotguide.camera.recent"]
+        let flip = app.buttons["shotguide.camera.flip"]
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         XCTAssertTrue(modeLabel.waitForExistence(timeout: 10))
         XCTAssertTrue(lensStrip.waitForExistence(timeout: 10))
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        XCTAssertTrue(flip.waitForExistence(timeout: 10))
         XCTAssertEqual(modePicker.value as? String, "photo")
         XCTAssertLessThan(lensStrip.frame.midY, modePicker.frame.midY)
         XCTAssertLessThan(abs(lensStrip.frame.midX - app.frame.midX), 30)
@@ -791,6 +786,17 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
         XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
+        for sideControl in [recent, flip] {
+            XCTAssertFalse(
+                sideControl.frame.intersects(modePicker.frame),
+                "좌우 촬영 컨트롤이 모드 변경 영역과 겹치면 안 됩니다."
+            )
+            XCTAssertLessThan(
+                abs(sideControl.frame.midY - capture.frame.midY),
+                2,
+                "좌우 촬영 컨트롤은 중앙 셔터와 같은 기준선이어야 합니다."
+            )
+        }
 
         for modeID in simulatorDemoModeIDs {
             XCTAssertTrue(
