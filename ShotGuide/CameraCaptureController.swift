@@ -3206,6 +3206,22 @@ final class CameraCaptureController: ObservableObject {
                     )
                 }
                 : .empty
+            var photoAssetRoleByID: [String: String] = [:]
+            for asset in memoryResult.take.assets {
+                photoAssetRoleByID[asset.id] = asset.role.rawValue
+                if let derivedAsset = memoryResult.manifest.derivedAssets.first(
+                    where: { $0.originalAssetID == asset.id }
+                ) {
+                    photoAssetRoleByID[derivedAsset.id] = asset.role.rawValue
+                }
+            }
+            if let compositionAsset = memoryResult.manifest.compositionAssets?.first {
+                photoAssetRoleByID[compositionAsset.id] = compositionAsset.referenceRole.rawValue
+            }
+            let photoAssetReadback = await readMultiPhotoPhotoLibraryAssets(
+                identifiers: saveSummary.identifiers,
+                rolesByAssetID: photoAssetRoleByID
+            )
             let manifestURL = try persistMultiPhotoManifest(
                 memoryResult,
                 photoLibraryIdentifiers: saveSummary.identifiers,
@@ -3302,6 +3318,7 @@ final class CameraCaptureController: ObservableObject {
                 "composition=\(compositionAsset?.id ?? "none")",
                 "photos=\(saveSummary.identifiers.count)",
                 "expectedPhotos=\(saveSummary.expectedCount)",
+                "photoAssets=\(photoAssetReadback)",
                 "failures=\(saveSummary.failures.count)"
             ].joined(separator: ";")
             CameraDiagnostics.shared.record("multi_photo_capture_completed", fields: [
@@ -6626,6 +6643,52 @@ final class CameraCaptureController: ObservableObject {
         let isJPEG = data.count >= 2 && data[data.startIndex] == 0xFF
             && data[data.index(after: data.startIndex)] == 0xD8
         return "ShotGuide-\(assetID).\(isJPEG ? "jpg" : "heic")"
+    }
+
+    private func readMultiPhotoPhotoLibraryAssets(
+        identifiers: [String: String],
+        rolesByAssetID: [String: String]
+    ) async -> String {
+        guard !identifiers.isEmpty else { return "" }
+        var entries: [String] = []
+        for (assetID, localIdentifier) in identifiers.sorted(by: { $0.key < $1.key }) {
+            let role = rolesByAssetID[assetID] ?? assetID
+            guard let asset = PHAsset.fetchAssets(
+                withLocalIdentifiers: [localIdentifier],
+                options: nil
+            ).firstObject else {
+                entries.append("\(role):missing")
+                continue
+            }
+            let imageReadback = await requestMultiPhotoAssetImageReadback(for: asset)
+            entries.append([
+                role,
+                "\(asset.pixelWidth)x\(asset.pixelHeight)",
+                "orientation=\(imageReadback.orientation)",
+                "bytes=\(imageReadback.bytes)"
+            ].joined(separator: ":"))
+        }
+        return entries.joined(separator: ",")
+    }
+
+    private func requestMultiPhotoAssetImageReadback(
+        for asset: PHAsset
+    ) async -> (orientation: UInt32, bytes: Int) {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.version = .current
+            options.deliveryMode = .highQualityFormat
+            options.isNetworkAccessAllowed = false
+            PHImageManager.default().requestImageDataAndOrientation(
+                for: asset,
+                options: options
+            ) { data, _, orientation, _ in
+                continuation.resume(returning: (
+                    orientation: orientation.rawValue,
+                    bytes: data?.count ?? 0
+                ))
+            }
+        }
     }
 
     private func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {

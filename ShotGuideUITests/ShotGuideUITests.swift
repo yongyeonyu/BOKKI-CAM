@@ -2516,6 +2516,23 @@ final class ShotGuideUITests: XCTestCase {
                 multiPhotoIntegerField("photos", in: value),
                 savesToPhotos ? expected.count : 0
             )
+            if savesToPhotos {
+                let photoAssets = multiPhotoCSVField("photoAssets", in: value)
+                XCTAssertEqual(
+                    photoAssets.count,
+                    expected.count,
+                    "Photos asset readback 수가 선택 role 수와 다릅니다: \(value)"
+                )
+                for role in expected {
+                    let roleReadbacks = photoAssets.filter { $0.hasPrefix(role + ":") }
+                    XCTAssertEqual(roleReadbacks.count, 1, "\(role) Photos readback이 없습니다: \(value)")
+                    if let roleReadback = roleReadbacks.first {
+                        XCTAssertTrue(roleReadback.contains("x"), "\(role) pixel size readback이 없습니다.")
+                        XCTAssertTrue(roleReadback.contains(":orientation="), "\(role) orientation readback이 없습니다.")
+                        XCTAssertTrue(roleReadback.contains(":bytes="), "\(role) image data readback이 없습니다.")
+                    }
+                }
+            }
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         }
     }
