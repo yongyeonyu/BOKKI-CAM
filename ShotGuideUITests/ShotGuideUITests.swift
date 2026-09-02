@@ -143,7 +143,7 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
     }
 
-    func testCameraUIRotatesAsOneSurfaceWithoutControlOverlapOnSimulator() throws {
+    func testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "방향 UI geometry 검증은 simulator에서 실행합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
 
@@ -183,33 +183,44 @@ final class ShotGuideUITests: XCTestCase {
             in: readback,
             timeout: 10
         ))
-        XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
-        keepScreenshot("CAMUI82902 portrait whole UI")
-
-        let cases: [(UIDeviceOrientation, String, Int, String)] = [
-            (.landscapeLeft, "landscapeLeft", 90, "landscapeRight"),
-            (.landscapeRight, "landscapeRight", -90, "landscapeLeft")
+        let referenceFrames = [
+            controls.frame,
+            capture.frame,
+            modePicker.frame,
+            topActions.frame,
+            expandedPanel.frame
         ]
-        for (orientation, physical, physicalAngle, interfaceOrientation) in cases {
+        XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
+        keepScreenshot("ORI31TXT01 portrait fixed UI")
+
+        let cases: [(UIDeviceOrientation, String, Int)] = [
+            (.landscapeLeft, "landscapeLeft", 90),
+            (.landscapeRight, "landscapeRight", -90)
+        ]
+        for (orientation, physical, physicalAngle) in cases {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(waitForAccessibilityValue(
-                "\(physical)|\(physicalAngle)|portrait|\(interfaceOrientation)|0",
+                "\(physical)|\(physicalAngle)|portrait|portrait|\(physicalAngle)",
                 in: readback,
                 timeout: 10
             ))
-            let screen = app.windows.firstMatch.frame
-            XCTAssertGreaterThan(screen.width, screen.height)
-            XCTAssertGreaterThan(controls.frame.width, controls.frame.height)
-            for element in [controls, capture, modePicker, topActions, expandedPanel] {
-                XCTAssertTrue(
-                    screen.insetBy(dx: -1, dy: -1).contains(element.frame),
-                    "가로 화면 밖으로 벗어난 컨트롤: \(element.identifier)"
-                )
+            let currentFrames = [
+                controls.frame,
+                capture.frame,
+                modePicker.frame,
+                topActions.frame,
+                expandedPanel.frame
+            ]
+            for (current, reference) in zip(currentFrames, referenceFrames) {
+                XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
+                XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
+                XCTAssertEqual(current.width, reference.width, accuracy: 1)
+                XCTAssertEqual(current.height, reference.height, accuracy: 1)
             }
+            XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
             XCTAssertFalse(capture.frame.intersects(modePicker.frame))
-            XCTAssertLessThanOrEqual(expandedPanel.frame.height, 100)
             XCTAssertLessThanOrEqual(expandedPanel.frame.maxY, modePicker.frame.minY + 1)
-            keepScreenshot("CAMUI82902 \(physical) whole UI")
+            keepScreenshot("ORI31TXT01 \(physical) fixed UI")
         }
     }
 
@@ -706,7 +717,9 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "photo",
-            "-ShotGuideUITestCaptureReliability"
+            "-ShotGuideUITestCaptureReliability",
+            "-camera.output.storagePolicy",
+            "originalAndProcessed"
         ]
         launchAndAssertSurface()
 
@@ -1332,7 +1345,10 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "photo",
-            "-ShotGuideUITestSkipPhotoSave"
+            "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestOrientation",
+            "-camera.orientation.lock",
+            "portrait"
         ]
         launchAndAssertSurface()
 
@@ -1361,9 +1377,36 @@ final class ShotGuideUITests: XCTestCase {
         lutFrontPortrait.lifetime = .keepAlways
         add(lutFrontPortrait)
 
+        let controls = app.otherElements["shotguide.camera.controls"]
+        let capture = app.buttons["shotguide.capture"]
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let expandedPanel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.expandedPanel")
+            .firstMatch
+        let orientationReadback = app.staticTexts["shotguide.camera.orientationReadback"]
+        for element in [controls, capture, modePicker, expandedPanel, orientationReadback] {
+            XCTAssertTrue(element.waitForExistence(timeout: 10))
+        }
+        let referenceFrames = [controls.frame, capture.frame, modePicker.frame, expandedPanel.frame]
+
         XCUIDevice.shared.orientation = .landscapeRight
-        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue(
+            "landscapeRight|-90|portrait|portrait|-90",
+            in: orientationReadback,
+            timeout: 10
+        ))
         RunLoop.current.run(until: Date().addingTimeInterval(2))
+        let currentFrames = [controls.frame, capture.frame, modePicker.frame, expandedPanel.frame]
+        for (current, reference) in zip(currentFrames, referenceFrames) {
+            XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
+            XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
+            XCTAssertEqual(current.width, reference.width, accuracy: 1)
+            XCTAssertEqual(current.height, reference.height, accuracy: 1)
+        }
+        XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
+        XCTAssertFalse(capture.frame.intersects(modePicker.frame))
         let lutLandscape = XCTAttachment(screenshot: app.screenshot())
         lutLandscape.name = "ShotGuide LUT enabled landscape"
         lutLandscape.lifetime = .keepAlways

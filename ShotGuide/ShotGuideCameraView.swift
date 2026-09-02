@@ -458,9 +458,6 @@ struct GuideEditorView: View {
 
                 if !isCreatorPromptEditing {
                     cameraControlsSurface(
-                        width: proxy.size.width,
-                        height: proxy.size.height,
-                        top: 0,
                         isPortrait: portraitLayout
                     )
                 }
@@ -785,12 +782,7 @@ struct GuideEditorView: View {
         camera.stop()
     }
 
-    private func cameraControlsSurface(
-        width: CGFloat,
-        height: CGFloat,
-        top: CGFloat,
-        isPortrait: Bool
-    ) -> some View {
+    private func cameraControlsSurface(isPortrait: Bool) -> some View {
         CameraControlsView(
             mode: modeBinding,
             settings: settingsBinding,
@@ -840,8 +832,7 @@ struct GuideEditorView: View {
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock
         )
-        .frame(width: width, height: height)
-        .position(x: width / 2, y: top + height / 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var cameraContentRotationDegrees: Double {

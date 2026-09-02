@@ -1722,7 +1722,7 @@ struct CameraControlsView: View {
             title: modeDisplayTitle(candidate),
             selectionProgress: selectionProgress,
             selectedUsesLightText: candidate.usesVideoShutter,
-            contentRotationDegrees: contentRotationDegrees
+            contentRotationDegrees: 0
         )
     }
 
@@ -2082,7 +2082,6 @@ struct CameraControlsView: View {
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .font(.system(size: 23, weight: .semibold))
-                        .rotationEffect(.degrees(contentRotationDegrees))
                         .frame(width: 52, height: 52)
                         .background(.black.opacity(0.42), in: Circle())
                 }
@@ -2119,12 +2118,10 @@ struct CameraControlsView: View {
                 recentThumbnail
                     .resizable()
                     .scaledToFill()
-                    .rotationEffect(.degrees(contentRotationDegrees))
             } else {
                 Image(systemName: "photo.on.rectangle")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.82))
-                    .rotationEffect(.degrees(contentRotationDegrees))
             }
         }
         .frame(width: 52, height: 52)

@@ -2884,6 +2884,7 @@ final class CameraCaptureController: ObservableObject {
                                     ? "shotguide_depth_background_lut"
                                     : "shotguide_lut_final"
                             ]) { _, new in new },
+                            photoPayload: nativeResult.photoPayload,
                             saveToPhotos: shouldSaveFinalPhoto,
                             metadataSnapshot: metadataSnapshot
                         )
@@ -2912,6 +2913,7 @@ final class CameraCaptureController: ObservableObject {
                                     "lutFallback": "apple_default_color",
                                     "nativeOriginalPreserved": "false"
                                 ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
                                 saveToPhotos: shouldSaveFinalPhoto,
                                 metadataSnapshot: metadataSnapshot
                             )
@@ -3715,6 +3717,7 @@ final class CameraCaptureController: ObservableObject {
                                 "nativeOriginalPreserved": String(nativeOriginalSaved),
                                 "pipeline": "shotguide_cinematic_depth_background_lut"
                             ]) { _, new in new },
+                            photoPayload: nativeResult.photoPayload,
                             saveToPhotos: shouldSaveToPhotos,
                             codec: photoCodec,
                             metadataSnapshot: metadataSnapshot
@@ -3747,6 +3750,7 @@ final class CameraCaptureController: ObservableObject {
                                     "lutFallback": "native_original",
                                     "nativeOriginalPreserved": String(shouldSaveToPhotos)
                                 ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
                                 saveToPhotos: shouldSaveToPhotos,
                                 codec: photoCodec,
                                 metadataSnapshot: metadataSnapshot

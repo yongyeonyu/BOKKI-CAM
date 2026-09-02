@@ -796,6 +796,7 @@ actor CameraCaptureService {
         _ data: Data,
         mode: CameraMode,
         metadata: [String: String],
+        photoPayload: PhotoCapturePayload? = nil,
         saveToPhotos: Bool? = nil,
         codec: CapturePhotoCodec? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
@@ -814,7 +815,8 @@ actor CameraCaptureService {
             data: embeddedData,
             mode: mode,
             capturedAt: metadataSnapshot.capturedAt,
-            metadata: metadata.merging(metadataSnapshot.mediaFields) { current, _ in current }
+            metadata: metadata.merging(metadataSnapshot.mediaFields) { current, _ in current },
+            photoPayload: photoPayload
         )
         if saveToPhotos ?? currentSettings.saveToPhotos {
             try Task.checkCancellation()
