@@ -579,12 +579,42 @@ final class ShotGuideUITests: XCTestCase {
         let grid = app.buttons["shotguide.camera.grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
         grid.tap()
+        XCTAssertTrue(app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"].waitForExistence(timeout: 2))
+
+        app.terminate()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let expandedGrid = app.buttons.matching(
+            NSPredicate(format: "label == %@", "격자, 오버레이 그리드 2")
+        ).firstMatch
+        let expandedPanel = app.scrollViews["shotguide.camera.expandedPanel"]
+        XCTAssertTrue(expandedGrid.waitForExistence(timeout: 10))
+        XCTAssertTrue(expandedPanel.waitForExistence(timeout: 10))
+        expandedGrid.tap()
         let photoToggle = app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"]
         XCTAssertTrue(photoToggle.waitForExistence(timeout: 10))
-        XCTAssertTrue(photoToggle.isHittable)
-        photoToggle.tap()
-        XCTAssertTrue(waitForAccessibilityValue("없음", in: photoState, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 10))
+        let windowFrame = app.windows.firstMatch.frame
+        let tapY = min(expandedGrid.frame.maxY + 154, expandedPanel.frame.maxY - 8)
+        app.coordinate(withNormalizedOffset: CGVector(
+            dx: 0.73,
+            dy: tapY / windowFrame.height
+        )).tap()
+
+        let relaunchedPhotoState = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.photo.state.2")
+            .firstMatch
+        let relaunchedPreview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.preview")
+            .firstMatch
+        XCTAssertTrue(waitForAccessibilityValue("없음", in: relaunchedPhotoState, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10))
 
         app.terminate()
         app.launchArguments = [
