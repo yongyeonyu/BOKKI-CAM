@@ -1,7 +1,7 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `IPADCAP904`, `IPADUI9041`
 
 ## Current release evidence
 
@@ -12,6 +12,7 @@ Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`
 - ASC readback: Delivery UUID `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`, build `61`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
 - `ShotGuide Internal` group association, group build list, and tester screen remain unconfirmed because the available ASC REST API credential returned `401 NOT_AUTHORIZED`; upload/processing success does not close those gates.
 - iPad physical XCTest: photo, video, LUT/orientation `3/3` pass with portrait `2048×2732` screenshot evidence. iPhone runner stopped before the test body with `Timed out while enabling automation mode`; no iPhone touch/sensor result is claimed.
+- iPad capability/UI XCTest: capability/resource/sensor `3/3` and all available mode ready + Dual Aspect source controls + shutter mode label `3/3` pass on `main@c3fea40`; results are `/private/tmp/IPADCAP904-result-r1.xcresult` and `/private/tmp/IPADUI904-result-r1.xcresult`. Attachments read back iPad `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 unavailable, tier maximum, buffer 8, encoder 2; screenshots are 2048×2732.
 - Signing readback: Apple Development identity, team `4FWG8XXYM7`, bundle identifier `com.taption.shotguide`.
 
 TestFlight processing, beta-group linkage, device installation, installed-build readback, launch, live sensor output, and touch interaction remain separate gates.

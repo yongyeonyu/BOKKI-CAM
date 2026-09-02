@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `DLPRM83101`
-- 갱신일: 2026-09-03 02:55 KST
+- 갱신일: 2026-09-03 03:27 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -32,6 +32,7 @@
 - `CAM91SHT14`: 셔터와 mode-picker gesture 충돌을 수정했다. MultiPhoto 실제 촬영 15.056초 1/1 pass로 3-role 저장과 idle 복귀를 확인했고, recent/shutter/flip 시작 모드 drag도 14.701초 1/1 pass였다.
 - 핵심 증거: `/tmp/CAM91GAT05-modes.xcresult`, `/tmp/CAM91LUT09-lut.xcresult`, `/tmp/CAM91MUL12-multiphoto.xcresult`, `/tmp/CAM91AFF13-focus.xcresult`, `/tmp/CAM91SHT16-capture.xcresult`, `/tmp/CAM91SHT16-mode-drag.xcresult`.
 - build 58 직접 설치·launch: iPhone `C44AF739-127D-572D-AD83-417C7E879045`와 iPad `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`에 `com.taption.shotguide 1.0.0 (58)` 설치를 readback했고, launch PID `19594`·`10753`을 확인한 뒤 발열 방지를 위해 프로세스만 종료했다. 실제 touch·sensor frame·사진/영상 저장 gate는 별도 미완료다.
+- iPad build 61 실제 touch 추가 검증: `IPADCAP904` capability/resource/sensor 3/3(`/private/tmp/IPADCAP904-result-r1.xcresult`) 및 `IPADUI9041` 전체 mode ready·Dual Aspect source controls·셔터 내부 mode label 3/3(`/private/tmp/IPADUI904-result-r1.xcresult`)을 `main@c3fea40`에서 확인했다. capability attachment는 `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 미지원, tier maximum·buffer 8·encoder 2를 기록한다. 화면 첨부는 2048×2732이며 상단 설정과 셔터/모드 rail 비중첩을 육안 확인했다.
 
 ## 다음 원자 아이템
 
@@ -75,4 +76,4 @@
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
-- 자동 회귀: `/private/tmp/CAM903-current-unit-r1.xcresult` `ShotGuideTests 152/152`; UI 핵심 `/private/tmp/CAMUI82903-current-r3.xcresult` `4/4`; iPad 촬영/방향 `/private/tmp/CAM903-evidence/CAMUI90301/ipad-capture-orientation-r6.xcresult` `3/3`.
+- 자동 회귀: `/private/tmp/CAM903-current-unit-r1.xcresult` `ShotGuideTests 152/152`; UI 핵심 `/private/tmp/CAMUI82903-current-r3.xcresult` `4/4`; iPad 촬영/방향 `/private/tmp/CAM903-evidence/CAMUI90301/ipad-capture-orientation-r6.xcresult` `3/3`; iPad photo/video/LUT `/private/tmp/CAM904-ipad-capture-r2.xcresult` `3/3`; iPad capability `/private/tmp/IPADCAP904-result-r1.xcresult` `3/3`; iPad UI `/private/tmp/IPADUI904-result-r1.xcresult` `3/3`.
