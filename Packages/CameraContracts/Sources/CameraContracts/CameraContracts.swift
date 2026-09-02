@@ -179,6 +179,19 @@ public struct CameraSourceToDisplayTransform: Codable, Equatable, Sendable {
         )
     }
 
+    public func displayAspectRatio(sourceWidth: Int, sourceHeight: Int) -> CGFloat {
+        let sourceBounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(max(sourceWidth, 1)),
+            height: CGFloat(max(sourceHeight, 1))
+        )
+        let displayBounds = sourceBounds.applying(CGAffineTransform(
+            rotationAngle: CGFloat(rotationDegrees * .pi / 180)
+        ))
+        return abs(displayBounds.width) / max(abs(displayBounds.height), 1)
+    }
+
     private var quarterTurns: Int {
         ((Int((rotationDegrees / 90).rounded()) % 4) + 4) % 4
     }
@@ -922,6 +935,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
     public let hostTimestamp: CaptureClock
     public let presentationTimestampDeltaNanoseconds: Int64
     public let hostTimestampDeltaNanoseconds: Int64
+    public let orientationResolution: CameraOrientationResolution?
 
     /// Kept for manifests created before the two clock domains were split.
     public var timestampDeltaNanoseconds: Int64 { hostTimestampDeltaNanoseconds }
@@ -931,6 +945,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         case presentationTimestampDeltaNanoseconds
         case hostTimestampDeltaNanoseconds
         case timestampDeltaNanoseconds
+        case orientationResolution
     }
 
     public init(
@@ -941,7 +956,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         captureTimestamp: CaptureClock,
         hostTimestamp: CaptureClock? = nil,
         presentationTimestampDeltaNanoseconds: Int64,
-        hostTimestampDeltaNanoseconds: Int64
+        hostTimestampDeltaNanoseconds: Int64,
+        orientationResolution: CameraOrientationResolution? = nil
     ) {
         self.id = id
         self.role = role
@@ -951,6 +967,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         self.hostTimestamp = hostTimestamp ?? captureTimestamp
         self.presentationTimestampDeltaNanoseconds = presentationTimestampDeltaNanoseconds
         self.hostTimestampDeltaNanoseconds = hostTimestampDeltaNanoseconds
+        self.orientationResolution = orientationResolution
     }
 
     public init(
@@ -960,7 +977,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         url: URL,
         captureTimestamp: CaptureClock,
         hostTimestamp: CaptureClock? = nil,
-        timestampDeltaNanoseconds: Int64
+        timestampDeltaNanoseconds: Int64,
+        orientationResolution: CameraOrientationResolution? = nil
     ) {
         self.init(
             id: id,
@@ -970,7 +988,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
             captureTimestamp: captureTimestamp,
             hostTimestamp: hostTimestamp,
             presentationTimestampDeltaNanoseconds: timestampDeltaNanoseconds,
-            hostTimestampDeltaNanoseconds: timestampDeltaNanoseconds
+            hostTimestampDeltaNanoseconds: timestampDeltaNanoseconds,
+            orientationResolution: orientationResolution
         )
     }
 
@@ -981,7 +1000,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         url: URL,
         captureTimestamp: CaptureClock,
         hostTimestamp: CaptureClock? = nil,
-        commonStart: CaptureClock
+        commonStart: CaptureClock,
+        orientationResolution: CameraOrientationResolution? = nil
     ) {
         let resolvedHostTimestamp = hostTimestamp ?? captureTimestamp
         self.init(
@@ -992,7 +1012,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
             captureTimestamp: captureTimestamp,
             hostTimestamp: resolvedHostTimestamp,
             presentationTimestampDeltaNanoseconds: commonStart.offset(to: captureTimestamp),
-            hostTimestampDeltaNanoseconds: commonStart.offset(to: resolvedHostTimestamp)
+            hostTimestampDeltaNanoseconds: commonStart.offset(to: resolvedHostTimestamp),
+            orientationResolution: orientationResolution
         )
     }
 
@@ -1014,6 +1035,10 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
             Int64.self,
             forKey: .hostTimestampDeltaNanoseconds
         ) ?? legacyDelta ?? 0
+        orientationResolution = try values.decodeIfPresent(
+            CameraOrientationResolution.self,
+            forKey: .orientationResolution
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1030,6 +1055,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         )
         try values.encode(hostTimestampDeltaNanoseconds, forKey: .hostTimestampDeltaNanoseconds)
         try values.encode(hostTimestampDeltaNanoseconds, forKey: .timestampDeltaNanoseconds)
+        try values.encodeIfPresent(orientationResolution, forKey: .orientationResolution)
     }
 }
 

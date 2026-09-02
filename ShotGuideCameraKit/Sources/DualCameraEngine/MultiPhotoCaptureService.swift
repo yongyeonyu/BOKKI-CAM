@@ -54,17 +54,20 @@ public struct MultiPhotoPreviewPixelFrame: @unchecked Sendable {
     public let presentationTimestamp: CaptureClock
     public let sourceGeneration: UInt64
     public let receivedUptimeNanoseconds: UInt64
+    public let orientationResolution: CameraOrientationResolution
 
     public init(
         pixelBuffer: CVPixelBuffer,
         presentationTimestamp: CaptureClock,
         sourceGeneration: UInt64,
-        receivedUptimeNanoseconds: UInt64
+        receivedUptimeNanoseconds: UInt64,
+        orientationResolution: CameraOrientationResolution
     ) {
         self.pixelBuffer = pixelBuffer
         self.presentationTimestamp = presentationTimestamp
         self.sourceGeneration = sourceGeneration
         self.receivedUptimeNanoseconds = receivedUptimeNanoseconds
+        self.orientationResolution = orientationResolution
     }
 }
 
@@ -86,6 +89,7 @@ public struct MultiPhotoFocusState: Sendable {
     public let isHardwareLocked: Bool
     public let minimumFocusDistanceMillimeters: Int?
     public let updatedUptimeNanoseconds: UInt64
+    public let orientationResolution: CameraOrientationResolution
 
     public init(
         role: MultiCameraRole,
@@ -94,7 +98,8 @@ public struct MultiPhotoFocusState: Sendable {
         devicePoint: CGPoint,
         isHardwareLocked: Bool,
         minimumFocusDistanceMillimeters: Int? = nil,
-        updatedUptimeNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        updatedUptimeNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds,
+        orientationResolution: CameraOrientationResolution
     ) {
         self.role = role
         self.phase = phase
@@ -103,6 +108,7 @@ public struct MultiPhotoFocusState: Sendable {
         self.isHardwareLocked = isHardwareLocked
         self.minimumFocusDistanceMillimeters = minimumFocusDistanceMillimeters
         self.updatedUptimeNanoseconds = updatedUptimeNanoseconds
+        self.orientationResolution = orientationResolution
     }
 }
 
@@ -681,12 +687,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         )
                     }
                 }
-                for (role, output) in self.previewDataOutputs {
+                for output in self.previewDataOutputs.values {
                     if let connection = output.connection(with: .video) {
-                        self.applyPreviewVideoTransform(
-                            to: connection,
-                            role: role
-                        )
+                        self.applyRawPreviewVideoTransform(to: connection)
                     }
                 }
                 for configured in self.configuredOutputs {
@@ -983,6 +986,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             ])
             return
         }
+        let frameOrientationResolution = orientationResolution(for: role)
         let pixelHandler = eventLock.withLock { storedPreviewPixelFrameHandler }
         pixelHandler?(
             role,
@@ -990,7 +994,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 pixelBuffer: pixelBuffer,
                 presentationTimestamp: clock,
                 sourceGeneration: sourceGeneration,
-                receivedUptimeNanoseconds: now
+                receivedUptimeNanoseconds: now,
+                orientationResolution: frameOrientationResolution
             )
         )
 
@@ -1021,7 +1026,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         if compositionPreviewEnabled,
            let compositionHandler = previewHandlers.2,
            now - (previewCompositionLastEncodedUptime[role] ?? 0) >= 200_000_000,
-           let previewData = makeCompositionPreviewData(from: pixelBuffer) {
+           let previewData = makeCompositionPreviewData(
+               from: pixelBuffer,
+               orientationResolution: frameOrientationResolution
+           ) {
             previewCompositionLastEncodedUptime[role] = now
             compositionHandler(role, previewData, clock, sourceGeneration)
         }
@@ -1030,7 +1038,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         guard now - (previewLastEncodedUptime[role] ?? 0) >= 500_000_000,
               let handler = previewHandlers.0,
               shouldUseJPEGFallback else { return }
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let image = orientedPreviewImage(
+            from: pixelBuffer,
+            orientationResolution: frameOrientationResolution
+        )
         guard let data = previewImageContext.jpegRepresentation(
             of: image,
             colorSpace: CGColorSpaceCreateDeviceRGB(),
@@ -1040,8 +1051,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         handler(role, data, clock)
     }
 
-    private func makeCompositionPreviewData(from pixelBuffer: CVPixelBuffer) -> Data? {
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
+    private func makeCompositionPreviewData(
+        from pixelBuffer: CVPixelBuffer,
+        orientationResolution: CameraOrientationResolution
+    ) -> Data? {
+        let image = orientedPreviewImage(
+            from: pixelBuffer,
+            orientationResolution: orientationResolution
+        )
         let extent = image.extent.integral
         guard !extent.isEmpty else { return nil }
         let scale = min(1, 640 / max(extent.width, extent.height))
@@ -1053,6 +1070,39 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             colorSpace: CGColorSpaceCreateDeviceRGB(),
             options: [:]
         )
+    }
+
+    private func orientedPreviewImage(
+        from pixelBuffer: CVPixelBuffer,
+        orientationResolution: CameraOrientationResolution
+    ) -> CIImage {
+        Self.applying(
+            orientationResolution.previewTransform,
+            to: CIImage(cvPixelBuffer: pixelBuffer)
+        )
+    }
+
+    private static func applying(
+        _ transform: CameraSourceToDisplayTransform,
+        to image: CIImage
+    ) -> CIImage {
+        // A CVPixelBuffer-backed CIImage uses the source coordinate space, so
+        // apply the forward source-to-display rotation directly.
+        var result = image.transformed(by: CGAffineTransform(
+            rotationAngle: CGFloat(transform.rotationDegrees * .pi / 180)
+        ))
+        result = result.transformed(by: CGAffineTransform(
+            translationX: -result.extent.minX,
+            y: -result.extent.minY
+        ))
+        if transform.mirrorsHorizontally {
+            result = result.oriented(.upMirrored)
+            result = result.transformed(by: CGAffineTransform(
+                translationX: -result.extent.minX,
+                y: -result.extent.minY
+            ))
+        }
+        return result
     }
 
     private func recordDroppedPreviewFrameOnQueue(
@@ -1332,7 +1382,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 captureTimestamp: item.presentationTimestamp,
                 hostTimestamp: item.hostTimestamp,
                 presentationTimestampDeltaNanoseconds: presentationStart.offset(to: item.presentationTimestamp),
-                hostTimestampDeltaNanoseconds: commonStart.offset(to: item.hostTimestamp)
+                hostTimestampDeltaNanoseconds: commonStart.offset(to: item.hostTimestamp),
+                orientationResolution: item.orientationResolution
             ))
             dataByAssetID[assetID] = item.data
         }
@@ -1851,11 +1902,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             }
             session.addOutputWithNoConnections(dataOutput)
             let dataConnection = AVCaptureConnection(inputPorts: [port], output: dataOutput)
-            applyPreviewVideoTransform(
-                to: dataConnection,
-                role: role,
-                rotationAngle: CGFloat(orientation.previewAngle)
-            )
+            applyRawPreviewVideoTransform(to: dataConnection)
             guard session.canAddConnection(dataConnection) else {
                 throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
             }
@@ -2158,6 +2205,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    private func applyRawPreviewVideoTransform(to connection: AVCaptureConnection) {
+        if connection.isVideoRotationAngleSupported(0) {
+            connection.videoRotationAngle = 0
+        }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+    }
+
     private func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
         guard usesHorizonLevelRotation else { return videoRotationAngle }
         return CGFloat(sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle))
@@ -2166,6 +2223,36 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func captureRotationAngle(for role: MultiCameraRole) -> CGFloat {
         guard usesHorizonLevelRotation else { return videoRotationAngle }
         return CGFloat(sensorOrientationSnapshots[role]?.captureAngle ?? Double(videoRotationAngle))
+    }
+
+    private func orientationResolution(for role: MultiCameraRole) -> CameraOrientationResolution {
+        let position: CameraPosition = role == .front ? .front : .back
+        let appliedCaptureRotationDegrees = configuredOutputs
+            .first(where: { $0.role == role })?
+            .output
+            .connection(with: .video)
+            .map { Double($0.videoRotationAngle) }
+        let sensor = sensorOrientationSnapshots[role] ?? SensorUprightSnapshot(
+            role: role,
+            position: position,
+            deviceType: "unavailable",
+            previewAngle: Double(videoRotationAngle),
+            captureAngle: Double(videoRotationAngle),
+            supportsMirroring: role == .front,
+            mirrorsByDefault: role == .front,
+            orientationEpoch: orientationEpoch,
+            source: .unavailable
+        )
+        return CameraOrientationResolution(
+            sensor: sensor,
+            canvas: .followDevice,
+            mirror: sensor.supportsMirroring && sensor.mirrorsByDefault,
+            physicalOrientation: physicalOrientation,
+            previewRotationDegrees: Double(previewRotationAngle(for: role)),
+            captureRotationDegrees: appliedCaptureRotationDegrees
+                ?? Double(captureRotationAngle(for: role)),
+            orientationEpoch: orientationEpoch
+        )
     }
 
     private func appliedPreviewFrameDurationNanosecondsOnQueue(
@@ -2418,10 +2505,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         fromDisplayPoint point: CGPoint,
         role: MultiCameraRole
     ) -> CGPoint {
-        MultiPhotoFocusPointMapper.devicePoint(
+        let resolution = orientationResolution(for: role)
+        return MultiPhotoFocusPointMapper.devicePoint(
             fromDisplayPoint: point,
-            videoRotationDegrees: Double(videoRotationAngle),
-            isMirrored: role == .front
+            videoRotationDegrees: resolution.previewRotationDegrees,
+            isMirrored: resolution.mirror
         )
     }
 
@@ -2439,7 +2527,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             displayPoint: displayPoint,
             devicePoint: devicePoint,
             isHardwareLocked: hardwareLocked,
-            minimumFocusDistanceMillimeters: minimumFocusDistanceMillimeters
+            minimumFocusDistanceMillimeters: minimumFocusDistanceMillimeters,
+            orientationResolution: orientationResolution(for: role)
         )
         let handler = eventLock.withLock { storedFocusStateHandler }
         handler?(state)
@@ -3839,6 +3928,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     }
                     for configured in outputs {
                         let delegateID = UUID().uuidString
+                        let orientationResolution = self.orientationResolution(for: configured.role)
                         let delegate = MultiPhotoDelegate(
                             role: configured.role,
                             deviceID: configured.deviceID,
@@ -3846,7 +3936,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                 width: Int(configured.output.maxPhotoDimensions.width),
                                 height: Int(configured.output.maxPhotoDimensions.height)
                             ),
-                            fallbackTimestamp: fallbackTimestamp
+                            fallbackTimestamp: fallbackTimestamp,
+                            orientationResolution: orientationResolution
                         ) { result in
                             self.queue.async {
                                 self.activeDelegates.removeValue(forKey: delegateID)
@@ -3881,6 +3972,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "height": String(settings.maxPhotoDimensions.height),
                             "quality": String(settings.photoQualityPrioritization.rawValue),
                             "readiness": String(configured.output.captureReadiness.rawValue),
+                            "capture_rotation": String(orientationResolution.captureRotationDegrees),
+                            "orientation_epoch": String(orientationResolution.orientationEpoch),
+                            "mirrored": String(orientationResolution.captureTransform.mirrorsHorizontally),
                             "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
                             "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
                             "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled)
@@ -4217,6 +4311,7 @@ private struct CapturedPhoto: Sendable {
     let data: Data
     let presentationTimestamp: CaptureClock
     let hostTimestamp: CaptureClock
+    let orientationResolution: CameraOrientationResolution
 }
 
 private final class PreviewFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -4316,6 +4411,7 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
     private let deviceID: String
     private let appliedPhotoDimensions: MultiPhotoDimensions
     private let fallbackTimestamp: CaptureClock
+    private let orientationResolution: CameraOrientationResolution
     private let completion: (Result<CapturedPhoto, Error>) -> Void
     private var data: Data?
     private var timestamp: CaptureClock?
@@ -4328,12 +4424,14 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
         deviceID: String,
         appliedPhotoDimensions: MultiPhotoDimensions,
         fallbackTimestamp: CaptureClock,
+        orientationResolution: CameraOrientationResolution,
         completion: @escaping (Result<CapturedPhoto, Error>) -> Void
     ) {
         self.role = role
         self.deviceID = deviceID
         self.appliedPhotoDimensions = appliedPhotoDimensions
         self.fallbackTimestamp = fallbackTimestamp
+        self.orientationResolution = orientationResolution
         self.completion = completion
         super.init()
     }
@@ -4374,7 +4472,8 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
                 appliedPhotoDimensions: appliedPhotoDimensions,
                 data: data,
                 presentationTimestamp: timestamp ?? fallbackTimestamp,
-                hostTimestamp: hostTimestamp ?? fallbackTimestamp
+                hostTimestamp: hostTimestamp ?? fallbackTimestamp,
+                orientationResolution: orientationResolution
             ))
         } else {
             result = .failure(MultiPhotoCaptureError.captureFailed("사진 데이터가 없습니다."))

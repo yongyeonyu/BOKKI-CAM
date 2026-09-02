@@ -1289,7 +1289,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONSerialization.data(withJSONObject: legacyObject)
         )
 
-        XCTAssertEqual(decoded.schemaVersion, 6)
+        XCTAssertEqual(decoded.schemaVersion, 7)
         XCTAssertEqual(decoded.take.takeID, "resume-take")
         XCTAssertEqual(decoded.take.assets.map(\.role), roles)
         XCTAssertEqual(Set(decoded.assetFiles.keys), Set(assets.map(\.id)))

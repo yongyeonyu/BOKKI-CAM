@@ -18,6 +18,10 @@
             "value" : "1"
           },
           {
+            "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_ORIENTATION",
+            "value" : "1"
+          },
+          {
             "key" : "SHOTGUIDE_RUN_MULTI_PHOTO_SOAK",
             "value" : "1"
           },
@@ -51,6 +55,7 @@
         "ShotGuideUITests/testMultiPhotoRearPreviewReliabilityWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoFocusMatrixWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoCaptureSelectionMatrixWhenExplicitlyRequested",
+        "ShotGuideUITests/testMultiPhotoOrientationMatrixOnIPadWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoSoakOneMinuteWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoSoakFiveMinutesWhenExplicitlyRequested",
         "ShotGuideUITests/testMultiPhotoSoakTwentyMinutesWhenExplicitlyRequested"

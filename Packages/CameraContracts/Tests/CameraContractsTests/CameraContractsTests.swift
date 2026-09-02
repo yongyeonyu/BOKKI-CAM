@@ -289,6 +289,67 @@ import Testing
     #expect((0 ... 1).contains(arbitrary.y))
 }
 
+@Test func sourceToDisplayTransformResolvesDisplayedAspectRatioAfterRotation() {
+    let landscapeSource = CameraSourceToDisplayTransform(
+        rotationDegrees: 0,
+        mirrorsHorizontally: false
+    )
+    let portraitDisplay = CameraSourceToDisplayTransform(
+        rotationDegrees: 90,
+        mirrorsHorizontally: false
+    )
+    let mirroredPortraitDisplay = CameraSourceToDisplayTransform(
+        rotationDegrees: 270,
+        mirrorsHorizontally: true
+    )
+
+    #expect(abs(landscapeSource.displayAspectRatio(sourceWidth: 1920, sourceHeight: 1080) - (16.0 / 9.0)) < 0.0001)
+    #expect(abs(portraitDisplay.displayAspectRatio(sourceWidth: 1920, sourceHeight: 1080) - (9.0 / 16.0)) < 0.0001)
+    #expect(abs(mirroredPortraitDisplay.displayAspectRatio(sourceWidth: 1920, sourceHeight: 1080) - (9.0 / 16.0)) < 0.0001)
+}
+
+@Test func multiPhotoAssetPersistsRoleSpecificOrientationAndMigratesLegacyPayload() throws {
+    let sensor = SensorUprightSnapshot(
+        role: .front,
+        position: .front,
+        deviceType: "front",
+        previewAngle: 270,
+        captureAngle: 90,
+        supportsMirroring: true,
+        mirrorsByDefault: true,
+        orientationEpoch: 12,
+        revision: 3
+    )
+    let orientation = CameraOrientationResolution(
+        sensor: sensor,
+        canvas: .followDevice,
+        mirror: true,
+        physicalOrientation: .landscapeRight,
+        previewRotationDegrees: 270,
+        captureRotationDegrees: 90,
+        orientationEpoch: 12
+    )
+    let asset = MultiPhotoAsset(
+        id: "front-photo",
+        role: .front,
+        deviceID: "front",
+        url: URL(string: "memory://take/front")!,
+        captureTimestamp: CaptureClock(nanoseconds: 100),
+        timestampDeltaNanoseconds: 0,
+        orientationResolution: orientation
+    )
+
+    let encoded = try JSONEncoder().encode(asset)
+    let decoded = try JSONDecoder().decode(MultiPhotoAsset.self, from: encoded)
+    #expect(decoded.orientationResolution == orientation)
+
+    var legacyObject = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacyObject.removeValue(forKey: "orientationResolution")
+    let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+    let migrated = try JSONDecoder().decode(MultiPhotoAsset.self, from: legacyData)
+    #expect(migrated.orientationResolution == nil)
+}
+
 @Test func rollingMultiPhotoPreviewUsesCapabilityQualifiedWindowsInCanonicalOrder() {
     let roles = MultiCameraRole.allCases
     let devices = roles.map { MultiCameraDevice(id: $0.rawValue, role: $0) }

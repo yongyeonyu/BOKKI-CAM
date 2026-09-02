@@ -3055,12 +3055,26 @@ final class CameraCaptureController: ObservableObject {
                 .reduce(into: [MultiCameraRole]()) { roles, role in
                     if !roles.contains(role) { roles.append(role) }
                 }
+            let orientationReadback = memoryResult.take.assets.map { asset in
+                guard let orientation = asset.orientationResolution else {
+                    return "\(asset.role.rawValue):missing"
+                }
+                return [
+                    asset.role.rawValue,
+                    String(Int(orientation.previewRotationDegrees.rounded())),
+                    String(Int(orientation.captureRotationDegrees.rounded())),
+                    orientation.mirror ? "1" : "0",
+                    orientation.physicalOrientation.rawValue,
+                    String(orientation.orientationEpoch)
+                ].joined(separator: ":")
+            }.joined(separator: ",")
             multiPhotoCaptureReadbackValue = [
                 "state=completed",
                 "selected=\(selectedRoles.map(\.rawValue).joined(separator: ","))",
                 "staged=\(stagedRoles.map(\.rawValue).joined(separator: ","))",
                 "saved=\(memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","))",
                 "savedCount=\(memoryResult.take.assets.count)",
+                "orientations=\(orientationReadback)",
                 "composition=\(compositionAsset?.id ?? "none")",
                 "photos=\(saveSummary.identifiers.count)",
                 "expectedPhotos=\(saveSummary.expectedCount)",
@@ -3076,6 +3090,7 @@ final class CameraCaptureController: ObservableObject {
                 "selected_roles": selectedRoles.map(\.rawValue).joined(separator: ","),
                 "saved_roles": memoryResult.take.assets.map(\.role.rawValue).joined(separator: ","),
                 "saved_count": String(memoryResult.take.assets.count),
+                "orientations": orientationReadback,
                 "composition_asset_id": compositionAsset?.id ?? "none",
                 "composition_fov": compositionAsset?.targetFOV.rawValue ?? "none",
                 "photo_library_saved_count": String(saveSummary.identifiers.count),
@@ -8132,7 +8147,7 @@ final class CameraCaptureController: ObservableObject {
 }
 
 private struct StoredMultiPhotoManifest: Encodable {
-    let schemaVersion = 4
+    let schemaVersion = 5
     let take: MultiPhotoTake
     let captureManifest: MultiPhotoCaptureManifest
     let photoLibraryIdentifiers: [String: String]
@@ -8189,7 +8204,7 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
         recoveryAttemptCount: Int = 0,
         lastRecoveryAttemptAt: Date? = nil
     ) {
-        schemaVersion = 6
+        schemaVersion = 7
         self.take = take
         self.phaseTimings = phaseTimings
         self.assetFiles = assetFiles

@@ -2305,6 +2305,142 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testMultiPhotoOrientationMatrixOnIPadWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_MULTI_PHOTO_ORIENTATION"] == "1",
+            "SHOTGUIDE_RUN_MULTI_PHOTO_ORIENTATION=1인 iPad 실행에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "MultiPhoto 방향 합격 판정은 실제 iPad에서만 수행합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestMultiPhotoReliability",
+            "-ShotGuideUITestOrientation"
+        ]
+        launchAndAssertSurface()
+        try skipUnsupportedMultiPhotoIfNeeded()
+
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.preview")
+            .firstMatch
+        let orientationReadback = app.staticTexts["shotguide.camera.orientationReadback"]
+        let captureReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.captureReadback")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        for element in [preview, orientationReadback, captureReadback, capture] {
+            XCTAssertTrue(element.waitForExistence(timeout: 20))
+        }
+
+        let cases: [(UIDeviceOrientation, String)] = [
+            (.portrait, "portrait"),
+            (.landscapeLeft, "landscapeLeft"),
+            (.portraitUpsideDown, "portraitUpsideDown"),
+            (.landscapeRight, "landscapeRight")
+        ]
+        var expectedRoles = Set<String>()
+        for (deviceOrientation, physicalOrientation) in cases {
+            XCUIDevice.shared.orientation = deviceOrientation
+            XCTAssertTrue(waitForValuePrefix(
+                physicalOrientation + "|",
+                in: orientationReadback,
+                timeout: 12
+            ))
+
+            let surfaceDeadline = Date().addingTimeInterval(20)
+            var roles = Set(multiPhotoCSVField(
+                "surfaces",
+                in: preview.value as? String ?? ""
+            ))
+            while roles.isEmpty, Date() < surfaceDeadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                roles = Set(multiPhotoCSVField(
+                    "surfaces",
+                    in: preview.value as? String ?? ""
+                ))
+            }
+            XCTAssertFalse(roles.isEmpty, "\(physicalOrientation)에서 sensor surface가 없습니다.")
+            if expectedRoles.isEmpty {
+                expectedRoles = roles
+            } else {
+                XCTAssertEqual(roles, expectedRoles, "방향 전환 중 sensor role이 바뀌었습니다.")
+            }
+
+            for role in roles.sorted() {
+                let tile = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.multi-photo.tile.\(role)")
+                    .firstMatch
+                XCTAssertTrue(tile.waitForExistence(timeout: 5))
+                XCTAssertTrue(
+                    waitForMultiPhotoValue(
+                        in: tile,
+                        containing: "surfacePhysical=\(physicalOrientation)",
+                        timeout: 12
+                    ),
+                    "\(physicalOrientation) \(role) renderer가 최신 방향 frame을 표시하지 않았습니다."
+                )
+                let previous = tile.value as? String ?? ""
+                tile.coordinate(withNormalizedOffset: CGVector(dx: 0.31, dy: 0.42)).tap()
+                guard let value = waitForMultiPhotoFocusReadback(
+                    in: tile,
+                    previousValue: previous,
+                    timeout: 10,
+                    expectedPhysicalOrientation: physicalOrientation
+                ),
+                let displayPoint = multiPhotoPointField("displayPoint", in: value),
+                let devicePoint = multiPhotoPointField("devicePoint", in: value),
+                let rotation = multiPhotoDoubleField("rotation", in: value),
+                let aspect = multiPhotoDoubleField("aspect", in: value) else {
+                    XCTFail("\(physicalOrientation) \(role) 방향·초점 readback 실패")
+                    continue
+                }
+                XCTAssertGreaterThan(aspect, 0)
+                let expectedDevicePoint = expectedMultiPhotoDevicePoint(
+                    displayPoint,
+                    rotationDegrees: rotation,
+                    mirrored: value.contains("mirror=true")
+                )
+                XCTAssertEqual(devicePoint.x, expectedDevicePoint.x, accuracy: 0.001)
+                XCTAssertEqual(devicePoint.y, expectedDevicePoint.y, accuracy: 0.001)
+                XCTAssertTrue(value.contains("orientationEpoch="))
+            }
+
+            keepScreenshot("MUL831ORI1 \(physicalOrientation)")
+            let previousCapture = captureReadback.value as? String ?? ""
+            capture.tap()
+            XCTAssertTrue(waitForCaptureState("busy", capture: capture, timeout: 5))
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+            guard let value = waitForMultiPhotoCaptureReadback(
+                in: captureReadback,
+                previousValue: previousCapture,
+                timeout: 12
+            ) else {
+                XCTFail("\(physicalOrientation) 촬영 manifest readback 실패")
+                continue
+            }
+            XCTAssertEqual(Set(multiPhotoCSVField("saved", in: value)), expectedRoles)
+            let orientations = multiPhotoCSVField("orientations", in: value)
+            XCTAssertEqual(orientations.count, expectedRoles.count)
+            for role in expectedRoles {
+                XCTAssertTrue(
+                    orientations.contains { entry in
+                        entry.hasPrefix(role + ":")
+                            && entry.contains(":" + physicalOrientation + ":")
+                    },
+                    "\(physicalOrientation) \(role) 저장 방향 snapshot이 없습니다: \(value)"
+                )
+            }
+            XCTAssertEqual(multiPhotoIntegerField("failures", in: value), 0)
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        }
+    }
+
     func testMultiPhotoSoakOneMinuteWhenExplicitlyRequested() throws {
         try runMultiPhotoSoakWhenExplicitlyRequested(duration: 60)
     }
@@ -2950,6 +3086,19 @@ final class ShotGuideUITests: XCTestCase {
         return Double(token)
     }
 
+    private func waitForValuePrefix(
+        _ prefix: String,
+        in element: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if (element.value as? String)?.hasPrefix(prefix) == true { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return false
+    }
+
     private func multiPhotoPointField(_ name: String, in value: String) -> CGPoint? {
         let marker = name + "="
         guard let range = value.range(of: marker) else { return nil }
@@ -2982,7 +3131,8 @@ final class ShotGuideUITests: XCTestCase {
     private func waitForMultiPhotoFocusReadback(
         in element: XCUIElement,
         previousValue: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        expectedPhysicalOrientation: String? = nil
     ) -> String? {
         let deadline = Date().addingTimeInterval(timeout)
         let terminalPhases = ["converged", "failed", "tooClose", "locked"]
@@ -2990,6 +3140,9 @@ final class ShotGuideUITests: XCTestCase {
             if let current = element.value as? String,
                current != previousValue,
                current.contains("displayPoint="),
+               expectedPhysicalOrientation.map({
+                   current.contains("physical=\($0)")
+               }) ?? true,
                terminalPhases.contains(where: { current.contains("focus=\($0)") }) {
                 return current
             }
