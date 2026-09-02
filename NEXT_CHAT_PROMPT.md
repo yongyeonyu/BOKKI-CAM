@@ -2,7 +2,7 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `DLPRM83101`
+- 인계 ID: `UIAUD90301`
 - 갱신일: 2026-09-03 03:27 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
@@ -43,10 +43,11 @@
 - `CAMUI82905` iPad 추가 UI smoke는 photo shutter-label `1/1`(`/private/tmp/MERGE904-photo-label.xcresult`), resource/Creator/album `3/3`(`/private/tmp/MERGE904-ui-smoke.xcresult`), time-lapse layout `1/1`(`/private/tmp/MERGE904-timelapse-layout.xcresult`)을 통과했고, `CAM28ERR01` 3회 relaunch crash-loop도 `1/1`(`/private/tmp/MERGE904-relaunch-smoke.xcresult`) 통과했다.
 - `CAM91BEN01` iPad 현재 노출 모드 전체 순차 전환·mode readback·graph idle 복귀도 `1/1`(`/private/tmp/MERGE904-all-modes.xcresult`) 통과했다. iPhone 센서/AF와 iPad에서 capability가 없는 MultiPhoto 4-role은 여전히 별도 미완료다.
 - `DUA831CFG1` iPad Dual Aspect source-controls도 `1/1`(`/private/tmp/MERGE904-dual-source-controls.xcresult`) 통과했다. 독립 센서↔공통 센서 크롭 전환, pane별 lens·해상도·FPS·mirror·orientation 컨트롤, 상단 겹침 없는 shared waveform을 실제 touch/readback했다. 독립 rear/rear·front/rear 두 결과 PTS·orientation·mirror·Photos 저장과 미지원 조합은 계속 별도 검증한다.
+- `UIAUD90301` 새 iPad UI audit은 기능 XCTest `3/3`(`/private/tmp/CAMUIAUDIT903.xcresult`)와 2048×2732 캡처 3건(`/private/tmp/CAMUIAUDIT903/01-dual-aspect-source-controls.png`, `/private/tmp/CAMUIAUDIT903/02-dual-capture-audio-lanes.png`, `/private/tmp/CAMUIAUDIT903/03-time-lapse-preview.png`)을 남겼다. source controls는 비중첩으로 보였지만 Dual Capture/Time-lapse의 우측 `인물 사진` mode rail clipping과 Dual Capture 우하단 PiP 경계 이탈이 발견되어 UI 항목은 미완료다. VoiceOver·Dynamic Type·landscape는 별도다.
 
 ## 다음 원자 아이템
 
-`BTNFIX8311`에서 iPad 사진·영상 셔터 gate는 닫혔다. 다음은 연결 상태가 `connected`로 readback되는 시점의 iPhone 사진·영상 실제 touch/저장 gate와 build 61 `ShotGuide Internal` 연결 readback이다. 현재 iPhone Automation Mode timeout 이력 때문에 iPhone 결과는 닫힌 것으로 처리하지 않는다.
+`UIAUD90301`에서 발견한 iPad mode rail/PiP clipping은 대표님 구현 승인 후 `CAMUI82905`에서 먼저 수정·재캡처한다. 그 전까지 `BTNFIX8311`의 남은 일반 사진·영상 셔터 gate와 build 61 `ShotGuide Internal` readback은 별도다.
 
 - iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
