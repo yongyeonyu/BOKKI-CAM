@@ -36,6 +36,7 @@
 - `GRDMX8311` iPad 실제 도형 편집은 `1/1`(`/private/tmp/IPADGRDMX904-result-r1.xcresult`), `GRDPH9042X` iPad 사진 fixture·50% 표시·도형 입력·저장·photo toggle 해제·재실행 경로 readback은 `1/1`(`/private/tmp/IPADGRDPH904-result-r10.xcresult`)이다. native Menu row는 화면 노출을 첨부로 확인했고, iPad OS hit-test clipping 때문에 동일 action의 인앱 확장 메뉴 visible row를 실제 좌표 터치해 사진 없음·경로 1개를 readback했다.
 - `BTNFIX8311` iPad 실기기 셔터는 사진 `1/1`(`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`)으로 실제 중앙 탭·Photos 원본 저장·preview 복귀·오류 0, 영상 `1/1`(`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`)으로 `idle → recording → idle`·validated MOV/audio/PTS readback을 확인했다.
 - `CAMERR9041` iPad 실기기 회귀는 MultiCam 녹화 중 사진 명시적 비활성 정책 `1/1`(`/private/tmp/MERGE904-multicam-policy.xcresult`)과 백그라운드 녹화 복구 `1/1`(`/private/tmp/MERGE904-background-recovery.xcresult`)을 확인했다.
+- `CAMERR9041`에 iPad 세로·가로 공유 audio lane `1/1`(`/private/tmp/MERGE904-dual-aspect-audio-lane.xcresult`)과 녹화 waveform/finalization `1/1`(`/private/tmp/MERGE904-dual-aspect-waveform.xcresult`)을 추가 확인했다.
 
 ## 다음 원자 아이템
 
