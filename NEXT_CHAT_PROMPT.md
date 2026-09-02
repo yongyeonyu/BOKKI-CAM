@@ -39,6 +39,7 @@
 - `CAMERR9041`에 iPad 세로·가로 공유 audio lane `1/1`(`/private/tmp/MERGE904-dual-aspect-audio-lane.xcresult`)과 녹화 waveform/finalization `1/1`(`/private/tmp/MERGE904-dual-aspect-waveform.xcresult`)을 추가 확인했다.
 - `MICWF82701` iPad 일반 비디오 waveform/finalization도 `1/1`(`/private/tmp/MERGE904-video-waveform.xcresult`) 통과했다.
 - `CAMUI82905` iPad 추가 UI smoke는 photo shutter-label `1/1`(`/private/tmp/MERGE904-photo-label.xcresult`), resource/Creator/album `3/3`(`/private/tmp/MERGE904-ui-smoke.xcresult`), time-lapse layout `1/1`(`/private/tmp/MERGE904-timelapse-layout.xcresult`)을 통과했고, `CAM28ERR01` 3회 relaunch crash-loop도 `1/1`(`/private/tmp/MERGE904-relaunch-smoke.xcresult`) 통과했다.
+- `CAM91BEN01` iPad 현재 노출 모드 전체 순차 전환·mode readback·graph idle 복귀도 `1/1`(`/private/tmp/MERGE904-all-modes.xcresult`) 통과했다. iPhone 센서/AF와 iPad에서 capability가 없는 MultiPhoto 4-role은 여전히 별도 미완료다.
 
 ## 다음 원자 아이템
 
