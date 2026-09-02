@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 06:20 KST
-Source baseline: `main@5b7c29d92295e4a1e9917123f5e2a40cdef1b3af` (`origin/main` matched)
+Updated: 2026-09-03 06:45 KST
+Source baseline: `main@9ea6dc5d18ac676dc564c31f6111604b6598bb6f` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -30,6 +30,10 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | `/private/tmp/IPADGRDPH904-result-r10.xcresult`, 1/1 | pass for fixture flow; Photos picker source remains separate |
 | `CAMERR9041` | iPad MultiCam photo policy and background recovery | `/private/tmp/MERGE904-multicam-policy.xcresult`, `/private/tmp/MERGE904-background-recovery.xcresult`, 1/1 each | pass |
 | `TFREL90301` | build 62 iPad install and launch | `devicectl device info apps` readback `1.0.0 (62)`, launch PID `12963` | pass for install/launch only |
+| `CAM28IP4K2` | iPad rear format capability probe | `/private/tmp/IPAD904-capability-next.xcresult`, 3/3; exported capability attachments | pass: standalone rear 4K60 is available, rear MultiCam 4K60 is unavailable; writer/thermal is separate |
+| `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag from left/capture/right and coordinate fallback | `/private/tmp/IPAD904-next-gates.xcresult`, 2/2 | pass on iPad; iPhone mode matrix remains separate |
+| `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | `/private/tmp/IPAD904-capability-next.xcresult`, 3/3; exported capability attachments | iPad probe pass; cross-device and long-run gates remain separate |
+| `PWRPREV829` | iPad idle photo preview thermal baseline | `/private/tmp/IPAD904-next-gates.xcresult`, 1/1; 30-second idle snapshot | baseline pass; integrated duration/thermal governor remains separate |
 
 ## Open gates
 
