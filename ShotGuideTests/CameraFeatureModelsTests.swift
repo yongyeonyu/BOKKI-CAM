@@ -2955,4 +2955,31 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         return try XCTUnwrap(sampleBuffer)
     }
+
+    func testDualAspectSharedSourceRejectsReadbackFromDifferentActiveLens() {
+        var capability = CaptureCapability()
+        capability.activeVideoDeviceID = "rear-wide"
+        capability.activeVideoResolution = .uhd4K
+        capability.activeVideoFrameRate = 30
+        let configuration = DualAspectPreviewConfiguration(
+            lensConfiguration: DualAspectLensConfiguration(
+                verticalLensID: "rear-ultra-wide",
+                horizontalLensID: "rear-ultra-wide",
+                sourcePolicy: .sharedSensorCrop
+            )
+        )
+
+        let report = CameraCaptureController.dualAspectSharedLensSupportReport(
+            configuration: configuration,
+            capability: capability,
+            commonEpoch: 12
+        )
+
+        XCTAssertFalse(report.isSupported)
+        XCTAssertEqual(report.appliedConfiguration?.verticalLensID, "rear-ultra-wide")
+        XCTAssertEqual(report.appliedConfiguration?.commonEpoch, 12)
+        XCTAssertTrue(report.appliedConfiguration?.fallbackReasons.contains {
+            $0.contains("shared source lens fallback")
+        } == true)
+    }
 }

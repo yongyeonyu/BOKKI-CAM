@@ -3281,6 +3281,7 @@ struct DualAspectPreview: UIViewRepresentable {
     let overlayPhoto: CGImage?
     let rotationAngle: CGFloat
     let configuration: DualAspectPreviewConfiguration
+    let isInteractionEnabled: Bool
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
 
     init(
@@ -3292,6 +3293,7 @@ struct DualAspectPreview: UIViewRepresentable {
         overlayPhoto: CGImage? = nil,
         rotationAngle: CGFloat = 90,
         configuration: DualAspectPreviewConfiguration,
+        isInteractionEnabled: Bool = true,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
     ) {
         self.sensorDriver = sensorDriver
@@ -3303,6 +3305,7 @@ struct DualAspectPreview: UIViewRepresentable {
         self.overlayPhoto = overlayPhoto
         self.rotationAngle = rotationAngle
         self.configuration = configuration
+        self.isInteractionEnabled = isInteractionEnabled
         self.onConfigurationChanged = onConfigurationChanged
     }
 
@@ -3337,7 +3340,8 @@ struct DualAspectPreview: UIViewRepresentable {
             overlayDocument: overlayDocument,
             overlayPhoto: overlayPhoto,
             rotationAngle: rotationAngle,
-            configuration: configuration
+            configuration: configuration,
+            isInteractionEnabled: isInteractionEnabled
         )
         return view
     }
@@ -3351,7 +3355,8 @@ struct DualAspectPreview: UIViewRepresentable {
             overlayDocument: overlayDocument,
             overlayPhoto: overlayPhoto,
             rotationAngle: rotationAngle,
-            configuration: configuration
+            configuration: configuration,
+            isInteractionEnabled: isInteractionEnabled
         )
     }
 
@@ -3397,7 +3402,8 @@ final class DualAspectPreviewView: UIView {
         overlayDocument: OverlayVectorDocument?,
         overlayPhoto: CGImage?,
         rotationAngle: CGFloat,
-        configuration: DualAspectPreviewConfiguration
+        configuration: DualAspectPreviewConfiguration,
+        isInteractionEnabled: Bool
     ) {
         let horizontalDriver = secondarySensorDriver ?? sensorDriver
         if verticalSensorDriver !== sensorDriver || horizontalSensorDriver !== horizontalDriver {
@@ -3421,6 +3427,8 @@ final class DualAspectPreviewView: UIView {
         self.rotationAngle = rotationAngle
         sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
+        verticalPane.isInteractionEnabled = isInteractionEnabled
+        horizontalPane.isInteractionEnabled = isInteractionEnabled
         verticalPane.cropCenter = configuration.verticalCenter
         horizontalPane.cropCenter = configuration.horizontalCenter
         setNeedsLayout()
@@ -3626,6 +3634,7 @@ final class DualAspectPreviewView: UIView {
         private let photoLayer = CALayer()
         private let gridLayer = CAShapeLayer()
         private let overlayLayer = CAShapeLayer()
+        private let titleLayer = CATextLayer()
         private let ratio: CGFloat
         private var latestImage: CIImage?
         private var latestTimestamp = CMTime.invalid
@@ -3635,7 +3644,11 @@ final class DualAspectPreviewView: UIView {
         private var renderedFrameCount = 0
         private var lastMetricsDate = Date()
         private var panStartCenter: DualAspectCropCenter?
+        private var panGestureRecognizer: UIPanGestureRecognizer!
         var onCropCenterChanged: ((DualAspectCropCenter) -> Void)?
+        var isInteractionEnabled = true {
+            didSet { panGestureRecognizer?.isEnabled = isInteractionEnabled }
+        }
         var cropCenter = DualAspectCropCenter.center {
             didSet {
                 accessibilityValue = "중심 가로 \(Int(cropCenter.x * 100))%, 세로 \(Int(cropCenter.y * 100))%"
@@ -3688,10 +3701,17 @@ final class DualAspectPreviewView: UIView {
             overlayLayer.fillColor = UIColor.clear.cgColor
             overlayLayer.isHidden = true
             contentView.layer.addSublayer(overlayLayer)
+            titleLayer.string = title
+            titleLayer.fontSize = 13
+            titleLayer.alignmentMode = .center
+            titleLayer.foregroundColor = UIColor.white.cgColor
+            titleLayer.backgroundColor = UIColor.black.withAlphaComponent(0.55).cgColor
+            titleLayer.contentsScale = traitCollection.displayScale
+            layer.addSublayer(titleLayer)
             isAccessibilityElement = true
             accessibilityLabel = "\(title) 촬영 결과 미리보기"
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-            addGestureRecognizer(pan)
+            panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            addGestureRecognizer(panGestureRecognizer)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -3726,6 +3746,8 @@ final class DualAspectPreviewView: UIView {
                 to: overlayLayer,
                 in: contentView.bounds
             )
+            titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
+            titleLayer.cornerRadius = 11
         }
 
         func display(_ image: CIImage, timestamp: CMTime) {

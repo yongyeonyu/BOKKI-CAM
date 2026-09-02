@@ -169,6 +169,7 @@ struct GuideEditorView: View {
                             overlayPhoto: activeOverlayPhoto,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
+                            isInteractionEnabled: !camera.isRecording && !camera.isBusy,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
                         )
                         .overlay(alignment: .top) {
@@ -186,6 +187,7 @@ struct GuideEditorView: View {
                                     onSetMirror: camera.setDualAspectMirror,
                                     onSetOrientation: camera.setDualAspectOrientation
                                 )
+                                .disabled(camera.isRecording || camera.isBusy)
                                 .padding(.top, 96)
                             }
                         }
