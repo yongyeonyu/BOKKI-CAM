@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `UIAUD90301`
-- 갱신일: 2026-09-03 05:42 KST
+- 갱신일: 2026-09-03 06:02 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,9 +18,9 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- build 61 release source parent: `33c201b08a9d41785e0ff48f5f219e67ad065176`; 이후 handoff 문서 commit을 포함해 `HEAD == origin/main`을 다시 확인한다.
-- 앱·Capture Extension·Controls Extension·Watch는 모두 `1.0.0 (61)`이다.
-- build 61 Distribution export와 ASC processing은 통과했지만 `ShotGuide Internal` 연결·그룹 빌드·테스터 화면은 ASC REST API `401 NOT_AUTHORIZED`로 readback하지 못했다. 다음 채팅은 이 gate부터 live 확인한다.
+- current release source SHA: `28bd9f36c40071d941780fa26224d47e98826570`; build 62 archive/export는 이 SHA의 source state에서 생성했다.
+- 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
+- build 62 Distribution export와 ASC processing은 통과했지만 `ShotGuide Internal` 연결·그룹 빌드·테스터 화면은 ASC REST API `401 NOT_AUTHORIZED`로 readback하지 못했다. 다음 채팅은 이 gate부터 live 확인한다.
 
 ## 완료된 최신 실기기 증거
 
@@ -47,7 +47,7 @@
 
 ## 다음 원자 아이템
 
-`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. 실제 VoiceOver 실행·읽기 순서, iPhone touch/sensor/save, `BTNFIX8311` 잔여 gate, build 61 `ShotGuide Internal` readback은 별도다.
+`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. 실제 VoiceOver 실행·읽기 순서, iPhone touch/sensor/save, `BTNFIX8311` 잔여 gate, build 62 `ShotGuide Internal` readback은 별도다.
 
 - iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
@@ -89,3 +89,11 @@
 - ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
 - 자동 회귀: `/private/tmp/CAM903-current-unit-r1.xcresult` `ShotGuideTests 152/152`; UI 핵심 `/private/tmp/CAMUI82903-current-r3.xcresult` `4/4`; iPad 촬영/방향 `/private/tmp/CAM903-evidence/CAMUI90301/ipad-capture-orientation-r6.xcresult` `3/3`; iPad photo/video/LUT `/private/tmp/CAM904-ipad-capture-r2.xcresult` `3/3`; iPad capability `/private/tmp/IPADCAP904-result-r1.xcresult` `3/3`; iPad UI `/private/tmp/IPADUI904-result-r1.xcresult` `3/3`; iPad overlay editor `/private/tmp/IPADGRDMX904-result-r1.xcresult` `1/1`; iPad overlay photo `/private/tmp/IPADGRDPH904-result-r10.xcresult` `1/1`.
+
+## build 62 현재 배포 readback
+
+- source SHA: `28bd9f36c40071d941780fa26224d47e98826570`; archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`.
+- IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
+- ASC Delivery UUID: `c67eec82-3fda-4290-b69d-7e140d483722`; build `1.0.0 (62)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
+- iPhone 14 Pro XCTest retry `/tmp/BTNFIX8311-iphone-r1.xcresult`는 runner initialization 단계 `Timed out while enabling automation mode`로 테스트 본문 전에 종료됐다. iPhone touch·sensor·save pass는 주장하지 않는다.
