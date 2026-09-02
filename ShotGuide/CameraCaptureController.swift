@@ -1761,11 +1761,15 @@ final class CameraCaptureController: ObservableObject {
                         try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)
                     }.value
                     diagnosticsShareURL = nil
-                    publishDiagnosticsStatus("iCloud Drive/ShotGuide/ShotGuideLogs에 업로드를 요청했습니다.")
+                    publishDiagnosticsStatus("iCloud Drive/ShotGuide/ShotGuideLogs에 저장했습니다. 동기화 중입니다.")
                     CameraDiagnostics.shared.record("diagnostics_icloud_export_queued", fields: [
                         "filename": result.destinationURL.lastPathComponent,
                         "folder": ShotGuideDiagnosticsICloudExporter.folderName,
                         "container": ShotGuideDiagnosticsICloudExporter.containerIdentifier
+                    ])
+                    CameraDiagnostics.shared.record("diagnostics_icloud_save_completed", fields: [
+                        "filename": result.destinationURL.lastPathComponent,
+                        "folder": ShotGuideDiagnosticsICloudExporter.folderName
                     ])
                     monitorDiagnosticsUpload(at: result.destinationURL)
                 } catch {
@@ -7483,10 +7487,10 @@ final class CameraCaptureController: ObservableObject {
                     continue
                 }
             }
-            CameraDiagnostics.shared.record("diagnostics_icloud_upload_pending", fields: [
+            CameraDiagnostics.shared.record("diagnostics_icloud_upload_deferred", fields: [
                 "filename": url.lastPathComponent,
                 "elapsed_seconds": String(elapsedSeconds),
-                "reason": "upload_not_terminal_within_observation_window"
+                "reason": "saved_to_icloud_drive_sync_continues"
             ])
         }
     }
