@@ -306,8 +306,8 @@ struct CameraControlsView: View {
         .frame(height: 38)
         .padding(.leading, 7)
         .padding(.trailing, 8)
-        .padding(.top, 12)
-        .padding(.bottom, 18)
+        .padding(.top, 0)
+        .padding(.bottom, 30)
     }
 
     private var topLeadingStatusGroup: some View {
@@ -1570,6 +1570,7 @@ struct CameraControlsView: View {
 
                 ForEach(visibleModes) { candidate in
                     let selectionProgress = modePickerSelectionProgress(candidate)
+                    let hidesSelectedModeLabel = !modePickerDragging && mode == candidate
                     Button {
                         handleModePickerTap(candidate)
                     } label: {
@@ -1577,6 +1578,7 @@ struct CameraControlsView: View {
                             candidate,
                             selectionProgress: selectionProgress
                         )
+                        .opacity(hidesSelectedModeLabel ? 0 : 1)
                     }
                     .buttonStyle(.plain)
                     .allowsHitTesting(selectionProgress < 0.9)
@@ -1650,7 +1652,15 @@ struct CameraControlsView: View {
     }
 
     private var bottomModeDragGesture: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+        modeDragGesture(minimumDistance: 4)
+    }
+
+    private var bottomButtonModeDragGesture: some Gesture {
+        modeDragGesture(minimumDistance: 24)
+    }
+
+    private func modeDragGesture(minimumDistance: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
             .updating($modePickerDragInProgress) { value, state, _ in
                 let horizontalDistance = abs(value.translation.width)
                 let verticalDistance = abs(value.translation.height)
@@ -1911,7 +1921,9 @@ struct CameraControlsView: View {
     }
 
     private var shutterBar: some View {
-        VStack(spacing: CameraUIControlMetrics.modeTextToShutterGap) {
+        let showsResolutionRuler = mode == .slowMotion || mode == .timeLapse
+
+        return VStack(spacing: 0) {
             ZStack {
                 if isRecording && mode != .timeLapse {
                     HStack {
@@ -1954,22 +1966,23 @@ struct CameraControlsView: View {
                 }
 
                 VStack(spacing: CameraUIControlMetrics.captureRailGap) {
-                    if mode == .slowMotion || mode == .timeLapse {
+                    if showsResolutionRuler {
                         videoResolutionRuler
                     }
-                    captureButton
+                    ZStack {
+                        captureButton
+                        shutterModeTitle
+                            .frame(
+                                width: CameraUIControlMetrics.modeItemWidth,
+                                height: CameraUIControlMetrics.modeItemHeight
+                            )
+                    }
                 }
             }
-            .frame(height: mode == .slowMotion || mode == .timeLapse ? 108 : 82)
-
-            shutterModeTitle
-                .frame(
-                    width: CameraUIControlMetrics.modeItemWidth,
-                    height: CameraUIControlMetrics.modeItemHeight
-                )
+            .frame(height: showsResolutionRuler ? 108 : 82)
         }
         .padding(.horizontal, 28)
-        .frame(height: mode == .slowMotion || mode == .timeLapse ? 136 : 110)
+        .frame(height: showsResolutionRuler ? 136 : 110)
     }
 
     private var captureButton: some View {
@@ -2007,6 +2020,7 @@ struct CameraControlsView: View {
                     }
                 }
         )
+        .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
         .disabled(isCaptureDisabled)
         .opacity(isCaptureDisabled ? 0.5 : 1)
         .accessibilityLabel(
@@ -2030,10 +2044,10 @@ struct CameraControlsView: View {
             ZStack(alignment: .bottom) {
                 bottomBar
                     .frame(height: 72)
-                    .offset(y: 8)
+                    .offset(y: 42)
 
                 shutterBar
-                    .offset(y: -34)
+                    .offset(y: -22)
 
                 modePicker
                     .offset(y: 25)
@@ -2080,6 +2094,7 @@ struct CameraControlsView: View {
                         .frame(width: 52, height: 52)
                         .background(.black.opacity(0.42), in: Circle())
                 }
+                .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
                 .accessibilityLabel(cameraUIString("camera.capture.flip"))
                 .accessibilityValue(settings.position == .front ? "front" : "back")
                 .accessibilityIdentifier("shotguide.camera.flip")
@@ -2100,6 +2115,7 @@ struct CameraControlsView: View {
         } label: {
             recentButtonLabel
         }
+        .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
         .accessibilityLabel(recentThumbnail == nil ? cameraUIString("camera.capture.photos") : cameraUIString("camera.capture.recent"))
         .accessibilityHint(cameraUIString("camera.capture.recentHint"))
         .accessibilityIdentifier("shotguide.camera.recent")
@@ -2130,7 +2146,11 @@ struct CameraControlsView: View {
     private var shutterModeTitle: some View {
         Text(displayedShutterMode.title)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(
+                displayedShutterMode.usesVideoShutter || isRecording
+                    ? Color.white
+                    : Color.black.opacity(0.78)
+            )
             .lineLimit(2)
             .minimumScaleFactor(0.65)
             .allowsTightening(true)

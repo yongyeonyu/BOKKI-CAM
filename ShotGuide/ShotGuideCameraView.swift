@@ -406,8 +406,8 @@ struct GuideEditorView: View {
                 if !isCreatorPromptEditing {
                     cameraControlsSurface(
                         width: proxy.size.width,
-                        height: safeContentHeight,
-                        top: safeTop,
+                        height: proxy.size.height,
+                        top: 0,
                         isPortrait: portraitLayout
                     )
                 }

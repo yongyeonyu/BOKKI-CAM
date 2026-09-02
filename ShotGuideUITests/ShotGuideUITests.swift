@@ -512,7 +512,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testPhotoShutterCapturesAndSavesOriginalOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "실제 사진 촬영·Photos 저장은 iPhone에서만 검증합니다.")
+        try XCTSkipIf(isSimulator, "실제 사진 촬영·Photos 저장은 실기기에서만 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
 
         XCUIDevice.shared.orientation = .portrait
@@ -531,29 +531,25 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
         XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 5))
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
 
         capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(
-            waitForCaptureState("busy", capture: capture, timeout: 2),
-            "사진 중앙 셔터가 busy 상태로 진입하지 않았습니다."
-        )
-        allowPhotoLibraryPromptIfNeeded()
-        XCTAssertTrue(
-            waitForCaptureState("idle", capture: capture, timeout: 45),
-            "사진 저장 후 셔터가 idle로 복귀하지 않았습니다."
-        )
-        allowPhotoLibraryPromptIfNeeded()
 
         guard let value = waitForAccessibilityValuePrefix(
             "state=completed;kind=photo",
             in: readback,
-            timeout: 10
+            timeout: 45,
+            allowingPhotoLibraryPrompt: true
         ) else {
             XCTFail("사진 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
             return
         }
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 10),
+            "사진 저장 후 셔터가 idle로 복귀하지 않았습니다."
+        )
         XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
         XCTAssertGreaterThan(captureIntegerField("dataBytes", in: value) ?? 0, 0)
         XCTAssertGreaterThan(captureIntegerField("nativeOriginalBytes", in: value) ?? 0, 0)
@@ -942,7 +938,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testModeDragStartsFromLeftCaptureAndRightOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "모드 드래그 시작점은 실제 iPhone 터치로 검증합니다.")
+        try XCTSkipIf(isSimulator, "모드 드래그 시작점은 실제 기기 터치로 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
 
         func drag(_ source: XCUIElement, horizontalOffset: CGFloat) {
@@ -955,14 +951,21 @@ final class ShotGuideUITests: XCTestCase {
             )
         }
 
-        func launch() -> (modePicker: XCUIElement, recent: XCUIElement, capture: XCUIElement, flip: XCUIElement) {
+        func launch() -> (
+            modePicker: XCUIElement,
+            recent: XCUIElement,
+            capture: XCUIElement,
+            flip: XCUIElement,
+            readback: XCUIElement
+        ) {
             app?.terminate()
             app = XCUIApplication()
             app.launchArguments = [
                 "-ShotGuideControlsExpanded",
                 "-ShotGuideInitialMode",
                 "photo",
-                "-ShotGuideUITestSkipPhotoSave"
+                "-ShotGuideUITestSkipPhotoSave",
+                "-ShotGuideUITestCaptureReliability"
             ]
             launchAndAssertSurface()
             let modePicker = app.descendants(matching: .any)
@@ -971,11 +974,16 @@ final class ShotGuideUITests: XCTestCase {
             let recent = app.buttons["shotguide.camera.recent"]
             let capture = app.buttons["shotguide.capture"]
             let flip = app.buttons["shotguide.camera.flip"]
+            let readback = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.capture.reliabilityReadback")
+                .firstMatch
             XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
             XCTAssertTrue(recent.waitForExistence(timeout: 10))
             XCTAssertTrue(capture.waitForExistence(timeout: 10))
             XCTAssertTrue(flip.waitForExistence(timeout: 10))
-            return (modePicker, recent, capture, flip)
+            XCTAssertTrue(readback.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 5))
+            return (modePicker, recent, capture, flip, readback)
         }
 
         let controls = launch()
@@ -1009,14 +1017,24 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertTrue(controls.capture.isEnabled && controls.capture.isHittable)
         controls.capture.tap()
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=photo",
+            in: controls.readback,
+            timeout: 45
+        ) else {
+            XCTFail(
+                "모드 드래그 직후 사진 capture readback이 완료되지 않았습니다: "
+                    + "\(controls.readback.value as? String ?? "missing")"
+            )
+            return
+        }
         XCTAssertTrue(
-            waitForCaptureState("busy", capture: controls.capture, timeout: 5),
-            "모드 드래그 직후 중앙 셔터 탭이 busy 상태로 진입하지 않았습니다."
-        )
-        XCTAssertTrue(
-            waitForCaptureState("idle", capture: controls.capture, timeout: 45),
+            waitForCaptureState("idle", capture: controls.capture, timeout: 10),
             "모드 드래그 직후 촬영 결과가 idle로 복귀하지 않았습니다."
         )
+        XCTAssertEqual(captureField("mode", in: value), adjacentMode)
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
     func testModeDragCoordinateFallbackOnRealDevice() throws {
@@ -2657,10 +2675,10 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
-    private func allowPhotoLibraryPromptIfNeeded() {
+    private func allowPhotoLibraryPromptIfNeeded(timeout: TimeInterval = 2) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let alert = springboard.alerts.firstMatch
-        guard alert.waitForExistence(timeout: 2) else { return }
+        guard alert.waitForExistence(timeout: timeout) else { return }
         for label in ["전체 접근 허용", "Allow Full Access", "Allow Access to All Photos"] {
             let button = alert.buttons[label]
             if button.exists {
@@ -2859,14 +2877,20 @@ final class ShotGuideUITests: XCTestCase {
     private func waitForAccessibilityValuePrefix(
         _ prefix: String,
         in element: XCUIElement,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        allowingPhotoLibraryPrompt: Bool = false
     ) -> String? {
-        let predicate = NSPredicate(format: "value BEGINSWITH %@", prefix)
-        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else {
-            return nil
-        }
-        return element.value as? String
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let value = element.value as? String, value.hasPrefix(prefix) {
+                return value
+            }
+            if allowingPhotoLibraryPrompt {
+                allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return nil
     }
 
     private func captureField(_ name: String, in value: String) -> String? {
