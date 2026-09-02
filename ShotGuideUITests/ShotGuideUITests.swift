@@ -236,8 +236,7 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30LBL01-compact-dual-camera-labels")
     }
 
-    func testOverlayGridSlotEditorPersistsPreviewOnlyDocumentOnSimulator() throws {
-        try XCTSkipUnless(isSimulator, "사용자 오버레이 그리드 UI 검증은 simulator demo에서 실행합니다.")
+    func testOverlayGridSlotEditorPersistsPreviewOnlyDocument() throws {
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideCameraDemo",
@@ -245,6 +244,9 @@ final class ShotGuideUITests: XCTestCase {
             "video",
             "-ShotGuideUITestResetOverlayGrid"
         ]
+        if !isSimulator {
+            app.launchArguments += ["-ShotGuideUITestOpenOverlayGridSlot", "1"]
+        }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
@@ -253,22 +255,23 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
 
-        grid.tap()
-        let off = app.buttons["shotguide.camera.grid.off"]
         let slots = (1...5).map { app.buttons["shotguide.camera.overlayGrid.slot.\($0)"] }
         let firstPreset = app.buttons["shotguide.camera.grid.preset.thirds"]
-        XCTAssertTrue(off.waitForExistence(timeout: 10))
-        for slot in slots {
-            XCTAssertTrue(slot.waitForExistence(timeout: 10))
+        if isSimulator {
+            grid.tap()
+            let off = app.buttons["shotguide.camera.grid.off"]
+            XCTAssertTrue(off.waitForExistence(timeout: 10))
+            for slot in slots {
+                XCTAssertTrue(slot.waitForExistence(timeout: 10))
+            }
+            XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
+            let orderedRows = [off] + slots + [firstPreset]
+            for pair in zip(orderedRows, orderedRows.dropFirst()) {
+                XCTAssertLessThan(pair.0.frame.midY, pair.1.frame.midY)
+            }
+            keepScreenshot("CAM30GRID1-overlay-grid-menu-order")
+            slots[0].tap()
         }
-        XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
-        let orderedRows = [off] + slots + [firstPreset]
-        for pair in zip(orderedRows, orderedRows.dropFirst()) {
-            XCTAssertLessThan(pair.0.frame.midY, pair.1.frame.midY)
-        }
-        keepScreenshot("CAM30GRID1-overlay-grid-menu-order")
-
-        slots[0].tap()
         let editor = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.editor")
             .firstMatch
@@ -277,6 +280,9 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         let pathCount = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.editor.pathCount")
+            .firstMatch
+        let selectedPath = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.selectedPath")
             .firstMatch
         let header = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.header")
@@ -288,10 +294,13 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
+        XCTAssertTrue(selectedPath.waitForExistence(timeout: 10))
         XCTAssertTrue(header.waitForExistence(timeout: 10))
         XCTAssertTrue(topActions.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(header.frame.minY, topActions.frame.maxY + 8)
-        XCTAssertFalse(app.staticTexts["방향"].exists)
+        if app.frame.width < 600 {
+            XCTAssertFalse(app.staticTexts["방향"].exists)
+        }
         XCTAssertTrue(save.waitForExistence(timeout: 10))
         XCTAssertFalse(save.isEnabled)
 
@@ -318,6 +327,29 @@ final class ShotGuideUITests: XCTestCase {
         redo.tap()
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
         XCTAssertTrue(save.isEnabled)
+
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: end,
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        let select = app.buttons["shotguide.camera.overlayGrid.tool.select"]
+        let delete = app.buttons["shotguide.camera.overlayGrid.delete"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        XCTAssertTrue(delete.waitForExistence(timeout: 10))
+        select.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)).tap()
+        XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        XCTAssertTrue(delete.isEnabled)
+        delete.tap()
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        undo.tap()
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        redo.tap()
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
         keepScreenshot("CAM30GRID1-overlay-grid-editor")
         save.tap()
 
@@ -330,6 +362,32 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 10))
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
         keepScreenshot("CAM30GRID1-overlay-grid-saved-preview")
+
+        if !isSimulator {
+            app.terminate()
+            app.launchArguments = [
+                "-ShotGuideControlsExpanded",
+                "-ShotGuideCameraDemo",
+                "-ShotGuideInitialMode",
+                "video",
+                "-ShotGuideUITestOpenOverlayGridSlot",
+                "1"
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
+            XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+            app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
+            return
+        }
+
+        grid.tap()
+        XCTAssertTrue(slots[0].waitForExistence(timeout: 10))
+        slots[0].tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
 
         grid.tap()
         XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))

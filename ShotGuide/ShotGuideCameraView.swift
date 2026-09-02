@@ -6,6 +6,7 @@ import struct CameraCore.OverlayNormalizedPoint
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
+import CameraOverlayKit
 import CameraUI
 import CoreImage
 import CoreLocation
@@ -52,12 +53,13 @@ struct GuideEditorView: View {
     @AppStorage("camera.rideHUD.opacity") private var rideHUDOpacity = 1.0
 
     init() {
+        let arguments = ProcessInfo.processInfo.arguments
         let store = UserDefaultsGuideStore()
         let overlayGridStore = OverlayGridStore()
         var overlayGridLibrary = OverlayGridLibrary.empty
         var overlayGridLoadError: String?
         do {
-            if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestResetOverlayGrid") {
+            if arguments.contains("-ShotGuideUITestResetOverlayGrid") {
                 try overlayGridStore.reset()
             }
             overlayGridLibrary = try overlayGridStore.load()
@@ -68,10 +70,13 @@ struct GuideEditorView: View {
         self.overlayGridStore = overlayGridStore
         _document = State(initialValue: (try? store.load().first) ?? GuideDocument(name: "Guide 01"))
         _overlayGridLibrary = State(initialValue: overlayGridLibrary)
-        _editingOverlayGridSlot = State(initialValue: nil)
+        let testOverlayGridSlot = arguments.firstIndex(of: "-ShotGuideUITestOpenOverlayGridSlot").flatMap {
+            arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil
+        }.flatMap(CameraOverlayGridSlot.init(rawValue:))
+        _editingOverlayGridSlot = State(initialValue: testOverlayGridSlot)
         _overlayGridLoadError = State(initialValue: overlayGridLoadError)
         _controlsExpanded = State(
-            initialValue: ProcessInfo.processInfo.arguments.contains("-ShotGuideControlsExpanded")
+            initialValue: arguments.contains("-ShotGuideControlsExpanded")
         )
     }
 
@@ -1794,6 +1799,7 @@ private struct CreatorTeleprompterSettingsView: View {
 }
 
 private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
+    case select
     case freehand
     case line
     case bezier
@@ -1802,6 +1808,7 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .select: "선택"
         case .freehand: "자유선"
         case .line: "직선"
         case .bezier: "베지어"
@@ -1810,6 +1817,7 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
+        case .select: "cursorarrow"
         case .freehand: "pencil.tip"
         case .line: "line.diagonal"
         case .bezier: "point.3.connected.trianglepath.dotted"
@@ -1822,6 +1830,11 @@ private struct OverlayBezierHandle: Equatable {
     let pointIndex: Int
 }
 
+private struct OverlayGridEditorState {
+    let paths: [OverlayVectorPath]
+    let selectedPathIndex: Int?
+}
+
 private struct OverlayGridEditorView: View {
     let slot: CameraOverlayGridSlot
     let onCancel: () -> Void
@@ -1829,12 +1842,12 @@ private struct OverlayGridEditorView: View {
 
     @State private var tool = OverlayGridEditorTool.freehand
     @State private var paths: [OverlayVectorPath]
-    @State private var undoHistory: [[OverlayVectorPath]] = []
-    @State private var redoHistory: [[OverlayVectorPath]] = []
+    @State private var undoHistory: [OverlayGridEditorState] = []
+    @State private var redoHistory: [OverlayGridEditorState] = []
     @State private var gestureStart: OverlayNormalizedPoint?
     @State private var livePoints: [OverlayNormalizedPoint] = []
     @State private var movingBezierHandle: OverlayBezierHandle?
-    @State private var selectedBezierPathIndex: Int?
+    @State private var selectedPathIndex: Int?
     @State private var errorMessage: String?
 
     init(
@@ -1848,8 +1861,8 @@ private struct OverlayGridEditorView: View {
         self.onSave = onSave
         let initialPaths = initialDocument?.paths.filter(\.isRenderable) ?? []
         _paths = State(initialValue: initialPaths)
-        _selectedBezierPathIndex = State(
-            initialValue: initialPaths.firstIndex(where: { $0.kind == .cubicBezier })
+        _selectedPathIndex = State(
+            initialValue: initialPaths.lastIndex(where: { $0.kind == .cubicBezier })
         )
     }
 
@@ -1866,9 +1879,10 @@ private struct OverlayGridEditorView: View {
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.canvas")
 
                 CameraFramingOverlay(
-                    gridPreset: .off,
+                    gridLayers: [],
                     overlayDocument: displayDocument,
-                    levelEnabled: false
+                    levelEnabled: false,
+                    pathStrokeStyles: selectedPathStrokeStyles
                 )
                 .accessibilityHidden(true)
 
@@ -1889,6 +1903,13 @@ private struct OverlayGridEditorView: View {
                     .frame(width: 1, height: 1)
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.pathCount")
                     .accessibilityValue(String(paths.count))
+
+                Text("selected overlay path")
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.selectedPath")
+                    .accessibilityValue(selectedPathIndex.map { String($0 + 1) } ?? "none")
             }
         }
         .accessibilityElement(children: .contain)
@@ -1947,7 +1968,12 @@ private struct OverlayGridEditorView: View {
                     }
                     actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
                     actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
-                    actionButton("trash", identifier: "clear", enabled: !paths.isEmpty, action: clear)
+                    actionButton(
+                        "trash",
+                        identifier: "delete",
+                        enabled: selectedPathIndex != nil,
+                        action: deleteSelectedPath
+                    )
                 }
                 .padding(7)
                 .background(.black.opacity(0.72), in: Capsule())
@@ -1970,7 +1996,12 @@ private struct OverlayGridEditorView: View {
                     Divider().overlay(.white.opacity(0.22))
                     actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
                     actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
-                    actionButton("trash", identifier: "clear", enabled: !paths.isEmpty, action: clear)
+                    actionButton(
+                        "trash",
+                        identifier: "delete",
+                        enabled: selectedPathIndex != nil,
+                        action: deleteSelectedPath
+                    )
                 }
                 .padding(8)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -2026,8 +2057,20 @@ private struct OverlayGridEditorView: View {
         return OverlayVectorDocument(paths: displayed, version: 2)
     }
 
+    private var selectedPathStrokeStyles: CameraOverlayPathStrokeOverrides {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return [:] }
+        return [
+            selectedPathIndex: CameraOverlayStrokeStyle(
+                color: .white,
+                lineWidth: max(4, paths[selectedPathIndex].lineWidth + 2.5)
+            )
+        ]
+    }
+
     private var livePath: OverlayVectorPath? {
         switch tool {
+        case .select:
+            return nil
         case .freehand:
             guard livePoints.count >= 2 else { return nil }
             return OverlayVectorPath(points: livePoints, lineWidth: 1.5, kind: .freehand)
@@ -2048,11 +2091,30 @@ private struct OverlayGridEditorView: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
                 let point = normalized(value.location, in: size)
+                if tool == .select {
+                    if gestureStart == nil {
+                        gestureStart = point
+                        selectedPathIndex = OverlayVectorHitTester().topmostPathIndex(
+                            in: OverlayVectorDocument(paths: paths, version: 2),
+                            at: OverlayProjectedPoint(
+                                x: value.location.x,
+                                y: value.location.y
+                            ),
+                            projectionRect: OverlayProjectionRect(
+                                x: 0,
+                                y: 0,
+                                width: size.width,
+                                height: size.height
+                            )
+                        )
+                    }
+                    return
+                }
                 if gestureStart == nil, movingBezierHandle == nil {
                     if tool == .bezier,
                        let handle = nearestBezierHandle(to: value.location, in: size) {
                         movingBezierHandle = handle
-                        selectedBezierPathIndex = handle.pathIndex
+                        selectedPathIndex = handle.pathIndex
                         pushUndoState()
                     } else {
                         let snapped = snapped(point, relativeTo: nil)
@@ -2070,6 +2132,8 @@ private struct OverlayGridEditorView: View {
                 guard let gestureStart else { return }
                 let current = snapped(point, relativeTo: gestureStart)
                 switch tool {
+                case .select:
+                    return
                 case .freehand:
                     if let last = livePoints.last,
                        normalizedDistance(last, current) < 0.0025 { return }
@@ -2079,6 +2143,11 @@ private struct OverlayGridEditorView: View {
                 }
             }
             .onEnded { _ in
+                if tool == .select {
+                    gestureStart = nil
+                    livePoints.removeAll(keepingCapacity: false)
+                    return
+                }
                 if movingBezierHandle != nil {
                     movingBezierHandle = nil
                     gestureStart = nil
@@ -2097,36 +2166,40 @@ private struct OverlayGridEditorView: View {
         guard let livePath, livePath.isRenderable else { return }
         pushUndoState()
         paths.append(livePath)
-        if livePath.kind == .cubicBezier {
-            selectedBezierPathIndex = paths.indices.last
-        }
+        selectedPathIndex = paths.indices.last
     }
 
     private func pushUndoState() {
-        undoHistory.append(paths)
+        undoHistory.append(
+            OverlayGridEditorState(paths: paths, selectedPathIndex: selectedPathIndex)
+        )
         if undoHistory.count > 50 { undoHistory.removeFirst() }
         redoHistory.removeAll(keepingCapacity: false)
     }
 
     private func undo() {
         guard let previous = undoHistory.popLast() else { return }
-        redoHistory.append(paths)
-        paths = previous
-        selectedBezierPathIndex = paths.lastIndex(where: { $0.kind == .cubicBezier })
+        redoHistory.append(
+            OverlayGridEditorState(paths: paths, selectedPathIndex: selectedPathIndex)
+        )
+        paths = previous.paths
+        selectedPathIndex = previous.selectedPathIndex
     }
 
     private func redo() {
         guard let next = redoHistory.popLast() else { return }
-        undoHistory.append(paths)
-        paths = next
-        selectedBezierPathIndex = paths.lastIndex(where: { $0.kind == .cubicBezier })
+        undoHistory.append(
+            OverlayGridEditorState(paths: paths, selectedPathIndex: selectedPathIndex)
+        )
+        paths = next.paths
+        selectedPathIndex = next.selectedPathIndex
     }
 
-    private func clear() {
-        guard !paths.isEmpty else { return }
+    private func deleteSelectedPath() {
+        guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return }
         pushUndoState()
-        paths.removeAll(keepingCapacity: false)
-        selectedBezierPathIndex = nil
+        paths.remove(at: selectedPathIndex)
+        self.selectedPathIndex = paths.isEmpty ? nil : min(selectedPathIndex, paths.count - 1)
     }
 
     private func save() {
@@ -2154,7 +2227,7 @@ private struct OverlayGridEditorView: View {
 
     @ViewBuilder
     private func bezierHandles(in size: CGSize) -> some View {
-        if let index = selectedBezierPathIndex,
+        if let index = selectedPathIndex,
            paths.indices.contains(index),
            paths[index].kind == .cubicBezier,
            paths[index].points.count >= 4 {
@@ -2214,7 +2287,7 @@ private struct OverlayGridEditorView: View {
         let points: [OverlayNormalizedPoint]
         if let livePath {
             points = livePath.points
-        } else if let index = selectedBezierPathIndex,
+        } else if let index = selectedPathIndex,
                   paths.indices.contains(index) {
             points = paths[index].points
         } else {

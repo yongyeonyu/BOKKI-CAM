@@ -1,4 +1,5 @@
 import CameraContracts
+import Foundation
 
 public struct NormalizedRect: Codable, Equatable, Sendable {
     public let x: Double
@@ -209,5 +210,92 @@ public struct OverlayVectorProjector: Sendable {
         }
         guard mirrored else { return rotated }
         return OverlayNormalizedPoint(x: 1 - rotated.x, y: rotated.y)
+    }
+}
+
+public struct OverlayVectorHitTester: Sendable {
+    public init() {}
+
+    public func topmostPathIndex(
+        in document: OverlayVectorDocument,
+        at point: OverlayProjectedPoint,
+        projectionRect: OverlayProjectionRect,
+        tolerance: Double = 24
+    ) -> Int? {
+        let hitTolerance = max(0, tolerance.isFinite ? tolerance : 0)
+        for index in document.paths.indices.reversed() {
+            let sourcePath = document.paths[index]
+            guard sourcePath.isRenderable,
+                  let projectedPath = OverlayVectorProjector().project(
+                    OverlayVectorDocument(paths: [sourcePath], version: document.version),
+                    in: projectionRect
+                  ).first else { continue }
+            let strokeTolerance = hitTolerance + projectedPath.lineWidth / 2
+            if minimumDistance(from: point, to: projectedPath) <= strokeTolerance {
+                return index
+            }
+        }
+        return nil
+    }
+
+    private func minimumDistance(
+        from point: OverlayProjectedPoint,
+        to path: OverlayProjectedPath
+    ) -> Double {
+        let points: [OverlayProjectedPoint]
+        if path.kind == .cubicBezier, path.points.count >= 4 {
+            points = sampledCubicBezier(path.points)
+        } else {
+            points = path.points
+        }
+        guard points.count >= 2 else { return .greatestFiniteMagnitude }
+
+        var distance = zip(points, points.dropFirst()).reduce(Double.greatestFiniteMagnitude) {
+            min($0, distanceFromPoint(point, toSegmentFrom: $1.0, to: $1.1))
+        }
+        if path.closed, let first = points.first, let last = points.last {
+            distance = min(distance, distanceFromPoint(point, toSegmentFrom: last, to: first))
+        }
+        return distance
+    }
+
+    private func sampledCubicBezier(_ points: [OverlayProjectedPoint]) -> [OverlayProjectedPoint] {
+        let start = points[0]
+        let control1 = points[1]
+        let control2 = points[2]
+        let end = points[3]
+        return (0...40).map { step in
+            let t = Double(step) / 40
+            let inverse = 1 - t
+            return OverlayProjectedPoint(
+                x: inverse * inverse * inverse * start.x
+                    + 3 * inverse * inverse * t * control1.x
+                    + 3 * inverse * t * t * control2.x
+                    + t * t * t * end.x,
+                y: inverse * inverse * inverse * start.y
+                    + 3 * inverse * inverse * t * control1.y
+                    + 3 * inverse * t * t * control2.y
+                    + t * t * t * end.y
+            )
+        }
+    }
+
+    private func distanceFromPoint(
+        _ point: OverlayProjectedPoint,
+        toSegmentFrom start: OverlayProjectedPoint,
+        to end: OverlayProjectedPoint
+    ) -> Double {
+        let segmentX = end.x - start.x
+        let segmentY = end.y - start.y
+        let lengthSquared = segmentX * segmentX + segmentY * segmentY
+        guard lengthSquared > 0 else {
+            return hypot(point.x - start.x, point.y - start.y)
+        }
+        let projection = ((point.x - start.x) * segmentX + (point.y - start.y) * segmentY)
+            / lengthSquared
+        let clamped = min(max(projection, 0), 1)
+        let nearestX = start.x + clamped * segmentX
+        let nearestY = start.y + clamped * segmentY
+        return hypot(point.x - nearestX, point.y - nearestY)
     }
 }
