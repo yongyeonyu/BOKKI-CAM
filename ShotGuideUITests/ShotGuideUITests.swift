@@ -674,14 +674,10 @@ final class ShotGuideUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(4))
 
         let capture = app.buttons["shotguide.capture"]
-        let modeLabel = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.capture.modeLabel")
-            .firstMatch
         let modePicker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker")
             .firstMatch
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
-        XCTAssertTrue(modeLabel.waitForExistence(timeout: 10))
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["shotguide.camera.mode.photo"].waitForExistence(timeout: 10))
         XCTAssertEqual(modePicker.value as? String, "photo")
@@ -781,11 +777,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertGreaterThan(modePicker.frame.width, app.frame.width - 4)
         XCTAssertGreaterThanOrEqual(
             modePicker.frame.minY,
-            capture.frame.maxY,
+            capture.frame.maxY + 8,
             "모드 변경 영역이 중앙 녹화 버튼과 겹치면 안 됩니다."
         )
-        XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
-        XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
+        XCTAssertLessThan(abs(capture.frame.midX - modePicker.frame.midX), 4)
         for sideControl in [recent, flip] {
             XCTAssertFalse(
                 sideControl.frame.intersects(modePicker.frame),
