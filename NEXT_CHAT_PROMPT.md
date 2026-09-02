@@ -38,6 +38,7 @@
 - `CAMERR9041` iPad 실기기 회귀는 MultiCam 녹화 중 사진 명시적 비활성 정책 `1/1`(`/private/tmp/MERGE904-multicam-policy.xcresult`)과 백그라운드 녹화 복구 `1/1`(`/private/tmp/MERGE904-background-recovery.xcresult`)을 확인했다.
 - `CAMERR9041`에 iPad 세로·가로 공유 audio lane `1/1`(`/private/tmp/MERGE904-dual-aspect-audio-lane.xcresult`)과 녹화 waveform/finalization `1/1`(`/private/tmp/MERGE904-dual-aspect-waveform.xcresult`)을 추가 확인했다.
 - `MICWF82701` iPad 일반 비디오 waveform/finalization도 `1/1`(`/private/tmp/MERGE904-video-waveform.xcresult`) 통과했다.
+- `CAMUI82905` iPad 추가 UI smoke는 photo shutter-label `1/1`(`/private/tmp/MERGE904-photo-label.xcresult`), resource/Creator/album `3/3`(`/private/tmp/MERGE904-ui-smoke.xcresult`), time-lapse layout `1/1`(`/private/tmp/MERGE904-timelapse-layout.xcresult`)을 통과했고, `CAM28ERR01` 3회 relaunch crash-loop도 `1/1`(`/private/tmp/MERGE904-relaunch-smoke.xcresult`) 통과했다.
 
 ## 다음 원자 아이템
 
