@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 06:27 KST
-Source baseline: `main@9ea6dc5d18ac676dc564c31f6111604b6598bb6f` (`origin/main` matched)
+Updated: 2026-09-03 08:02 KST
+Source baseline: `main@6c6b24c60c7c84fd74f1c61e29894ecd2237d22d` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -40,13 +40,13 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 | ID | Gate | Current evidence | Required next evidence |
 | --- | --- | --- | --- |
-| `IPH904XCT2` | iPhone UI/touch/sensor/save XCTest | `/tmp/MRG904-iphone-r2.xcresult`; iPhone 14 Pro is paired with DDI/tunnel connected, but runner timed out enabling automation mode before body | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
+| `IPH904XCT2` | iPhone UI/touch/sensor/save XCTest | `/tmp/MRG904-iphone-r2.xcresult`; current retry `/private/tmp/MUL904X002-iphone.xcresult` reached the runner but failed before body with `LocalAuthentication`/AutoUnlock timeout (1 failed, 0 passed) | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
 | `CAMUI90301` | iPhone LUT, orientation, mode rail and shutter interaction | iPhone automation timeout; no body result | iPhone physical screenshots, touch, orientation and no-overlap readback |
 | `CAM91BEN01` | iPhone all-mode, AF, lens, quality, thermal/aging | earlier selected tests pass, full current matrix and long soak incomplete | iPhone current build sensor/AF/FOV, saved raster, writer, thermal and duration evidence |
 | `MIC29ALL03` | three microphone widget independent touch transforms | source/package tests pass; no physical gesture readback | iPad/iPhone long-press, drag, pinch, rotation and bounds evidence |
 | `MCOPT82901` | `HW only` and `SW + HW` selection and Metal path | source/package/UI build evidence only | device menu selection, applied mode, preview surface, pressure/thermal/memory readback |
 | `ICL903FIX1` / `ICLOUDLOG1` | iCloud Drive log file and sync completion | exporter tests and entitlement pass; actual container file readback absent | device button touch, `ShotGuide/ShotGuideLogs` file existence, ubiquitous state, completion/error events |
-| `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; prior REST request returned `401 NOT_AUTHORIZED` | add build 62 to group, read group build list and tester screen |
+| `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; REST GET `200`, association POST `204`, group list `56` with build 62, beta-testers list `1` | ASC UI tester screen readback remains separate |
 | `UIAUD90301` | physical VoiceOver runtime/read order | semantic accessibility tree only | VoiceOver enabled runtime focus/order capture |
 | `MUL831ORI1` / `MPREAR8291` | iPhone rear-three MultiPhoto orientation, capture and save | iPad capability skip; iPhone body unavailable | iPhone rear-three sensor frames, orientation, Photos assets and manifest |
 | `DUA831CFG1` | independent front/rear and rear/rear output save matrix | source-control touch pass only | per-pane MOV/Photos orientation, mirror, PTS and unsupported-combination readback |
@@ -56,5 +56,5 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 ## Release status
 
 - Build 62 archive/export/upload and ASC processing are complete: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, `VALID`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` association, group build list, and tester screen are not complete until read back.
+- `ShotGuide Internal` association, group build list, and beta-tester API readback are complete for build 62; ASC UI tester screen readback remains separate.
 - `test.md` is the physical validation ledger; implementation/design queue remains in `temp.md`.

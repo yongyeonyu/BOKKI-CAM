@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `UIAUD90301`
-- 갱신일: 2026-09-03 06:27 KST
+- 갱신일: 2026-09-03 08:02 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,9 +18,9 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current release source SHA: `28bd9f36c40071d941780fa26224d47e98826570`; build 62 archive/export는 이 SHA의 source state에서 생성했다.
+- current canonical main SHA: `6c6b24c60c7c84fd74f1c61e29894ecd2237d22d`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
-- build 62 Distribution export와 ASC processing은 통과했지만 `ShotGuide Internal` 연결·그룹 빌드·테스터 화면은 ASC REST API `401 NOT_AUTHORIZED`로 readback하지 못했다. 다음 채팅은 이 gate부터 live 확인한다.
+- build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
 ## 완료된 최신 실기기 증거
 
@@ -44,6 +44,7 @@
 - `DUA831CFG1` iPad Dual Aspect source-controls 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 output save와 미지원 조합은 별도 검증한다.
 - `UIAUD90301` 후속 iPad UI audit은 접근성 XXXL portrait, landscape readback, Dual Aspect source controls, Dual Capture audio lanes, Time-lapse preview를 `4/4`(`/private/tmp/UIAUD903-final-ui.xcresult`) 통과했다. mode rail 부분 라벨과 원형 PiP 확대 경계 이탈을 수정했고 compact audio/layout UI의 Dynamic Type 줄임표·겹침도 해소했다. 최종 2048×2732 캡처는 `/private/tmp/UIAUD903-final-attachments`에 export했다. mode/capture 접근성 semantic tree는 readback했지만 실제 VoiceOver 실행·읽기 순서는 별도 수동 gate다.
 - iPhone retry `IPH904XCT2` again reached the paired iPhone 14 Pro runner but failed before test-body execution with `Timed out while enabling automation mode`; result `/tmp/MRG904-iphone-r2.xcresult`. The device still reports paired, DDI available, and local-network tunnel connected; no iPhone touch/sensor/save pass is claimed.
+- `MUL904X002` current-main iPhone retry `/private/tmp/MUL904X002-iphone.xcresult` reached the UI runner but failed before test-body execution with `LocalAuthentication`/AutoUnlock timeout (`1 failed / 0 passed`). Device lockState reports `passcodeRequired=false`, `unlockedSinceBoot=true`, DDI usable, and tunnel connected; no iPhone touch/sensor/Photos save pass is claimed.
 - Historical iPad follow-up capability plan was `3/3` with standalone rear 4K60 available and rear MultiCam 4K60 unavailable; its raw result was removed by `CLN904X001`, so `CAM28IP4K2` is reopened for rerun. Writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 
@@ -89,7 +90,7 @@
 - source SHA: `33c201b08a9d41785e0ff48f5f219e67ad065176` (canonical main은 다음 채팅에서 live readback); archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`.
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
+- `ShotGuide Internal` build 62 association POST `204`, group build list GET `200` with 56 builds including build 62, beta-tester GET `200` with 1 tester. ASC UI tester screen remains a separate visual gate.
 - 자동 회귀 요약: `ShotGuideTests 152/152`, 핵심 UI `4/4`, iPad 촬영/방향 `3/3`, photo/video/LUT `3/3` 및 일부 iPad capability/UI/overlay 결과는 `CLN904X001`에서 raw bundle이 삭제되어 현재 evidence path로 사용할 수 없다. 패키지·소스 build 결과와 아직 보존된 최신 bundle만 live evidence로 사용하고 삭제된 gate는 재실행한다.
 
 ## build 62 현재 배포 readback
@@ -97,6 +98,6 @@
 - source SHA: `28bd9f36c40071d941780fa26224d47e98826570`; archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`.
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `c67eec82-3fda-4290-b69d-7e140d483722`; build `1.0.0 (62)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
+- `ShotGuide Internal` build 62 association POST `204`, group build list GET `200` with 56 builds including build 62, beta-tester GET `200` with 1 tester. ASC UI tester screen remains a separate visual gate.
 - iPad Pro 12.9-inch 6th generation에 build 62 archive 앱을 설치하고 `com.taption.shotguide 1.0.0 (62)` 및 launch PID `12963`을 readback 후 종료했다. 설치·launch는 통과했지만 새 센서 frame·실제 touch·저장 합격은 주장하지 않는다.
 - iPhone 14 Pro XCTest retry `IPH904XCT1` raw bundle은 `CLN904X001` 정리로 삭제됐다. runner initialization 단계 `Timed out while enabling automation mode`로 테스트 본문 전에 종료됐다는 요약만 유지하며, iPhone touch·sensor·save pass는 주장하지 않는다. 보존된 최신 retry는 `/tmp/MRG904-iphone-r2.xcresult`이다.
