@@ -27,7 +27,7 @@ The baseline is derived from privacy-safe JSONL diagnostics already captured on 
 
 ### Current multi-mode source
 
-- Source: `/private/tmp/CAMQA30E01-r14-device-final-camera-latest.jsonl`
+- Source: historical raw log removed during `CLN904X001` cleanup; aggregate values and hash are retained below, but the raw file is not retained.
 - SHA-256: `eeed87e2f8abb43e7a40899bc1035c0251ce6de0a7f034885ea74407e08829ca`
 - App/device: ShotGuide `1.0.0 (34)`, iOS `26.6.1 (23G83)`, iPhone 14 Pro
 - Records: 18,293; 48 session-start records and 49 unique session IDs because the retained log begins with one earlier session tail
@@ -51,7 +51,7 @@ Cold `diagnostics_session_started` to first `camera_start_ready` was photo p50 1
 
 ### First microphone-sample source
 
-- Source: `/private/tmp/shotguide-final-device-latest-20260828.jsonl`
+- Source: historical raw log removed during `CLN904X001` cleanup; aggregate values and hash are retained below, but the raw file is not retained.
 - SHA-256: `22aef09559551420605bdcb7da4bc26c03737ba633ae1139a272d006eb8412be`
 - App/device: ShotGuide `1.0.0 (27)`, iOS `26.6.1 (23G83)`, iPhone 14 Pro
 - Records: 13,080; 9 session-start records and 10 unique session IDs because the retained log begins with one earlier session tail

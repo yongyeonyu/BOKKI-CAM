@@ -9,6 +9,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
 - A skipped test is recorded as capability-unavailable, not as a pass. A runner initialization failure has no test-body evidence.
+- `CLN904X001` removed regenerable historical result bundles and attachments. Any row below marked historical/requires rerun is not current completion evidence; retained result bundles are the only live artifact references.
 
 ## Device inventory
 
@@ -22,17 +23,17 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | ID | Gate | Evidence | Result |
 | --- | --- | --- | --- |
 | `UIAUD90301` | iPad mode rail/PiP/Dynamic Type UI audit | `/private/tmp/UIAUD903-final-ui.xcresult`, 4/4; screenshots `/private/tmp/UIAUD903-final-attachments` | pass for inspected UI and semantic tree; actual VoiceOver runtime/read order separate |
-| `CAM91BEN01` | iPad exposed-mode traversal and graph idle recovery | `/private/tmp/MERGE904-all-modes.xcresult`, 1/1 | pass |
-| `DUA831CFG1` | iPad Dual Aspect source controls and shared waveform | `/private/tmp/MERGE904-dual-source-controls.xcresult`, 1/1 | pass for touch/readback; independent output save matrix separate |
+| `CAM91BEN01` | iPad exposed-mode traversal and graph idle recovery | historical result removed by `CLN904X001` | rerun required; prior pass summary is not current evidence |
+| `DUA831CFG1` | iPad Dual Aspect source controls and shared waveform | historical result removed by `CLN904X001` | rerun required; independent output save matrix remains separate |
 | `BTNFIX8311` | iPad ordinary photo shutter and Photos original | `/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`, 1/1 | pass |
 | `BTNFIX8311` | iPad ordinary video shutter and MOV/audio/PTS | `/private/tmp/IPADBTNFIX8311-video-r1.xcresult`, 1/1 | pass |
-| `GRDMX8311` | iPad overlay shape edit/delete/style/save | `/private/tmp/IPADGRDMX904-result-r1.xcresult`, 1/1 | pass for exercised flow |
-| `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | `/private/tmp/IPADGRDPH904-result-r10.xcresult`, 1/1 | pass for fixture flow; Photos picker source remains separate |
-| `CAMERR9041` | iPad MultiCam photo policy and background recovery | `/private/tmp/MERGE904-multicam-policy.xcresult`, `/private/tmp/MERGE904-background-recovery.xcresult`, 1/1 each | pass |
+| `GRDMX8311` | iPad overlay shape edit/delete/style/save | historical result removed by `CLN904X001` | rerun required; prior pass summary was for the exercised flow |
+| `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | historical result removed by `CLN904X001` | rerun required; Photos picker source remains separate |
+| `CAMERR9041` | iPad MultiCam photo policy and background recovery | historical results removed by `CLN904X001` | rerun required |
 | `TFREL90301` | build 62 iPad install and launch | `devicectl device info apps` readback `1.0.0 (62)`, launch PID `12963` | pass for install/launch only |
-| `CAM28IP4K2` | iPad rear format capability probe | `/private/tmp/IPAD904-capability-next.xcresult`, 3/3; exported capability attachments | pass: standalone rear 4K60 is available, rear MultiCam 4K60 is unavailable; writer/thermal is separate |
+| `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag from left/capture/right and coordinate fallback | `/private/tmp/IPAD904-next-gates.xcresult`, 2/2 | pass on iPad; iPhone mode matrix remains separate |
-| `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | `/private/tmp/IPAD904-capability-next.xcresult`, 3/3; exported capability attachments | iPad probe pass; cross-device and long-run gates remain separate |
+| `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | historical result and attachments removed by `CLN904X001` | rerun required; cross-device and long-run gates remain separate |
 | `PWRPREV829` | iPad idle photo preview thermal baseline | `/private/tmp/IPAD904-next-gates.xcresult`, 1/1; 30-second idle snapshot | baseline pass; integrated duration/thermal governor remains separate |
 
 ## Open gates

@@ -30,22 +30,21 @@
 - MultiPhoto 3-role portrait TOP·AF 좌표: 14.955초, 1/1 pass; generation 1/2/3, black/fallback/stale/render failure 0.
 - MultiPhoto focus/LOCK: 14.766초, 1/1 pass; 중앙 AF 약 369ms, stale/runtime error 0.
 - `CAM91SHT14`: 셔터와 mode-picker gesture 충돌을 수정했다. MultiPhoto 실제 촬영 15.056초 1/1 pass로 3-role 저장과 idle 복귀를 확인했고, recent/shutter/flip 시작 모드 drag도 14.701초 1/1 pass였다.
-- 핵심 증거: `/tmp/CAM91GAT05-modes.xcresult`, `/tmp/CAM91LUT09-lut.xcresult`, `/tmp/CAM91MUL12-multiphoto.xcresult`, `/tmp/CAM91AFF13-focus.xcresult`, `/tmp/CAM91SHT16-capture.xcresult`, `/tmp/CAM91SHT16-mode-drag.xcresult`.
+- 이전 iPhone raw result bundle은 `CLN904X001` 정리로 삭제되어 현재 live completion 근거로 사용하지 않는다. 해당 모드·LUT·MultiPhoto·AF·셔터 gate는 필요 시 동일 signed main에서 재실행해야 하며, 현재 iPhone 재검증의 보존된 최신 결과는 `/tmp/MRG904-iphone-r2.xcresult`이고 runner automation timeout으로 테스트 본문은 실행되지 않았다.
 - build 58 직접 설치·launch: iPhone `C44AF739-127D-572D-AD83-417C7E879045`와 iPad `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E`에 `com.taption.shotguide 1.0.0 (58)` 설치를 readback했고, launch PID `19594`·`10753`을 확인한 뒤 발열 방지를 위해 프로세스만 종료했다. 실제 touch·sensor frame·사진/영상 저장 gate는 별도 미완료다.
-- iPad build 61 실제 touch 추가 검증: `IPADCAP904` capability/resource/sensor 3/3(`/private/tmp/IPADCAP904-result-r1.xcresult`) 및 `IPADUI9041` 전체 mode ready·Dual Aspect source controls·셔터 내부 mode label 3/3(`/private/tmp/IPADUI904-result-r1.xcresult`)을 `main@c3fea40`에서 확인했다. capability attachment는 `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 미지원, tier maximum·buffer 8·encoder 2를 기록한다. 화면 첨부는 2048×2732이며 상단 설정과 셔터/모드 rail 비중첩을 육안 확인했다.
-- `GRDMX8311` iPad 실제 도형 편집은 `1/1`(`/private/tmp/IPADGRDMX904-result-r1.xcresult`), `GRDPH9042X` iPad 사진 fixture·50% 표시·도형 입력·저장·photo toggle 해제·재실행 경로 readback은 `1/1`(`/private/tmp/IPADGRDPH904-result-r10.xcresult`)이다. native Menu row는 화면 노출을 첨부로 확인했고, iPad OS hit-test clipping 때문에 동일 action의 인앱 확장 메뉴 visible row를 실제 좌표 터치해 사진 없음·경로 1개를 readback했다.
+- iPad build 61 capability/UI 추가 검증 요약은 `CLN904X001`에서 raw result/attachment가 삭제되어 현재 증거로 사용하지 않는다. 이전 readback은 `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 미지원, tier maximum·buffer 8·encoder 2, 2048×2732 캡처였으며 동일 current-main에서 재실행해야 한다.
+- `GRDMX8311`·`GRDPH9042X` iPad overlay 편집/사진 fixture flow의 과거 `1/1` raw result가 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. native Menu row hit-test clipping 관찰은 유지하되 두 flow 모두 재실행이 필요하다.
 - `BTNFIX8311` iPad 실기기 셔터는 사진 `1/1`(`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`)으로 실제 중앙 탭·Photos 원본 저장·preview 복귀·오류 0, 영상 `1/1`(`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`)으로 `idle → recording → idle`·validated MOV/audio/PTS readback을 확인했다.
-- `CAMERR9041` iPad 실기기 회귀는 MultiCam 녹화 중 사진 명시적 비활성 정책 `1/1`(`/private/tmp/MERGE904-multicam-policy.xcresult`)과 백그라운드 녹화 복구 `1/1`(`/private/tmp/MERGE904-background-recovery.xcresult`)을 확인했다.
-- `CAMERR9041`에 iPad 세로·가로 공유 audio lane `1/1`(`/private/tmp/MERGE904-dual-aspect-audio-lane.xcresult`)과 녹화 waveform/finalization `1/1`(`/private/tmp/MERGE904-dual-aspect-waveform.xcresult`)을 추가 확인했다.
+- `CAMERR9041` iPad MultiCam 사진 비활성·백그라운드 복구 및 Dual Aspect 공유 audio lane/waveform 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 동일 current-main에서 재실행해야 한다.
 - `MICWF82701` iPad 일반 비디오 waveform/finalization도 `1/1`(`/private/tmp/MERGE904-video-waveform.xcresult`) 통과했다.
 - `MICWF82701`·`DRECQ827A1` iPad Dual Capture도 전·후면·미사용 3개 audio lane 표시 `1/1`(`/private/tmp/MERGE904-dual-audio-lanes-r2.xcresult`) 및 실제 녹화 waveform 유지·finalization `1/1`(`/private/tmp/MERGE904-dual-recording-r2.xcresult`)을 통과했다. 독립 front/back 결과·각 route 동기·외장 route와 장시간 저장물은 별도다.
-- `DRECQ827A1` iPad 전·후면별 format summary와 메뉴 노출도 `1/1`(`/private/tmp/MERGE904-dual-format-summary-r2.xcresult`) 통과했다. 독립 front/back 결과·각 route 동기·외장 route와 장시간 저장물은 별도다.
-- `CAMUI82905` iPad 추가 UI smoke는 photo shutter-label `1/1`(`/private/tmp/MERGE904-photo-label.xcresult`), resource/Creator/album `3/3`(`/private/tmp/MERGE904-ui-smoke.xcresult`), time-lapse layout `1/1`(`/private/tmp/MERGE904-timelapse-layout.xcresult`)을 통과했고, `CAM28ERR01` 3회 relaunch crash-loop도 `1/1`(`/private/tmp/MERGE904-relaunch-smoke.xcresult`) 통과했다.
-- `CAM91BEN01` iPad 현재 노출 모드 전체 순차 전환·mode readback·graph idle 복귀도 `1/1`(`/private/tmp/MERGE904-all-modes.xcresult`) 통과했다. iPhone 센서/AF와 iPad에서 capability가 없는 MultiPhoto 4-role은 여전히 별도 미완료다.
-- `DUA831CFG1` iPad Dual Aspect source-controls도 `1/1`(`/private/tmp/MERGE904-dual-source-controls.xcresult`) 통과했다. 독립 센서↔공통 센서 크롭 전환, pane별 lens·해상도·FPS·mirror·orientation 컨트롤, 상단 겹침 없는 shared waveform을 실제 touch/readback했다. 독립 rear/rear·front/rear 두 결과 PTS·orientation·mirror·Photos 저장과 미지원 조합은 계속 별도 검증한다.
+- `DRECQ827A1` iPad 전·후면별 format summary와 메뉴 노출 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 front/back 결과·각 route 동기·외장 route와 장시간 저장물은 별도다.
+- `CAMUI82905` iPad photo shutter-label/resource·Creator·album/relaunch UI smoke 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. time-lapse layout result는 보존되어 있다.
+- `CAM91BEN01` iPad 현재 노출 모드 순차 전환·mode readback·graph idle 복귀 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. iPhone 센서/AF와 capability가 없는 MultiPhoto 4-role은 별도 미완료다.
+- `DUA831CFG1` iPad Dual Aspect source-controls 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 output save와 미지원 조합은 별도 검증한다.
 - `UIAUD90301` 후속 iPad UI audit은 접근성 XXXL portrait, landscape readback, Dual Aspect source controls, Dual Capture audio lanes, Time-lapse preview를 `4/4`(`/private/tmp/UIAUD903-final-ui.xcresult`) 통과했다. mode rail 부분 라벨과 원형 PiP 확대 경계 이탈을 수정했고 compact audio/layout UI의 Dynamic Type 줄임표·겹침도 해소했다. 최종 2048×2732 캡처는 `/private/tmp/UIAUD903-final-attachments`에 export했다. mode/capture 접근성 semantic tree는 readback했지만 실제 VoiceOver 실행·읽기 순서는 별도 수동 gate다.
 - iPhone retry `IPH904XCT2` again reached the paired iPhone 14 Pro runner but failed before test-body execution with `Timed out while enabling automation mode`; result `/tmp/MRG904-iphone-r2.xcresult`. The device still reports paired, DDI available, and local-network tunnel connected; no iPhone touch/sensor/save pass is claimed.
-- iPad follow-up capability plan `/private/tmp/IPAD904-capability-next.xcresult` passed `3/3`: standalone rear 4K60 is available while rear MultiCam 4K60 is unavailable, resource tier is maximum, and sensor bootstrap is ready with 4 physical and 2 virtual devices. This closes the iPad `CAM28IP4K2` capability-condition check; writer/thermal and iPhone gates remain separate.
+- Historical iPad follow-up capability plan was `3/3` with standalone rear 4K60 available and rear MultiCam 4K60 unavailable; its raw result was removed by `CLN904X001`, so `CAM28IP4K2` is reopened for rerun. Writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 
 ## 다음 원자 아이템
@@ -91,7 +90,7 @@
 - IPA: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301-IPA-Export/ShotGuide.ipa`; Apple Distribution, `get-task-allow=false`, Production iCloud entitlement, deep strict pass.
 - ASC Delivery UUID: `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`; build `1.0.0 (61)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
-- 자동 회귀: `/private/tmp/CAM903-current-unit-r1.xcresult` `ShotGuideTests 152/152`; UI 핵심 `/private/tmp/CAMUI82903-current-r3.xcresult` `4/4`; iPad 촬영/방향 `/private/tmp/CAM903-evidence/CAMUI90301/ipad-capture-orientation-r6.xcresult` `3/3`; iPad photo/video/LUT `/private/tmp/CAM904-ipad-capture-r2.xcresult` `3/3`; iPad capability `/private/tmp/IPADCAP904-result-r1.xcresult` `3/3`; iPad UI `/private/tmp/IPADUI904-result-r1.xcresult` `3/3`; iPad overlay editor `/private/tmp/IPADGRDMX904-result-r1.xcresult` `1/1`; iPad overlay photo `/private/tmp/IPADGRDPH904-result-r10.xcresult` `1/1`.
+- 자동 회귀 요약: `ShotGuideTests 152/152`, 핵심 UI `4/4`, iPad 촬영/방향 `3/3`, photo/video/LUT `3/3` 및 일부 iPad capability/UI/overlay 결과는 `CLN904X001`에서 raw bundle이 삭제되어 현재 evidence path로 사용할 수 없다. 패키지·소스 build 결과와 아직 보존된 최신 bundle만 live evidence로 사용하고 삭제된 gate는 재실행한다.
 
 ## build 62 현재 배포 readback
 
@@ -100,4 +99,4 @@
 - ASC Delivery UUID: `c67eec82-3fda-4290-b69d-7e140d483722`; build `1.0.0 (62)`, `VALID`, `expired=false`, `usesNonExemptEncryption=false`, `is-on-app-store-connect=true`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` 연결·그룹 빌드 목록·테스터 화면은 API `401 NOT_AUTHORIZED`로 미확인 상태이며 완료로 표시하지 않는다.
 - iPad Pro 12.9-inch 6th generation에 build 62 archive 앱을 설치하고 `com.taption.shotguide 1.0.0 (62)` 및 launch PID `12963`을 readback 후 종료했다. 설치·launch는 통과했지만 새 센서 frame·실제 touch·저장 합격은 주장하지 않는다.
-- iPhone 14 Pro XCTest retry `/tmp/BTNFIX8311-iphone-r1.xcresult`는 runner initialization 단계 `Timed out while enabling automation mode`로 테스트 본문 전에 종료됐다. iPhone touch·sensor·save pass는 주장하지 않는다.
+- iPhone 14 Pro XCTest retry `IPH904XCT1` raw bundle은 `CLN904X001` 정리로 삭제됐다. runner initialization 단계 `Timed out while enabling automation mode`로 테스트 본문 전에 종료됐다는 요약만 유지하며, iPhone touch·sensor·save pass는 주장하지 않는다. 보존된 최신 retry는 `/tmp/MRG904-iphone-r2.xcresult`이다.

@@ -5,7 +5,7 @@
 ## 비교 기준
 
 - 목표 화면: `/Users/u_mo_c/Downloads/스크린샷,_2026-08-29_23.43.12.png`
-- 현재 실기기 캡처: `/tmp/CAMUI829B2-current-attachments/DC0801E1-4D7E-4204-AB11-4044C5DFEDA5.png`
+- 현재 실기기 캡처: historical capture removed by `CLN904X001`
 - 기기/화면: iPhone 14 Pro, portrait, 1179/1178 × 2556 캡처
 - 현재 검증: `testVisualAuditScreensOnRealDevice` 실기기 1/1 통과
 - 현재 캡처는 기존 저장 상태 때문에 하단이 `타임랩스`로 열렸으며, Photo 중앙 선택 상태는 대표님 승인 후 기기 잠금 해제 상태에서 별도 readback한다.
@@ -43,5 +43,5 @@
 현재 단계의 제안 미리보기는 첨부 목표 화면 자체이며, 아래 실기기 캡처와의 차이를 변경 목록으로 고정한다.
 
 - 목표: `/Users/u_mo_c/Downloads/스크린샷,_2026-08-29_23.43.12.png`
-- 현재: `/tmp/CAMUI829B2-current-attachments/DC0801E1-4D7E-4204-AB11-4044C5DFEDA5.png`
+- 현재: historical capture removed by `CLN904X001`
 - 앱 코드 변경: 없음

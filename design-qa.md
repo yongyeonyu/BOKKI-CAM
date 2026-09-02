@@ -3,7 +3,7 @@
 ## Comparison input
 
 - Source reference: `/Users/u_mo_c/Downloads/스크린샷,_2026-08-29_23.20.51.png` (1179 × 2556)
-- Implementation preview: `/tmp/CAMUI829A1-preview-attachments/76204CB2-0F78-4299-9E62-F9D6A99870DE.png` (1178 × 2556)
+- Implementation preview: historical preview removed by `CLN904X001` (1178 × 2556)
 - Device and viewport: iPhone 14 Pro, portrait, real-device capture
 - State: time-lapse initial mode, idle/non-recording, `주의` resource status, `1080 × 1920 · 9:16 · 30`, `.5 1x 2 3 4 8`, `타임랩스` selected
 
@@ -34,8 +34,8 @@ The source and implementation were reviewed together in one comparison input at 
 ## Comparison input
 
 - Source reference: `/var/folders/q1/0p9tcvnx7yx5l12y55zm4tdm0000gn/T/codex-clipboard-0154854a-b4b2-42a5-9cee-f5964b898f6f.png` (582 × 250 lower-control crop)
-- Implementation preview: `/tmp/CAMUI829E5-sim-photo-preview.png` (1206 × 2622, Photo portrait simulator)
-- Combined lower-control comparison: `/tmp/CAMUI829E5-lower-ui-comparison.png`
+- Implementation preview: historical simulator preview removed by `CLN904X001` (1206 × 2622, Photo portrait simulator)
+- Combined lower-control comparison: historical comparison removed by `CLN904X001`
 - State: Photo idle, `1x` selected, current mode title `사진`
 
 The reference crop and the normalized implementation lower-control crop were opened together. The requested layout relationship matches: the zoom selector is grouped at the bottom directly above the mode/capture bar, the selected zoom is centered, and the capture/mode control remains below it. The reference crop contains a different neighboring mode state, so only the requested zoom relocation and shared lower-control geometry were compared.
@@ -61,7 +61,7 @@ final result: passed
 ## Comparison input
 
 - Source reference: `/Users/u_mo_c/.codex/generated_images/01a04de2-594c-7f12-9ed2-c45885417465/exec-ba102f11-0a94-4287-abd7-75f801fed881.png` (853 × 1844)
-- Implementation preview: `/private/tmp/HUD831DSH1-final.5T8HQC/79F6F9A2-74FC-45C3-9AE1-317538C4B10E.png` (1206 × 2622)
+- Implementation preview: historical preview removed by `CLN904X001` (1206 × 2622)
 - Normalized side-by-side comparison: `/private/tmp/HUD831DSH1-comparison.png` (1706 × 1844)
 - Device and viewport: iPhone 17 Pro simulator, portrait, 3x implementation capture normalized to the 853 × 1844 source viewport
 - State: dual capture ride dashboard fixture, recording controls visible, Seoul route fixture, 9 km/h, 21 m altitude, 1.62 km distance, 3% grade, 142 BPM
