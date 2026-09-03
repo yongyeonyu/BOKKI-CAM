@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `UIAUD90301`
-- 갱신일: 2026-09-03 08:29 KST
+- 인계 ID: `LSTSCR8291`
+- 갱신일: 2026-09-03 09:41 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `2e175e9982a245dd89d495a598f91ddb37e901f0`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `1ad336ab9c8b29ff2d6d2e521a55ca2698d30653`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -49,10 +49,11 @@
 - `MUL831ORI1` current-main iPad retry `IPAD904X02` at `/private/tmp/IPAD904X02-multi-orientation.xcresult` reached the iPad runner but failed before test-body execution with `Timed out while enabling automation mode` (`1 failed / 0 passed`). The iPad reports `passcodeRequired=false`, `unlockedSinceBoot=true`, and usable DDI; no orientation/sensor/focus/save pass is claimed.
 - Historical iPad follow-up capability plan was `3/3` with standalone rear 4K60 available and rear MultiCam 4K60 unavailable; its raw result was removed by `CLN904X001`, so `CAM28IP4K2` is reopened for rerun. Writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
+- `LSTSCR8291` simulator verification passed `1/1` on `LST904X001-iPhone16Pro` (iOS 26.5) at `/private/tmp/LST904X007-video-format-scroll.xcresult`; the retained menu screenshot shows the scrolled `2160 × 3840 · 9:16` last row with checkmark, and the post-selection control readback shows the requested value with simulator fallback. Physical iPad last-item scroll/select remains open.
 
 ## 다음 원자 아이템
 
-`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 62 `ShotGuide Internal` UI tester screen readback은 별도다.
+`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 62 `ShotGuide Internal` UI tester screen readback은 별도다.
 
 - iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.

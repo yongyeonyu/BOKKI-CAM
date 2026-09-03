@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 09:02 KST
-Source baseline: `main@2e175e9982a245dd89d495a598f91ddb37e901f0` (`origin/main` matched)
+Updated: 2026-09-03 09:41 KST
+Source baseline: `main@1ad336ab9c8b29ff2d6d2e521a55ca2698d30653` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -16,7 +16,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | Device | CoreDevice | UDID | Live state | Scope |
 | --- | --- | --- | --- | --- |
 | iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | connected | iPad physical gates |
-| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | connected, unlocked, tunnel connected | iPhone physical gates; single photo/video XCTest body passes, broader sensor/mode matrix remains |
+| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | connected, locked, tunnel connected | iPhone physical gates; unlock required for the remaining sensor/mode matrix |
 
 ## Verified physical gates
 
@@ -35,6 +35,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag from left/capture/right and coordinate fallback | `/private/tmp/IPAD904-next-gates.xcresult`, 2/2 | pass on iPad; iPhone mode matrix remains separate |
 | `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | historical result and attachments removed by `CLN904X001` | rerun required; cross-device and long-run gates remain separate |
 | `PWRPREV829` | iPad idle photo preview thermal baseline | `/private/tmp/IPAD904-next-gates.xcresult`, 1/1; 30-second idle snapshot | baseline pass; integrated duration/thermal governor remains separate |
+| `LSTSCR8291` | Simulator video format picker scroll and last-option selection | `/private/tmp/LST904X007-video-format-scroll.xcresult`, 1/1; screenshots exported to `/private/tmp/LST904X007-attachments.eHmkmV` | simulator pass: after swipe, `2160 × 3840 · 9:16` row/checkmark and post-selection value readback; physical iPad last-item touch/readback remains open |
 
 ## Open gates
 

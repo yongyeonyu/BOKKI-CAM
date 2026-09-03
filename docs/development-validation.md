@@ -1,12 +1,12 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`
 
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
-- Current canonical source: `main@2e175e9982a245dd89d495a598f91ddb37e901f0`, pushed and matched to `origin/main`. Build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
+- Current canonical source: `main@1ad336ab9c8b29ff2d6d2e521a55ca2698d30653`, pushed and matched to `origin/main`. Build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
 - Current release: `ShotGuide 1.0.0 (62)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`.
 - Build 62 IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
 - Build 62 ASC readback: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, build `62`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
@@ -57,7 +57,7 @@ Separate target note:
 
 Unavailable or not run:
 
-- `xcrun simctl list devices available` reports no available iOS Simulator device, so no Simulator execution result is claimed.
+- The iPhone 16 Pro iOS 26.5 Simulator `LST904X001-iPhone16Pro` executed the `LSTSCR8291` picker test `1/1`; the retained result is `/private/tmp/LST904X007-video-format-scroll.xcresult` and its two screenshots are exported under `/private/tmp/LST904X007-attachments.eHmkmV`.
 - The new `HW only`/`SW + HW` menu selection, both preview paths, Metal surface stability, thermal/performance behavior, and actual sensor output were not touched/read back on the iPhone in this pass.
 - Existing physical-device MultiPhoto, AF/rotation, Photos persistence, long-recording, and thermal gates remain independent.
 
