@@ -1929,6 +1929,21 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertLessThanOrEqual(presentedFrame.maxY, safeBounds.maxY + 0.001)
     }
 
+    func testCirclePiPNormalizationPersistsSquareRectAroundOriginalCenter() {
+        let rect = MultiCamPreviewNormalizedRect(
+            x: 0.20,
+            y: 0.30,
+            width: 0.50,
+            height: 0.30
+        )
+
+        let normalized = rect.normalized(for: .circle)
+
+        XCTAssertEqual(normalized.width, normalized.height, accuracy: 0.001)
+        XCTAssertEqual(normalized.x + normalized.width / 2, 0.45, accuracy: 0.001)
+        XCTAssertEqual(normalized.y + normalized.height / 2, 0.45, accuracy: 0.001)
+    }
+
     func testDualAspectCropConfigurationClampsAndRoundTrips() throws {
         let center = DualAspectCropCenter(x: 1.4, y: -0.2).clamped()
         XCTAssertEqual(center, DualAspectCropCenter(x: 1, y: 0))

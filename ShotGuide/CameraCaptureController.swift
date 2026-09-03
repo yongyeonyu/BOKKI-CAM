@@ -2138,6 +2138,9 @@ final class CameraCaptureController: ObservableObject {
     func toggleDualPreviewMask() {
         var updated = dualPreviewConfiguration
         updated.pipMask = updated.pipMask == .circle ? .roundedRectangle : .circle
+        if updated.pipMask == .circle {
+            updated.pipRect = updated.pipRect.normalized(for: .circle)
+        }
         dualPreviewConfiguration = updated
     }
 

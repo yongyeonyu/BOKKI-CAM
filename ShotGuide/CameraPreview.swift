@@ -3959,7 +3959,7 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         let verticalInset = min(requestedInset, bounds.height / 2)
         let safeBounds = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
         let scale = presentationScale.isFinite ? max(1, presentationScale) : 1
-        var frame = resolved(in: safeBounds)
+        var frame = normalized(for: mask).resolved(in: safeBounds)
 
         if mask == .circle {
             let side = min(frame.width, frame.height)
@@ -3992,6 +3992,18 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
             y: centerY - frame.height / 2
         )
         return frame
+    }
+
+    func normalized(for mask: MultiCamPreviewMask) -> Self {
+        let value = clamped()
+        guard mask == .circle else { return value }
+        let side = min(max(min(value.width, value.height), 0.16), 0.55)
+        return Self(
+            x: value.x + (value.width - side) / 2,
+            y: value.y + (value.height - side) / 2,
+            width: side,
+            height: side
+        ).clamped()
     }
 
     init(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
@@ -4575,7 +4587,7 @@ final class MultiCamPreviewView: UIView {
         let pane: MultiCamPreviewPane?
         if configuration.mode == .pictureInPicture,
            frames[configuration.mainPane.opposite]?.contains(location) == true {
-            pane = configuration.mainPane.opposite
+            pane = pipContains(location) ? configuration.mainPane.opposite : configuration.mainPane
         } else if frames[configuration.mainPane]?.contains(location) == true {
             pane = configuration.mainPane
         } else {
@@ -4639,8 +4651,16 @@ final class MultiCamPreviewView: UIView {
         case .changed:
             guard let start = pipPinchStartRect else { return }
             let scale = min(max(recognizer.scale, 0.55), 1.8)
-            let width = min(max(start.width * scale, 0.16), 0.55)
-            let height = min(max(start.height * scale, 0.12), 0.48)
+            let width: CGFloat
+            let height: CGFloat
+            if configuration.pipMask == .circle {
+                let side = min(max(min(start.width, start.height) * scale, 0.16), 0.55)
+                width = side
+                height = side
+            } else {
+                width = min(max(start.width * scale, 0.16), 0.55)
+                height = min(max(start.height * scale, 0.12), 0.48)
+            }
             let centerX = start.x + start.width / 2
             let centerY = start.y + start.height / 2
             var updated = configuration
@@ -4658,6 +4678,17 @@ final class MultiCamPreviewView: UIView {
         default:
             break
         }
+    }
+
+    private func pipContains(_ point: CGPoint) -> Bool {
+        guard let frame = paneFrames(in: bounds)[configuration.mainPane.opposite],
+              frame.contains(point) else { return false }
+        guard configuration.pipMask == .circle else { return true }
+        let radius = min(frame.width, frame.height) / 2
+        guard radius > 0 else { return false }
+        let dx = point.x - frame.midX
+        let dy = point.y - frame.midY
+        return (dx * dx) + (dy * dy) <= radius * radius
     }
 
     private func setupLayers() {
@@ -4972,7 +5003,7 @@ extension MultiCamPreviewView: UIGestureRecognizerDelegate {
             return gestureRecognizer === paneTapRecognizer
         }
         if gestureRecognizer === pipPanRecognizer || gestureRecognizer === pipPinchRecognizer {
-            return paneFrames(in: bounds)[configuration.mainPane.opposite]?.contains(touch.location(in: self)) ?? false
+            return pipContains(touch.location(in: self))
         }
         return true
     }
