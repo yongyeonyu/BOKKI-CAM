@@ -34,10 +34,36 @@ struct PhotoLibraryAsset: Identifiable, Hashable {
     }
 }
 
+struct PhotoLibraryAssetCollection: RandomAccessCollection {
+    typealias Index = Int
+
+    private let fetchResult: PHFetchResult<PHAsset>?
+
+    static let empty = PhotoLibraryAssetCollection(fetchResult: nil)
+
+    init(fetchResult: PHFetchResult<PHAsset>?) {
+        self.fetchResult = fetchResult
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { fetchResult?.count ?? 0 }
+
+    subscript(position: Int) -> PhotoLibraryAsset {
+        precondition(indices.contains(position), "Photo library asset index out of range")
+        let asset = fetchResult!.object(at: position)
+        return PhotoLibraryAsset(
+            id: asset.localIdentifier,
+            asset: asset,
+            kind: asset.mediaType == .video ? .video : .photo
+        )
+    }
+}
+
 @MainActor
 final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
-    @Published private(set) var assets: [PhotoLibraryAsset] = []
+    @Published private(set) var assets: PhotoLibraryAssetCollection = .empty
     @Published private(set) var accessState: PhotoLibraryAccessState = .checking
+    @Published private(set) var revision = 0
 
     private var hasStarted = false
 
@@ -71,7 +97,8 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     func refresh() {
         accessState = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
         guard accessState == .authorized || accessState == .limited else {
-            assets = []
+            assets = .empty
+            revision &+= 1
             return
         }
 
@@ -84,15 +111,10 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
         )
 
         let fetched = PHAsset.fetchAssets(with: options)
-        var loaded: [PhotoLibraryAsset] = []
-        loaded.reserveCapacity(fetched.count)
-        fetched.enumerateObjects { asset, _, _ in
-            let kind: PhotoLibraryAsset.Kind = asset.mediaType == .video ? .video : .photo
-            loaded.append(PhotoLibraryAsset(id: asset.localIdentifier, asset: asset, kind: kind))
-        }
-        assets = loaded
+        assets = PhotoLibraryAssetCollection(fetchResult: fetched)
+        revision &+= 1
         CameraDiagnostics.shared.record("photo_library_refresh", fields: [
-            "asset_count": String(loaded.count),
+            "asset_count": String(fetched.count),
             "access": accessState == .limited ? "limited" : "authorized"
         ])
     }
@@ -160,7 +182,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
     private var generation = 0
 
     static func updatePrefetch(
-        assets: [PhotoLibraryAsset],
+        assets: PhotoLibraryAssetCollection,
         selection: Int,
         targetSize: CGSize
     ) {
@@ -447,14 +469,9 @@ struct PhotoLibraryView: View {
             content
         }
         .task { await store.start() }
-        .onChange(of: store.assets) { oldAssets, newAssets in
-            let previousID = selectedAssetID ?? oldAssets[safe: selection]?.id
-            if let previousID, let newSelection = newAssets.firstIndex(where: { $0.id == previousID }) {
-                selection = newSelection
-            } else {
-                selection = min(selection, max(newAssets.count - 1, 0))
-            }
-            selectedAssetID = newAssets[safe: selection]?.id
+        .onChange(of: store.revision) { _, _ in
+            selection = min(selection, max(store.assets.count - 1, 0))
+            selectedAssetID = store.assets[safe: selection]?.id
         }
         .onChange(of: systemPickerItem) { _, item in
             loadSystemPickerItem(item)
