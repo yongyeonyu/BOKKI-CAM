@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 17:09 KST
-Source baseline: `main@247a8cd` (`origin/main` matched; MICFLK8311 simulator fix included)
+Updated: 2026-09-03 17:36 KST
+Source baseline: `main@9e2305a` (`origin/main` matched; MICFLK8311 simulator fix included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -26,6 +26,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 - `SIM904X012` began the full `ShotGuideUITests` class on current `main@dcc7320` with iPad Pro 13-inch (M4) Simulator `DFNOUT0903` and was interrupted at `testModeNavigationSmoke` while the system status-alert confirmation tap remained blocked. The partial result `/private/tmp/SIM904X012-ipad.xcresult` reports `8 passed / 16 skipped / 1 canceled` out of 25 started tests; no canceled test is counted as a pass and the remaining selectors require targeted reruns.
 - `MIC904X014` was fixed and rerun on iPad Pro 13-inch (M4) Simulator `DFNOUT0903` with current `main@247a8cd`; `/private/tmp/MIC904X014-r8-ipad.xcresult` passed `1/1` in 36.135s. The test kept front/back/unused route waveform containers visible immediately after the cinematic tap and through a 2-second transition, with cinematic mode readback and retained screenshots; simulator camera-demo reconfiguration no longer raised the prior unavailable-camera alert. Physical slow-motion flicker evidence remains open.
+- `SIM904X016` exercised the iPad Pro 13-inch (M4) Simulator UI smoke selectors on current `main@9e2305a`; the batch was intentionally interrupted after 13 selectors passed when result finalization stalled, so the batch result is not treated as a single pass. The interrupted bundle `/private/tmp/SIM904X016-ipad.xcresult` records 13 individual passes and 1 canceled selector; the canceled video-format picker passed separately in `/private/tmp/SIM904X017-ipad.xcresult` (`1/1`), and the two selectors not reached by the interruption passed in `/private/tmp/SIM904X018-ipad.xcresult` (`2/2`). Across the three retained bundles, all 16 selected UI smoke selectors passed individually on `DFNOUT0903`; physical touch, sensor, VoiceOver, Photos/MOV, thermal, and TestFlight gates remain separate.
 
 ## Device inventory
 
