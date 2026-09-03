@@ -70,7 +70,9 @@
 
 `PIPAUD9041` ran the iPad Simulator circular PiP geometry selectors `2/2` on `DFNOUT0903` in `/private/tmp/PIPAUD9041-ipad.xcresult`; square persistence and safe bounds passed, while common export/compositor and physical circular touch/pixel/save gates remain next.
 
-`RESCHK9041` ran `CameraFeatureModelsTests` on booted iPad Pro 13-inch (M4) Simulator `RUN0903G02`: `114/114 passed`, `0 failed` in `/private/tmp/RESCHK9041-ipad.xcresult`. This closes the current model/contract regression rerun only; physical active-format, first-frame, encoded raster/FPS, thermal recovery, and Photos readback remain next.
+`RESCHK9041` ran `CameraFeatureModelsTests` on booted iPad Pro 13-inch (M4) Simulator `RUN0903G02`: the pre-change baseline was `114/114` in `/private/tmp/RESCHK9041-ipad.xcresult`, and the post-change full plan was `116/116 passed`, `0 failed` in `/private/tmp/RESMEM9041-full-ipad.xcresult`. This closes the current model/contract regression rerun only; physical active-format, first-frame, encoded raster/FPS, thermal recovery, and Photos readback remain next.
+
+`RESCHK9041` also ran four current iPad Simulator UI selectors: launch `1/1` in `/private/tmp/RESUI9041-smoke-ipad.xcresult`, and mode navigation, last video-format selection, and compact dual-format summary `3/3` in `/private/tmp/RESCHK9041-ui-ipad.xcresult`. Physical touch/sensor/recording/Photos/thermal gates remain separate.
 
 ## 다음 원자 아이템
 
