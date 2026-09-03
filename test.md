@@ -1,10 +1,12 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 18:05 KST
-Source baseline: `main@b7664e8` (`origin/main` matched; MICFLK8311 simulator fix included)
+Updated: 2026-09-03 18:32 KST
+Source baseline: `main@f82177a` (`origin/main` matched; DALUT90401 dual-aspect LUT preview included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
+
+- `DALUT90401` was implemented on `main@f82177a5ff73e55ee8794506550c12c6bd01d614`: the global LUT item/intensity now feeds both Dual Aspect panes, with a prepared cube cached on selection change and LUT filtering before each pane crop; identity/zero intensity bypasses. The iPad Simulator app build succeeded and `CameraProcessingTests.testAppLUTBridgeUsesSharedPreparedCubeAndIntensity` passed `1/1` in `/private/tmp/DALUT90401-unit.xcresult`. A follow-up UI probe `/private/tmp/DALUT90401-ui.xcresult` reached the test body but the Simulator did not publish `dualAspect` and fell back to photo, so it is not a live color/pane pass; physical iPhone/iPad preview, dual-output color readback, performance, and thermal gates remain open.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
