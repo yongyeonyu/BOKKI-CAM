@@ -151,8 +151,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
 
         editor.tap()
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        editor.typeText("x")
+        XCTAssertTrue((editor.value as? String ?? "").contains("x"))
+        let dismissKeyboard = app.buttons["shotguide.creator.keyboardDismiss"]
+        XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
         let surface = app.descendants(matching: .any)
             .matching(identifier: "shotguide.creator.editor.surface")
             .firstMatch
@@ -161,11 +163,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(surface.frame.minX, screen.minX, accuracy: 2)
         XCTAssertEqual(surface.frame.width, screen.width, accuracy: 2)
 
-        let dismissKeyboard = app.buttons["shotguide.creator.keyboardDismiss"]
-        XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
         dismissKeyboard.tap()
-        XCTAssertFalse(keyboard.waitForExistence(timeout: 3))
-        keepScreenshot("CRE904X002-creator-editor-keyboard-dismiss")
+        XCTAssertFalse(dismissKeyboard.waitForExistence(timeout: 3))
+        keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")
     }
 
     func testTopControlsShareOneAlignedRowOnSimulator() throws {

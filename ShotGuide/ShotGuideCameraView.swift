@@ -1975,6 +1975,10 @@ private struct CreatorTeleprompterOverlay: View {
                         font: .systemFont(ofSize: fontSize, weight: .semibold),
                         accessibilityLabel: cameraUIString("camera.creator.script")
                     )
+                    .simultaneousGesture(TapGesture().onEnded {
+                        isEditing = true
+                        editorFocused = true
+                    })
                 }
             }
         }
