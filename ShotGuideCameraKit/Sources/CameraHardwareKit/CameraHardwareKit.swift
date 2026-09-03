@@ -218,6 +218,23 @@ public enum CameraHardwareDiscovery {
     public static func sensorRegistryDescriptor(
         for device: AVCaptureDevice
     ) -> SensorRegistryDescriptor {
+        let formats = device.formats.enumerated().compactMap { index, format -> VideoFormat? in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let ranges = format.videoSupportedFrameRateRanges
+            guard dimensions.width > 0,
+                  dimensions.height > 0,
+                  let minimumFrameRate = ranges.map(\.minFrameRate).min(),
+                  let maximumFrameRate = ranges.map(\.maxFrameRate).max(),
+                  maximumFrameRate > 0 else { return nil }
+            return VideoFormat(
+                id: "format-\(index)-\(dimensions.width)x\(dimensions.height)-\(maximumFrameRate)",
+                width: Int(dimensions.width),
+                height: Int(dimensions.height),
+                minimumFrameRate: minimumFrameRate,
+                maximumFrameRate: maximumFrameRate,
+                supportsHDR: format.isVideoHDRSupported
+            )
+        }
         let ranges = device.formats.flatMap(\.videoSupportedFrameRateRanges)
         let dimensions = device.formats.map {
             CMVideoFormatDescriptionGetDimensions($0.formatDescription)
@@ -248,7 +265,8 @@ public enum CameraHardwareDiscovery {
             maximumPhotoHeight: photoDimensions.map { Int($0.height) }.max() ?? 0,
             supportsHDR: supportsHDR,
             supportsDepth: supportsDepth,
-            supportsMultiCam: supportsMultiCam
+            supportsMultiCam: supportsMultiCam,
+            formats: formats
         )
     }
 
