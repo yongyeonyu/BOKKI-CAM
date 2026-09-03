@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 12:19 KST
-Source baseline: `main@ad590c4284d3fac483223f8486653671fd786d71` (`origin/main` matched)
+Updated: 2026-09-03 12:27 KST
+Source baseline: `main@bb8e45d7961cff92c2fdae5fa0c5b2fa7436a0e9` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -14,6 +14,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `SIMUI904X1` current-main focused UI rerun closed 4/5 isolated gates: top-control alignment `1/1` in `/private/tmp/SIMUI904X1-r2-ui.xcresult`, and mode drag, N×N grid persistence, and photo mode-picker separation `3/3` in `/private/tmp/SIMUI904X1-r3-ui.xcresult`. The portrait rotation gate remains open: `/private/tmp/SIMUI904X1-r6-orientation.xcresult` still reports XCTest frame `minX=299.1874` versus expected `0` after landscape readback; the accessibility hierarchy remains portrait-fixed. The simulator, task DerivedData, and duplicate export bundles were deleted after inspection.
 - `SIMUI904X1` was revalidated after the portrait-canvas fix on `main@ad590c4`: `/private/tmp/SIMUI904X11-focused.xcresult` passed 4/4 (`testTopControlsShareOneAlignedRowOnSimulator`, `testModeDragStartsFromLeftShutterAndRightControlsOnSimulator`, `testOverlayGridSlotEditorPersistsPreviewOnlyDocument`, `testPhotoModePickerSwipeKeepsShutterSeparatedOnSimulatorPreview`) and `/private/tmp/SIMUI904X11-r10-orientation.xcresult` passed 1/1 (`testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator`). Portrait-fixed relative geometry, both landscape orientation readbacks, control non-overlap, and mode text tracking passed; combined automated gate is 5/5. The dedicated simulator and DerivedData remain cleanup-only artifacts.
 - `IPD904X001` ran seven selected iPad physical UI selectors from `main@562b840`. The runner reached the device but failed before test body with `Timed out while enabling automation mode`; retained result `/private/tmp/IPAD904X007-ui.xcresult` reports 1 failed and 0 passed. Device connected/unlocked, DDI, and tunnel were healthy; no selector is counted as a pass.
+- `RESCAP8271` was retried on `main@bb8e45d` with the connected iPad Pro 12.9-inch 6th generation. Capability catalog schema validation passed, but the single physical selector again failed before test body with `Timed out while enabling automation mode`; `/tmp/RESCAP904X001.xcresult` reports 1 failed and 0 passed. Device `available=true` over USB and iPhone remains unavailable; no physical runtime gate is counted as a pass.
 
 ## Device inventory
 
@@ -51,7 +52,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `MIC29ALL03` | three microphone widget independent touch transforms | source/package tests pass; no physical gesture readback | iPad/iPhone long-press, drag, pinch, rotation and bounds evidence |
 | `MCOPT82901` | `HW only` and `SW + HW` selection and Metal path | source/package/UI build evidence only | device menu selection, applied mode, preview surface, pressure/thermal/memory readback |
 | `ICL903FIX1` / `ICLOUDLOG1` | iCloud Drive log file and sync completion | exporter tests and entitlement pass; actual container file readback absent | device button touch, `ShotGuide/ShotGuideLogs` file existence, ubiquitous state, completion/error events |
-| `IPD904X001` | iPad physical UI/accessibility/photo smoke retry | `/private/tmp/IPAD904X007-ui.xcresult`; runner initialization failed before test body with automation-mode timeout | recover iPad XCTest automation mode, then rerun UI/accessibility/touch/sensor selectors |
+| `IPD904X001` / `RESCAP8271` | iPad physical UI/accessibility/photo and capability smoke retry | `/private/tmp/IPAD904X007-ui.xcresult` and `/tmp/RESCAP904X001.xcresult`; both runner initializations failed before test body with automation-mode timeout | recover iPad XCTest automation mode, then rerun UI/accessibility/touch/sensor/capability selectors |
 | `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; REST GET `200`, association POST `204`, group list `56` with build 62, beta-testers list `1` | ASC UI tester screen readback remains separate |
 | `UIAUD90301` | physical VoiceOver runtime/read order | semantic accessibility tree only | VoiceOver enabled runtime focus/order capture |
 | `MUL831ORI1` | iPad MultiPhoto four-orientation preview/focus/save matrix | Current-main signed iPad `build-for-testing` succeeded at `MUL904X005`; `/private/tmp/MUL904X005-multi-orientation.xcresult` and the post-cleanup retry `/private/tmp/MUL904X006-multi-orientation.xcresult` both reached the iPad runner but failed before test body with `Timed out while enabling automation mode` (each 1 failed, 0 passed). After the retry, iPad lockState was `passcodeRequired=false`, `unlockedSinceBoot=true`; DDI `isUsable=true`; no test-body evidence | iPad XCTest body with all four orientations, sensor preview, focus, and save readback after device automation mode recovery |
