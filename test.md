@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 11:23 KST
-Source baseline: `main@7406660f280734973d2f904a47c3c16bdac17d42` (`origin/main` matched)
+Updated: 2026-09-03 12:19 KST
+Source baseline: `main@ad590c4284d3fac483223f8486653671fd786d71` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -12,6 +12,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `CLN904X001` removed regenerable historical result bundles and attachments. Any row below marked historical/requires rerun is not current completion evidence; retained result bundles are the only live artifact references.
 - `SIM904X003` ran 16 selected UI tests on a dedicated iPad Pro Simulator. The retained result `/private/tmp/SIM904X003-ui.xcresult` reports 11 passed and 5 failed; the simulator and its 6.7GB DerivedData were deleted after inspection. Failures remain open: mode rail swipe returned `pano` instead of `portrait` in two tests, portrait UI rotation was `299.1874` instead of `0`, top-control alignment was `28.4861` instead of `38`, and the 3×2 grid dimension control was not exposed.
 - `SIMUI904X1` current-main focused UI rerun closed 4/5 isolated gates: top-control alignment `1/1` in `/private/tmp/SIMUI904X1-r2-ui.xcresult`, and mode drag, N×N grid persistence, and photo mode-picker separation `3/3` in `/private/tmp/SIMUI904X1-r3-ui.xcresult`. The portrait rotation gate remains open: `/private/tmp/SIMUI904X1-r6-orientation.xcresult` still reports XCTest frame `minX=299.1874` versus expected `0` after landscape readback; the accessibility hierarchy remains portrait-fixed. The simulator, task DerivedData, and duplicate export bundles were deleted after inspection.
+- `SIMUI904X1` was revalidated after the portrait-canvas fix on `main@ad590c4`: `/private/tmp/SIMUI904X11-focused.xcresult` passed 4/4 (`testTopControlsShareOneAlignedRowOnSimulator`, `testModeDragStartsFromLeftShutterAndRightControlsOnSimulator`, `testOverlayGridSlotEditorPersistsPreviewOnlyDocument`, `testPhotoModePickerSwipeKeepsShutterSeparatedOnSimulatorPreview`) and `/private/tmp/SIMUI904X11-r10-orientation.xcresult` passed 1/1 (`testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator`). Portrait-fixed relative geometry, both landscape orientation readbacks, control non-overlap, and mode text tracking passed; combined automated gate is 5/5. The dedicated simulator and DerivedData remain cleanup-only artifacts.
 - `IPD904X001` ran seven selected iPad physical UI selectors from `main@562b840`. The runner reached the device but failed before test body with `Timed out while enabling automation mode`; retained result `/private/tmp/IPAD904X007-ui.xcresult` reports 1 failed and 0 passed. Device connected/unlocked, DDI, and tunnel were healthy; no selector is counted as a pass.
 
 ## Device inventory
