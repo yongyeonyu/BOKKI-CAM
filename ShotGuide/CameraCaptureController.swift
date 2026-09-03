@@ -1925,6 +1925,12 @@ final class CameraCaptureController: ObservableObject {
         clearPendingLaunchRecovery()
         var updated = settings
         updated.mode = mode
+        updated.histogramEnabled = false
+        updated.zebraEnabled = false
+        updated.focusPeakingEnabled = false
+        updated.waveformEnabled = false
+        updated.rgbParadeEnabled = false
+        updated.vectorscopeEnabled = false
         if mode != .cinematic { cinematicSubjects = [] }
         let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
             mode,
@@ -8285,18 +8291,14 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.whiteBalanceTemperature
         settings.whiteBalanceTint = (defaults.object(forKey: "camera.pro.tint") as? NSNumber)?.floatValue
             ?? settings.whiteBalanceTint
-        settings.histogramEnabled = defaults.object(forKey: "camera.pro.histogram") as? Bool
-            ?? settings.histogramEnabled
-        settings.zebraEnabled = defaults.object(forKey: "camera.pro.zebra") as? Bool
-            ?? settings.zebraEnabled
-        settings.focusPeakingEnabled = defaults.object(forKey: "camera.pro.focusPeaking") as? Bool
-            ?? settings.focusPeakingEnabled
-        settings.waveformEnabled = defaults.object(forKey: "camera.pro.waveform") as? Bool
-            ?? settings.waveformEnabled
-        settings.rgbParadeEnabled = defaults.object(forKey: "camera.pro.rgbParade") as? Bool
-            ?? settings.rgbParadeEnabled
-        settings.vectorscopeEnabled = defaults.object(forKey: "camera.pro.vectorscope") as? Bool
-            ?? settings.vectorscopeEnabled
+        [
+            "camera.pro.histogram",
+            "camera.pro.zebra",
+            "camera.pro.focusPeaking",
+            "camera.pro.waveform",
+            "camera.pro.rgbParade",
+            "camera.pro.vectorscope"
+        ].forEach { defaults.removeObject(forKey: $0) }
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
         if let resolution = defaults.string(forKey: "camera.photo.resolution")
@@ -8405,12 +8407,6 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.whiteBalanceControlMode.rawValue, forKey: "camera.pro.whiteBalanceMode")
         defaults.set(settings.whiteBalanceTemperature, forKey: "camera.pro.temperature")
         defaults.set(settings.whiteBalanceTint, forKey: "camera.pro.tint")
-        defaults.set(settings.histogramEnabled, forKey: "camera.pro.histogram")
-        defaults.set(settings.zebraEnabled, forKey: "camera.pro.zebra")
-        defaults.set(settings.focusPeakingEnabled, forKey: "camera.pro.focusPeaking")
-        defaults.set(settings.waveformEnabled, forKey: "camera.pro.waveform")
-        defaults.set(settings.rgbParadeEnabled, forKey: "camera.pro.rgbParade")
-        defaults.set(settings.vectorscopeEnabled, forKey: "camera.pro.vectorscope")
         defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
         defaults.set(settings.photoResolution.rawValue, forKey: "camera.photo.resolution")
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
