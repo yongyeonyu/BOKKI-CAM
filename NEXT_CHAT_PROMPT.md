@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `7e45ae7` (full `7e45ae72693077acfc02047d3d59cdfeb9f69e36`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`이다.
+- current canonical main SHA: `9d51c15` (full `9d51c1542778b17b4f5b1f48e50491bca2af71ec`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`이다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 63 release artifact 기준 `1.0.0 (63)`이다.
 - build 63 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build63-RESCHK9041.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. ASC build ID `c62e7acb-4884-4d7e-8631-4ae539163555`는 `VALID`/`APP_STORE_ELIGIBLE`이며, `ShotGuide Internal` 그룹 `GET 200`에서 57개 빌드·build 63과 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -87,6 +87,8 @@
 `ALB827A002` current `main@35ca107` passed `ShotGuideTests` `156/156` and album open/close UI `1/1` on iPad Simulator. `PhotoLibraryMediaStore` retains the `PHFetchResult` and resolves current/adjacent `PHAsset` values lazily; physical 0/1/686/5,000 asset, iCloud/PhotosPicker, poster, memory, and touch gates remain.
 
 `CAMRV90402` current `main@7e45ae7` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90402-tests.xcresult`. Photo capture continuation now completes once on cancellation, graph reset, or 30-second timeout; physical interruption, save, and camera-session recovery remain.
+
+`CAMRV90403` current `main@9d51c15` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90403-tests.xcresult`. Current-session recording interruption/runtime errors now request durable-priority finalization; pending recording starts are cancelled before graph recovery. Physical interruption/runtime/MOV save recovery remains.
 
 ## 다음 원자 아이템
 
