@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 16:10 KST
-Source baseline: `main@00578c6` (`origin/main` matched; Creator editor focus stabilization included)
+Updated: 2026-09-03 17:09 KST
+Source baseline: `main@247a8cd` (`origin/main` matched; MICFLK8311 simulator fix included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -25,6 +25,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `RESCAP8271` was retried on `main@bb8e45d` with the connected iPad Pro 12.9-inch 6th generation. Capability catalog schema validation passed, but the single physical selector again failed before test body with `Timed out while enabling automation mode`; `/tmp/RESCAP904X001.xcresult` reports 1 failed and 0 passed. Device `available=true` over USB and iPhone remains unavailable; no physical runtime gate is counted as a pass.
 
 - `SIM904X012` began the full `ShotGuideUITests` class on current `main@dcc7320` with iPad Pro 13-inch (M4) Simulator `DFNOUT0903` and was interrupted at `testModeNavigationSmoke` while the system status-alert confirmation tap remained blocked. The partial result `/private/tmp/SIM904X012-ipad.xcresult` reports `8 passed / 16 skipped / 1 canceled` out of 25 started tests; no canceled test is counted as a pass and the remaining selectors require targeted reruns.
+- `MIC904X014` was fixed and rerun on iPad Pro 13-inch (M4) Simulator `DFNOUT0903` with current `main@247a8cd`; `/private/tmp/MIC904X014-r8-ipad.xcresult` passed `1/1` in 36.135s. The test kept front/back/unused route waveform containers visible immediately after the cinematic tap and through a 2-second transition, with cinematic mode readback and retained screenshots; simulator camera-demo reconfiguration no longer raised the prior unavailable-camera alert. Physical slow-motion flicker evidence remains open.
 
 ## Device inventory
 
