@@ -62,6 +62,7 @@ Passed:
 - `swift test --package-path ShotGuideCameraKit`: 120 tests, 0 failures in the current `PKG904X001` run.
 - `swift test --package-path ShotGuideCameraKit --filter DualCameraEngineTests`: 20 tests, 0 failures after `SENMAX9041`.
 - `CameraFeatureModelsTests`: 113 tests, 0 failures in `/private/tmp/SENMAX90401-tests-r2.xcresult` after `SENMAX9041`.
+- `ShotGuideTests`: 153 tests, 0 failures in `/private/tmp/SENMAX90401-full-app.xcresult` after `SENMAX9041`.
 - `ShotGuideUITests`: 9 selected iPad Simulator tests, 0 failures in `/private/tmp/SIMUI90425-r2-ipad.xcresult` after `SIMUI90425`.
 - Generic iOS Debug app build with `CODE_SIGNING_ALLOWED=NO`.
 - Generic iOS Debug UI `build-for-testing` with `CODE_SIGNING_ALLOWED=NO`.
