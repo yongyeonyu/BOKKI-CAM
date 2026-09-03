@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 13:52 KST
-Source baseline: `main@eb084ce` (`origin/main` matched)
+Updated: 2026-09-03 14:06 KST
+Source baseline: `main@34d27fc` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -15,7 +15,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `SIMUI904X1` was revalidated after the portrait-canvas fix on `main@ad590c4`: `/private/tmp/SIMUI904X11-focused.xcresult` passed 4/4 (`testTopControlsShareOneAlignedRowOnSimulator`, `testModeDragStartsFromLeftShutterAndRightControlsOnSimulator`, `testOverlayGridSlotEditorPersistsPreviewOnlyDocument`, `testPhotoModePickerSwipeKeepsShutterSeparatedOnSimulatorPreview`) and `/private/tmp/SIMUI904X11-r10-orientation.xcresult` passed 1/1 (`testPortraitUIStaysFixedWhileModeTextTracksPhysicalOrientationOnSimulator`). Portrait-fixed relative geometry, both landscape orientation readbacks, control non-overlap, and mode text tracking passed; combined automated gate is 5/5. The dedicated simulator and DerivedData remain cleanup-only artifacts.
 - `ADTXT82701` was validated on `main@0a34dba` with a dedicated iPhone 16 Pro Simulator. `/tmp/ADTXT904X003.xcresult` passed 1/1 and the screenshot attachment confirmed visible text labels for Histogram, Zebra, Focus peaking, Waveform, RGB parade, and Vectorscope in Advanced Settings.
 - `CRE831TXT1` was validated on `main@eb084ce` with iPhone 16 Pro Simulator `CRE904X002-iPhone` (`1FFC8542-765E-4A8A-B62B-AF9CFB9DA9E8`, iOS 26.5). `/private/tmp/CRE904X002-r20.xcresult` passed 1/1: real editor tap showed the keyboard, the blue surface read back safe-area width `0…402`, and native `shotguide.creator.keyboardDismiss` removed the keyboard; screenshot attachment `CRE904X002-creator-editor-keyboard-dismiss` retained.
-- `IPD904X001` ran seven selected iPad physical UI selectors from `main@562b840`. The runner reached the device but failed before test body with `Timed out while enabling automation mode`; retained result `/private/tmp/IPAD904X007-ui.xcresult` reports 1 failed and 0 passed. Device connected/unlocked, DDI, and tunnel were healthy; no selector is counted as a pass.
+- `IPD904X001` iPad physical UI automation was retried on current `main@34d27fc` three ways: fresh build/test (`/private/tmp/CAMUI90401.xcresult`), second fresh build/test (`/private/tmp/CAMUI90401-r2.xcresult`), and build-reuse test (`/private/tmp/CAMUI90401-r3.xcresult`). All three reached the iPad runner but failed before test body with `Timed out while enabling automation mode` (each 1 failed and 0 passed). Device remained connected/unlocked with DDI and tunnel healthy; no selector is counted as a pass.
 - `RESCAP8271` was retried on `main@bb8e45d` with the connected iPad Pro 12.9-inch 6th generation. Capability catalog schema validation passed, but the single physical selector again failed before test body with `Timed out while enabling automation mode`; `/tmp/RESCAP904X001.xcresult` reports 1 failed and 0 passed. Device `available=true` over USB and iPhone remains unavailable; no physical runtime gate is counted as a pass.
 
 ## Device inventory
