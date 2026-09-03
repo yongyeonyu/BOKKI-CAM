@@ -1,6 +1,6 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 18:59 KST
+Updated: 2026-09-03 19:28 KST
 Source baseline: `main@4eeaf67` (`origin/main` matched; SENMAX9041 runtime negotiation included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
@@ -11,6 +11,8 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `SENMAX9041` was implemented on `main@4eeaf6713c9be77095d752f6b2286d95028e33be`: `MultiCamCaptureService` now maps each selected sensor's `AVCaptureDevice.Format` inventory into `SensorVideoCapability`, negotiates front/back requests independently, applies the selected format ID and frame duration per input, and retains the existing cost-aware fallback scan when the preferred pair exceeds hardware/system limits. The iPad Simulator app build succeeded for `DFNOUT0903`; `DualCameraEngineTests` passed `20/20`, `CameraFeatureModelsTests` passed `113/113` in `/private/tmp/SENMAX90401-tests-r2.xcresult`, and the full `ShotGuideTests` target passed `153/153` in `/private/tmp/SENMAX90401-full-app.xcresult`. No physical sensor active-format, encoded FPS/PTS, writer bitrate, cost, thermal, or Photos pass is claimed.
 
 - `SIMUI90425` ran the remaining iPad Simulator UI selectors on `DFNOUT0903` from source `main@4eeaf67`: launch surface, ride HUD, fullscreen bottom controls, video audio-setting omission, Advanced Analysis labels, Creator keyboard/safe-area editor, compact Dual Capture labels, and both vertical audio-meter checks passed `9/9` in `/private/tmp/SIMUI90425-r2-ipad.xcresult`. This closes those Simulator-only selectors; physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight gates remain separate.
+
+- `SIMUI90426` ran the complete default `ShotGuideUITests` plan on iPad Simulator `DFNOUT0903` from source `main@4eeaf67`: `59` tests executed, `38` capability/device-gated tests skipped, and `0` failures in `/private/tmp/SIMUI90425-full-ipad.xcresult`. All Simulator-eligible UI selectors, including Creator editor, overlay/grid, mode rail, orientation readback, resource panel, Ride HUD, and format-list scroll, passed; skipped physical sensor, recording, Photos, VoiceOver runtime, thermal, and soak gates remain separate.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
