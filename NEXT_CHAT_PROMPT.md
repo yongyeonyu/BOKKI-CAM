@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `TFREL90410`
-- 갱신일: 2026-09-03 22:09 KST
+- 갱신일: 2026-09-03 22:18 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `0254455` (full `025445577d5d065c83f69a17c436f8bd86732ef9`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`이다.
+- current canonical main SHA: `5fcb065` (full `5fcb065ad16ce0d2d1571c32128e5e07c4bc822c`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`, burst lifecycle recovery는 `5fcb065`이다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 63 release artifact 기준 `1.0.0 (63)`이다.
 - build 63 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build63-RESCHK9041.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. ASC build ID `c62e7acb-4884-4d7e-8631-4ae539163555`는 `VALID`/`APP_STORE_ELIGIBLE`이며, `ShotGuide Internal` 그룹 `GET 200`에서 57개 빌드·build 63과 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -93,6 +93,8 @@
 `CAMRV90404` current `main@13cc675` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90404-tests.xcresult`. Single-camera recording state now waits for `didStartRecording`, with 10-second timeout/cancellation and early-finish cleanup; physical failed-start/interruption/MOV save recovery remains.
 
 `CAMRV90405` current `main@0254455` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90405-r3.xcresult`. Focus-lock callbacks now complete through one-shot success, cancellation, graph reset, or a 3-second timeout; late callbacks are ignored. Physical focus response, photo save, and camera recovery remain.
+
+`CAMRV90406` current `main@5fcb065` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90406-tests.xcresult`. Burst capture now returns the single-camera service to `ready` after ordinary cancellation or delegate failure while preserving `idle`/reset state and any completed partial saves. Physical burst capture/save and recovery remain.
 
 ## 다음 원자 아이템
 
