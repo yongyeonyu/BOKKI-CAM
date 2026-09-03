@@ -1,8 +1,8 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 19:51 KST
-Source baseline: `main@3afe4b3` (`origin/main` matched; SENMAX9041 runtime negotiation, PIPAUD9041 circular PiP normalization, and RESCHK9041 per-mode format memory included)
-Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
+Updated: 2026-09-03 20:21 KST
+Source baseline: `main@4676c82` (`origin/main` matched; SENMAX9041 runtime negotiation, PIPAUD9041 circular PiP normalization, and RESCHK9041 per-mode format memory included)
+Release artifact: `ShotGuide 1.0.0 (63)` from current main `4676c82e564829d4e7e1a5a01f15fdd492362cfb`
 
 ## Evidence rules
 
@@ -16,6 +16,8 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `PIPAUD9041` ran on iPad Simulator `DFNOUT0903` from source `main@3a6b806`: circular PiP safe-bound and square-normalization selectors passed `2/2` with `0` failures in `/private/tmp/PIPAUD9041-ipad.xcresult`. Circular pan/pinch/focus exterior hit-testing and persisted square geometry are covered; common crop-transform/compositor/export and physical black-pixel/touch/save gates remain separate.
 - `RESCHK9041` ran the current `CameraFeatureModelsTests` plan on booted iPad Pro 13-inch (M4) Simulator `RUN0903G02` from the source state now committed as `main@3afe4b3`: `116/116 passed`, `0 failed` in `/private/tmp/RESMEM9041-full-ipad.xcresult`. The focused persistence selectors also passed `2/2` in `/private/tmp/RESMEM9041-ipad.xcresult`; this is automated model/contract regression evidence only, so physical sensor active-format, first-frame, encoded output, thermal recovery, and Photos gates remain separate.
 - `RESCHK9041` ran four current UI selectors on iPad Simulator `RUN0903G02`: launch smoke `1/1` in `/private/tmp/RESUI9041-smoke-ipad.xcresult`, plus mode navigation, last video-format selection, and compact dual-format summary `3/3` in `/private/tmp/RESCHK9041-ui-ipad.xcresult`. The earlier wrong selector-plan invocation had no test-body evidence and was removed with its exact DerivedData; no failure is claimed from it.
+- `TFREL90410` archived and uploaded `ShotGuide 1.0.0 (63)` from `main@4676c82`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build63-RESCHK9041.xcarchive` has version/build `1.0.0 (63)`, valid deep code signature, and Xcode reported upload success. ASC build ID `c62e7acb-4884-4d7e-8631-4ae539163555` is `VALID` and `APP_STORE_ELIGIBLE`; MapLibre/OpenCV dSYM upload warnings remain noted.
+- `TFREL90410` `ShotGuide Internal` group readback includes build 63 among `57` builds; beta-tester API readback returns `1` tester in state `INSTALLED`. ASC UI tester screen readback remains separate.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
@@ -60,7 +62,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `GRDMX8311` | iPad overlay shape edit/delete/style/save | historical result removed by `CLN904X001` | rerun required; prior pass summary was for the exercised flow |
 | `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | historical result removed by `CLN904X001` | rerun required; Photos picker source remains separate |
 | `CAMERR9041` | iPad MultiCam photo policy and background recovery | historical results removed by `CLN904X001` | rerun required |
-| `TFREL90301` | build 62 iPad install and launch | `devicectl device info apps` readback `1.0.0 (62)`, launch PID `12963` | pass for install/launch only |
+| `TFREL90410` | build 63 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 63, `57` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
 | `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag from left/capture/right and coordinate fallback | `/private/tmp/IPAD904-next-gates.xcresult`, 2/2 | pass on iPad; iPhone mode matrix remains separate |
 | `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | historical result and attachments removed by `CLN904X001` | rerun required; cross-device and long-run gates remain separate |
@@ -79,7 +81,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `MCOPT82901` | `HW only` and `SW + HW` selection and Metal path | source/package/UI build evidence only | device menu selection, applied mode, preview surface, pressure/thermal/memory readback |
 | `ICL903FIX1` / `ICLOUDLOG1` | iCloud Drive log file and sync completion | exporter tests and entitlement pass; actual container file readback absent | device button touch, `ShotGuide/ShotGuideLogs` file existence, ubiquitous state, completion/error events |
 | `IPD904X001` / `RESCAP8271` | iPad physical UI/accessibility/photo and capability smoke retry | `/private/tmp/IPAD904X007-ui.xcresult` and `/tmp/RESCAP904X001.xcresult`; both runner initializations failed before test body with automation-mode timeout | recover iPad XCTest automation mode, then rerun UI/accessibility/touch/sensor/capability selectors |
-| `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; REST GET `200`, association POST `204`, group list `56` with build 62, beta-testers list `1` | ASC UI tester screen readback remains separate |
+| `TFREL90410` | build 63 `ShotGuide Internal` group and tester readback | ASC build `VALID`; REST GET `200`, group list `57` with build 63, beta-testers list `1` (`INSTALLED`) | ASC UI tester screen readback remains separate |
 | `UIAUD90301` | physical VoiceOver runtime/read order | semantic accessibility tree only | VoiceOver enabled runtime focus/order capture |
 | `MUL831ORI1` | iPad MultiPhoto four-orientation preview/focus/save matrix | Current-main signed iPad `build-for-testing` succeeded at `MUL904X005`; `/private/tmp/MUL904X005-multi-orientation.xcresult` and the post-cleanup retry `/private/tmp/MUL904X006-multi-orientation.xcresult` both reached the iPad runner but failed before test body with `Timed out while enabling automation mode` (each 1 failed, 0 passed). After the retry, iPad lockState was `passcodeRequired=false`, `unlockedSinceBoot=true`; DDI `isUsable=true`; no test-body evidence | iPad XCTest body with all four orientations, sensor preview, focus, and save readback after device automation mode recovery |
 | `MPREAR8291` | iPhone rear-three MultiPhoto orientation, capture and save | iPhone body unavailable | iPhone rear-three sensor frames, orientation, Photos assets and manifest |
@@ -89,6 +91,6 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 ## Release status
 
-- Build 62 archive/export/upload and ASC processing are complete: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, `VALID`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` association, group build list, and beta-tester API readback are complete for build 62; ASC UI tester screen readback remains separate.
+- Build 63 archive/export/upload and ASC processing are complete: build ID `c62e7acb-4884-4d7e-8631-4ae539163555`, `VALID`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` group build list includes build 63 (`57` builds) and beta-tester API readback returns `1` tester in state `INSTALLED`; ASC UI tester screen readback remains separate.
 - `test.md` is the physical validation ledger; implementation/design queue remains in `temp.md`.

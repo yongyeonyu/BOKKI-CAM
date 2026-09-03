@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `RESCHK9041`
-- 갱신일: 2026-09-03 19:51 KST
+- 인계 ID: `TFREL90410`
+- 갱신일: 2026-09-03 20:21 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,9 +18,9 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `3afe4b3` (다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
-- 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
-- build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
+- current canonical main SHA: `4676c82` (다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`이다.
+- 앱·Capture Extension·Controls Extension·Watch는 build 63 release artifact 기준 `1.0.0 (63)`이다.
+- build 63 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build63-RESCHK9041.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. ASC build ID `c62e7acb-4884-4d7e-8631-4ae539163555`는 `VALID`/`APP_STORE_ELIGIBLE`이며, `ShotGuide Internal` 그룹 `GET 200`에서 57개 빌드·build 63과 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
 ## 완료된 최신 실기기 증거
 
@@ -76,7 +76,7 @@
 
 ## 다음 원자 아이템
 
-`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 62 `ShotGuide Internal` UI tester screen readback은 별도다. `MUL831ORI1`은 현재 iPad XCTest 자동화 모드 초기화 timeout으로 본문 미실행이며, 다음 작업은 기기 자동화 모드 복구 후 동일 matrix 재실행이다.
+`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 63 `ShotGuide Internal` UI tester screen readback은 별도다. `MUL831ORI1`은 현재 iPad XCTest 자동화 모드 초기화 timeout으로 본문 미실행이며, 다음 작업은 기기 자동화 모드 복구 후 동일 matrix 재실행이다.
 
 - iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
