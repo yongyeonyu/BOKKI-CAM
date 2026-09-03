@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
 Updated: 2026-09-03 14:06 KST
-Source baseline: `main@d1b4fc2` (`origin/main` matched; camera source unchanged from the recorded test baseline)
+Source baseline: `main@6912ac6` (`origin/main` matched; Creator settings duplicate script editor removed)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -9,6 +9,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
 - A skipped test is recorded as capability-unavailable, not as a pass. A runner initialization failure has no test-body evidence.
+- `PKG904X001` ran the seven local Swift packages from current `main@6912ac6`: CameraContracts 31/31, CameraEngineKit 19/19, CameraLUTKit 10/10, CameraOverlayKit 5/5, CameraPreviewKit 2/2, CameraQualityKit 12/12, and ShotGuideCameraKit 120/120; total 199/199 passed on 2026-09-03 14:36 KST. Package build emitted only existing Core Image kernel deprecation warnings.
 - `CLN904X001` removed regenerable historical result bundles and attachments. Any row below marked historical/requires rerun is not current completion evidence; retained result bundles are the only live artifact references.
 - `SIM904X003` ran 16 selected UI tests on a dedicated iPad Pro Simulator. The retained result `/private/tmp/SIM904X003-ui.xcresult` reports 11 passed and 5 failed; the simulator and its 6.7GB DerivedData were deleted after inspection. Failures remain open: mode rail swipe returned `pano` instead of `portrait` in two tests, portrait UI rotation was `299.1874` instead of `0`, top-control alignment was `28.4861` instead of `38`, and the 3×2 grid dimension control was not exposed.
 - `SIMUI904X1` current-main focused UI rerun closed 4/5 isolated gates: top-control alignment `1/1` in `/private/tmp/SIMUI904X1-r2-ui.xcresult`, and mode drag, N×N grid persistence, and photo mode-picker separation `3/3` in `/private/tmp/SIMUI904X1-r3-ui.xcresult`. The portrait rotation gate remains open: `/private/tmp/SIMUI904X1-r6-orientation.xcresult` still reports XCTest frame `minX=299.1874` versus expected `0` after landscape readback; the accessibility hierarchy remains portrait-fixed. The simulator, task DerivedData, and duplicate export bundles were deleted after inspection.
