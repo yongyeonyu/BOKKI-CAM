@@ -4052,6 +4052,7 @@ final class CameraCaptureController: ObservableObject {
             defer {
                 if lifecycleGeneration == generation {
                     startupTask = nil
+                    if transitionOperation != nil { isBusy = false }
                 }
             }
             await pendingShutdown?.value
@@ -4766,6 +4767,7 @@ final class CameraCaptureController: ObservableObject {
         }
 
         isModeTransitioning = true
+        isBusy = true
         hasActiveCaptureSession = false
         let graphsToReset = Set(
             [activeCaptureGraph, preparingCaptureGraph]
