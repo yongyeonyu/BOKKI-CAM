@@ -446,6 +446,17 @@ final class AudioWaveformMeter: @unchecked Sendable {
 struct CameraAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
     let readiness: AudioWaveformInputReadiness
+    let orientation: CameraInterfaceOrientation
+
+    init(
+        snapshots: [AudioWaveformSnapshot],
+        readiness: AudioWaveformInputReadiness,
+        orientation: CameraInterfaceOrientation = .portrait
+    ) {
+        self.snapshots = snapshots
+        self.readiness = readiness
+        self.orientation = orientation
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -481,7 +492,7 @@ struct CameraAudioWaveformOverlay: View {
                 )
             } else {
                 ForEach(snapshots.prefix(3)) { snapshot in
-                    AudioWaveformCard(snapshot: snapshot)
+                    AudioWaveformCard(snapshot: snapshot, orientation: orientation)
                 }
             }
         }
@@ -493,6 +504,17 @@ struct CameraAudioWaveformOverlay: View {
 struct MultiCamAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
     let configuration: MultiCamPreviewConfiguration
+    let orientation: CameraInterfaceOrientation
+
+    init(
+        snapshots: [AudioWaveformSnapshot],
+        configuration: MultiCamPreviewConfiguration,
+        orientation: CameraInterfaceOrientation = .portrait
+    ) {
+        self.snapshots = snapshots
+        self.configuration = configuration
+        self.orientation = orientation
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -514,7 +536,11 @@ struct MultiCamAudioWaveformOverlay: View {
                 VStack(spacing: 4) {
                     ForEach(Array(unused.enumerated()), id: \.element.id) { index, snapshot in
                         ZStack {
-                            AudioWaveformCard(snapshot: snapshot, compact: true)
+                            AudioWaveformCard(
+                                snapshot: snapshot,
+                                compact: true,
+                                orientation: orientation
+                            )
                         }
                             .frame(height: 48)
                             .accessibilityElement(children: .contain)
@@ -555,7 +581,11 @@ struct MultiCamAudioWaveformOverlay: View {
         let halfHeight: CGFloat = 24
         let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
         return ZStack {
-            AudioWaveformCard(snapshot: snapshot, compact: true)
+            AudioWaveformCard(
+                snapshot: snapshot,
+                compact: true,
+                orientation: orientation
+            )
         }
             .frame(width: width, height: halfHeight * 2)
             .position(x: frame.midX, y: y)
@@ -611,6 +641,15 @@ struct MultiCamAudioWaveformOverlay: View {
 
 struct DualAspectAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
+    let orientation: CameraInterfaceOrientation
+
+    init(
+        snapshots: [AudioWaveformSnapshot],
+        orientation: CameraInterfaceOrientation = .portrait
+    ) {
+        self.snapshots = snapshots
+        self.orientation = orientation
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -636,7 +675,11 @@ struct DualAspectAudioWaveformOverlay: View {
         let halfHeight: CGFloat = 24
         let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
         return ZStack {
-            AudioWaveformCard(snapshot: snapshot, compact: true)
+            AudioWaveformCard(
+                snapshot: snapshot,
+                compact: true,
+                orientation: orientation
+            )
         }
             .frame(width: width, height: halfHeight * 2)
             .position(x: frame.midX, y: y)
@@ -666,11 +709,30 @@ struct AdjustableAudioWaveformOverlay: View {
     let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
     let minimumTop: CGFloat
+    let orientation: CameraInterfaceOrientation
+
+    init(
+        snapshots: [AudioWaveformSnapshot],
+        readiness: AudioWaveformInputReadiness,
+        isGlobalEditing: Bool,
+        minimumTop: CGFloat,
+        orientation: CameraInterfaceOrientation = .portrait
+    ) {
+        self.snapshots = snapshots
+        self.readiness = readiness
+        self.isGlobalEditing = isGlobalEditing
+        self.minimumTop = minimumTop
+        self.orientation = orientation
+    }
 
     var body: some View {
         GeometryReader { proxy in
             if snapshots.isEmpty {
-                CameraAudioWaveformOverlay(snapshots: [], readiness: readiness)
+                CameraAudioWaveformOverlay(
+                    snapshots: [],
+                    readiness: readiness,
+                    orientation: orientation
+                )
                     .frame(width: min(max(240, proxy.size.width - CameraUIControlMetrics.audioWidgetVisualMargin * 2), 360))
                     .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
             } else {
@@ -681,12 +743,14 @@ struct AdjustableAudioWaveformOverlay: View {
                         slotCount: visibleSnapshots.count,
                         containerSize: proxy.size,
                         isGlobalEditing: isGlobalEditing,
-                        minimumTop: minimumTop
+                        minimumTop: minimumTop,
+                        orientation: orientation
                     )
                 }
             }
         }
         .ignoresSafeArea()
+        .allowsHitTesting(isGlobalEditing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.audio.waveform")
     }
@@ -709,13 +773,14 @@ private struct AdjustableAudioWaveformCard: View {
     let containerSize: CGSize
     let isGlobalEditing: Bool
     let minimumTop: CGFloat
+    let orientation: CameraInterfaceOrientation
 
     @AppStorage private var normalizedX: Double
     @AppStorage private var normalizedY: Double
     @AppStorage private var scale: Double
-    @State private var isIndividuallyEditing = false
     @State private var dragOrigin: CGPoint?
     @State private var scaleOrigin: Double?
+    @State private var lastOrientation: CameraInterfaceOrientation?
 
     init(
         snapshot: AudioWaveformSnapshot,
@@ -723,13 +788,15 @@ private struct AdjustableAudioWaveformCard: View {
         slotCount: Int,
         containerSize: CGSize,
         isGlobalEditing: Bool,
-        minimumTop: CGFloat
+        minimumTop: CGFloat,
+        orientation: CameraInterfaceOrientation
     ) {
         self.snapshot = snapshot
         self.index = index
         self.containerSize = containerSize
         self.isGlobalEditing = isGlobalEditing
         self.minimumTop = minimumTop
+        self.orientation = orientation
         let key = Self.storageKey(for: snapshot.routeID)
         _normalizedX = AppStorage(
             wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
@@ -745,7 +812,7 @@ private struct AdjustableAudioWaveformCard: View {
         )
     }
 
-    private var isEditing: Bool { isGlobalEditing || isIndividuallyEditing }
+    private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
         let baseWidth = min(76, max(62, containerSize.width * 0.18))
@@ -758,7 +825,11 @@ private struct AdjustableAudioWaveformCard: View {
         let minimumY = min(maximumY, max(height / 2 + edgeMargin, minimumTop + height / 2))
         let y = min(max(normalizedY * containerSize.height, minimumY), maximumY)
 
-        AudioWaveformCard(snapshot: snapshot, compact: true)
+        AudioWaveformCard(
+            snapshot: snapshot,
+            compact: true,
+            orientation: orientation
+        )
             .frame(width: baseWidth, height: baseHeight)
             .scaleEffect(scale)
             .overlay {
@@ -768,13 +839,6 @@ private struct AdjustableAudioWaveformCard: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .onLongPressGesture(minimumDuration: 0.45) {
-                isIndividuallyEditing.toggle()
-                CameraDiagnostics.shared.record("audio_waveform_edit_toggled", fields: [
-                    "route_id": snapshot.routeID,
-                    "editing": String(isIndividuallyEditing)
-                ])
-            }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { value in
@@ -808,7 +872,21 @@ private struct AdjustableAudioWaveformCard: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(routeAccessibilityIdentifier)
-            .accessibilityHint("길게 눌러 조정을 켠 뒤 드래그로 이동하고 두 손가락으로 크기를 조절합니다.")
+            .accessibilityHint("편집 모드에서 드래그로 이동하고 두 손가락으로 크기를 조절합니다.")
+            .allowsHitTesting(isEditing)
+            .onAppear { lastOrientation = orientation }
+            .onChange(of: orientation) { oldOrientation, newOrientation in
+                let sourceOrientation = lastOrientation ?? oldOrientation
+                let point = Self.reproject(
+                    CGPoint(x: normalizedX, y: normalizedY),
+                    from: sourceOrientation,
+                    to: newOrientation
+                )
+                normalizedX = point.x
+                normalizedY = point.y
+                lastOrientation = newOrientation
+                recordLayout()
+            }
             .position(x: x, y: y)
     }
 
@@ -825,6 +903,29 @@ private struct AdjustableAudioWaveformCard: View {
 
     private static func storageKey(for routeID: String) -> String {
         routeID.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: "-")
+    }
+
+    private static func reproject(
+        _ point: CGPoint,
+        from source: CameraInterfaceOrientation,
+        to destination: CameraInterfaceOrientation
+    ) -> CGPoint {
+        let turns = (quarterTurns(destination) - quarterTurns(source) + 4) % 4
+        switch turns {
+        case 1: return CGPoint(x: 1 - point.y, y: point.x)
+        case 2: return CGPoint(x: 1 - point.x, y: 1 - point.y)
+        case 3: return CGPoint(x: point.y, y: 1 - point.x)
+        default: return point
+        }
+    }
+
+    private static func quarterTurns(_ orientation: CameraInterfaceOrientation) -> Int {
+        switch orientation {
+        case .portrait: 0
+        case .landscapeRight: 1
+        case .portraitUpsideDown: 2
+        case .landscapeLeft: 3
+        }
     }
 
     private var routeAccessibilityIdentifier: String {
@@ -855,11 +956,13 @@ private struct AdjustableAudioWaveformCard: View {
 struct AudioWaveformCard: View {
     let snapshot: AudioWaveformSnapshot
     var compact = false
+    var orientation: CameraInterfaceOrientation = .portrait
 
     var body: some View {
         VStack(spacing: compact ? 5 : 7) {
             Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
                 .font(.caption.weight(.semibold))
+                .rotationEffect(.degrees(iconRotationDegrees))
 
             Text(snapshot.label)
                 .font(.caption2.weight(.semibold))
@@ -868,6 +971,7 @@ struct AudioWaveformCard: View {
                 .multilineTextAlignment(.center)
 
             VerticalAudioLevelMeter(
+                samples: snapshot.samples,
                 rmsDecibels: snapshot.rmsDecibels,
                 peakDecibels: snapshot.peakDecibels,
                 peakHoldDecibels: snapshot.peakHoldDecibels,
@@ -899,7 +1003,7 @@ struct AudioWaveformCard: View {
             "\(snapshot.label), 현재 \(Int(snapshot.rmsDecibels.rounded())) 데시벨, 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨"
         )
         .accessibilityValue(
-            "\(snapshot.isClipping ? "clipping" : "live") update \(snapshot.updateSequence)"
+            "\(snapshot.isClipping ? "clipping" : "live") samples=\(snapshot.samples.count) update \(snapshot.updateSequence)"
         )
         .accessibilityIdentifier("shotguide.audio.waveform.live")
     }
@@ -917,9 +1021,19 @@ struct AudioWaveformCard: View {
         if snapshot.rmsDecibels <= -75 { return "무음" }
         return "\(Int(snapshot.rmsDecibels.rounded())) dB"
     }
+
+    private var iconRotationDegrees: Double {
+        switch orientation {
+        case .portrait: 0
+        case .landscapeRight: 90
+        case .portraitUpsideDown: 180
+        case .landscapeLeft: -90
+        }
+    }
 }
 
 private struct VerticalAudioLevelMeter: View {
+    let samples: [Float]
     let rmsDecibels: Float
     let peakDecibels: Float
     let peakHoldDecibels: Float
@@ -951,6 +1065,20 @@ private struct VerticalAudioLevelMeter: View {
                     .animation(.linear(duration: 0.06), value: updateSequence)
 
                 Path { path in
+                    guard samples.count > 1 else { return }
+                    let centerX = proxy.size.width / 2
+                    let step = proxy.size.height / CGFloat(samples.count - 1)
+                    for (index, sample) in samples.enumerated() {
+                        let y = CGFloat(index) * step
+                        let halfWidth = max(0.75, proxy.size.width * normalizedSample(sample) / 2)
+                        path.move(to: CGPoint(x: centerX - halfWidth, y: y))
+                        path.addLine(to: CGPoint(x: centerX + halfWidth, y: y))
+                    }
+                }
+                .stroke(color, lineWidth: 1.2)
+                .animation(.linear(duration: 0.06), value: updateSequence)
+
+                Path { path in
                     path.move(to: CGPoint(x: -4, y: peakY))
                     path.addLine(to: CGPoint(x: proxy.size.width + 4, y: peakY))
                 }
@@ -968,6 +1096,11 @@ private struct VerticalAudioLevelMeter: View {
 
     private func normalized(_ decibels: Float) -> CGFloat {
         min(1, max(0, (CGFloat(decibels) + 60) / 60))
+    }
+
+    private func normalizedSample(_ amplitude: Float) -> CGFloat {
+        let decibels = 20 * log10(max(CGFloat(amplitude), 0.001))
+        return min(1, max(0, (decibels + 60) / 60))
     }
 }
 

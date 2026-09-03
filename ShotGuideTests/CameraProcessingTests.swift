@@ -1183,6 +1183,50 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(base[offset + 2], 240)
     }
 
+    func testAUDMER0904FinalMixControlsAndRouteReadbackUseProductionPath() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideAUDMER0904FinalMixTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let routeURLs = try (0..<4).map { index -> URL in
+            let url = rootURL.appendingPathComponent("route-\(index).wav")
+            try makeWAV(at: url, duration: 0.2, frequency: 440 + Double(index) * 110)
+            return url
+        }
+        let outputURL = rootURL.appendingPathComponent("final-mix-white.mov")
+        let metadata = CaptureMetadataSnapshot.current(location: nil)
+        _ = try await AudioCompanionMovieProcessor().processFinalMix(
+            sources: routeURLs.enumerated().map { index, url in
+                DualCaptureAudioOutputSource(
+                    routeID: "route-\(index)",
+                    role: .unused,
+                    sourceURL: url
+                )
+            },
+            outputURL: outputURL,
+            metadataSnapshot: metadata,
+            controls: .bypass
+        )
+
+        let asset = AVURLAsset(url: outputURL)
+        let metadataItems = try await asset.load(.metadata)
+        let captureItem = try XCTUnwrap(metadataItems.first {
+            $0.identifier?.rawValue == "mdta/com.taption.shotguide.capture"
+        })
+        let payload = try XCTUnwrap(captureItem.value as? String)
+        let fields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String]
+        )
+        XCTAssertEqual(fields["audioInputRouteCount"], "4")
+        XCTAssertEqual(fields["audioRawInputRouteCount"], "4")
+        XCTAssertEqual(fields["audioSelectedRouteCount"], "3")
+        XCTAssertEqual(fields["audioNoiseReduction"], "0.000")
+        XCTAssertEqual(fields["audioBypassed"], "true")
+        XCTAssertEqual(fields["audioDroppedRouteIDs"], "route-3")
+        XCTAssertEqual(fields["audioFallbackReasons"], "route_cap_3_dropped=1")
+    }
+
     func testClearSceneUsesAtMostThreeUniqueRoutesAndRejectsDuplicateBeam() {
         let engine = ClearSceneSelectiveFusionEngine()
         let front = makeStereoAudioBlock(routeID: "front", frequency: 880, amplitude: 0.25)
@@ -1192,8 +1236,11 @@ final class CameraProcessingTests: XCTestCase {
 
         let result = engine.process([front, duplicatedBack, omni, ignoredFourth])
 
-        XCTAssertEqual(result.decision.inputRouteCount, 2)
+        XCTAssertEqual(result.decision.rawInputRouteCount, 4)
+        XCTAssertEqual(result.decision.inputRouteCount, 3)
         XCTAssertEqual(result.decision.duplicateRouteIDs, ["back"])
+        XCTAssertEqual(result.decision.droppedRouteIDs, ["back"])
+        XCTAssertNil(result.decision.fallbackReason)
         XCTAssertEqual(result.samples.count, 960)
         XCTAssertEqual(
             result.decision.routeWeights.values.reduce(0, +),
@@ -1212,10 +1259,95 @@ final class CameraProcessingTests: XCTestCase {
         let one = ClearSceneSelectiveFusionEngine().process([front])
 
         XCTAssertEqual(three.decision.inputRouteCount, 3)
+        XCTAssertEqual(three.decision.rawInputRouteCount, 3)
         XCTAssertEqual(two.decision.inputRouteCount, 2)
+        XCTAssertEqual(two.decision.rawInputRouteCount, 2)
         XCTAssertEqual(one.decision.inputRouteCount, 1)
+        XCTAssertEqual(one.decision.rawInputRouteCount, 1)
+        XCTAssertNil(three.decision.fallbackReason)
+        XCTAssertEqual(two.decision.fallbackReason, "2_route_fallback")
+        XCTAssertEqual(one.decision.fallbackReason, "1_route_fallback")
         XCTAssertTrue(one.decision.usedSingleReferenceFallback)
         XCTAssertEqual(one.decision.routeWeights, ["front": 1])
+    }
+
+    func testClearSceneReportsRouteCapAndDroppedRoute() {
+        let routes = [
+            makeStereoAudioBlock(routeID: "front", frequency: 1_200, amplitude: 0.25),
+            makeStereoAudioBlock(routeID: "back", frequency: 2_400, amplitude: 0.2),
+            makeStereoAudioBlock(routeID: "omni", frequency: 3_600, amplitude: 0.15),
+            makeStereoAudioBlock(routeID: "external", frequency: 4_800, amplitude: 0.1)
+        ]
+
+        let result = ClearSceneSelectiveFusionEngine().process(routes)
+
+        XCTAssertEqual(result.decision.rawInputRouteCount, 4)
+        XCTAssertEqual(result.decision.inputRouteCount, 3)
+        XCTAssertEqual(result.decision.droppedRouteIDs.count, 1)
+        XCTAssertEqual(result.decision.fallbackReason, "route_cap_3_dropped")
+        XCTAssertFalse(result.decision.routeWeights.isEmpty)
+        XCTAssertLessThanOrEqual(result.decision.routeWeights.count, 3)
+    }
+
+    func testClearSceneBypassPreservesSamplesExactly() {
+        let route = makeStereoAudioBlock(routeID: "front", frequency: 880, amplitude: 0.25)
+
+        let result = ClearSceneSelectiveFusionEngine().process(
+            [route],
+            controls: .bypass
+        )
+
+        XCTAssertEqual(result.samples, route.samples)
+        XCTAssertTrue(result.decision.bypassed)
+        XCTAssertEqual(result.decision.fallbackReason, "1_route_fallback")
+        XCTAssertFalse(result.decision.highConfidenceNoiseAttenuation)
+    }
+
+    func testClearSceneNoiseReductionOnlyChangesStationaryNuisance() {
+        let clean = makeStereoAudioBlock(routeID: "clean", frequency: 880, amplitude: 0.25)
+        let noReduction = ClearSceneSelectiveFusionEngine().process(
+            [clean],
+            controls: ClearSceneFusionControls(noiseReduction: 0)
+        )
+        let fullReduction = ClearSceneSelectiveFusionEngine().process(
+            [clean],
+            controls: ClearSceneFusionControls(noiseReduction: 1)
+        )
+
+        XCTAssertEqual(noReduction.samples.count, fullReduction.samples.count)
+        for (left, right) in zip(noReduction.samples, fullReduction.samples) {
+            XCTAssertEqual(left, right, accuracy: 0.000_001)
+        }
+        XCTAssertFalse(fullReduction.decision.highConfidenceNoiseAttenuation)
+
+        let hum = makeStereoAudioBlock(routeID: "hum", frequency: 60, amplitude: 0.3)
+        let untouchedHum = ClearSceneSelectiveFusionEngine().process(
+            [hum],
+            controls: ClearSceneFusionControls(noiseReduction: 0)
+        )
+        var reducedHum = untouchedHum
+        let engine = ClearSceneSelectiveFusionEngine()
+        for _ in 0..<40 {
+            reducedHum = engine.process(
+                [hum],
+                controls: ClearSceneFusionControls(noiseReduction: 1)
+            )
+        }
+
+        XCTAssertTrue(reducedHum.decision.highConfidenceNoiseAttenuation)
+        XCTAssertLessThan(audioRMS(reducedHum.samples), audioRMS(untouchedHum.samples))
+    }
+
+    func testClearSceneFractionalDelayInterpolatesWithoutBypassMutation() {
+        let samples: [Float] = [1, 1, 0, 0, 0, 0]
+
+        let aligned = ClearSceneFractionalDelay.apply(samples, fraction: 0.5)
+
+        XCTAssertEqual(aligned[0], 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(aligned[1], 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(aligned[2], 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(aligned[3], 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(ClearSceneFractionalDelay.apply(samples, fraction: 0), samples)
     }
 
     func testClearSceneAttenuatesOnlyHighConfidenceStationaryNuisance() {
@@ -1509,7 +1641,11 @@ final class CameraProcessingTests: XCTestCase {
         return buffer
     }
 
-    private func makeWAV(at url: URL, duration: TimeInterval) throws {
+    private func makeWAV(
+        at url: URL,
+        duration: TimeInterval,
+        frequency: Double = 440
+    ) throws {
         let format = try XCTUnwrap(
             AVAudioFormat(
                 commonFormat: .pcmFormatInt16,
@@ -1529,7 +1665,7 @@ final class CameraProcessingTests: XCTestCase {
         buffer.frameLength = frameCount
         let channel = try XCTUnwrap(buffer.int16ChannelData?[0])
         for frame in 0..<Int(frameCount) {
-            channel[frame] = Int16(sin(Double(frame) * 2 * .pi * 440 / 48_000) * 12_000)
+            channel[frame] = Int16(sin(Double(frame) * 2 * .pi * frequency / 48_000) * 12_000)
         }
         try file.write(from: buffer)
     }

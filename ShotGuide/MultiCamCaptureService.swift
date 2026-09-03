@@ -107,6 +107,101 @@ enum DualCaptureAudioRole: String, Codable, Hashable, Sendable {
     case aggregate
 }
 
+enum DualAspectAudioRoutingMode: String, Codable, Sendable {
+    case independent
+    case sharedFallback
+    case unavailable
+}
+
+enum DualAspectAudioFallbackReason: String, Codable, Sendable {
+    case noAvailableRoutes
+    case onlyOneAvailableRoute
+    case directionalRoutesUnavailable
+    case missingDirectionalRoute
+}
+
+/// Immutable public-route snapshot used to plan Dual Aspect audio before any
+/// capture graph is wired. The route ID is the only identity used downstream.
+struct DualAspectAudioRouteSnapshot: Codable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let position: CameraCore.CameraPosition?
+    let channelCount: Int
+
+    init(
+        id: String,
+        label: String,
+        position: CameraCore.CameraPosition? = nil,
+        channelCount: Int = 1
+    ) {
+        self.id = id
+        self.label = label
+        self.position = position
+        self.channelCount = max(1, channelCount)
+    }
+}
+
+/// Deterministic pane assignment for a captured route snapshot. A shared
+/// route is explicit, and every non-selected available route remains unused.
+struct DualAspectAudioRoutingPlan: Codable, Equatable, Sendable {
+    let availableRoutes: [DualAspectAudioRouteSnapshot]
+    let verticalRouteID: String?
+    let horizontalRouteID: String?
+    let unusedRouteIDs: [String]
+    let mode: DualAspectAudioRoutingMode
+    let fallbackReason: DualAspectAudioFallbackReason?
+
+    init(routes: [DualAspectAudioRouteSnapshot]) {
+        let routes = Self.normalized(routes)
+        availableRoutes = routes
+
+        let front = routes.first { $0.position == .front }
+        let back = routes.first { $0.position == .back && $0.id != front?.id }
+        let assignment: (vertical: String?, horizontal: String?, mode: DualAspectAudioRoutingMode, reason: DualAspectAudioFallbackReason?)
+
+        if let front, let back {
+            assignment = (front.id, back.id, .independent, nil)
+        } else if let directional = front ?? back,
+                  let fallback = routes.first(where: { $0.id != directional.id }) {
+            assignment = front != nil
+                ? (directional.id, fallback.id, .independent, .missingDirectionalRoute)
+                : (fallback.id, directional.id, .independent, .missingDirectionalRoute)
+        } else if routes.count >= 2 {
+            let selected = routes.prefix(2).map(\.id)
+            assignment = (selected[0], selected[1], .independent, .directionalRoutesUnavailable)
+        } else if let only = routes.first {
+            assignment = (only.id, only.id, .sharedFallback, .onlyOneAvailableRoute)
+        } else {
+            assignment = (nil, nil, .unavailable, .noAvailableRoutes)
+        }
+
+        verticalRouteID = assignment.vertical
+        horizontalRouteID = assignment.horizontal
+        mode = assignment.mode
+        fallbackReason = assignment.reason
+
+        let selected = Set([assignment.vertical, assignment.horizontal].compactMap { $0 })
+        unusedRouteIDs = routes.map(\.id).filter { !selected.contains($0) }
+    }
+
+    var usesSharedRoute: Bool {
+        mode == .sharedFallback
+    }
+
+    private static func normalized(
+        _ routes: [DualAspectAudioRouteSnapshot]
+    ) -> [DualAspectAudioRouteSnapshot] {
+        var seen = Set<String>()
+        return routes
+            .filter { !$0.id.isEmpty }
+            .sorted {
+                if $0.id != $1.id { return $0.id < $1.id }
+                return $0.label < $1.label
+            }
+            .filter { seen.insert($0.id).inserted }
+    }
+}
+
 struct DualCaptureAudioStem: Codable, Equatable, Sendable {
     let routeID: String
     let role: DualCaptureAudioRole
@@ -141,6 +236,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
     let audioURL: URL?
     let audioStems: [DualCaptureAudioStem]
     let recordingConfiguration: DualRecordingConfiguration?
+    let audioRoutingPlan: DualAspectAudioRoutingPlan?
     let audioOutputs: DualCaptureAudioOutputManifest?
     let commonEpoch: UInt64?
     let sourcePolicy: DualAspectSourcePolicy?
@@ -160,6 +256,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         audioURL: URL?,
         audioStems: [DualCaptureAudioStem] = [],
         recordingConfiguration: DualRecordingConfiguration? = nil,
+        audioRoutingPlan: DualAspectAudioRoutingPlan? = nil,
         audioOutputs: DualCaptureAudioOutputManifest? = nil,
         commonEpoch: UInt64? = nil,
         sourcePolicy: DualAspectSourcePolicy? = nil,
@@ -178,6 +275,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         self.audioURL = audioURL
         self.audioStems = audioStems
         self.recordingConfiguration = recordingConfiguration
+        self.audioRoutingPlan = audioRoutingPlan
         self.audioOutputs = audioOutputs
         self.commonEpoch = commonEpoch
         self.sourcePolicy = sourcePolicy
@@ -209,6 +307,7 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
             audioURL: audioURL,
             audioStems: audioStems,
             recordingConfiguration: recordingConfiguration,
+            audioRoutingPlan: audioRoutingPlan,
             audioOutputs: audioOutputs,
             commonEpoch: commonEpoch,
             sourcePolicy: sourcePolicy,
@@ -5517,16 +5616,15 @@ actor DualAspectLensCaptureService {
 
     private let verticalOutput = AVCaptureVideoDataOutput()
     private let horizontalOutput = AVCaptureVideoDataOutput()
-    private let audioOutput = AVCaptureAudioDataOutput()
     private let verticalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.vertical")
     private let horizontalQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.horizontal")
-    private let audioQueue = DispatchQueue(label: "com.taption.shotguide.dualaspect.audio")
     private var verticalInput: AVCaptureDeviceInput?
     private var horizontalInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
+    private var audioRoutes: [ConfiguredDualCaptureAudioRoute] = []
+    private var audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
     private var verticalConnection: AVCaptureConnection?
     private var horizontalConnection: AVCaptureConnection?
-    private var audioConnection: AVCaptureConnection?
     private var delegates: [NSObject] = []
     private var recorder: DualCaptureRecordingCoordinator?
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
@@ -5864,31 +5962,56 @@ actor DualAspectLensCaptureService {
 
     func startRecording(
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        commonEpoch: UInt64? = nil
+        commonEpoch: UInt64? = nil,
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        savePerRouteWAV: Bool = false
     ) throws {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
         let directory = try makeTakeDirectory()
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
-        let sharedAudioRouteID = audioInput == nil ? nil : "dualAspect.shared"
+        let assignedRouteIDs = [
+            audioRoutingPlan.verticalRouteID,
+            audioRoutingPlan.horizontalRouteID
+        ].compactMap { $0 }
+        let audioStoragePlan = DualCaptureAudioStoragePlan.make(
+            routeIDs: audioRoutes.map(\.descriptor.routeID),
+            assignedRouteIDs: assignedRouteIDs,
+            savePerRouteWAV: savePerRouteWAV
+        )
+        let routeByID = Dictionary(uniqueKeysWithValues: audioRoutes.map {
+            ($0.descriptor.routeID, $0.descriptor)
+        })
+        let stemURLs = Dictionary(uniqueKeysWithValues: audioStoragePlan.stagingWAVRouteIDs
+            .enumerated().map { index, routeID in
+                let role = routeByID[routeID]?.role.rawValue ?? "route"
+                return (
+                    routeID,
+                    directory.appendingPathComponent(
+                        "microphone-\(role)-\(String(format: "%02d", index + 1)).wav"
+                    )
+                )
+            })
         recordingCommonEpoch = commonEpoch ?? orientationEpoch
         appliedConfiguration = appliedConfiguration?.applyingCommonEpoch(recordingCommonEpoch)
         recordingAppliedConfiguration = appliedConfiguration
-        let audioRoutes = sharedAudioRouteID.map {
-            [DualCaptureAudioRouteDescriptor(
-                routeID: $0,
-                role: .aggregate,
-                sourcePosition: "shared"
-            )]
-        } ?? []
+        let recordingConfiguration = DualRecordingConfiguration(
+            audio: AudioMixProfile(
+                assignedRouteIDs: audioStoragePlan.assignedRouteIDs,
+                finalMixRouteIDs: audioStoragePlan.finalMixRouteIDs,
+                savePerRouteWAV: savePerRouteWAV,
+                preserveAllSpeech: true
+            ),
+            storagePolicy: storagePolicy
+        )
         let coordinator = DualCaptureRecordingCoordinator(
             frontURL: verticalURL,
             backURL: horizontalURL,
-            audioRoutes: audioRoutes,
-            frontAudioRouteID: sharedAudioRouteID,
-            backAudioRouteID: sharedAudioRouteID,
-            stemURLs: [:],
+            audioRoutes: audioRoutes.map(\.descriptor),
+            frontAudioRouteID: audioRoutingPlan.verticalRouteID,
+            backAudioRouteID: audioRoutingPlan.horizontalRouteID,
+            stemURLs: stemURLs,
             videoCodec: .hevc,
             hdrEnabled: false,
             frontFrameRate: verticalFrameRate,
@@ -5914,7 +6037,8 @@ actor DualAspectLensCaptureService {
             backVideoMirrored: horizontalMirror,
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: verticalInput?.device),
-            backMetadataFields: publicCameraMetadataFields(for: horizontalInput?.device)
+            backMetadataFields: publicCameraMetadataFields(for: horizontalInput?.device),
+            recordingConfiguration: recordingConfiguration
         )
         recorder = coordinator
         recordingMetadataSnapshot = metadataSnapshot
@@ -5928,24 +6052,23 @@ actor DualAspectLensCaptureService {
             side: .back,
             recorder: coordinator
         )
-        let audioDelegate = sharedAudioRouteID.map { routeID in
+        let audioDelegates = audioRoutes.map { route in
             DualCaptureSampleBufferDelegate(
                 side: nil,
-                audioRouteID: routeID,
+                audioRouteID: route.descriptor.routeID,
                 recorder: coordinator,
                 audioWaveformMeter: audioWaveformMeter,
-                audioWaveformRouteID: "dualAspect.shared",
-                audioWaveformLabel: "공유 마이크",
-                audioWaveformIsShared: true
+                audioWaveformRouteID: waveformRouteID(for: route.descriptor),
+                audioWaveformLabel: waveformLabel(for: route.descriptor),
+                audioWaveformIsShared: waveformIsShared(route.descriptor)
             )
         }
-        var retainedDelegates: [NSObject] = [verticalDelegate, horizontalDelegate]
-        if let audioDelegate { retainedDelegates.append(audioDelegate) }
-        delegates = retainedDelegates
+        delegates = [verticalDelegate as NSObject, horizontalDelegate as NSObject]
+            + audioDelegates.map { $0 as NSObject }
         verticalOutput.setSampleBufferDelegate(verticalDelegate, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalDelegate, queue: horizontalQueue)
-        if let audioDelegate {
-            audioOutput.setSampleBufferDelegate(audioDelegate, queue: audioQueue)
+        for (route, delegate) in zip(audioRoutes, audioDelegates) {
+            route.output.setSampleBufferDelegate(delegate, queue: route.queue)
         }
         isRecording = true
         CameraDiagnostics.shared.record("dual_aspect_lens_recording_started", fields: [
@@ -5955,7 +6078,13 @@ actor DualAspectLensCaptureService {
             "vertical_resolution": verticalResolution.rawValue,
             "horizontal_resolution": horizontalResolution.rawValue,
             "vertical_frame_rate": String(verticalFrameRate),
-            "horizontal_frame_rate": String(horizontalFrameRate)
+            "horizontal_frame_rate": String(horizontalFrameRate),
+            "audio_routing_mode": audioRoutingPlan.mode.rawValue,
+            "audio_routing_fallback": audioRoutingPlan.fallbackReason?.rawValue ?? "none",
+            "vertical_audio_route": audioRoutingPlan.verticalRouteID ?? "none",
+            "horizontal_audio_route": audioRoutingPlan.horizontalRouteID ?? "none",
+            "unused_audio_routes": audioStoragePlan.unusedRouteIDs.joined(separator: ","),
+            "wav_export_routes": audioStoragePlan.exportedWAVRouteIDs.joined(separator: ",")
         ])
     }
 
@@ -5976,10 +6105,10 @@ actor DualAspectLensCaptureService {
         let appliedConfigurationSnapshot = recordingAppliedConfiguration ?? appliedConfiguration
         verticalOutput.setSampleBufferDelegate(verticalSensorDriver, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalSensorDriver, queue: horizontalQueue)
-        audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         verticalQueue.sync {}
         horizontalQueue.sync {}
-        audioQueue.sync {}
+        audioRoutes.forEach { $0.queue.sync {} }
         delegates.removeAll()
         defer { installAudioWaveformDelegate() }
         let manifest = try await recorder.finish()
@@ -6005,6 +6134,7 @@ actor DualAspectLensCaptureService {
             audioURL: manifest.audioURL,
             audioStems: manifest.audioStems,
             recordingConfiguration: manifest.recordingConfiguration,
+            audioRoutingPlan: audioRoutingPlan,
             audioOutputs: manifest.audioOutputs,
             commonEpoch: recordingCommonEpoch,
             sourcePolicy: sourcePolicy,
@@ -6033,7 +6163,7 @@ actor DualAspectLensCaptureService {
         }
         verticalOutput.setSampleBufferDelegate(nil, queue: nil)
         horizontalOutput.setSampleBufferDelegate(nil, queue: nil)
-        audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         delegates.removeAll()
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
@@ -6042,14 +6172,17 @@ actor DualAspectLensCaptureService {
         if let audioInput, session.inputs.contains(where: { $0 === audioInput }) { session.removeInput(audioInput) }
         if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
         if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
-        if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
+        for route in audioRoutes where session.outputs.contains(where: { $0 === route.output }) {
+            session.removeOutput(route.output)
+        }
         session.commitConfiguration()
         verticalInput = nil
         horizontalInput = nil
         audioInput = nil
+        audioRoutes.removeAll()
+        audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
         verticalConnection = nil
         horizontalConnection = nil
-        audioConnection = nil
         recordingMetadataSnapshot = nil
         recordingCommonEpoch = nil
         recordingAppliedConfiguration = nil
@@ -6089,15 +6222,19 @@ actor DualAspectLensCaptureService {
         var succeeded = false
         defer {
             if !succeeded {
+                for route in audioRoutes where session.outputs.contains(where: { $0 === route.output }) {
+                    session.removeOutput(route.output)
+                }
                 if session.outputs.contains(where: { $0 === verticalOutput }) { session.removeOutput(verticalOutput) }
                 if session.outputs.contains(where: { $0 === horizontalOutput }) { session.removeOutput(horizontalOutput) }
-                if session.outputs.contains(where: { $0 === audioOutput }) { session.removeOutput(audioOutput) }
                 if session.inputs.contains(where: { $0 === verticalInput }) { session.removeInput(verticalInput) }
                 if session.inputs.contains(where: { $0 === horizontalInput }) { session.removeInput(horizontalInput) }
                 if let candidateAudioInput,
                    session.inputs.contains(where: { $0 === candidateAudioInput }) {
                     session.removeInput(candidateAudioInput)
                 }
+                audioRoutes.removeAll()
+                audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
             }
             session.commitConfiguration()
         }
@@ -6120,19 +6257,14 @@ actor DualAspectLensCaptureService {
             rotationAngle: 0
         )
         if let candidateAudioInput,
-           session.canAddInput(candidateAudioInput),
-           session.canAddOutput(audioOutput),
-           let port = candidateAudioInput.ports.first(where: { $0.mediaType == .audio }) {
+           session.canAddInput(candidateAudioInput) {
             session.addInputWithNoConnections(candidateAudioInput)
-            session.addOutputWithNoConnections(audioOutput)
-            let connection = AVCaptureConnection(inputPorts: [port], output: audioOutput)
-            if session.canAddConnection(connection) {
-                session.addConnection(connection)
+            let configuredRoutes = configureAudioRoutes(for: candidateAudioInput)
+            if !configuredRoutes.isEmpty {
                 self.audioInput = candidateAudioInput
-                audioConnection = connection
             } else {
-                session.removeOutput(audioOutput)
                 session.removeInput(candidateAudioInput)
+                audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
             }
         }
         self.verticalInput = verticalInput
@@ -6143,41 +6275,192 @@ actor DualAspectLensCaptureService {
         succeeded = true
     }
 
+    private func configureAudioRoutes(
+        for input: AVCaptureDeviceInput
+    ) -> [ConfiguredDualCaptureAudioRoute] {
+        struct Candidate {
+            let id: String
+            let position: AVCaptureDevice.Position
+            let port: AVCaptureInput.Port
+        }
+        struct Connected {
+            let candidate: Candidate
+            let output: AVCaptureAudioDataOutput
+            let queue: DispatchQueue
+        }
+
+        let requestedPositions: [AVCaptureDevice.Position] = [.front, .back, .unspecified]
+        var candidates: [Candidate] = []
+        var seenPorts = Set<ObjectIdentifier>()
+        for position in requestedPositions {
+            let ports = input.ports(
+                for: .audio,
+                sourceDeviceType: .microphone,
+                sourceDevicePosition: position
+            )
+            for (index, port) in ports.enumerated()
+                where seenPorts.insert(ObjectIdentifier(port)).inserted {
+                candidates.append(Candidate(
+                    id: "dualAspect-\(Self.audioPositionName(port.sourceDevicePosition))-\(index)",
+                    position: port.sourceDevicePosition,
+                    port: port
+                ))
+            }
+        }
+        for (index, port) in input.ports.filter({ $0.mediaType == .audio }).enumerated()
+            where seenPorts.insert(ObjectIdentifier(port)).inserted {
+            candidates.append(Candidate(
+                id: "dualAspect-\(Self.audioPositionName(port.sourceDevicePosition))-\(index)",
+                position: port.sourceDevicePosition,
+                port: port
+            ))
+        }
+
+        var connected: [Connected] = []
+        for candidate in candidates {
+            let output = AVCaptureAudioDataOutput()
+            guard session.canAddOutput(output) else { continue }
+            session.addOutputWithNoConnections(output)
+            let connection = AVCaptureConnection(inputPorts: [candidate.port], output: output)
+            guard session.canAddConnection(connection) else {
+                session.removeOutput(output)
+                continue
+            }
+            session.addConnection(connection)
+            connected.append(Connected(
+                candidate: candidate,
+                output: output,
+                queue: DispatchQueue(label: "com.taption.shotguide.dualaspect.audio.\(candidate.id)")
+            ))
+        }
+
+        let snapshots = connected.map { route in
+            DualAspectAudioRouteSnapshot(
+                id: route.candidate.id,
+                label: Self.audioPositionName(route.candidate.position),
+                position: Self.cameraPosition(route.candidate.position),
+                channelCount: route.candidate.port.formatDescription.flatMap {
+                    CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame
+                }.map { Int($0) } ?? 1
+            )
+        }
+        let plan = DualAspectAudioRoutingPlan(routes: snapshots)
+        let routes = connected.map { route in
+            let role: DualCaptureAudioRole
+            if route.candidate.id == plan.verticalRouteID,
+               route.candidate.id == plan.horizontalRouteID {
+                role = .aggregate
+            } else if route.candidate.id == plan.verticalRouteID {
+                role = .frontCamera
+            } else if route.candidate.id == plan.horizontalRouteID {
+                role = .backCamera
+            } else {
+                role = .unused
+            }
+            return ConfiguredDualCaptureAudioRoute(
+                descriptor: DualCaptureAudioRouteDescriptor(
+                    routeID: route.candidate.id,
+                    role: role,
+                    sourcePosition: Self.audioPositionName(route.candidate.position)
+                ),
+                port: route.candidate.port,
+                output: route.output,
+                queue: route.queue
+            )
+        }
+        audioRoutingPlan = plan
+        audioRoutes = routes
+        CameraDiagnostics.shared.record("dual_aspect_audio_routes_configured", fields: [
+            "candidate_count": String(candidates.count),
+            "connected_count": String(routes.count),
+            "mode": plan.mode.rawValue,
+            "fallback_reason": plan.fallbackReason?.rawValue ?? "none",
+            "vertical_route": plan.verticalRouteID ?? "none",
+            "horizontal_route": plan.horizontalRouteID ?? "none",
+            "unused_routes": plan.unusedRouteIDs.joined(separator: ","),
+            "routes": routes.map {
+                "\($0.descriptor.routeID)|\($0.descriptor.sourcePosition)|\($0.descriptor.role.rawValue)"
+            }.joined(separator: ";")
+        ])
+        return routes
+    }
+
     private func installAudioWaveformDelegate() {
-        guard audioInput != nil, let audioWaveformMeter else {
-            audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        guard audioInput != nil, let audioWaveformMeter, !audioRoutes.isEmpty else {
+            audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
             delegates.removeAll()
             return
         }
-        let delegate = DualCaptureSampleBufferDelegate(
-            side: nil,
-            audioRouteID: "dualAspect.shared",
-            audioWaveformMeter: audioWaveformMeter,
-            audioWaveformRouteID: "dualAspect.shared",
-            audioWaveformLabel: "공유 마이크",
-            audioWaveformIsShared: true
-        )
-        delegates = [delegate]
-        audioOutput.setSampleBufferDelegate(delegate, queue: audioQueue)
+        let audioDelegates = audioRoutes.map { route in
+            DualCaptureSampleBufferDelegate(
+                side: nil,
+                audioRouteID: route.descriptor.routeID,
+                audioWaveformMeter: audioWaveformMeter,
+                audioWaveformRouteID: waveformRouteID(for: route.descriptor),
+                audioWaveformLabel: waveformLabel(for: route.descriptor),
+                audioWaveformIsShared: waveformIsShared(route.descriptor)
+            )
+        }
+        delegates = audioDelegates.map { $0 as NSObject }
+        for (route, delegate) in zip(audioRoutes, audioDelegates) {
+            route.output.setSampleBufferDelegate(delegate, queue: route.queue)
+        }
+    }
+
+    private func waveformRouteID(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
+        "dualAspect.\(descriptor.role.rawValue).\(descriptor.routeID)"
+    }
+
+    private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
+        switch descriptor.role {
+        case .frontCamera: "세로 마이크"
+        case .backCamera: "가로 마이크"
+        case .aggregate: "공유 마이크"
+        case .unused: "미사용 마이크"
+        }
+    }
+
+    private func waveformIsShared(_ descriptor: DualCaptureAudioRouteDescriptor) -> Bool {
+        descriptor.role == .aggregate
+            || (audioRoutingPlan.verticalRouteID == descriptor.routeID
+                && audioRoutingPlan.horizontalRouteID == descriptor.routeID)
+    }
+
+    private static func cameraPosition(
+        _ position: AVCaptureDevice.Position
+    ) -> CameraCore.CameraPosition? {
+        switch position {
+        case .front: .front
+        case .back: .back
+        default: nil
+        }
+    }
+
+    private static func audioPositionName(
+        _ position: AVCaptureDevice.Position
+    ) -> String {
+        switch position {
+        case .front: "front"
+        case .back: "back"
+        case .unspecified: "unspecified"
+        @unknown default: "unknown"
+        }
     }
 
     private func removeAudioGraph() {
-        audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         session.beginConfiguration()
-        if let audioConnection,
-           session.connections.contains(where: { $0 === audioConnection }) {
-            session.removeConnection(audioConnection)
-        }
-        if session.outputs.contains(where: { $0 === audioOutput }) {
-            session.removeOutput(audioOutput)
+        for route in audioRoutes where session.outputs.contains(where: { $0 === route.output }) {
+            session.removeOutput(route.output)
         }
         if let audioInput,
            session.inputs.contains(where: { $0 === audioInput }) {
             session.removeInput(audioInput)
         }
         session.commitConfiguration()
-        audioConnection = nil
         audioInput = nil
+        audioRoutes.removeAll()
+        audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
         delegates.removeAll()
     }
 

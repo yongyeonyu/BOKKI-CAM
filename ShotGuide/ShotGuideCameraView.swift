@@ -464,19 +464,10 @@ struct GuideEditorView: View {
                     .zIndex(1)
                 }
 
-                if camera.settings.mode.requiresVideoRecording,
-                   camera.settings.mode != .timeLapse,
-                   !isCreatorPromptEditing,
-                   !(camera.settings.mode == .dualCapture
-                        && camera.settings.rideHUDEnabled
-                        && camera.settings.rideHUDStyle == .dashboard) {
-                    AdjustableAudioWaveformOverlay(
-                        snapshots: camera.audioWaveforms,
-                        readiness: camera.audioWaveformInputReadiness,
-                        isGlobalEditing: isWaveformEditing,
-                        minimumTop: camera.settings.mode == .dualAspect ? safeTop + 220 : 0
-                    )
-                }
+                audioWaveformOverlay(
+                    safeTop: safeTop,
+                    isCreatorPromptEditing: isCreatorPromptEditing
+                )
 
                 if let focusPoint {
                     FocusReticle()
@@ -765,6 +756,59 @@ struct GuideEditorView: View {
         } message: {
             Text(camera.thermalWarningMessage ?? "")
         }
+    }
+
+    @ViewBuilder
+    private func audioWaveformOverlay(
+        safeTop: CGFloat,
+        isCreatorPromptEditing: Bool
+    ) -> some View {
+        let mode = camera.settings.mode
+        let orientation = camera.cameraOrientationState.interfaceOrientation
+        let hidesForDashboard = mode == .dualCapture
+            && camera.settings.rideHUDEnabled
+            && camera.settings.rideHUDStyle == .dashboard
+
+        if mode.requiresVideoRecording,
+           mode != .timeLapse,
+           !isCreatorPromptEditing,
+           !hidesForDashboard {
+            if !camera.audioWaveforms.isEmpty && !isWaveformEditing {
+                switch camera.activeCaptureGraph {
+                case .multiCam:
+                    MultiCamAudioWaveformOverlay(
+                        snapshots: camera.audioWaveforms,
+                        configuration: camera.dualPreviewConfiguration,
+                        orientation: orientation
+                    )
+                    .allowsHitTesting(false)
+                case .dualAspect:
+                    DualAspectAudioWaveformOverlay(
+                        snapshots: camera.audioWaveforms,
+                        orientation: orientation
+                    )
+                    .allowsHitTesting(false)
+                default:
+                    adjustableAudioWaveformOverlay(mode: mode, orientation: orientation, safeTop: safeTop)
+                }
+            } else {
+                adjustableAudioWaveformOverlay(mode: mode, orientation: orientation, safeTop: safeTop)
+            }
+        }
+    }
+
+    private func adjustableAudioWaveformOverlay(
+        mode: CameraMode,
+        orientation: CameraInterfaceOrientation,
+        safeTop: CGFloat
+    ) -> some View {
+        AdjustableAudioWaveformOverlay(
+            snapshots: camera.audioWaveforms,
+            readiness: camera.audioWaveformInputReadiness,
+            isGlobalEditing: isWaveformEditing,
+            minimumTop: mode == .dualAspect ? safeTop + 220 : 0,
+            orientation: orientation
+        )
     }
 
     private func recordCameraViewport(_ proxy: GeometryProxy, reason: String) {

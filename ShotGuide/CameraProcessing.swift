@@ -262,14 +262,62 @@ struct ClearSceneAudioRouteBlock: Equatable, Sendable {
     let samples: [Float]
 }
 
+struct ClearSceneFusionControls: Equatable, Sendable {
+    /// 0 keeps stationary nuisance at its measured level; 1 applies the
+    /// maximum conservative reduction without changing clean routes.
+    let noiseReduction: Float
+    let bypass: Bool
+
+    init(noiseReduction: Float = 1, bypass: Bool = false) {
+        self.noiseReduction = max(0, min(1, noiseReduction))
+        self.bypass = bypass
+    }
+
+    static let `default` = ClearSceneFusionControls()
+    static let bypass = ClearSceneFusionControls(noiseReduction: 0, bypass: true)
+}
+
+enum ClearSceneFractionalDelay {
+    /// Linear interpolation is the smallest safe correction for a residual
+    /// sub-sample PTS offset; longer drift needs a clock-aware resampler.
+    static func apply(
+        _ samples: [Float],
+        fraction: Double,
+        previousFrame: (left: Float, right: Float)? = nil
+    ) -> [Float] {
+        guard samples.count >= 2 else { return samples }
+        let fraction = max(0, min(0.999_999, fraction))
+        guard fraction > 0.000_001 else { return samples }
+        var aligned = samples
+        var previousLeft = previousFrame?.left ?? 0
+        var previousRight = previousFrame?.right ?? 0
+        let weight = Float(fraction)
+        for frame in 0..<(samples.count / 2) {
+            let currentLeft = samples[frame * 2]
+            let currentRight = samples[frame * 2 + 1]
+            aligned[frame * 2] = previousLeft * weight + currentLeft * (1 - weight)
+            aligned[frame * 2 + 1] = previousRight * weight + currentRight * (1 - weight)
+            previousLeft = currentLeft
+            previousRight = currentRight
+        }
+        return aligned
+    }
+}
+
 struct ClearSceneFusionDecision: Equatable, Sendable {
+    /// Number of valid, unique route blocks received before duplicate/cap filtering.
+    let rawInputRouteCount: Int
+    /// Number of routes retained for this block after duplicate/cap filtering.
     let inputRouteCount: Int
     let voiceRouteID: String?
     let ambientRouteID: String?
     let duplicateRouteIDs: [String]
+    let droppedRouteIDs: [String]
     let routeWeights: [String: Float]
     let highConfidenceNoiseAttenuation: Bool
     let usedSingleReferenceFallback: Bool
+    let fallbackReason: String?
+    let bypassed: Bool
 }
 
 struct ClearSceneFusionOutput: Equatable, Sendable {
@@ -310,24 +358,31 @@ final class ClearSceneSelectiveFusionEngine {
     private var ambientChallenger: (routeID: String, windows: Int)?
     private var currentWeights: [String: Float] = [:]
     private var blocksInDecisionWindow = 0
-    private var noiseGain: Float = 1
     private var previousInput = SIMD2<Float>(repeating: 0)
     private var previousDCOutput = SIMD2<Float>(repeating: 0)
+    private var previousNoiseEstimate = SIMD2<Float>(repeating: 0)
     private var limiterGain: Float = 1
 
-    func process(_ routeBlocks: [ClearSceneAudioRouteBlock]) -> ClearSceneFusionOutput {
+    func process(
+        _ routeBlocks: [ClearSceneAudioRouteBlock],
+        controls: ClearSceneFusionControls = .default
+    ) -> ClearSceneFusionOutput {
         let routes = uniqueRoutes(routeBlocks)
         guard let frameCount = routes.map({ $0.samples.count / 2 }).min(), frameCount > 0 else {
             return ClearSceneFusionOutput(
                 samples: [],
                 decision: ClearSceneFusionDecision(
+                    rawInputRouteCount: 0,
                     inputRouteCount: 0,
                     voiceRouteID: nil,
                     ambientRouteID: nil,
                     duplicateRouteIDs: [],
+                    droppedRouteIDs: [],
                     routeWeights: [:],
                     highConfidenceNoiseAttenuation: false,
-                    usedSingleReferenceFallback: true
+                    usedSingleReferenceFallback: true,
+                    fallbackReason: "no_valid_route",
+                    bypassed: controls.bypass
                 )
             )
         }
@@ -341,16 +396,53 @@ final class ClearSceneSelectiveFusionEngine {
             (route.routeID, measure(route))
         })
         let duplicateRouteIDs = duplicateRoutes(clippedRoutes, metrics: metrics)
-        let activeRoutes = clippedRoutes.filter { !duplicateRouteIDs.contains($0.routeID) }
-        accumulate(metrics: metrics, activeRouteIDs: activeRoutes.map(\.routeID))
-        selectInitialRoutes(metrics: metrics, activeRoutes: activeRoutes)
+        let deduplicatedRoutes = clippedRoutes.filter { !duplicateRouteIDs.contains($0.routeID) }
+        let selectedRoutes = selectMaximumRoutes(deduplicatedRoutes, metrics: metrics)
+        let selectedRouteIDs = Set(selectedRoutes.map(\.routeID))
+        let droppedRouteIDs = clippedRoutes
+            .map(\.routeID)
+            .filter { !selectedRouteIDs.contains($0) }
+        accumulate(metrics: metrics, activeRouteIDs: selectedRoutes.map(\.routeID))
+        selectInitialRoutes(metrics: metrics, activeRoutes: selectedRoutes)
         if blocksInDecisionWindow >= decisionBlockCount {
-            updateRouteSelection(activeRouteIDs: activeRoutes.map(\.routeID))
+            updateRouteSelection(activeRouteIDs: selectedRoutes.map(\.routeID))
             resetDecisionWindow()
         }
 
+        let fallbackReason: String? = if selectedRoutes.isEmpty {
+            "no_valid_route"
+        } else if !droppedRouteIDs.isEmpty, deduplicatedRoutes.count > maximumRouteCount {
+            "route_cap_3_dropped"
+        } else if selectedRoutes.count < maximumRouteCount {
+            duplicateRouteIDs.isEmpty
+                ? "\(selectedRoutes.count)_route_fallback"
+                : "duplicate_beam_removed_\(selectedRoutes.count)"
+        } else {
+            nil
+        }
+
+        if controls.bypass {
+            let reference = selectedRoutes.first
+            return ClearSceneFusionOutput(
+                samples: reference?.samples.map { finiteSample($0) } ?? [],
+                decision: ClearSceneFusionDecision(
+                    rawInputRouteCount: routes.count,
+                    inputRouteCount: selectedRoutes.count,
+                    voiceRouteID: reference?.routeID,
+                    ambientRouteID: reference?.routeID,
+                    duplicateRouteIDs: duplicateRouteIDs.sorted(),
+                    droppedRouteIDs: droppedRouteIDs.sorted(),
+                    routeWeights: reference.map { [$0.routeID: Float(1)] } ?? [:],
+                    highConfidenceNoiseAttenuation: false,
+                    usedSingleReferenceFallback: selectedRoutes.count <= 1,
+                    fallbackReason: fallbackReason,
+                    bypassed: true
+                )
+            )
+        }
+
         let targetWeights = targetWeights(
-            activeRoutes: activeRoutes,
+            activeRoutes: selectedRoutes,
             metrics: metrics
         )
         smoothWeights(toward: targetWeights, frameCount: frameCount)
@@ -358,26 +450,32 @@ final class ClearSceneSelectiveFusionEngine {
             partial + (metrics[item.key]?.nuisance ?? 0) * item.value
         }
         let shouldAttenuateNoise = selectedNuisance >= 0.82
-        let targetNoiseGain: Float = shouldAttenuateNoise ? 0.65 : 1
-        noiseGain += (targetNoiseGain - noiseGain) * (shouldAttenuateNoise ? 0.12 : 0.025)
         var mixed = mix(
-            activeRoutes: activeRoutes,
+            activeRoutes: selectedRoutes,
             weights: currentWeights,
             frameCount: frameCount
         )
-        applyDCBlockerAndNoiseGain(to: &mixed)
+        applyDCBlockerAndNoiseReduction(
+            to: &mixed,
+            noiseReduction: controls.noiseReduction,
+            suppressStationaryNoise: shouldAttenuateNoise
+        )
         applyLimiter(to: &mixed)
         let usedSingleReference = currentWeights.values.filter { $0 > 0.01 }.count <= 1
         return ClearSceneFusionOutput(
             samples: mixed,
             decision: ClearSceneFusionDecision(
-                inputRouteCount: activeRoutes.count,
+                rawInputRouteCount: routes.count,
+                inputRouteCount: selectedRoutes.count,
                 voiceRouteID: currentVoiceRouteID,
                 ambientRouteID: currentAmbientRouteID,
                 duplicateRouteIDs: duplicateRouteIDs.sorted(),
+                droppedRouteIDs: droppedRouteIDs.sorted(),
                 routeWeights: currentWeights,
                 highConfidenceNoiseAttenuation: shouldAttenuateNoise,
-                usedSingleReferenceFallback: usedSingleReference
+                usedSingleReferenceFallback: usedSingleReference,
+                fallbackReason: fallbackReason,
+                bypassed: false
             )
         )
     }
@@ -388,7 +486,22 @@ final class ClearSceneSelectiveFusionEngine {
             !$0.routeID.isEmpty
                 && $0.samples.count >= 2
                 && seen.insert($0.routeID).inserted
-        }.prefix(maximumRouteCount).map { $0 }
+        }
+    }
+
+    private func selectMaximumRoutes(
+        _ routes: [ClearSceneAudioRouteBlock],
+        metrics: [String: RouteMetrics]
+    ) -> [ClearSceneAudioRouteBlock] {
+        routes.enumerated()
+            .sorted { left, right in
+                let leftQuality = quality(metrics[left.element.routeID])
+                let rightQuality = quality(metrics[right.element.routeID])
+                if leftQuality != rightQuality { return leftQuality > rightQuality }
+                return left.offset < right.offset
+            }
+            .prefix(maximumRouteCount)
+            .map(\.element)
     }
 
     private func measure(_ route: ClearSceneAudioRouteBlock) -> RouteMetrics {
@@ -677,7 +790,15 @@ final class ClearSceneSelectiveFusionEngine {
         return output
     }
 
-    private func applyDCBlockerAndNoiseGain(to samples: inout [Float]) {
+    private func applyDCBlockerAndNoiseReduction(
+        to samples: inout [Float],
+        noiseReduction: Float,
+        suppressStationaryNoise: Bool
+    ) {
+        // ponytail: only stationary low-frequency nuisance is isolated here;
+        // spectral hiss/ML separation requires a later bounded STFT worker.
+        let lowPassAlpha = 1 - exp(-2 * Float.pi * 160 / sampleRate)
+        let reduction = suppressStationaryNoise ? max(0, min(1, noiseReduction)) * 0.35 : 0
         for frame in 0..<(samples.count / 2) {
             let input = SIMD2<Float>(
                 finiteSample(samples[frame * 2]),
@@ -686,8 +807,10 @@ final class ClearSceneSelectiveFusionEngine {
             let output = input - previousInput + previousDCOutput * 0.995
             previousInput = input
             previousDCOutput = output
-            samples[frame * 2] = output.x * noiseGain
-            samples[frame * 2 + 1] = output.y * noiseGain
+            previousNoiseEstimate += (output - previousNoiseEstimate) * lowPassAlpha
+            let reduced = output - previousNoiseEstimate * reduction
+            samples[frame * 2] = reduced.x
+            samples[frame * 2 + 1] = reduced.y
         }
     }
 
@@ -717,11 +840,15 @@ final class ClearSceneSelectiveFusionEngine {
 }
 
 struct ClearSceneFinalMixReport: Equatable, Sendable {
+    let rawInputRouteCount: Int
+    /// Maximum number of routes retained by ClearScene in any processed block.
     let inputRouteCount: Int
     let processedFrameCount: Int64
     let voiceSelections: [String: Int]
     let ambientSelections: [String: Int]
     let duplicateRouteDetections: Int
+    let droppedRouteIDs: [String]
+    let fallbackReasons: [String: Int]
     let noiseAttenuationBlocks: Int
     let singleReferenceBlocks: Int
 }
@@ -735,6 +862,7 @@ private final class ClearScenePCMStream {
     private var sampleOffset = 0
     private var decodedTimelineEndFrame = 0
     private var finished = false
+    private var previousSourceFrame: (left: Float, right: Float)?
     private let sampleRate = 48_000.0
     private let channelCount = 2
 
@@ -843,10 +971,14 @@ private final class ClearScenePCMStream {
             throw CaptureError.captureFailed("최종 믹스 PCM buffer를 복사할 수 없습니다.")
         }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let exactStartFrame = timestamp.isNumeric
+            ? max(0, (timestamp.seconds - originSeconds) * sampleRate)
+            : Double(decodedTimelineEndFrame)
         let startFrame = timestamp.isNumeric
-            ? max(0, Int(((timestamp.seconds - originSeconds) * sampleRate).rounded()))
+            ? Int(floor(exactStartFrame))
             : decodedTimelineEndFrame
         if startFrame > decodedTimelineEndFrame {
+            previousSourceFrame = nil
             samples.append(contentsOf: repeatElement(
                 Float.zero,
                 count: (startFrame - decodedTimelineEndFrame) * channelCount
@@ -854,6 +986,20 @@ private final class ClearScenePCMStream {
             decodedTimelineEndFrame = startFrame
         }
         let decodedFrameCount = decoded.count / channelCount
+        let lastDecodedFrame = decodedFrameCount > 0
+            ? (
+                left: decoded[(decodedFrameCount - 1) * channelCount],
+                right: decoded[(decodedFrameCount - 1) * channelCount + 1]
+            )
+            : nil
+        if timestamp.isNumeric {
+            decoded = ClearSceneFractionalDelay.apply(
+                decoded,
+                fraction: exactStartFrame - floor(exactStartFrame),
+                previousFrame: previousSourceFrame
+            )
+        }
+        previousSourceFrame = lastDecodedFrame
         let overlapFrames = max(0, decodedTimelineEndFrame - startFrame)
         if overlapFrames < decodedFrameCount {
             samples.append(contentsOf: decoded.dropFirst(overlapFrames * channelCount))
@@ -991,7 +1137,8 @@ actor AudioCompanionMovieProcessor {
     func processFinalMix(
         sources: [DualCaptureAudioOutputSource],
         outputURL: URL,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        controls: ClearSceneFusionControls = .default
     ) async throws -> URL {
         guard !sources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
@@ -1001,13 +1148,23 @@ actor AudioCompanionMovieProcessor {
         defer { try? FileManager.default.removeItem(at: clearSceneURL) }
         let report = try await renderClearSceneMix(
             sources: sources,
-            outputURL: clearSceneURL
+            outputURL: clearSceneURL,
+            controls: controls
         )
         CameraDiagnostics.shared.record("clearscene_final_mix_rendered", fields: [
             "algorithm": "selective_fusion_v1",
+            "raw_input_route_count": String(report.rawInputRouteCount),
+            "selected_input_route_count": String(report.inputRouteCount),
             "input_route_count": String(report.inputRouteCount),
+            "noise_reduction": String(format: "%.3f", controls.noiseReduction),
+            "bypassed": String(controls.bypass),
             "processed_frame_count": String(report.processedFrameCount),
             "duplicate_route_detections": String(report.duplicateRouteDetections),
+            "dropped_route_ids": report.droppedRouteIDs.joined(separator: ","),
+            "fallback_reasons": report.fallbackReasons
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ","),
             "noise_attenuation_blocks": String(report.noiseAttenuationBlocks),
             "single_reference_blocks": String(report.singleReferenceBlocks)
         ])
@@ -1017,8 +1174,17 @@ actor AudioCompanionMovieProcessor {
             backgroundGray: 1,
             metadataSnapshot: metadataSnapshot?.addingMediaFields([
                 "audioAlgorithm": "ClearSceneSelectiveFusion.v1",
-                "audioInputRouteCount": String(report.inputRouteCount),
-                "audioProcessedFrameCount": String(report.processedFrameCount)
+                "audioInputRouteCount": String(report.rawInputRouteCount),
+                "audioRawInputRouteCount": String(report.rawInputRouteCount),
+                "audioSelectedRouteCount": String(report.inputRouteCount),
+                "audioProcessedFrameCount": String(report.processedFrameCount),
+                "audioNoiseReduction": String(format: "%.3f", controls.noiseReduction),
+                "audioBypassed": String(controls.bypass),
+                "audioDroppedRouteIDs": report.droppedRouteIDs.joined(separator: ","),
+                "audioFallbackReasons": report.fallbackReasons
+                    .sorted { $0.key < $1.key }
+                    .map { "\($0.key)=\($0.value)" }
+                    .joined(separator: ",")
             ]),
             context: "최종 믹스 동반 MOV"
         )
@@ -1031,18 +1197,21 @@ actor AudioCompanionMovieProcessor {
 
     private func renderClearSceneMix(
         sources: [DualCaptureAudioOutputSource],
-        outputURL: URL
+        outputURL: URL,
+        controls: ClearSceneFusionControls
     ) async throws -> ClearSceneFinalMixReport {
         var seenRouteIDs = Set<String>()
         var seenURLs = Set<URL>()
-        let selectedSources = Array(sources.filter {
+        let uniqueSources = Array(sources.filter {
             !$0.routeID.isEmpty
                 && seenRouteIDs.insert($0.routeID).inserted
                 && seenURLs.insert($0.sourceURL).inserted
-        }.prefix(3))
-        guard !selectedSources.isEmpty else {
+        })
+        guard !uniqueSources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
         }
+        let selectedSources = Array(uniqueSources.prefix(3))
+        let overflowRouteIDs = uniqueSources.dropFirst(selectedSources.count).map(\.routeID)
         var routeStartSeconds: [Double] = []
         for source in selectedSources {
             try Task.checkCancellation()
@@ -1074,10 +1243,15 @@ actor AudioCompanionMovieProcessor {
         )
         let blockFrameCount = 480
         let engine = ClearSceneSelectiveFusionEngine()
+        var maximumInputRouteCount = 0
         var processedFrames: Int64 = 0
         var voiceSelections: [String: Int] = [:]
         var ambientSelections: [String: Int] = [:]
         var duplicateRouteDetections = 0
+        var droppedRouteIDs = Set(overflowRouteIDs)
+        var fallbackReasons: [String: Int] = overflowRouteIDs.isEmpty
+            ? [:]
+            : ["route_cap_3_dropped": 1]
         var noiseAttenuationBlocks = 0
         var singleReferenceBlocks = 0
         while true {
@@ -1100,7 +1274,8 @@ actor AudioCompanionMovieProcessor {
                     )
                 }
             }
-            let fused = engine.process(routeBlocks)
+            let fused = engine.process(routeBlocks, controls: controls)
+            maximumInputRouteCount = max(maximumInputRouteCount, fused.decision.inputRouteCount)
             guard fused.samples.count == validFrameCount * 2,
                   let buffer = AVAudioPCMBuffer(
                     pcmFormat: outputFormat,
@@ -1123,6 +1298,10 @@ actor AudioCompanionMovieProcessor {
                 ambientSelections[routeID, default: 0] += 1
             }
             duplicateRouteDetections += fused.decision.duplicateRouteIDs.count
+            droppedRouteIDs.formUnion(fused.decision.droppedRouteIDs)
+            if let reason = fused.decision.fallbackReason {
+                fallbackReasons[reason, default: 0] += 1
+            }
             if fused.decision.highConfidenceNoiseAttenuation { noiseAttenuationBlocks += 1 }
             if fused.decision.usedSingleReferenceFallback { singleReferenceBlocks += 1 }
         }
@@ -1130,11 +1309,14 @@ actor AudioCompanionMovieProcessor {
             throw CaptureError.captureFailed("ClearScene 최종 믹스에 유효한 PCM frame이 없습니다.")
         }
         return ClearSceneFinalMixReport(
-            inputRouteCount: streams.count,
+            rawInputRouteCount: uniqueSources.count,
+            inputRouteCount: maximumInputRouteCount,
             processedFrameCount: processedFrames,
             voiceSelections: voiceSelections,
             ambientSelections: ambientSelections,
             duplicateRouteDetections: duplicateRouteDetections,
+            droppedRouteIDs: droppedRouteIDs.sorted(),
+            fallbackReasons: fallbackReasons,
             noiseAttenuationBlocks: noiseAttenuationBlocks,
             singleReferenceBlocks: singleReferenceBlocks
         )

@@ -1848,6 +1848,68 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(configuration.sourcePolicy, .sharedSensorCrop)
     }
 
+    func testDualAspectAudioRoutingPrefersDirectionalRoutesAndPreservesUnusedRoutes() throws {
+        let routes = [
+            DualAspectAudioRouteSnapshot(id: "ambient", label: "Ambient"),
+            DualAspectAudioRouteSnapshot(id: "rear-mic", label: "Rear", position: .back),
+            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Front", position: .front),
+            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Duplicate", position: .front)
+        ]
+
+        let plan = DualAspectAudioRoutingPlan(routes: routes)
+
+        XCTAssertEqual(plan.mode, .independent)
+        XCTAssertEqual(plan.verticalRouteID, "front-mic")
+        XCTAssertEqual(plan.horizontalRouteID, "rear-mic")
+        XCTAssertEqual(plan.unusedRouteIDs, ["ambient"])
+        XCTAssertNil(plan.fallbackReason)
+        XCTAssertEqual(plan.availableRoutes.map(\.id), ["ambient", "front-mic", "rear-mic"])
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectAudioRoutingPlan.self,
+            from: JSONEncoder().encode(plan)
+        )
+        XCTAssertEqual(decoded, plan)
+    }
+
+    func testDualAspectAudioRoutingUsesDeterministicFallbackWhenOneDirectionalRouteIsMissing() {
+        let plan = DualAspectAudioRoutingPlan(routes: [
+            DualAspectAudioRouteSnapshot(id: "aux", label: "Aux"),
+            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Front", position: .front)
+        ])
+
+        XCTAssertEqual(plan.mode, .independent)
+        XCTAssertEqual(plan.verticalRouteID, "front-mic")
+        XCTAssertEqual(plan.horizontalRouteID, "aux")
+        XCTAssertEqual(plan.fallbackReason, .missingDirectionalRoute)
+        XCTAssertTrue(plan.unusedRouteIDs.isEmpty)
+    }
+
+    func testDualAspectAudioRoutingReadbackPreservesSharedAndUnavailableReasons() throws {
+        let shared = DualAspectAudioRoutingPlan(routes: [
+            DualAspectAudioRouteSnapshot(id: "device-mic", label: "Device")
+        ])
+        XCTAssertEqual(shared.mode, .sharedFallback)
+        XCTAssertTrue(shared.usesSharedRoute)
+        XCTAssertEqual(shared.verticalRouteID, "device-mic")
+        XCTAssertEqual(shared.horizontalRouteID, "device-mic")
+        XCTAssertEqual(shared.fallbackReason, .onlyOneAvailableRoute)
+
+        let unavailable = DualAspectAudioRoutingPlan(routes: [])
+        XCTAssertEqual(unavailable.mode, .unavailable)
+        XCTAssertNil(unavailable.verticalRouteID)
+        XCTAssertNil(unavailable.horizontalRouteID)
+        XCTAssertEqual(unavailable.fallbackReason, .noAvailableRoutes)
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectAudioRoutingPlan.self,
+            from: JSONEncoder().encode(shared)
+        )
+        XCTAssertEqual(decoded.mode, .sharedFallback)
+        XCTAssertEqual(decoded.fallbackReason, .onlyOneAvailableRoute)
+        XCTAssertEqual(decoded.availableRoutes.map(\.id), ["device-mic"])
+    }
+
     func testDualAspectSourcePolicyMigratesLegacyDistinctLensPayload() throws {
         let legacy = Data(#"{"verticalLensID":"front-wide","horizontalLensID":"rear-wide"}"#.utf8)
         let decoded = try JSONDecoder().decode(DualAspectLensConfiguration.self, from: legacy)

@@ -5369,7 +5369,9 @@ final class CameraCaptureController: ObservableObject {
                     }
                     try await dualAspectLensService.startRecording(
                         metadataSnapshot: metadataSnapshot,
-                        commonEpoch: commonEpoch
+                        commonEpoch: commonEpoch,
+                        storagePolicy: captureSettings.outputStoragePolicy,
+                        savePerRouteWAV: captureSettings.savePerRouteWAV
                     )
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
@@ -5618,6 +5620,31 @@ final class CameraCaptureController: ObservableObject {
                             metadata["lutFallback"] = "apple_default_color"
                         }
                     }
+                    let audioRenderPlan = take.audioRenderPlan
+                    let audioRender = await makeDualCaptureAudioOutputs(
+                        plan: audioRenderPlan,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                    var audioOutputFailures = audioRender.failures
+                    let expectedUnusedAudioCompanionCount = audioRenderPlan.unusedRouteSources.count
+                    if audioRender.unusedCompanionsByRouteID.count
+                        != expectedUnusedAudioCompanionCount {
+                        audioOutputFailures["unusedOutputCount"] = "expected_\(expectedUnusedAudioCompanionCount)_actual_\(audioRender.unusedCompanionsByRouteID.count)"
+                    }
+                    if take.manifest.recordingConfiguration?.audio.savePerRouteWAV == true,
+                       audioRenderPlan.exportedWAVURLs.count != audioRenderPlan.deliveredRouteIDs.count {
+                        audioOutputFailures["wavOutputCount"] = "expected_\(audioRenderPlan.deliveredRouteIDs.count)_actual_\(audioRenderPlan.exportedWAVURLs.count)"
+                    }
+                    if !audioOutputFailures.isEmpty { canDeleteStaging = false }
+                    let audioOutputManifest = makeDualCaptureAudioOutputManifest(
+                        plan: audioRenderPlan,
+                        render: DualCaptureAudioRenderResult(
+                            unusedCompanionsByRouteID: audioRender.unusedCompanionsByRouteID,
+                            finalMixRouteIDs: audioRender.finalMixRouteIDs,
+                            finalMixMovieURL: audioRender.finalMixMovieURL,
+                            failures: audioOutputFailures
+                        )
+                    )
                     let finalManifest = DualCaptureSyncManifest(
                         commonStartSeconds: take.manifest.commonStartSeconds,
                         frontFirstSampleSeconds: take.manifest.frontFirstSampleSeconds,
@@ -5631,16 +5658,47 @@ final class CameraCaptureController: ObservableObject {
                         audioURL: take.manifest.audioURL,
                         audioStems: take.manifest.audioStems,
                         recordingConfiguration: take.manifest.recordingConfiguration,
-                        audioOutputs: take.manifest.audioOutputs,
+                        audioRoutingPlan: take.manifest.audioRoutingPlan,
+                        audioOutputs: audioOutputManifest,
                         commonEpoch: take.manifest.commonEpoch ?? captureCommonEpoch,
                         sourcePolicy: take.manifest.sourcePolicy ?? lensConfiguration.sourcePolicy,
                         resultRoles: take.manifest.resultRoles ?? ["vertical", "horizontal"],
                         appliedConfiguration: take.manifest.appliedConfiguration
                     )
-                    try CameraPrivacySanitizer.sanitizedJSONData(finalManifest).write(
-                        to: manifestURL,
-                        options: .atomic
-                    )
+                    do {
+                        try CameraPrivacySanitizer.sanitizedJSONData(finalManifest).write(
+                            to: manifestURL,
+                            options: .atomic
+                        )
+                    } catch {
+                        audioOutputFailures["manifest"] = String(describing: error)
+                        canDeleteStaging = false
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "dual_aspect_audio_output_manifest_write_failed"
+                        )
+                    }
+                    let routingPlan = take.manifest.audioRoutingPlan
+                    metadata["audioRoutingMode"] = routingPlan?.mode.rawValue ?? "unavailable"
+                    metadata["audioRoutingFallbackReason"] = routingPlan?.fallbackReason?.rawValue ?? "none"
+                    metadata["audioAvailableRouteIDs"] = routingPlan?.availableRoutes
+                        .map(\.id).joined(separator: ",") ?? ""
+                    metadata["verticalAudioRouteID"] = routingPlan?.verticalRouteID ?? ""
+                    metadata["horizontalAudioRouteID"] = routingPlan?.horizontalRouteID ?? ""
+                    metadata["unusedAudioRouteIDs"] = routingPlan?.unusedRouteIDs
+                        .joined(separator: ",") ?? ""
+                    metadata["unusedAudioCompanionURLs"] = audioRender
+                        .unusedCompanionsByRouteID.keys.sorted().compactMap {
+                            audioRender.unusedCompanionsByRouteID[$0]?.movieURL.path
+                        }.joined(separator: ";")
+                    metadata["finalMixAudioURL"] = audioRender.finalMixMovieURL?.path ?? ""
+                    metadata["finalMixRouteIDs"] = audioRender.finalMixRouteIDs.joined(separator: ",")
+                    metadata["routeWAVURLs"] = audioRenderPlan.exportedWAVURLs.keys.sorted().compactMap {
+                        audioRenderPlan.exportedWAVURLs[$0]?.path
+                    }.joined(separator: ";")
+                    metadata["audioOutputFailures"] = audioOutputFailures.keys.sorted().map {
+                        "\($0)=\(audioOutputFailures[$0] ?? "unknown")"
+                    }.joined(separator: ";")
                     let processedVideoURLs = Self.videoOutputURLs(
                         processed: [verticalURL, horizontalURL],
                         processingOriginals: [],
@@ -5656,11 +5714,31 @@ final class CameraCaptureController: ObservableObject {
                     metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
                     metadata["processingOriginalAssetCount"] = String(processingOriginalAssetCount)
                     metadata["nativeOriginalPreserved"] = String(processingOriginalAssetCount > 0)
+                    var photoLibrarySaveComplete = false
                     if shouldSaveToPhotos {
-                        try await saveVideosToPhotoLibrary(
-                            photoLibraryVideoURLs,
-                            metadataSnapshot: metadataSnapshot
+                        let saveSummary = await saveDualCaptureArtifacts(
+                            videoURLs: photoLibraryVideoURLs + audioRender.videoURLs,
+                            audioURLs: Array(audioRenderPlan.exportedWAVURLs.values),
+                            directory: take.frontVideoURL.deletingLastPathComponent(),
+                            metadataSnapshot: metadataSnapshot,
+                            pendingAudioRenderPlan: audioOutputFailures.isEmpty
+                                ? nil
+                                : audioRenderPlan,
+                            failures: audioOutputFailures,
+                            deferUntilForeground: deferPhotoLibrarySave
                         )
+                        photoLibrarySaveComplete = saveSummary.isComplete
+                        canDeleteStaging = canDeleteStaging && saveSummary.isComplete
+                        metadata["photoLibraryAudioIdentifiers"] = saveSummary.audioIdentifiers
+                            .joined(separator: ";")
+                        metadata["photoLibraryVideoIdentifiers"] = saveSummary.videoIdentifiers
+                            .joined(separator: ";")
+                        metadata["photoLibraryArtifactFailures"] = saveSummary.failures.keys.sorted().map {
+                            "\($0)=\(saveSummary.failures[$0] ?? "unknown")"
+                        }.joined(separator: ";")
+                        if !saveSummary.isComplete {
+                            metadata["photoLibrarySaveDeferred"] = "foreground"
+                        }
                     }
                     result = CaptureResult(
                         kind: .video,
@@ -5670,6 +5748,8 @@ final class CameraCaptureController: ObservableObject {
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: metadata,
                         savedToPhotos: shouldSaveToPhotos
+                            && photoLibrarySaveComplete
+                            && audioOutputFailures.isEmpty
                     )
                 } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording(

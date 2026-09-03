@@ -1746,9 +1746,86 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.audio.waveform.live")
         XCTAssertEqual(liveMeters.count, 3)
         XCTAssertTrue(liveMeters.allElementsBoundByIndex.allSatisfy {
-            ($0.value as? String)?.contains(" update ") == true
+            guard let value = $0.value as? String else { return false }
+            return value.contains("samples=48") && value.contains(" update ")
         })
         keepScreenshot("CAM30MIC01 vertical audio level meters")
+    }
+
+    func testWAVUI90401WaveformCardsExposeRoutesWithinBoundsOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "오디오 waveform card bounds 검증은 simulator에서 실행합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestAudioLevelMeters"
+        ]
+        launchAndAssertSurface()
+        allowPhotoLibraryPromptIfNeeded()
+        dismissDeviceStatusAlertIfNeeded()
+
+        XCTAssertTrue(
+            app.otherElements["shotguide.audio.waveform"].waitForExistence(timeout: 10),
+            "오디오 waveform card container가 표시되지 않았습니다."
+        )
+        let lanes = ["front", "back", "unused"].map {
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.audio.waveform.\($0)")
+                .firstMatch
+        }
+        for lane in lanes {
+            XCTAssertTrue(lane.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(lane.frame))
+            XCTAssertGreaterThan(lane.frame.width, 0)
+            XCTAssertGreaterThan(lane.frame.height, 0)
+        }
+
+        let liveLanes = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertEqual(liveLanes.count, 3)
+        let labels = liveLanes.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(labels.contains { $0.contains("전면 마이크") })
+        XCTAssertTrue(labels.contains { $0.contains("후면 마이크") })
+        XCTAssertTrue(labels.contains { $0.contains("미사용 마이크") })
+        XCTAssertFalse(lanes[0].frame.intersects(lanes[1].frame))
+        XCTAssertFalse(lanes[1].frame.intersects(lanes[2].frame))
+    }
+
+    func testAudioWaveformCardsStayInBoundsAfterOrientationChangeOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "오디오 waveform orientation 검증은 simulator에서 실행합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestAudioLevelMeters",
+            "-ShotGuideUITestOrientation"
+        ]
+        launchAndAssertSurface()
+        allowPhotoLibraryPromptIfNeeded()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let readback = app.staticTexts["shotguide.camera.orientationReadback"]
+        let lanes = ["front", "back", "unused"].map {
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.audio.waveform.\($0)")
+                .firstMatch
+        }
+        XCTAssertTrue(waitForAccessibilityValuePrefix("portrait|", in: readback, timeout: 10) != nil)
+        for lane in lanes { XCTAssertTrue(lane.waitForExistence(timeout: 10)) }
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(waitForAccessibilityValuePrefix("landscapeRight|", in: readback, timeout: 15) != nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let screen = app.windows.firstMatch.frame
+        for lane in lanes {
+            XCTAssertTrue(screen.contains(lane.frame))
+            XCTAssertGreaterThan(lane.frame.width, 0)
+            XCTAssertGreaterThan(lane.frame.height, 0)
+        }
     }
 
     func testAudioInputMetersRemainVisibleAcrossVideoModeTransitionOnSimulator() throws {
