@@ -22,7 +22,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 | Device | CoreDevice | UDID | Live state | Scope |
 | --- | --- | --- | --- | --- |
-| iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | connected | iPad physical gates |
+| iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | unavailable | iPad physical gates; reconnect and unlock required after reboot |
 | iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | unavailable | iPhone physical gates; reconnect and unlock required for the remaining sensor/mode matrix |
 
 ## Verified physical gates
