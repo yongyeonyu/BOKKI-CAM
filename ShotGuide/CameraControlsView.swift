@@ -1823,10 +1823,17 @@ struct CameraControlsView: View {
         }
         let targetMode = visibleModes[targetIndex]
         modePickerCommitScheduled = true
-        withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.9)) {
+        withAnimation(
+            .interactiveSpring(response: 0.16, dampingFraction: 0.9),
+            completionCriteria: .logicallyComplete
+        ) {
             modePickerHorizontalDrag = -CGFloat(targetIndex - currentIndex)
                 * CameraUIControlMetrics.modeItemStride
             modePickerCenteredID = targetMode.rawValue
+        } completion: {
+            guard self.modePickerDragging,
+                  self.modePickerInteraction.gestureID == gestureID else { return }
+            self.commitModePickerSnap(targetMode, gestureID: gestureID)
         }
         recordModePickerEvent(
             "mode_gesture_snap_scheduled",
@@ -1836,13 +1843,6 @@ struct CameraControlsView: View {
             translation: CGSize(width: translation, height: 0),
             predictedEndTranslation: CGSize(width: predictedEndTranslation, height: 0)
         )
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            guard self.modePickerDragging,
-                  self.modePickerInteraction.gestureID == gestureID else {
-                return
-            }
-            self.commitModePickerSnap(targetMode, gestureID: gestureID)
-        }
     }
 
     private func commitModePickerSnap(_ finalMode: CameraMode, gestureID: UUID) {

@@ -62,6 +62,10 @@ struct GuideEditorView: View {
     @AppStorage("camera.rideHUD.normalizedY") private var rideHUDNormalizedY = 0.40
     @AppStorage("camera.rideHUD.scale") private var rideHUDScale = 1.0
     @AppStorage("camera.rideHUD.opacity") private var rideHUDOpacity = 1.0
+    @AppStorage("camera.rideHUD.map.normalizedX") private var rideHUDMapNormalizedX = 0.5
+    @AppStorage("camera.rideHUD.map.normalizedY") private var rideHUDMapNormalizedY = 0.65
+    @AppStorage("camera.rideHUD.map.scale") private var rideHUDMapScale = 1.0
+    @AppStorage("camera.rideHUD.map.customized") private var rideHUDMapCustomized = false
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
@@ -129,10 +133,14 @@ struct GuideEditorView: View {
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
             let safeBottom = max(proxy.safeAreaInsets.bottom, keyboardHeight)
             let safeContentHeight = max(1, proxy.size.height - safeTop - safeBottom)
+            let cameraLayout = CameraUILayoutSnapshot(
+                size: proxy.size,
+                safeTop: safeTop,
+                safeBottom: proxy.safeAreaInsets.bottom,
+                keyboardHeight: keyboardHeight
+            )
             let isCreatorPromptEditing = camera.settings.mode == .creator
                 && creatorPromptEditing
-            let multiPhotoPreviewTop = safeTop + (portraitLayout ? 126 : 82)
-            let multiPhotoLayoutBarTop = proxy.safeAreaInsets.top + (portraitLayout ? 74 : 32)
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -167,7 +175,7 @@ struct GuideEditorView: View {
                             onToggleFocusExposureLock: camera.toggleMultiPhotoFocusExposureLock,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
-                        .padding(.top, multiPhotoPreviewTop)
+                        .padding(.top, cameraLayout.previewTop)
                     } else if camera.activeCaptureGraph == .dualAspect {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
@@ -198,7 +206,7 @@ struct GuideEditorView: View {
                                     onSetOrientation: camera.setDualAspectOrientation
                                 )
                                 .disabled(camera.isRecording || camera.isBusy)
-                                .padding(.top, 96)
+                                .padding(.top, cameraLayout.multiCameraBarTop)
                             }
                         }
                     } else if camera.activeCaptureGraph == .multiCam {
@@ -361,7 +369,7 @@ struct GuideEditorView: View {
                         onSetRideHUDOpacity: setRideHUDOpacity
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 156)
+                    .padding(.top, cameraLayout.multiCameraBarTop)
                     .padding(.horizontal, 18)
                 }
 
@@ -375,13 +383,19 @@ struct GuideEditorView: View {
                                 track: camera.rideTrack,
                                 authorization: camera.rideLocationAuthorization,
                                 measurementSystem: .resolved(),
+                                levelMonitor: camera.levelMonitor,
                                 forceMapRadar: camera.resourceHealth.thermalState == "serious"
                                     || camera.resourceHealth.thermalState == "critical"
                                     || camera.resourceHealth.memoryPressure == "critical",
-                                opacity: rideHUDOpacity
+                                opacity: rideHUDOpacity,
+                                isEditing: isRideHUDEditing,
+                                mapNormalizedX: $rideHUDMapNormalizedX,
+                                mapNormalizedY: $rideHUDMapNormalizedY,
+                                mapScale: $rideHUDMapScale,
+                                mapCustomized: $rideHUDMapCustomized,
+                                onLayoutChanged: recordRideHUDLayoutChange
                             )
                             .frame(width: hudProxy.size.width, height: hudProxy.size.height)
-                            .allowsHitTesting(false)
                         } else {
                             let width = rideHUDWidth(in: hudProxy.size)
                             RideSpeedometerHUD(
@@ -424,7 +438,7 @@ struct GuideEditorView: View {
                         onSelect: camera.setMultiPhotoPreviewLayout
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, multiPhotoLayoutBarTop)
+                    .padding(.top, cameraLayout.contextBarTop)
                     .padding(.horizontal, 18)
                 }
 
@@ -1157,7 +1171,6 @@ struct GuideEditorView: View {
         var updated = camera.settings
         updated.rideHUDStyle = style
         camera.applySettings(updated)
-        if style == .dashboard { isRideHUDEditing = false }
     }
 
     private func toggleRideHUDDerivedOutput() {
@@ -1170,6 +1183,17 @@ struct GuideEditorView: View {
 
     private func setRideHUDOpacity(_ opacity: Double) {
         rideHUDOpacity = min(max(opacity, 0.35), 1)
+    }
+
+    private func recordRideHUDLayoutChange() {
+        CameraDiagnostics.shared.record("hud_layout_changed", fields: [
+            "mode": CameraMode.dualCapture.rawValue,
+            "orientation": camera.cameraOrientationState.interfaceOrientation.rawValue,
+            "normalized_x": rideHUDMapNormalizedX.formatted(.number.precision(.fractionLength(3))),
+            "normalized_y": rideHUDMapNormalizedY.formatted(.number.precision(.fractionLength(3))),
+            "scale": rideHUDMapScale.formatted(.number.precision(.fractionLength(2))),
+            "opacity": rideHUDOpacity.formatted(.number.precision(.fractionLength(2)))
+        ])
     }
 
     private func rideHUDWidth(in size: CGSize) -> CGFloat {
@@ -1725,7 +1749,7 @@ private struct DualPreviewLayoutBar: View {
                         systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
                     )
                 }
-                .disabled(!rideHUDEnabled || rideHUDStyle == .dashboard)
+                .disabled(!rideHUDEnabled)
                 if rideHUDEnabled {
                     Section("HUD 스타일") {
                         ForEach(RideHUDStyle.allCases, id: \.self) { style in
@@ -3517,8 +3541,18 @@ private struct RideDashboardHUD: View {
     let track: [RideCoordinate]
     let authorization: CLAuthorizationStatus
     let measurementSystem: RideMeasurementSystem
+    @ObservedObject var levelMonitor: CameraLevelMonitor
     let forceMapRadar: Bool
     let opacity: Double
+    let isEditing: Bool
+    @Binding var mapNormalizedX: Double
+    @Binding var mapNormalizedY: Double
+    @Binding var mapScale: Double
+    @Binding var mapCustomized: Bool
+    let onLayoutChanged: () -> Void
+
+    @State private var dragOrigin: CGPoint?
+    @State private var scaleOrigin: Double?
 
     var body: some View {
         GeometryReader { proxy in
@@ -3532,6 +3566,11 @@ private struct RideDashboardHUD: View {
                     .padding(.bottom, 30)
                     dashboardMetric("고도", value: altitudeValue, unit: measurementSystem.altitudeUnit)
                     dashboardMetric("경사도", value: gradeValue, unit: "%")
+                    dashboardMetric(
+                        "가속도",
+                        value: String(format: "%.2f", levelMonitor.userAccelerationG),
+                        unit: "G"
+                    )
                     dashboardMetric("총 거리", value: distanceValue, unit: measurementSystem.distanceUnit)
                     Spacer()
                 }
@@ -3540,6 +3579,7 @@ private struct RideDashboardHUD: View {
                 .padding(.top, max(190, proxy.size.height * 0.20))
                 .padding(.leading, 18)
                 .padding(.bottom, 330)
+                .allowsHitTesting(false)
 
                 VStack(alignment: .trailing, spacing: 88) {
                     dashboardMetric("페이스", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", alignment: .trailing)
@@ -3566,16 +3606,23 @@ private struct RideDashboardHUD: View {
                 .padding(.top, max(225, proxy.size.height * 0.24))
                 .padding(.trailing, 18)
                 .padding(.bottom, 330)
+                .allowsHitTesting(false)
 
-                RideMapCard(
-                    location: location,
-                    track: track,
-                    forceRadar: forceMapRadar
-                )
-                    .frame(width: proxy.size.width, height: min(150, proxy.size.height * 0.18))
+                let mapSize = dashboardMapSize(in: proxy.size)
+                RideMapCard(location: location, track: track, forceRadar: forceMapRadar)
+                    .frame(width: mapSize.width, height: mapSize.height)
                     .clipped()
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, max(210, proxy.size.height * 0.22))
+                    .overlay {
+                        if isEditing {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        }
+                    }
+                    .position(dashboardMapCenter(in: proxy.size, mapSize: mapSize))
+                    .simultaneousGesture(dashboardMapDragGesture(in: proxy.size, mapSize: mapSize))
+                    .simultaneousGesture(dashboardMapMagnificationGesture())
+                    .allowsHitTesting(isEditing)
+                    .accessibilityHint(isEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "GPS HUD 메뉴에서 조정을 시작할 수 있습니다.")
             }
         }
         .foregroundStyle(.white)
@@ -3585,6 +3632,59 @@ private struct RideDashboardHUD: View {
         .accessibilityIdentifier("shotguide.ride.hud")
         .accessibilityLabel("대시보드 HUD")
         .accessibilityValue(locationStatus)
+    }
+
+    private func dashboardMapSize(in size: CGSize) -> CGSize {
+        CGSize(
+            width: max(180, size.width * min(max(mapScale, 0.55), 1)),
+            height: max(72, min(150, size.height * 0.18) * min(max(mapScale, 0.55), 1))
+        )
+    }
+
+    private func dashboardMapCenter(in size: CGSize, mapSize: CGSize) -> CGPoint {
+        if !mapCustomized {
+            return CGPoint(
+                x: size.width / 2,
+                y: size.height - max(210, size.height * 0.22) - mapSize.height / 2
+            )
+        }
+        return CGPoint(
+            x: min(max(mapNormalizedX * size.width, mapSize.width / 2), size.width - mapSize.width / 2),
+            y: min(max(mapNormalizedY * size.height, mapSize.height / 2), size.height - mapSize.height / 2)
+        )
+    }
+
+    private func dashboardMapDragGesture(in size: CGSize, mapSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                guard isEditing, size.width > 0, size.height > 0 else { return }
+                if dragOrigin == nil {
+                    let center = dashboardMapCenter(in: size, mapSize: mapSize)
+                    dragOrigin = CGPoint(x: center.x / size.width, y: center.y / size.height)
+                }
+                guard let origin = dragOrigin else { return }
+                mapCustomized = true
+                mapNormalizedX = min(max(origin.x + value.translation.width / size.width, 0), 1)
+                mapNormalizedY = min(max(origin.y + value.translation.height / size.height, 0), 1)
+            }
+            .onEnded { _ in
+                dragOrigin = nil
+                onLayoutChanged()
+            }
+    }
+
+    private func dashboardMapMagnificationGesture() -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                guard isEditing else { return }
+                if scaleOrigin == nil { scaleOrigin = mapScale }
+                guard let origin = scaleOrigin else { return }
+                mapScale = min(max(origin * Double(value), 0.55), 1)
+            }
+            .onEnded { _ in
+                scaleOrigin = nil
+                onLayoutChanged()
+            }
     }
 
     @ViewBuilder

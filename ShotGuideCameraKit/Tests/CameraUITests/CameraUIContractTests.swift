@@ -33,6 +33,29 @@ final class CameraUIContractTests: XCTestCase {
         )
     }
 
+    func testCameraUILayoutSnapshotKeepsTopRegionsAboveCaptureControls() {
+        let phone = CameraUILayoutSnapshot(
+            size: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34
+        )
+        XCTAssertEqual(phone.contextBarTop, 133)
+        XCTAssertEqual(phone.previewTop, 185)
+        XCTAssertEqual(phone.multiCameraBarTop, 155)
+        XCTAssertLessThan(phone.previewTop, phone.bottomControlsTop)
+
+        let compact = CameraUILayoutSnapshot(
+            size: CGSize(width: 852, height: 393),
+            safeTop: 0,
+            safeBottom: 21,
+            keyboardHeight: 120
+        )
+        XCTAssertEqual(compact.contextBarTop, 32)
+        XCTAssertEqual(compact.previewTop, 82)
+        XCTAssertEqual(compact.multiCameraBarTop, 32)
+        XCTAssertEqual(compact.bottomControlsTop, 82)
+    }
+
     func testCameraUIAccessibilityContractKeepsStableIdentifiers() {
         XCTAssertEqual(CameraUIAccessibilityID.controls, "shotguide.camera.controls")
         XCTAssertEqual(CameraUIAccessibilityID.modePicker, "shotguide.camera.modePicker")

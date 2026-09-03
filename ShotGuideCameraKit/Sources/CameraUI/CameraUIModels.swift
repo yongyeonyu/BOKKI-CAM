@@ -386,6 +386,30 @@ public enum CameraUIControlMetrics {
     }
 }
 
+public struct CameraUILayoutSnapshot: Equatable, Sendable {
+    public let previewTop: CGFloat
+    public let contextBarTop: CGFloat
+    public let multiCameraBarTop: CGFloat
+    public let bottomControlsTop: CGFloat
+
+    public init(
+        size: CGSize,
+        safeTop: CGFloat,
+        safeBottom: CGFloat,
+        keyboardHeight: CGFloat = 0
+    ) {
+        let portrait = size.height >= size.width
+        let resolvedBottom = max(safeBottom, keyboardHeight)
+        contextBarTop = safeTop + (portrait ? 74 : 32)
+        previewTop = contextBarTop + (portrait ? 52 : 50)
+        multiCameraBarTop = safeTop + (portrait ? 96 : 32)
+        bottomControlsTop = max(
+            previewTop,
+            size.height - resolvedBottom - CameraUIControlMetrics.bottomControlsHeight
+        )
+    }
+}
+
 public enum CameraUIAccessibilityID {
     public static let controls = "shotguide.camera.controls"
     public static let modePicker = "shotguide.camera.modePicker"

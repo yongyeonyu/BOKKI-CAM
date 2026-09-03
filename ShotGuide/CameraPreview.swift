@@ -2601,16 +2601,26 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
 
     private func focusPeakingImage(_ source: CIImage) -> CIImage? {
         guard let edges = CIFilter(name: "CIEdges"),
+              let threshold = CIFilter(name: "CIColorThreshold"),
               let matrix = CIFilter(name: "CIColorMatrix") else { return nil }
-        edges.setValue(source, forKey: kCIInputImageKey)
-        edges.setValue(3.2, forKey: kCIInputIntensityKey)
+        let denoised = source.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": 0.02,
+            "inputSharpness": 0.35
+        ])
+        edges.setValue(denoised, forKey: kCIInputImageKey)
+        edges.setValue(1.6, forKey: kCIInputIntensityKey)
         guard let edgeImage = edges.outputImage?.cropped(to: source.extent) else { return nil }
-        matrix.setValue(edgeImage, forKey: kCIInputImageKey)
+        threshold.setValue(edgeImage, forKey: kCIInputImageKey)
+        threshold.setValue(0.28, forKey: "inputThreshold")
+        guard let focusedEdges = threshold.outputImage?
+            .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: 0.5])
+            .cropped(to: source.extent) else { return nil }
+        matrix.setValue(focusedEdges, forKey: kCIInputImageKey)
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
         matrix.setValue(CIVector(x: 1, y: 1, z: 1, w: 0), forKey: "inputAVector")
-        matrix.setValue(CIVector(x: 1, y: 0.08, z: 0.04, w: 0), forKey: "inputBiasVector")
+        matrix.setValue(CIVector(x: 1, y: 0.82, z: 0.08, w: 0), forKey: "inputBiasVector")
         return matrix.outputImage?.cropped(to: source.extent)
     }
 
