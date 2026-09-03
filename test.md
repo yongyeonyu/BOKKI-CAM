@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
 Updated: 2026-09-03 19:43 KST
-Source baseline: `main@3a6b806` (`origin/main` pending final push readback; SENMAX9041 runtime negotiation and PIPAUD9041 circular PiP normalization included)
+Source baseline: `main@3a6b806` (`origin/main` matched; SENMAX9041 runtime negotiation and PIPAUD9041 circular PiP normalization included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
