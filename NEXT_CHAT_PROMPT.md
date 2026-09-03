@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `DALUT90401`
-- 갱신일: 2026-09-03 18:32 KST
+- 인계 ID: `SENMAX9041`
+- 갱신일: 2026-09-03 18:47 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `f82177a` (full SHA `f82177a5ff73e55ee8794506550c12c6bd01d614`, 다음 채팅 시작 시 live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `4eeaf67` (full SHA `4eeaf6713c9be77095d752f6b2286d95028e33be`, 다음 채팅 시작 시 live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -64,6 +64,7 @@
 - `SIM904X020` passed the iPad Simulator overlay-photo editor selector `1/1`; `SIM904X021` passed the photo mode-picker geometry/swipe selector `1/1`. The `SIM904X019` group retry stalled during repeated mode-drag launch waits and was interrupted without a valid result bundle; do not count it as a pass.
 - `SIM904X023` passed `testModeNavigationSmoke` `1/1` and `SIM904X024` passed `testResourceStatusPanelShowsCurrentStateAndTrend` `1/1` on iPad Simulator `DFNOUT0903`; retain `/private/tmp/SIM904X023-ipad.xcresult` and `/private/tmp/SIM904X024-ipad.xcresult`. These do not close physical gates.
 - `DALUT90401` connected the global LUT item/intensity to both Dual Aspect live preview panes and was pushed in source commit `f82177a`; the shared LUT unit selector passed `1/1` in `/private/tmp/DALUT90401-unit.xcresult`. The Simulator did not publish `dualAspect` for the dedicated UI probe, so physical dual-pane LUT/color/saved-output/thermal readback remains next.
+- `SENMAX9041` connected `DualSensorVideoNegotiator` to `MultiCamCaptureService` and was pushed in source commit `4eeaf6713c9be77095d752f6b2286d95028e33be`; front/back format IDs and frame durations are applied independently, with existing cost-aware fallback retained. `DualCameraEngineTests` passed `20/20`; iPad Simulator `CameraFeatureModelsTests` passed `113/113` in `/private/tmp/SENMAX90401-tests-r2.xcresult`. Physical active-format, encoded output, writer PTS/bitrate, cost, thermal, and Photos readback remains next.
 
 ## 다음 원자 아이템
 
