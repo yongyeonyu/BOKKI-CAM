@@ -1,8 +1,8 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 23:17 KST
+Updated: 2026-09-03 23:18 KST
 Source implementation baseline: `main@2801a60` (album PhotoKit/PhotosPicker memory bound and video poster loading included; prior capture lifecycle recovery included)
-Documentation/release tip: `main@becc14b` (`origin/main` matched before this source update)
+Documentation/release tip: `main@f83deef` (docs/source tip before TestFlight build 65)
 Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseline `5fcb065ad16ce0d2d1571c32128e5e07c4bc822c`; build 65 is queued from `main@2801a60`
 
 ## Evidence rules
