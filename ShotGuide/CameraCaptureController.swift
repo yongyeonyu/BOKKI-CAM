@@ -8541,6 +8541,32 @@ final class CameraCaptureController: ObservableObject {
             .megapixels24,
             .megapixels48
         ])
+        capability.activeVideoDeviceID = "demo-back"
+        capability.activeVideoResolution = .hd1080
+        capability.activeVideoFrameRate = 30
+        capability.formats = [
+            (640, 360, 24.0, 60.0),
+            (960, 540, 24.0, 60.0),
+            (1_280, 720, 24.0, 120.0),
+            (1_920, 1_080, 24.0, 120.0),
+            (2_560, 1_440, 24.0, 60.0),
+            (3_840, 2_160, 24.0, 60.0)
+        ].enumerated().map { index, dimensions in
+            CameraFormat(
+                id: "demo-back-format-\(index)",
+                deviceID: "demo-back",
+                position: .back,
+                width: dimensions.0,
+                height: dimensions.1,
+                minimumFrameRate: dimensions.2,
+                maximumFrameRate: dimensions.3,
+                pixelFormatType: 875704438,
+                supportsHDR: true,
+                supportsMultiCam: true,
+                supportsCinematicVideo: true,
+                supportsSpatialVideo: false
+            )
+        }
         capability.supportedVideoCodecs = [.h264, .hevc]
         return capability
     }

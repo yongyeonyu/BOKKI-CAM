@@ -527,7 +527,6 @@ struct CameraControlsView: View {
         .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 420)
         .foregroundStyle(.white)
         .background(Color.black.opacity(0.94))
-        .accessibilityIdentifier("shotguide.camera.videoFormatPicker")
     }
 
     private var singleVideoFormatPickerSection: some View {
@@ -536,6 +535,7 @@ struct CameraControlsView: View {
             ForEach(videoResolutionChoices, id: \.self) { resolution in
                 formatPickerButton(
                     videoResolutionLabel(resolution),
+                    identifier: "shotguide.camera.videoFormat.resolution.\(resolution.rawValue)",
                     selected: settings.videoResolution == resolution
                 ) {
                     setVideoResolution(resolution)
@@ -546,6 +546,7 @@ struct CameraControlsView: View {
             ForEach(videoFrameRateChoices, id: \.self) { frameRate in
                 formatPickerButton(
                     "\(Int(frameRate)) FPS",
+                    identifier: "shotguide.camera.videoFormat.fps.\(Int(frameRate))",
                     selected: abs(settings.frameRate - frameRate) < 0.1
                 ) {
                     settings.frameRate = frameRate
@@ -563,6 +564,7 @@ struct CameraControlsView: View {
             ForEach(CaptureVideoResolution.sortedUnique(dualOptions(for: side).map(\.resolution)), id: \.self) { resolution in
                 formatPickerButton(
                     videoResolutionLabel(resolution),
+                    identifier: "shotguide.camera.videoFormat.\(side.rawValue).resolution.\(resolution.rawValue)",
                     selected: dualResolution(for: side) == resolution
                 ) {
                     setDualResolution(resolution, side: side)
@@ -574,6 +576,7 @@ struct CameraControlsView: View {
             ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
                 formatPickerButton(
                     "\(Int(frameRate)) FPS",
+                    identifier: "shotguide.camera.videoFormat.\(side.rawValue).fps.\(Int(frameRate))",
                     selected: abs(dualFrameRate(for: side) - frameRate) < 0.1
                 ) {
                     setDualFrameRate(frameRate, side: side)
@@ -592,6 +595,7 @@ struct CameraControlsView: View {
 
     private func formatPickerButton(
         _ title: String,
+        identifier: String,
         selected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -606,6 +610,7 @@ struct CameraControlsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {

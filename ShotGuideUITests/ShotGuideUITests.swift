@@ -247,6 +247,47 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30LBL01-compact-dual-camera-labels")
     }
 
+    func testVideoFormatPickerScrollsToLastOptionAndPreservesSelectionOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "영상 포맷 목록 스크롤은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        allowSystemPermissionPromptsIfNeeded()
+
+        let formatControl = app.buttons["shotguide.camera.videoFormatControl"]
+        XCTAssertTrue(formatControl.waitForExistence(timeout: 10))
+        XCTAssertTrue(formatControl.isEnabled)
+        formatControl.tap()
+
+        let picker = app.collectionViews.firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        picker.swipeUp()
+
+        let lastResolution = app.buttons[
+            "shotguide.camera.videoFormat.resolution.3840x2160"
+        ]
+        for _ in 0..<8 {
+            if lastResolution.exists && lastResolution.isHittable {
+                break
+            }
+            picker.swipeUp()
+        }
+        XCTAssertTrue(lastResolution.waitForExistence(timeout: 2))
+        XCTAssertTrue(lastResolution.isHittable)
+        keepScreenshot("LSTSCR8291-video-format-last-option-visible")
+        lastResolution.tap()
+
+        XCTAssertTrue(formatControl.waitForExistence(timeout: 10))
+        XCTAssertTrue(formatControl.label.contains("3840"), formatControl.label)
+        XCTAssertTrue(formatControl.label.contains("2160"), formatControl.label)
+        keepScreenshot("LSTSCR8291-video-format-last-option-selected")
+    }
+
     func testOverlayGridSlotEditorPersistsPreviewOnlyDocument() throws {
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
