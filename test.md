@@ -1,6 +1,6 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 15:55 KST
+Updated: 2026-09-03 16:10 KST
 Source baseline: `main@00578c6` (`origin/main` matched; Creator editor focus stabilization included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
@@ -23,6 +23,8 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `CRE904X007` reran the same current `main@00578c6` selector on iPad Pro 13-inch (M4) Simulator `DFNOUT0903` (iOS 26.5) at `/private/tmp/CRE904X007-ipad.xcresult`; it passed `1/1` in 157.969s. Actual text input, keyboard-dismiss accessory discovery/tap, dismissal, and safe-area editor width all passed. This closes the current Simulator Creator keyboard/safe-area gate; physical-device keyboard/readback remains separate.
 - `IPD904X001` iPad physical UI automation was retried on current `main@34d27fc` three ways: fresh build/test (`/private/tmp/CAMUI90401.xcresult`), second fresh build/test (`/private/tmp/CAMUI90401-r2.xcresult`), and build-reuse test (`/private/tmp/CAMUI90401-r3.xcresult`). All three reached the iPad runner but failed before test body with `Timed out while enabling automation mode` (each 1 failed and 0 passed). Device was connected/unlocked with DDI and tunnel healthy before the attempts; a full device reboot at 14:07 was then requested, but the iPad stayed `unavailable` for the following 60 seconds and DDI became unavailable. No selector is counted as a pass.
 - `RESCAP8271` was retried on `main@bb8e45d` with the connected iPad Pro 12.9-inch 6th generation. Capability catalog schema validation passed, but the single physical selector again failed before test body with `Timed out while enabling automation mode`; `/tmp/RESCAP904X001.xcresult` reports 1 failed and 0 passed. Device `available=true` over USB and iPhone remains unavailable; no physical runtime gate is counted as a pass.
+
+- `SIM904X012` began the full `ShotGuideUITests` class on current `main@dcc7320` with iPad Pro 13-inch (M4) Simulator `DFNOUT0903` and was interrupted at `testModeNavigationSmoke` while the system status-alert confirmation tap remained blocked. The partial result `/private/tmp/SIM904X012-ipad.xcresult` reports `8 passed / 16 skipped / 1 canceled` out of 25 started tests; no canceled test is counted as a pass and the remaining selectors require targeted reruns.
 
 ## Device inventory
 

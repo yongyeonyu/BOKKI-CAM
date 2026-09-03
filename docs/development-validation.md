@@ -1,11 +1,12 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `CRETXT8271`, `CRE904X003`, `CRE904X004`, `CRE904X006`, `CRE904X007`, `CRE904X008`, `PKG904X001`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `SIM904X012`, `CRETXT8271`, `CRE904X003`, `CRE904X004`, `CRE904X006`, `CRE904X007`, `CRE904X008`, `PKG904X001`
 
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
+- `SIM904X012` full iPad Simulator UI-class run on `main@dcc7320` was interrupted at `testModeNavigationSmoke` during the system status-alert confirmation tap; partial `/private/tmp/SIM904X012-ipad.xcresult` recorded `8 passed / 16 skipped / 1 canceled` of 25 started tests. This is partial evidence only; the canceled selector and tests after it remain open.
 - Current canonical source: `main@00578c6` (full SHA must be read back live), pushed and matched to `origin/main`. The Creator settings duplicate script editor was removed at `6912ac6`; Creator editor tap-to-focus stabilization was added at `00578c6`; build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
 - Current release: `ShotGuide 1.0.0 (62)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`.
 - Build 62 IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.

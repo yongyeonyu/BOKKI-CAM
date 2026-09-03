@@ -57,6 +57,10 @@
 - `CRE904X006` current-main iPhone 17 Pro Simulator Creator rerun `/private/tmp/CRE904X006-iphone.xcresult` passed `1/1`: actual text input, keyboard-dismiss accessory discovery/tap/dismissal, and safe-area editor width `0…402`.
 - `CRE904X007` current-main iPad Pro 13-inch (M4) Simulator Creator rerun `/private/tmp/CRE904X007-ipad.xcresult` passed `1/1` with the same checks. Simulator Creator keyboard/safe-area gate is closed; physical-device keyboard and touch evidence remain separate.
 
+## 최신 부분 검증
+
+- `SIM904X012` full iPad Simulator UI-class run on `main@dcc7320` was interrupted at `testModeNavigationSmoke` during the system status-alert confirmation tap; partial `/private/tmp/SIM904X012-ipad.xcresult` recorded `8 passed / 16 skipped / 1 canceled` of 25 started tests. Treat as partial evidence only.
+
 ## 다음 원자 아이템
 
 `UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 62 `ShotGuide Internal` UI tester screen readback은 별도다. `MUL831ORI1`은 현재 iPad XCTest 자동화 모드 초기화 timeout으로 본문 미실행이며, 다음 작업은 기기 자동화 모드 복구 후 동일 matrix 재실행이다.
