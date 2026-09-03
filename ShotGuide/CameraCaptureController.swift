@@ -1794,11 +1794,16 @@ final class CameraCaptureController: ObservableObject {
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
         guard !snapshots.isEmpty else {
-            if !Self.shouldRetainAudioWaveforms(
+            let shouldRetainDuringTransition = Self.shouldRetainAudioWaveforms(
                 duringModeTransition: isModeTransitioning,
                 targetMode: settings.mode,
                 hasDisplayedWaveforms: !audioWaveforms.isEmpty
-            ) {
+            )
+            let shouldRetainForActiveVideoPresentation = isLifecycleActive
+                && settings.mode.requiresVideoRecording
+                && settings.mode != .timeLapse
+                && !audioWaveforms.isEmpty
+            if !shouldRetainDuringTransition && !shouldRetainForActiveVideoPresentation {
                 audioWaveforms = []
             }
             audioWaveformSeenRoles.removeAll()
@@ -1915,7 +1920,6 @@ final class CameraCaptureController: ObservableObject {
             "from": settings.mode.rawValue,
             "to": mode.rawValue
         ])
-        audioWaveformMeter.reset()
         clearPendingLaunchRecovery()
         var updated = settings
         updated.mode = mode
@@ -1942,6 +1946,7 @@ final class CameraCaptureController: ObservableObject {
             }
         }
         applySettings(updated, requiresReconfiguration: true)
+        audioWaveformMeter.reset()
     }
 
     func applySettings(_ updated: ShotGuideCaptureSettings) {
@@ -4008,6 +4013,7 @@ final class CameraCaptureController: ObservableObject {
                         microphone: .ready
                     ))
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    isModeTransitioning = false
                     accessState = .ready
                     hasActiveCaptureSession = true
                     activeCaptureGraph = .single
@@ -4766,6 +4772,11 @@ final class CameraCaptureController: ObservableObject {
         from source: CaptureGraphSignature,
         to target: CaptureGraphSignature
     ) -> Bool {
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
+            return false
+        }
+#endif
         guard isLifecycleActive,
               hasActiveCaptureSession,
               startupTask == nil,

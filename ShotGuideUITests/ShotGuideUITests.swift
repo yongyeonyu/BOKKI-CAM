@@ -1766,18 +1766,33 @@ final class ShotGuideUITests: XCTestCase {
         let modePicker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker")
             .firstMatch
-        let liveMeters = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.audio.waveform.live")
+        let meters = ["front", "back", "unused"].map {
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.audio.waveform.\($0)")
+                .firstMatch
+        }
         let cinematic = app.buttons["shotguide.camera.mode.cinematic"]
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         XCTAssertTrue(cinematic.waitForExistence(timeout: 10))
-        XCTAssertEqual(liveMeters.count, 3)
+        for meter in meters {
+            XCTAssertTrue(meter.waitForExistence(timeout: 10))
+        }
 
         cinematic.tap()
+        keepScreenshot("MICFLK8311 after cinematic tap")
+        for meter in meters {
+            XCTAssertTrue(
+                meter.waitForExistence(timeout: 1),
+                "모드 전환 직후 마이크 위젯이 사라졌습니다."
+            )
+        }
         let deadline = Date().addingTimeInterval(2)
         var reachedCinematic = false
         repeat {
-            XCTAssertEqual(liveMeters.count, 3, "모드 전환 중 마이크 위젯이 사라졌습니다.")
+            XCTAssertTrue(
+                meters.allSatisfy(\.exists),
+                "모드 전환 중 마이크 위젯이 사라졌습니다."
+            )
             reachedCinematic = reachedCinematic || modePicker.value as? String == "cinematic"
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         } while Date() < deadline
