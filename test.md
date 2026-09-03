@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 08:48 KST
-Source baseline: `main@1162c0408ffa6ab991e069a9c5b664cc8764754b` (`origin/main` matched)
+Updated: 2026-09-03 09:02 KST
+Source baseline: `main@2e175e9982a245dd89d495a598f91ddb37e901f0` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -16,7 +16,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | Device | CoreDevice | UDID | Live state | Scope |
 | --- | --- | --- | --- | --- |
 | iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | connected | iPad physical gates |
-| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | available (paired), tunnel connected | iPhone physical gates; XCTest automation currently fails before body |
+| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | connected, unlocked, tunnel connected | iPhone physical gates; single photo/video XCTest body passes, broader sensor/mode matrix remains |
 
 ## Verified physical gates
 
@@ -40,7 +40,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 
 | ID | Gate | Current evidence | Required next evidence |
 | --- | --- | --- | --- |
-| `IPH904XCT2` | iPhone UI/touch/sensor/save XCTest | `/tmp/MRG904-iphone-r2.xcresult`; current retry `/private/tmp/MUL904X002-iphone.xcresult` reached the runner but failed before body with `LocalAuthentication`/AutoUnlock timeout (1 failed, 0 passed) | live iPhone runner body with actual touch, sensor output, Photos/MOV readback |
+| `IPH904XCT2` | iPhone UI/touch/sensor/save XCTest | `/tmp/MRG904-iphone-r2.xcresult`; the three-selector retry failed before body with `LocalAuthentication`/AutoUnlock timeout (1 failed, 0 passed). Follow-up `/private/tmp/IPH904XCT3-photo.xcresult` and `/private/tmp/IPH904XCT4-video.xcresult` each passed `1/1` on iPhone 14 Pro, including photo Photos-original/dataBytes and video MOV/audio/PTS readback. `IPH904XCT5` was interrupted in preflight while the iPhone was locked; `/private/tmp/IPH904XCT5-sensor-ui.xcresult` has no test-body evidence | Unlock iPhone, then rerun sensor/whole-mode/LUT/orientation matrix and longer aging evidence |
 | `CAMUI90301` | iPhone LUT, orientation, mode rail and shutter interaction | iPhone automation timeout; no body result | iPhone physical screenshots, touch, orientation and no-overlap readback |
 | `CAM91BEN01` | iPhone all-mode, AF, lens, quality, thermal/aging | earlier selected tests pass, full current matrix and long soak incomplete | iPhone current build sensor/AF/FOV, saved raster, writer, thermal and duration evidence |
 | `MIC29ALL03` | three microphone widget independent touch transforms | source/package tests pass; no physical gesture readback | iPad/iPhone long-press, drag, pinch, rotation and bounds evidence |

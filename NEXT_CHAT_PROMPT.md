@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `1162c0408ffa6ab991e069a9c5b664cc8764754b`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `2e175e9982a245dd89d495a598f91ddb37e901f0`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -44,14 +44,15 @@
 - `DUA831CFG1` iPad Dual Aspect source-controls 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 output save와 미지원 조합은 별도 검증한다.
 - `UIAUD90301` 후속 iPad UI audit은 접근성 XXXL portrait, landscape readback, Dual Aspect source controls, Dual Capture audio lanes, Time-lapse preview를 `4/4`(`/private/tmp/UIAUD903-final-ui.xcresult`) 통과했다. mode rail 부분 라벨과 원형 PiP 확대 경계 이탈을 수정했고 compact audio/layout UI의 Dynamic Type 줄임표·겹침도 해소했다. 최종 2048×2732 캡처는 `/private/tmp/UIAUD903-final-attachments`에 export했다. mode/capture 접근성 semantic tree는 readback했지만 실제 VoiceOver 실행·읽기 순서는 별도 수동 gate다.
 - iPhone retry `IPH904XCT2` again reached the paired iPhone 14 Pro runner but failed before test-body execution with `Timed out while enabling automation mode`; result `/tmp/MRG904-iphone-r2.xcresult`. The device still reports paired, DDI available, and local-network tunnel connected; no iPhone touch/sensor/save pass is claimed.
-- `MUL904X002` current-main iPhone retry `/private/tmp/MUL904X002-iphone.xcresult` reached the UI runner but failed before test-body execution with `LocalAuthentication`/AutoUnlock timeout (`1 failed / 0 passed`). Device lockState reports `passcodeRequired=false`, `unlockedSinceBoot=true`, DDI usable, and tunnel connected; no iPhone touch/sensor/Photos save pass is claimed.
+- `MUL904X002` current-main iPhone retry `/private/tmp/MUL904X002-iphone.xcresult` reached the UI runner but failed before test-body execution with `LocalAuthentication`/AutoUnlock timeout (`1 failed / 0 passed`). Follow-up `IPH904XCT3` photo and `IPH904XCT4` video each passed `1/1` on the iPhone 14 Pro (`/private/tmp/IPH904XCT3-photo.xcresult`, `/private/tmp/IPH904XCT4-video.xcresult`) with Photos-original/dataBytes and MOV/audio/PTS readback; sensor/whole-mode/LUT/orientation gates remain.
+- `IPH904XCT5` sensor-preview, single-camera, LUT-orientation, and mode-drag retry was interrupted before test-body execution because preflight reported `Unlock ... iPhone to Continue`; `/private/tmp/IPH904XCT5-sensor-ui.xcresult` is retained as an interruption record, not a pass. Unlock the iPhone before resuming the sensor/whole-mode/LUT/orientation matrix.
 - `MUL831ORI1` current-main iPad retry `IPAD904X02` at `/private/tmp/IPAD904X02-multi-orientation.xcresult` reached the iPad runner but failed before test-body execution with `Timed out while enabling automation mode` (`1 failed / 0 passed`). The iPad reports `passcodeRequired=false`, `unlockedSinceBoot=true`, and usable DDI; no orientation/sensor/focus/save pass is claimed.
 - Historical iPad follow-up capability plan was `3/3` with standalone rear 4K60 available and rear MultiCam 4K60 unavailable; its raw result was removed by `CLN904X001`, so `CAM28IP4K2` is reopened for rerun. Writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 
 ## 다음 원자 아이템
 
-`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. 실제 VoiceOver 실행·읽기 순서, iPhone touch/sensor/save, `BTNFIX8311` 잔여 gate, build 62 `ShotGuide Internal` readback은 별도다.
+`UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 62 `ShotGuide Internal` UI tester screen readback은 별도다.
 
 - iPhone 일반 사진: 실제 중앙 탭에서 `idle → busy → idle`, Photos/원본 저장, preview 복귀, 오류 0을 확인한다.
 - iPhone 일반 영상: 실제 중앙 탭에서 `idle → recording → idle`, MOV duration/영상 decode/오디오 track/A·V PTS를 확인한다.
