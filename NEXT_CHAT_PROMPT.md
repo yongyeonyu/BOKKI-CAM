@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `TFREL90411`
-- 갱신일: 2026-09-03 22:56 KST
+- 인계 ID: `ALB9041A14`
+- 갱신일: 2026-09-03 23:17 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `becc14b` (full `becc14ba026c1c8a23bff4d1ccceecd4ec8c0e5e`; docs-only release readback tip; source implementation baseline `5fcb065`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`, burst lifecycle recovery는 `5fcb065`이다.
+- current canonical main SHA before the next docs commit: `2801a60` (full `2801a60`; next chat must live-read `git rev-parse HEAD` and `origin/main`); source implementation baseline `2801a60` includes `ALB9041A14` PhotosPicker file transfer and video poster loading. Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`, burst lifecycle recovery는 `5fcb065`이다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 64 release artifact 기준 `1.0.0 (64)`이다.
 - build 64 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build64-CAMRV90406.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. IPA SHA-256은 `1e7c2449657e44bb6367a3f2e089a2b18ba8249951e92fab5f8a2f00015a3f35`, ASC delivery `4f348e3c-39bc-4f54-84d9-173ae6f4a8ec`는 `VALID`/`APP_STORE_ELIGIBLE`이다. `ShotGuide Internal` 그룹 `GET 200`에서 58개 빌드·build 64와 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -85,6 +85,8 @@
 `FIN9041R21` current `main@8fcfc77` targeted `CameraInteractionKitTests` passed `9/9`; iPad Simulator mode-rail and Ride dashboard selectors passed `2/2` in `/private/tmp/FIN9041-ui-ipad-r2.xcresult`. The first post-audit run is retained at `/tmp/FIN9041-ui-ipad.xcresult` as a predicted fast-fling overshoot diagnosis. The full `ShotGuideUITests` plan remains `59` executed, `38` skipped, `0` failures in `/private/tmp/CAMUI9042-all-ipad.xcresult` from the pre-change baseline `main@eee8415`.
 
 `ALB827A002` current `main@35ca107` passed `ShotGuideTests` `156/156` and album open/close UI `1/1` on iPad Simulator. `PhotoLibraryMediaStore` retains the `PHFetchResult` and resolves current/adjacent `PHAsset` values lazily; physical 0/1/686/5,000 asset, iCloud/PhotosPicker, poster, memory, and touch gates remain.
+
+`ALB9041A14` current `main@2801a60` replaced PhotosPicker raw `Data` loading with `FileRepresentation` temporary-file transfer and added a fast PhotoKit video poster while AVAsset loading is bounded. iPad Simulator `ShotGuideTests` passed `156/156`; generic Debug and Release builds passed. Physical large-library, iCloud/PhotosPicker cancellation, poster latency, touch, and save gates remain.
 
 `CAMRV90402` current `main@7e45ae7` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90402-tests.xcresult`. Photo capture continuation now completes once on cancellation, graph reset, or 30-second timeout; physical interruption, save, and camera-session recovery remain.
 
