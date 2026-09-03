@@ -7622,10 +7622,26 @@ final class CameraCaptureController: ObservableObject {
                 Task { @MainActor [weak self] in
                     let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?
                         .stringValue ?? "unknown"
+                    let isCurrent = self?.isCurrentSession(notification.object) == true
                     CameraDiagnostics.shared.record("capture_session_interrupted", fields: [
                         "session": self?.sessionName(for: notification.object) ?? "unknown",
-                        "reason": reason
+                        "reason": reason,
+                        "is_current": String(isCurrent)
                     ])
+                    guard let self, isCurrent, self.isLifecycleActive else { return }
+                    if self.isRecording {
+                        CameraDiagnostics.shared.record("recording_interruption_finalize_requested", fields: [
+                            "mode": self.settings.mode.rawValue,
+                            "reason": reason
+                        ])
+                        self.stopRecording(deferPhotoLibrarySave: true)
+                    } else if self.recordingStartTask != nil {
+                        CameraDiagnostics.shared.record("recording_start_cancelled_for_interruption", fields: [
+                            "mode": self.settings.mode.rawValue,
+                            "reason": reason
+                        ])
+                        self.recordingStartTask?.cancel()
+                    }
                 }
             },
             notifications.addObserver(
@@ -7665,8 +7681,20 @@ final class CameraCaptureController: ObservableObject {
                     guard let self,
                           !isDemoMode,
                           self.isLifecycleActive,
-                          !self.isRecording,
                           isCurrent else { return }
+                    if self.isRecording {
+                        CameraDiagnostics.shared.record("recording_runtime_error_finalize_requested", fields: [
+                            "mode": self.settings.mode.rawValue
+                        ])
+                        self.stopRecording(deferPhotoLibrarySave: true)
+                        return
+                    }
+                    if self.recordingStartTask != nil {
+                        CameraDiagnostics.shared.record("recording_start_cancelled_for_runtime_error", fields: [
+                            "mode": self.settings.mode.rawValue
+                        ])
+                        self.recordingStartTask?.cancel()
+                    }
                     if self.activeCaptureGraph == .multiPhoto,
                        self.multiPhotoProgress?.stage == .capturing {
                         CameraDiagnostics.shared.record(
