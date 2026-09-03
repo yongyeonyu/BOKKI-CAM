@@ -68,6 +68,7 @@ Release artifact: `ShotGuide 1.0.0 (63)` from current main `4676c82e564829d4e7e1
 | `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | historical result and attachments removed by `CLN904X001` | rerun required; cross-device and long-run gates remain separate |
 | `PWRPREV829` | iPad idle photo preview thermal baseline | `/private/tmp/IPAD904-next-gates.xcresult`, 1/1; 30-second idle snapshot | baseline pass; integrated duration/thermal governor remains separate |
 | `LSTSCR8291` | Simulator video format picker scroll and last-option selection | `/private/tmp/LST904X007-video-format-scroll.xcresult`, 1/1; screenshots exported to `/private/tmp/LST904X007-attachments.eHmkmV` | simulator pass: after swipe, `2160 × 3840 · 9:16` row/checkmark and post-selection value readback; physical iPad last-item touch/readback remains open |
+| `ALBSPN8271` | iPad photo-library paging and app/Photos return | `/tmp/ALBCHK9041-model-ipad.xcresult`, paging model `2/2`; `/tmp/ALBCHK9041-ui-ipad.xcresult`, album open/close `1/1` | physical 0/1/686/5,000 assets, latency, memory, paging, timeout/retry, limited/denied, offline and PhotosPicker selection/cancel readback |
 
 ## Open gates
 
