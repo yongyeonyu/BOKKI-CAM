@@ -49,6 +49,8 @@ actor CameraCaptureService {
     private var photoDelegate: PhotoCaptureDelegate?
     private var photoContinuation: CheckedContinuation<CaptureResult, Error>?
     private var photoCaptureTimeoutTask: Task<Void, Never>?
+    private var focusContinuation: CheckedContinuation<Void, Error>?
+    private var focusTimeoutTask: Task<Void, Never>?
     private var movieDelegate: MovieRecordingDelegate?
     private var movieStartContinuation: CheckedContinuation<Void, Error>?
     private var movieStartTimeoutTask: Task<Void, Never>?
@@ -70,6 +72,7 @@ actor CameraCaptureService {
     private var sensorRegistryGeneration: UInt64 = 0
     private var zoomOperationGeneration: UInt64 = 0
     private static let photoCaptureTimeoutNanoseconds: UInt64 = 30_000_000_000
+    private static let focusTimeoutNanoseconds: UInt64 = 3_000_000_000
     private static let movieStartTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
@@ -90,6 +93,8 @@ actor CameraCaptureService {
     deinit {
         photoCaptureTimeoutTask?.cancel()
         photoContinuation?.resume(throwing: CaptureError.cancelled)
+        focusTimeoutTask?.cancel()
+        focusContinuation?.resume(throwing: CaptureError.cancelled)
         movieStartTimeoutTask?.cancel()
         movieStartContinuation?.resume(throwing: CaptureError.cancelled)
         movieStopTimeoutTask?.cancel()
@@ -456,6 +461,10 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("photo_capture_cancelled_for_graph_reset")
             completePhotoCapture(.failure(CaptureError.cancelled))
         }
+        if focusContinuation != nil {
+            CameraDiagnostics.shared.record("focus_lock_cancelled_for_graph_reset")
+            completeFocusLock(.failure(CaptureError.cancelled))
+        }
         if movieStartContinuation != nil {
             CameraDiagnostics.shared.record("recording_start_cancelled_for_graph_reset")
             completeMovieStart(.failure(CaptureError.cancelled))
@@ -488,6 +497,9 @@ actor CameraCaptureService {
         photoContinuation = nil
         photoCaptureTimeoutTask?.cancel()
         photoCaptureTimeoutTask = nil
+        focusContinuation = nil
+        focusTimeoutTask?.cancel()
+        focusTimeoutTask = nil
         movieDelegate = nil
         movieStartContinuation = nil
         movieStartTimeoutTask?.cancel()
@@ -1132,13 +1144,56 @@ actor CameraCaptureService {
               device.isLockingFocusWithCustomLensPositionSupported else {
             throw CaptureError.unsupported("이 카메라는 사용자 지정 초점 위치 잠금을 지원하지 않습니다.")
         }
+        try Task.checkCancellation()
         try device.lockForConfiguration()
-        await withCheckedContinuation { continuation in
-            device.setFocusModeLocked(lensPosition: position) { _ in
-                continuation.resume()
+        defer { device.unlockForConfiguration() }
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                focusContinuation = continuation
+                focusTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
+                    do {
+                        try await Task.sleep(nanoseconds: Self.focusTimeoutNanoseconds)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    await self?.focusLockTimedOut()
+                }
+                device.setFocusModeLocked(lensPosition: position) { [weak self] _ in
+                    Task { await self?.completeFocusLock(.success(())) }
+                }
             }
-            device.unlockForConfiguration()
-        }
+        }, onCancel: { [weak self] in
+            Task { await self?.cancelFocusLock() }
+        })
+    }
+
+    private func focusLockTimedOut() {
+        guard focusContinuation != nil else { return }
+        CameraDiagnostics.shared.record("focus_lock_timed_out", fields: [
+            "timeout_seconds": "3"
+        ])
+        completeFocusLock(
+            .failure(CaptureError.captureFailed("초점 위치 적용 시간이 초과되었습니다."))
+        )
+    }
+
+    private func cancelFocusLock() {
+        guard focusContinuation != nil else { return }
+        CameraDiagnostics.shared.record("focus_lock_cancelled")
+        completeFocusLock(.failure(CaptureError.cancelled))
+    }
+
+    private func completeFocusLock(_ result: Result<Void, Error>) {
+        guard let continuation = focusContinuation else { return }
+        focusContinuation = nil
+        focusTimeoutTask?.cancel()
+        focusTimeoutTask = nil
+        continuation.resume(with: result)
     }
 
     private func restoreFocus(
