@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 09:41 KST
-Source baseline: `main@1ad336ab9c8b29ff2d6d2e521a55ca2698d30653` (`origin/main` matched)
+Updated: 2026-09-03 10:00 KST
+Source baseline: `main@5685dc06cd8013ed0684158747edf94930ef153e` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -16,7 +16,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | Device | CoreDevice | UDID | Live state | Scope |
 | --- | --- | --- | --- | --- |
 | iPad Pro 12.9-inch 6th generation | `4CEC6BE9-E528-52A1-AB94-654A6CDA7E5E` | `00008112-000964980E45401E` | connected | iPad physical gates |
-| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | connected, locked, tunnel connected | iPhone physical gates; unlock required for the remaining sensor/mode matrix |
+| iPhone 14 Pro | `C44AF739-127D-572D-AD83-417C7E879045` | `00008120-00092C3E14F0201E` | unavailable | iPhone physical gates; reconnect and unlock required for the remaining sensor/mode matrix |
 
 ## Verified physical gates
 
@@ -49,7 +49,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 | `ICL903FIX1` / `ICLOUDLOG1` | iCloud Drive log file and sync completion | exporter tests and entitlement pass; actual container file readback absent | device button touch, `ShotGuide/ShotGuideLogs` file existence, ubiquitous state, completion/error events |
 | `TFREL90301` | build 62 `ShotGuide Internal` group and tester readback | ASC build `VALID`; REST GET `200`, association POST `204`, group list `56` with build 62, beta-testers list `1` | ASC UI tester screen readback remains separate |
 | `UIAUD90301` | physical VoiceOver runtime/read order | semantic accessibility tree only | VoiceOver enabled runtime focus/order capture |
-| `MUL831ORI1` | iPad MultiPhoto four-orientation preview/focus/save matrix | `/private/tmp/IPAD904X02-multi-orientation.xcresult`; current-main build-for-testing succeeded, runner reached iPad but failed before test body with `Timed out while enabling automation mode` (1 failed, 0 passed); lockState and DDI were usable | iPad XCTest body with all four orientations, sensor preview, focus, and save readback |
+| `MUL831ORI1` | iPad MultiPhoto four-orientation preview/focus/save matrix | Current-main signed iPad `build-for-testing` succeeded at `MUL904X005`; `/private/tmp/MUL904X005-multi-orientation.xcresult` and the post-cleanup retry `/private/tmp/MUL904X006-multi-orientation.xcresult` both reached the iPad runner but failed before test body with `Timed out while enabling automation mode` (each 1 failed, 0 passed). After the retry, iPad lockState was `passcodeRequired=false`, `unlockedSinceBoot=true`; DDI `isUsable=true`; no test-body evidence | iPad XCTest body with all four orientations, sensor preview, focus, and save readback after device automation mode recovery |
 | `MPREAR8291` | iPhone rear-three MultiPhoto orientation, capture and save | iPhone body unavailable | iPhone rear-three sensor frames, orientation, Photos assets and manifest |
 | `DUA831CFG1` | independent front/rear and rear/rear output save matrix | source-control touch pass only | per-pane MOV/Photos orientation, mirror, PTS and unsupported-combination readback |
 | `STAB3X8281` / `THRPRV8291` | long recording and preview-only thermal/power | no current duration/thermal measurement | device duration, pressure, thermal, memory, battery and recovery evidence |
