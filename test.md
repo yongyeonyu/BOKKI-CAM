@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
 Updated: 2026-09-03 14:06 KST
-Source baseline: `main@34d27fc` (`origin/main` matched)
+Source baseline: `main@d1b4fc2` (`origin/main` matched; camera source unchanged from the recorded test baseline)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules

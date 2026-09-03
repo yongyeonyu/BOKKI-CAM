@@ -6,7 +6,7 @@ Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, 
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
-- Current canonical source: `main@ddb4d494c1df321bdaa0ff9006f3cc9b4c0a28ab`, pushed and matched to `origin/main`. Build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
+- Current canonical source: `main@d1b4fc2fca7b7fcf1e23d1767ada90bda8a7b2d9`, pushed and matched to `origin/main`. Build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
 - Current release: `ShotGuide 1.0.0 (62)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`.
 - Build 62 IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
 - Build 62 ASC readback: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, build `62`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
@@ -56,9 +56,12 @@ Separate target note:
 
 - Direct `xcodebuild -target ShotGuideTests` was attempted. It failed before compiling the app tests because the default workspace package build path could not resolve `CameraContracts`; this is an existing target/package build-layout issue and is not evidence of a failure in the MCOPT change. The app and UI targets compiled successfully with isolated derived-data paths.
 
-Unavailable or not run:
+Additional verified simulator evidence:
 
 - The iPhone 16 Pro iOS 26.5 Simulator `LST904X001-iPhone16Pro` executed the `LSTSCR8291` picker test `1/1`; the retained result is `/private/tmp/LST904X007-video-format-scroll.xcresult` and its two screenshots are exported under `/private/tmp/LST904X007-attachments.eHmkmV`.
+
+Unavailable or not run:
+
 - The new `HW only`/`SW + HW` menu selection, both preview paths, Metal surface stability, thermal/performance behavior, and actual sensor output were not touched/read back on the iPhone in this pass.
 - Existing physical-device MultiPhoto, AF/rotation, Photos persistence, long-recording, and thermal gates remain independent.
 
