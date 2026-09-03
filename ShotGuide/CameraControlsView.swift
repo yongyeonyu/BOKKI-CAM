@@ -154,6 +154,7 @@ struct CameraControlsView: View {
     let dualBackVideoOptions: [DualCaptureVideoOption]
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     let outputIsPortrait: Bool
+    let layoutSize: CGSize?
     let contentRotationDegrees: Double
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
@@ -202,6 +203,7 @@ struct CameraControlsView: View {
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
         outputIsPortrait: Bool = false,
+        layoutSize: CGSize? = nil,
         contentRotationDegrees: Double = 0,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
@@ -245,6 +247,7 @@ struct CameraControlsView: View {
         self.dualBackVideoOptions = dualBackVideoOptions
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
         self.outputIsPortrait = outputIsPortrait
+        self.layoutSize = layoutSize
         self.contentRotationDegrees = contentRotationDegrees
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
@@ -278,9 +281,11 @@ struct CameraControlsView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let width = layoutSize?.width ?? proxy.size.width
+            let height = layoutSize?.height ?? proxy.size.height
             let expandedHeight = CameraUIControlMetrics.expandedPanelHeight(
-                availableWidth: proxy.size.width,
-                availableHeight: proxy.size.height
+                availableWidth: width,
+                availableHeight: height
             )
             VStack(spacing: 0) {
                 topBar
@@ -291,7 +296,7 @@ struct CameraControlsView: View {
                 }
                 bottomControls
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: width, height: height)
         }
         .foregroundStyle(.white)
         .safeAreaPadding(.top, 0)

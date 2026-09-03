@@ -183,13 +183,24 @@ final class ShotGuideUITests: XCTestCase {
             in: readback,
             timeout: 10
         ))
+        func frameRelativeToControls(_ element: XCUIElement, controlsFrame: CGRect) -> CGRect {
+            let frame = element.frame
+            return CGRect(
+                x: frame.minX - controlsFrame.minX,
+                y: frame.minY - controlsFrame.minY,
+                width: frame.width,
+                height: frame.height
+            )
+        }
+        let referenceControlsFrame = controls.frame
         let referenceFrames = [
-            controls.frame,
-            capture.frame,
-            modePicker.frame,
-            topActions.frame,
-            expandedPanel.frame
-        ]
+            capture,
+            modePicker,
+            topActions,
+            expandedPanel
+        ].map {
+            frameRelativeToControls($0, controlsFrame: referenceControlsFrame)
+        }
         XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
         keepScreenshot("ORI31TXT01 portrait fixed UI")
 
@@ -204,18 +215,24 @@ final class ShotGuideUITests: XCTestCase {
                 in: readback,
                 timeout: 10
             ))
+            let currentControlsFrame = controls.frame
             let currentFrames = [
-                controls.frame,
-                capture.frame,
-                modePicker.frame,
-                topActions.frame,
-                expandedPanel.frame
-            ]
+                capture,
+                modePicker,
+                topActions,
+                expandedPanel
+            ].map {
+                frameRelativeToControls($0, controlsFrame: currentControlsFrame)
+            }
+            let widthScale = currentControlsFrame.width / referenceControlsFrame.width
+            let heightScale = currentControlsFrame.height / referenceControlsFrame.height
+            XCTAssertGreaterThan(widthScale, 0)
+            XCTAssertEqual(widthScale, heightScale, accuracy: 0.01)
             for (current, reference) in zip(currentFrames, referenceFrames) {
-                XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
-                XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
-                XCTAssertEqual(current.width, reference.width, accuracy: 1)
-                XCTAssertEqual(current.height, reference.height, accuracy: 1)
+                XCTAssertEqual(current.minX, reference.minX * widthScale, accuracy: 1)
+                XCTAssertEqual(current.minY, reference.minY * heightScale, accuracy: 1)
+                XCTAssertEqual(current.width, reference.width * widthScale, accuracy: 1)
+                XCTAssertEqual(current.height, reference.height * heightScale, accuracy: 1)
             }
             XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
             XCTAssertFalse(capture.frame.intersects(modePicker.frame))

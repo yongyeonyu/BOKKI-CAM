@@ -52,6 +52,7 @@ struct GuideEditorView: View {
     @State private var keyboardHeight: CGFloat = 0
     @State private var uiScreenInstanceID = UUID()
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
+    @State private var portraitControlsCanvasSize: CGSize?
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -118,6 +119,10 @@ struct GuideEditorView: View {
     var body: some View {
         GeometryReader { proxy in
             let portraitLayout = proxy.size.height >= proxy.size.width
+            let controlsCanvasSize = portraitControlsCanvasSize ?? CGSize(
+                width: min(proxy.size.width, proxy.size.height),
+                height: max(proxy.size.width, proxy.size.height)
+            )
             let safeTop = proxy.safeAreaInsets.top
             let safeBottom = max(proxy.safeAreaInsets.bottom, keyboardHeight)
             let safeContentHeight = max(1, proxy.size.height - safeTop - safeBottom)
@@ -458,7 +463,8 @@ struct GuideEditorView: View {
 
                 if !isCreatorPromptEditing {
                     cameraControlsSurface(
-                        isPortrait: portraitLayout
+                        isPortrait: portraitLayout,
+                        canvasSize: controlsCanvasSize
                     )
                 }
 
@@ -623,6 +629,11 @@ struct GuideEditorView: View {
                 }
             }
             .onAppear {
+                if portraitControlsCanvasSize == nil {
+                    portraitControlsCanvasSize = portraitLayout
+                        ? proxy.size
+                        : CGSize(width: proxy.size.height, height: proxy.size.width)
+                }
                 recordCameraViewport(proxy, reason: "appear")
             }
             .onChange(of: proxy.size) { _, _ in
@@ -782,7 +793,7 @@ struct GuideEditorView: View {
         camera.stop()
     }
 
-    private func cameraControlsSurface(isPortrait: Bool) -> some View {
+    private func cameraControlsSurface(isPortrait: Bool, canvasSize: CGSize) -> some View {
         CameraControlsView(
             mode: modeBinding,
             settings: settingsBinding,
@@ -797,6 +808,7 @@ struct GuideEditorView: View {
             dualBackVideoOptions: camera.availableDualBackVideoOptions,
             appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
             outputIsPortrait: isPortrait,
+            layoutSize: canvasSize,
             contentRotationDegrees: cameraContentRotationDegrees,
             recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
             recentResult: camera.recentResult,
@@ -832,7 +844,8 @@ struct GuideEditorView: View {
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var cameraContentRotationDegrees: Double {
