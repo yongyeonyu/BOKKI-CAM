@@ -153,6 +153,7 @@ struct CameraControlsView: View {
     let dualFrontVideoOptions: [DualCaptureVideoOption]
     let dualBackVideoOptions: [DualCaptureVideoOption]
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
+    let activeDualPane: MultiCamPreviewPane
     let outputIsPortrait: Bool
     let layoutSize: CGSize?
     let contentRotationDegrees: Double
@@ -202,6 +203,7 @@ struct CameraControlsView: View {
         dualFrontVideoOptions: [DualCaptureVideoOption] = [],
         dualBackVideoOptions: [DualCaptureVideoOption] = [],
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
+        activeDualPane: MultiCamPreviewPane = .back,
         outputIsPortrait: Bool = false,
         layoutSize: CGSize? = nil,
         contentRotationDegrees: Double = 0,
@@ -246,6 +248,7 @@ struct CameraControlsView: View {
         self.dualFrontVideoOptions = dualFrontVideoOptions
         self.dualBackVideoOptions = dualBackVideoOptions
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
+        self.activeDualPane = activeDualPane
         self.outputIsPortrait = outputIsPortrait
         self.layoutSize = layoutSize
         self.contentRotationDegrees = contentRotationDegrees
@@ -520,10 +523,9 @@ struct CameraControlsView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 4) {
                 if mode.usesMultiCamSession {
-                    ForEach([DualCaptureCameraSide.front, .back], id: \.self) { side in
-                        videoFormatPickerSection(for: side)
-                        if side == .front { Divider().padding(.vertical, 4) }
-                    }
+                    videoFormatPickerSection(
+                        for: activeDualPane == .front ? .front : .back
+                    )
                 } else {
                     singleVideoFormatPickerSection
                 }

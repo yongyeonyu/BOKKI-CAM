@@ -830,6 +830,7 @@ struct GuideEditorView: View {
             dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
             dualBackVideoOptions: camera.availableDualBackVideoOptions,
             appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
+            activeDualPane: camera.activeDualPane,
             outputIsPortrait: isPortrait,
             layoutSize: canvasSize,
             contentRotationDegrees: cameraContentRotationDegrees,
