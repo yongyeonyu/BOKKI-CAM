@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `TFREL90410`
-- 갱신일: 2026-09-03 21:24 KST
+- 갱신일: 2026-09-03 21:39 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `8fcfc77` (full `8fcfc7778c4b429078b2caf9938c107a14a112a8`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`이다.
+- current canonical main SHA: `35ca107` (full `35ca107b054c9a45bfa375259fa6ea2a8f0251ca`; 다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`이다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 63 release artifact 기준 `1.0.0 (63)`이다.
 - build 63 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build63-RESCHK9041.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. ASC build ID `c62e7acb-4884-4d7e-8631-4ae539163555`는 `VALID`/`APP_STORE_ELIGIBLE`이며, `ShotGuide Internal` 그룹 `GET 200`에서 57개 빌드·build 63과 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -83,6 +83,8 @@
 `PKG904X001` ran all seven local Swift packages from source `main@5d8310a` and passed `199/199`: CameraContracts 31, CameraEngineKit 19, CameraLUTKit 10, CameraOverlayKit 5, CameraPreviewKit 2, CameraQualityKit 12, and ShotGuideCameraKit 120. Only existing Core Image kernel deprecation warnings were emitted.
 
 `FIN9041R21` current `main@8fcfc77` targeted `CameraInteractionKitTests` passed `9/9`; iPad Simulator mode-rail and Ride dashboard selectors passed `2/2` in `/private/tmp/FIN9041-ui-ipad-r2.xcresult`. The first post-audit run is retained at `/tmp/FIN9041-ui-ipad.xcresult` as a predicted fast-fling overshoot diagnosis. The full `ShotGuideUITests` plan remains `59` executed, `38` skipped, `0` failures in `/private/tmp/CAMUI9042-all-ipad.xcresult` from the pre-change baseline `main@eee8415`.
+
+`ALB827A002` current `main@35ca107` passed `ShotGuideTests` `156/156` and album open/close UI `1/1` on iPad Simulator. `PhotoLibraryMediaStore` retains the `PHFetchResult` and resolves current/adjacent `PHAsset` values lazily; physical 0/1/686/5,000 asset, iCloud/PhotosPicker, poster, memory, and touch gates remain.
 
 ## 다음 원자 아이템
 
