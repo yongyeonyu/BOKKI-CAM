@@ -2015,10 +2015,6 @@ private struct CreatorTeleprompterSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(cameraUIString("camera.creator.script")) {
-                    TextEditor(text: $script)
-                        .frame(minHeight: 220)
-                }
                 Section(cameraUIString("camera.creator.display")) {
                     LabeledContent(cameraUIString("camera.creator.fontSize"), value: "\(Int(fontSize))")
                     Slider(value: $fontSize, in: 20...60, step: 1)
