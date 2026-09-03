@@ -76,6 +76,8 @@
 
 `ALBCHK9041` reran the current iPad Simulator photo-library paging model selectors `2/2` in `/tmp/ALBCHK9041-model-ipad.xcresult` and album open/close UI smoke `1/1` in `/tmp/ALBCHK9041-ui-ipad.xcresult`. Physical asset-volume, iCloud, latency, memory, PhotosPicker selection/cancel, and camera-resume gates remain separate.
 
+`ICLCHK9041` reran the iPad Simulator iCloud exporter status/path selectors `2/2` in `/tmp/ICLCHK9041-ipad.xcresult`; actual iCloud Drive file, ubiquitous state, sync completion, and error-event readback remains a physical-device gate.
+
 ## 다음 원자 아이템
 
 `UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback과 `ALBCHK9041` simulator 앨범 paging/open-close readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 63 `ShotGuide Internal` UI tester screen readback은 별도다. `MUL831ORI1`은 현재 iPad XCTest 자동화 모드 초기화 timeout으로 본문 미실행이며, 다음 작업은 기기 자동화 모드 복구 후 동일 matrix 재실행이다.
