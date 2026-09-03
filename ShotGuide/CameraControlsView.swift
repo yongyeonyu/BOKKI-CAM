@@ -343,6 +343,7 @@ struct CameraControlsView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .frame(width: 38, height: 38)
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("기기 상태")
         .accessibilityValue(resourceHealth.accessibilityValue)
@@ -1802,7 +1803,7 @@ struct CameraControlsView: View {
                   currentIndex: currentIndex,
                   count: visibleModes.count,
                   translation: Double(translation),
-                  predictedEndTranslation: Double(predictedEndTranslation)
+                  predictedEndTranslation: nil
               ) else {
             modePickerInteraction.reduce(
                 .cancelDrag(gestureID: gestureID),
@@ -2989,18 +2990,7 @@ struct CameraControlsView: View {
                 .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
             }
 
-            Button {
-                setGridDimension(CameraGridLayerKind.minimumDimension)
-            } label: {
-                Label(
-                    nByNGridTitle,
-                    systemImage: settings.resolvedNByNGridDimension != nil
-                        ? "checkmark.square.fill" : "square.grid.3x3"
-                )
-            }
-            .accessibilityIdentifier("shotguide.camera.grid.nByN")
-
-            Section("N×N 크기") {
+            Menu {
                 ForEach(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension, id: \.self) { dimension in
                     Button {
                         setGridDimension(dimension)
@@ -3013,7 +3003,14 @@ struct CameraControlsView: View {
                     }
                     .accessibilityIdentifier("shotguide.camera.grid.dimension.\(dimension)")
                 }
+            } label: {
+                Label(
+                    nByNGridTitle,
+                    systemImage: settings.resolvedNByNGridDimension != nil
+                        ? "checkmark.square.fill" : "square.grid.3x3"
+                )
             }
+            .accessibilityIdentifier("shotguide.camera.grid.nByN")
         }
     }
 
