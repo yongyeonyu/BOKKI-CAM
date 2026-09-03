@@ -4071,11 +4071,6 @@ final class CameraCaptureController: ObservableObject {
                     initialMicrophonePreparation = Task { [captureService] in
                         await captureService.prepareMicrophoneRoutes()
                     }
-                    if settings.mode.requiresVideoRecording,
-                       settings.mode != .timeLapse,
-                       let initialMicrophonePreparation {
-                        microphoneReadiness = await initialMicrophonePreparation.value
-                    }
                 } else if settings.mode.requiresVideoRecording,
                           settings.mode != .timeLapse,
                           microphoneReadiness.overallReadiness != .ready {
