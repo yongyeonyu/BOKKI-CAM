@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `b276355` (다음 채팅 시작 시 full SHA live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `56a1992` (다음 채팅 시작 시 full SHA live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -52,6 +52,7 @@
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 - `LSTSCR8291` simulator verification passed `1/1` on `LST904X001-iPhone16Pro` (iOS 26.5) at `/private/tmp/LST904X007-video-format-scroll.xcresult`; the retained menu screenshot shows the scrolled `2160 × 3840 · 9:16` last row with checkmark, and the post-selection control readback shows the requested value with simulator fallback. Physical iPad last-item scroll/select remains open.
 - `CRETXT8271` current-main iPad Simulator retry `/tmp/CRETXT90401-r1.xcresult` reached the test body but failed because the software keyboard did not appear after tapping `shotguide.creator.editor`; do not count it as a pass. The retained iPhone Simulator run remains the safe-area/keyboard-dismiss evidence.
+- `CRE904X003` current-main iPhone 17 Pro Simulator retry `/private/tmp/CRETXT90401-iphone.xcresult` reached the test body but also failed because the software keyboard did not appear after tapping `shotguide.creator.editor` (`1 failed / 0 passed`); do not count it as a pass. The historical iPhone 16 Pro Simulator run remains the safe-area/keyboard-dismiss evidence.
 
 ## 다음 원자 아이템
 
