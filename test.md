@@ -59,8 +59,8 @@ Release artifact: `ShotGuide 1.0.0 (63)` from current main `4676c82e564829d4e7e1
 | `DUA831CFG1` | iPad Dual Aspect source controls and shared waveform | historical result removed by `CLN904X001` | rerun required; independent output save matrix remains separate |
 | `BTNFIX8311` | iPad ordinary photo shutter and Photos original | `/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`, 1/1 | pass |
 | `BTNFIX8311` | iPad ordinary video shutter and MOV/audio/PTS | `/private/tmp/IPADBTNFIX8311-video-r1.xcresult`, 1/1 | pass |
-| `GRDMX8311` | iPad overlay shape edit/delete/style/save | historical result removed by `CLN904X001` | rerun required; prior pass summary was for the exercised flow |
-| `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | historical result removed by `CLN904X001` | rerun required; Photos picker source remains separate |
+| `GRDMX8311` | iPad overlay shape edit/delete/style/save | `/tmp/GRDCHK9041-overlay-ipad.xcresult`, current Simulator selector pass; combined overlay run `2/2` | simulator gate pass; physical portrait/landscape bounds, burn-in exclusion and iPhone matrix remain |
+| `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | `/tmp/GRDCHK9041-overlay-ipad.xcresult`, current Simulator selector pass; combined overlay run `2/2` | simulator gate pass; physical Photos picker source and preview-only capture remain |
 | `CAMERR9041` | iPad MultiCam photo policy and background recovery | historical results removed by `CLN904X001` | rerun required |
 | `TFREL90410` | build 63 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 63, `57` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
 | `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
