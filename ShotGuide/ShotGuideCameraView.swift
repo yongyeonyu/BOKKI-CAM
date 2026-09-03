@@ -386,6 +386,7 @@ struct GuideEditorView: View {
                             let width = rideHUDWidth(in: hudProxy.size)
                             RideSpeedometerHUD(
                                 telemetry: camera.rideTelemetry,
+                                location: camera.rideLocation,
                                 authorization: camera.rideLocationAuthorization,
                                 measurementSystem: .resolved(),
                                 width: width,
@@ -3450,6 +3451,7 @@ private struct DualAspectLensPickerBar: View {
 
 private struct RideSpeedometerHUD: View {
     let telemetry: RideTelemetryState?
+    let location: RideLocationSnapshot?
     let authorization: CLAuthorizationStatus
     let measurementSystem: RideMeasurementSystem
     let width: CGFloat
@@ -3504,7 +3506,7 @@ private struct RideSpeedometerHUD: View {
         RideHUDLocationStatus.text(
             authorization: authorization,
             horizontalAccuracy: telemetry?.horizontalAccuracy,
-            isFullAccuracy: telemetry.map { _ in true }
+            isFullAccuracy: location?.isFullAccuracy
         )
     }
 }

@@ -1808,7 +1808,7 @@ struct CameraControlsView: View {
                   currentIndex: currentIndex,
                   count: visibleModes.count,
                   translation: Double(translation),
-                  predictedEndTranslation: nil
+                  predictedEndTranslation: Double(predictedEndTranslation)
               ) else {
             modePickerInteraction.reduce(
                 .cancelDrag(gestureID: gestureID),

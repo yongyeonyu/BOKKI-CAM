@@ -136,6 +136,7 @@ public struct ModePickerSwipeResolver {
         }
         let projectedTranslation: Double
         if let predictedEndTranslation,
+           abs(translation) < itemStride * 0.5,
            (translation == 0
                 || predictedEndTranslation == 0
                 || translation.sign == predictedEndTranslation.sign),
