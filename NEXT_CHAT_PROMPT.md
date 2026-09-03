@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `PIPAUD9041`
-- 갱신일: 2026-09-03 19:43 KST
+- 인계 ID: `RESCHK9041`
+- 갱신일: 2026-09-03 19:51 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -69,6 +69,8 @@
 - `SIMUI90426` ran the complete default `ShotGuideUITests` plan on iPad Simulator `DFNOUT0903` from `main@4eeaf67`: `59` executed, `38` physical-device/explicit-plan skips, `0` failures in `/private/tmp/SIMUI90425-full-ipad.xcresult`. All Simulator-eligible UI selectors passed; physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight readback remains next.
 
 `PIPAUD9041` ran the iPad Simulator circular PiP geometry selectors `2/2` on `DFNOUT0903` in `/private/tmp/PIPAUD9041-ipad.xcresult`; square persistence and safe bounds passed, while common export/compositor and physical circular touch/pixel/save gates remain next.
+
+`RESCHK9041` ran `CameraFeatureModelsTests` on booted iPad Pro 13-inch (M4) Simulator `RUN0903G02`: `114/114 passed`, `0 failed` in `/private/tmp/RESCHK9041-ipad.xcresult`. This closes the current model/contract regression rerun only; physical active-format, first-frame, encoded raster/FPS, thermal recovery, and Photos readback remain next.
 
 ## 다음 원자 아이템
 

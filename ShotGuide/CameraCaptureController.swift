@@ -748,6 +748,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
     @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
+    private var modeVideoFormatMemory: [String: CameraModeVideoFormatMemory] = [:]
     @Published private(set) var sensorRegistryReadbackValue = "state=uninitialized"
     @Published private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
     @Published private(set) var microphoneReadiness = MicrophoneReadinessReport.unavailable
@@ -1114,6 +1115,7 @@ final class CameraCaptureController: ObservableObject {
         }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
+        modeVideoFormatMemory = Self.loadModeVideoFormatMemory()
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
@@ -1929,6 +1931,9 @@ final class CameraCaptureController: ObservableObject {
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
+        if let remembered = modeVideoFormatMemory[mode.rawValue] {
+            updated = remembered.applying(to: updated)
+        }
         if mode == .cinematic { updated.lensID = nil }
         if mode == .pano || mode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
@@ -4696,6 +4701,26 @@ final class CameraCaptureController: ObservableObject {
         let updated = updated.enforcingAudioPolicy()
         guard !(isBusy && !isModeTransitioning && requiresReconfiguration) else { return }
         let previousSettings = settings
+        let modeFormatChanged = previousSettings.mode != updated.mode
+            || previousSettings.videoResolution != updated.videoResolution
+            || previousSettings.frameRate != updated.frameRate
+            || previousSettings.dualFrontVideoResolution != updated.dualFrontVideoResolution
+            || previousSettings.dualFrontFrameRate != updated.dualFrontFrameRate
+            || previousSettings.dualBackVideoResolution != updated.dualBackVideoResolution
+            || previousSettings.dualBackFrameRate != updated.dualBackFrameRate
+        if modeFormatChanged {
+            if previousSettings.mode.requiresVideoRecording {
+                modeVideoFormatMemory[previousSettings.mode.rawValue] = CameraModeVideoFormatMemory(
+                    settings: previousSettings
+                )
+            }
+            if updated.mode.requiresVideoRecording {
+                modeVideoFormatMemory[updated.mode.rawValue] = CameraModeVideoFormatMemory(
+                    settings: updated
+                )
+            }
+            Self.saveModeVideoFormatMemory(modeVideoFormatMemory)
+        }
         let sourceSignature = activeCaptureSignature ?? captureGraphSignature(for: previousSettings)
         let targetSignature = captureGraphSignature(for: updated)
         let operation = requiresReconfiguration
@@ -8406,6 +8431,27 @@ final class CameraCaptureController: ObservableObject {
             forKey: "camera.audio.savePerRouteWAV"
         )
         defaults.removeObject(forKey: "camera.aspectRatio")
+    }
+
+    private static let modeVideoFormatMemoryKey = "camera.video.modeFormats"
+
+    private static func loadModeVideoFormatMemory(
+        defaults: UserDefaults = .standard
+    ) -> [String: CameraModeVideoFormatMemory] {
+        guard let data = defaults.data(forKey: modeVideoFormatMemoryKey),
+              let memory = try? JSONDecoder().decode(
+                  [String: CameraModeVideoFormatMemory].self,
+                  from: data
+              ) else { return [:] }
+        return memory
+    }
+
+    private static func saveModeVideoFormatMemory(
+        _ memory: [String: CameraModeVideoFormatMemory],
+        defaults: UserDefaults = .standard
+    ) {
+        guard let data = try? JSONEncoder().encode(memory) else { return }
+        defaults.set(data, forKey: modeVideoFormatMemoryKey)
     }
 
     private static func loadDualPreviewConfiguration(

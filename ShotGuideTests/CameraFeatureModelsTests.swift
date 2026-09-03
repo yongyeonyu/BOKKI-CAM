@@ -1132,6 +1132,48 @@ final class CameraFeatureModelsTests: XCTestCase {
         ])
     }
 
+    func testModeVideoFormatMemoryRestoresIndependentDualSelections() throws {
+        var source = ShotGuideCaptureSettings.default
+        source.mode = .dualCapture
+        source.videoResolution = CaptureVideoResolution(width: 3_840, height: 2_160)
+        source.frameRate = 60
+        source.dualFrontVideoResolution = CaptureVideoResolution(width: 3_840, height: 2_160)
+        source.dualFrontFrameRate = 30
+        source.dualBackVideoResolution = CaptureVideoResolution(width: 1_920, height: 1_080)
+        source.dualBackFrameRate = 60
+
+        let memory = CameraModeVideoFormatMemory(settings: source)
+        let decoded = try JSONDecoder().decode(
+            CameraModeVideoFormatMemory.self,
+            from: JSONEncoder().encode(memory)
+        )
+        var target = ShotGuideCaptureSettings.default
+        target.mode = .dualCapture
+
+        let restored = decoded.applying(to: target)
+        XCTAssertEqual(restored.videoResolution, source.videoResolution)
+        XCTAssertEqual(restored.frameRate, source.frameRate)
+        XCTAssertEqual(restored.dualFrontVideoResolution, source.dualFrontVideoResolution)
+        XCTAssertEqual(restored.dualFrontFrameRate, source.dualFrontFrameRate)
+        XCTAssertEqual(restored.dualBackVideoResolution, source.dualBackVideoResolution)
+        XCTAssertEqual(restored.dualBackFrameRate, source.dualBackFrameRate)
+    }
+
+    func testModeVideoFormatMemoryKeepsFixedModeFrameRates() {
+        var source = ShotGuideCaptureSettings.default
+        source.mode = .slowMotion
+        source.videoResolution = CaptureVideoResolution(width: 1_280, height: 720)
+        source.frameRate = 60
+        let memory = CameraModeVideoFormatMemory(settings: source)
+
+        var target = ShotGuideCaptureSettings.default
+        target.mode = .slowMotion
+        let restored = memory.applying(to: target)
+
+        XCTAssertEqual(restored.videoResolution, source.videoResolution)
+        XCTAssertEqual(restored.frameRate, 120)
+    }
+
     func testPhotoResolutionMigratesLegacyValuesAndPersistsExactDimensions() throws {
         XCTAssertEqual(CapturePhotoResolution(rawValue: "automatic"), .megapixels48)
         XCTAssertEqual(CapturePhotoResolution(rawValue: "megapixels24"), .megapixels24)

@@ -1582,6 +1582,47 @@ extension ShotGuideCaptureSettings {
     }
 }
 
+struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
+    let resolution: CaptureVideoResolution
+    let frameRate: Double
+    let dualFrontResolution: CaptureVideoResolution
+    let dualFrontFrameRate: Double
+    let dualBackResolution: CaptureVideoResolution
+    let dualBackFrameRate: Double
+
+    init(settings: ShotGuideCaptureSettings) {
+        resolution = settings.videoResolution
+        frameRate = settings.frameRate
+        dualFrontResolution = settings.dualFrontVideoResolution
+        dualFrontFrameRate = settings.dualFrontFrameRate
+        dualBackResolution = settings.dualBackVideoResolution
+        dualBackFrameRate = settings.dualBackFrameRate
+    }
+
+    func applying(to settings: ShotGuideCaptureSettings) -> ShotGuideCaptureSettings {
+        guard settings.mode.requiresVideoRecording else { return settings }
+        var updated = settings
+        if settings.mode != .spatialVideo {
+            updated.videoResolution = resolution
+        }
+        switch settings.mode {
+        case .slowMotion:
+            updated.frameRate = max(frameRate, 120)
+        case .spatialVideo, .timeLapse:
+            updated.frameRate = 30
+        default:
+            updated.frameRate = frameRate
+        }
+        if settings.mode.usesMultiCamSession {
+            updated.dualFrontVideoResolution = dualFrontResolution
+            updated.dualFrontFrameRate = dualFrontFrameRate
+            updated.dualBackVideoResolution = dualBackResolution
+            updated.dualBackFrameRate = dualBackFrameRate
+        }
+        return updated
+    }
+}
+
 private extension CameraLensPosition {
     var contractPosition: CameraPosition {
         switch self {
