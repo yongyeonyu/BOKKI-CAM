@@ -134,6 +134,40 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ADTXT82701-analysis-controls-with-text")
     }
 
+    func testCreatorEditorUsesSafeAreaWidthAndOffersKeyboardDismissActionOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "Creator 편집창 geometry는 simulator에서 확인합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "creator"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let editor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.creator.editor")
+            .firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let surface = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.creator.editor.surface")
+            .firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        let screen = app.windows.firstMatch.frame
+        XCTAssertEqual(surface.frame.minX, screen.minX, accuracy: 2)
+        XCTAssertEqual(surface.frame.width, screen.width, accuracy: 2)
+
+        let dismissKeyboard = app.buttons["shotguide.creator.keyboardDismiss"]
+        XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
+        dismissKeyboard.tap()
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 3))
+        keepScreenshot("CRE904X002-creator-editor-keyboard-dismiss")
+    }
+
     func testTopControlsShareOneAlignedRowOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "Top control geometry check is simulator-only.")
         app.launchArguments = [

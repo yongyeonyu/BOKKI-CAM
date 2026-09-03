@@ -49,6 +49,7 @@ struct GuideEditorView: View {
     @State private var rideHUDScaleOrigin: Double?
     @State private var isWaveformEditing = false
     @State private var creatorPromptEditing = false
+    @State private var creatorEditorFocused = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var uiScreenInstanceID = UUID()
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
@@ -124,6 +125,8 @@ struct GuideEditorView: View {
                 height: max(proxy.size.width, proxy.size.height)
             )
             let safeTop = proxy.safeAreaInsets.top
+            let safeLeading = proxy.safeAreaInsets.leading
+            let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
             let safeBottom = max(proxy.safeAreaInsets.bottom, keyboardHeight)
             let safeContentHeight = max(1, proxy.size.height - safeTop - safeBottom)
             let isCreatorPromptEditing = camera.settings.mode == .creator
@@ -429,16 +432,19 @@ struct GuideEditorView: View {
                         speed: creatorSpeed,
                         opacity: creatorOpacity,
                         isRecording: camera.isRecording,
-                        isEditing: $creatorPromptEditing
+                        isEditing: $creatorPromptEditing,
+                        editorFocused: $creatorEditorFocused
                     )
                     .modifier(
                         CreatorPromptLayout(
                             isEditing: isCreatorPromptEditing,
-                            width: proxy.size.width,
+                            width: safeWidth,
+                            leading: safeLeading,
                             top: safeTop,
                             height: safeContentHeight
                         )
                     )
+                    .zIndex(1)
                 }
 
                 if camera.settings.mode.requiresVideoRecording,
@@ -1800,6 +1806,89 @@ private struct DualPreviewLayoutBar: View {
     }
 }
 
+private struct CreatorScriptTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFirstResponder: Bool
+    @Binding var isEditing: Bool
+    let font: UIFont
+    let accessibilityLabel: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.textColor = .white
+        view.tintColor = .white
+        view.font = font
+        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        view.accessibilityLabel = accessibilityLabel
+        view.accessibilityIdentifier = "shotguide.creator.editor"
+        view.inputAccessoryView = context.coordinator.makeInputAccessoryView(for: view)
+        context.coordinator.textView = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.text != text {
+            uiView.text = text
+        }
+        if uiView.font != font {
+            uiView.font = font
+        }
+        if isFirstResponder && !uiView.isFirstResponder {
+            DispatchQueue.main.async { [weak uiView] in
+                guard let uiView, self.isFirstResponder else { return }
+                uiView.becomeFirstResponder()
+            }
+        } else if !isFirstResponder && uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CreatorScriptTextView
+        weak var textView: UITextView?
+
+        init(_ parent: CreatorScriptTextView) {
+            self.parent = parent
+        }
+
+        func makeInputAccessoryView(for textView: UITextView) -> UIToolbar {
+            let toolbar = UIToolbar()
+            toolbar.sizeToFit()
+            let dismiss = UIBarButtonItem(
+                title: "키보드 숨기기",
+                style: .done,
+                target: self,
+                action: #selector(dismissKeyboard)
+            )
+            dismiss.accessibilityIdentifier = "shotguide.creator.keyboardDismiss"
+            toolbar.items = [.flexibleSpace(), dismiss]
+            return toolbar
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.isEditing = true
+            parent.isFirstResponder = true
+        }
+
+        @objc func dismissKeyboard() {
+            parent.isEditing = false
+            parent.isFirstResponder = false
+            textView?.resignFirstResponder()
+        }
+    }
+}
+
 private struct CreatorTeleprompterOverlay: View {
     @Binding var script: String
     let fontSize: Double
@@ -1807,47 +1896,21 @@ private struct CreatorTeleprompterOverlay: View {
     let opacity: Double
     let isRecording: Bool
     @Binding var isEditing: Bool
+    @Binding var editorFocused: Bool
     @State private var startedAt = Date()
-    @FocusState private var editorFocused: Bool
 
     var body: some View {
         GeometryReader { proxy in
-            TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
-                let travel = isRecording ? elapsed * speed : 0
-                ZStack(alignment: .topTrailing) {
-                    Color.black.opacity(opacity * 0.58)
-                    if isRecording {
-                        Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
-                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                            .padding(24)
-                            .offset(y: proxy.size.height - travel)
-                    } else {
-                        ZStack(alignment: .topLeading) {
-                            if script.isEmpty {
-                                Text(cameraUIString("camera.creator.prompt"))
-                                    .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 24)
-                                    .allowsHitTesting(false)
-                            }
-                            TextEditor(text: $script)
-                                .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .scrollContentBackground(.hidden)
-                                .padding(16)
-                                .focused($editorFocused)
-                                .accessibilityLabel(cameraUIString("camera.creator.script"))
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture { editorFocused = true }
-                    }
+            if isRecording {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+                    creatorContent(
+                        size: proxy.size,
+                        travel: CGFloat(elapsed * speed)
+                    )
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                creatorContent(size: proxy.size, travel: 0)
             }
         }
         .allowsHitTesting(!isRecording)
@@ -1861,13 +1924,68 @@ private struct CreatorTeleprompterOverlay: View {
         .onChange(of: editorFocused) { _, focused in
             isEditing = focused
         }
+        .onChange(of: isEditing) { _, editing in
+            if editing {
+                DispatchQueue.main.async {
+                    editorFocused = true
+                }
+            } else {
+                editorFocused = false
+            }
+        }
         .accessibilityElement(children: .contain)
+    }
+
+    private func creatorContent(size: CGSize, travel: CGFloat) -> some View {
+        ZStack(alignment: .topTrailing) {
+            if isRecording {
+                Color.black.opacity(opacity * 0.58)
+                    .allowsHitTesting(false)
+            } else {
+                Color.blue.opacity(editorFocused ? 0.92 : opacity * 0.58)
+                    .allowsHitTesting(false)
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityIdentifier("shotguide.creator.editor.surface")
+                    .accessibilityLabel("Creator 편집창")
+                    .allowsHitTesting(false)
+            }
+            if isRecording {
+                Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
+                    .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(24)
+                    .offset(y: size.height - travel)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    if script.isEmpty {
+                        Text(cameraUIString("camera.creator.prompt"))
+                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 24)
+                            .allowsHitTesting(false)
+                    }
+                    CreatorScriptTextView(
+                        text: $script,
+                        isFirstResponder: $editorFocused,
+                        isEditing: $isEditing,
+                        font: .systemFont(ofSize: fontSize, weight: .semibold),
+                        accessibilityLabel: cameraUIString("camera.creator.script")
+                    )
+                }
+            }
+        }
+        .clipShape(Rectangle())
     }
 }
 
 private struct CreatorPromptLayout: ViewModifier {
     let isEditing: Bool
     let width: CGFloat
+    let leading: CGFloat
     let top: CGFloat
     let height: CGFloat
 
@@ -1875,8 +1993,8 @@ private struct CreatorPromptLayout: ViewModifier {
     func body(content: Content) -> some View {
         if isEditing {
             content
-                .frame(width: max(1, width - 6), height: height)
-                .position(x: width / 2, y: top + height / 2)
+                .frame(width: width, height: height)
+                .position(x: leading + width / 2, y: top + height / 2)
         } else {
             content
                 .padding(.horizontal, 32)
