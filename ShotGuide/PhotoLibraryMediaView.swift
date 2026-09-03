@@ -1,4 +1,5 @@
 import AVKit
+import CoreTransferable
 import Photos
 import PhotosUI
 import SwiftUI
@@ -6,6 +7,19 @@ import UniformTypeIdentifiers
 import UIKit
 
 private let photoLibraryImageManager = PHCachingImageManager()
+
+private struct PhotoLibraryPickedFile: Transferable, Sendable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("shotguide-picker-\(UUID().uuidString)")
+            try FileManager.default.copyItem(at: received.file, to: destination)
+            return PhotoLibraryPickedFile(url: destination)
+        }
+    }
+}
 
 enum PhotoLibraryAccessState: Equatable {
     case checking
@@ -313,10 +327,12 @@ private final class PhotoLibraryImageLoader: ObservableObject {
 @MainActor
 private final class PhotoLibraryVideoLoader: ObservableObject {
     @Published private(set) var player: AVPlayer?
+    @Published private(set) var poster: UIImage?
     @Published private(set) var state: PhotoLibraryLoadState = .idle
     private let imageManager = PHCachingImageManager()
     private let playbackCoordinator: PhotoLibraryPlaybackCoordinator
     private var requestID: PHImageRequestID?
+    private var posterRequestID: PHImageRequestID?
     private var assetID: String?
     private var timeoutTask: Task<Void, Never>?
     private var generation = 0
@@ -331,6 +347,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         generation &+= 1
         let requestGeneration = generation
         assetID = asset.localIdentifier
+        poster = nil
         state = .loading(progress: nil)
         timeoutTask?.cancel()
         timeoutTask = Task { [weak self] in
@@ -346,6 +363,28 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
             self.generation &+= 1
             self.state = .failed("비디오를 불러오는 시간이 초과되었습니다.")
             CameraDiagnostics.shared.record("photo_library_video_timeout")
+        }
+
+        let posterOptions = PHImageRequestOptions()
+        posterOptions.deliveryMode = .fastFormat
+        posterOptions.resizeMode = .fast
+        posterOptions.isNetworkAccessAllowed = true
+        posterRequestID = imageManager.requestImage(
+            for: asset,
+            targetSize: CGSize(width: 1_024, height: 1_024),
+            contentMode: .aspectFit,
+            options: posterOptions
+        ) { [weak self] image, info in
+            let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier,
+                      !cancelled else { return }
+                if let image {
+                    self.poster = image
+                }
+            }
         }
 
         let options = PHVideoRequestOptions()
@@ -402,18 +441,24 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         timeoutTask = nil
         generation &+= 1
         let hadRequest = requestID != nil
+        let hadPoster = posterRequestID != nil
         let hadPlayer = player != nil
         if let requestID {
             imageManager.cancelImageRequest(requestID)
             self.requestID = nil
+        }
+        if let posterRequestID {
+            imageManager.cancelImageRequest(posterRequestID)
+            self.posterRequestID = nil
         }
         if let player {
             player.pause()
             playbackCoordinator.unregister(player)
         }
         player = nil
+        poster = nil
         assetID = nil
-        if hadRequest || hadPlayer {
+        if hadRequest || hadPoster || hadPlayer {
             state = .cancelled
         } else if case .loading = state {
             state = .cancelled
@@ -424,6 +469,9 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         timeoutTask?.cancel()
         if let requestID {
             imageManager.cancelImageRequest(requestID)
+        }
+        if let posterRequestID {
+            imageManager.cancelImageRequest(posterRequestID)
         }
     }
 }
@@ -460,7 +508,7 @@ struct PhotoLibraryView: View {
     @State private var systemPickerItem: PhotosPickerItem?
     @State private var systemPickedImage: UIImage?
     @State private var systemPickedPlayer: AVPlayer?
-    @State private var systemPickedVideoURL: URL?
+    @State private var systemPickedFileURL: URL?
     @State private var systemPickerTask: Task<Void, Never>?
 
     var body: some View {
@@ -718,28 +766,35 @@ struct PhotoLibraryView: View {
 
         systemPickerTask = Task { @MainActor in
             do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
+                let pickedFile = try await item.loadTransferable(type: PhotoLibraryPickedFile.self)
+                guard let pickedFile else {
                     CameraDiagnostics.shared.record("photo_library_picker_failed", fields: [
                         "reason": "empty_result"
                     ])
                     return
                 }
+                var keepFile = false
+                defer {
+                    if !keepFile {
+                        try? FileManager.default.removeItem(at: pickedFile.url)
+                    }
+                }
+                try Task.checkCancellation()
                 if item.supportedContentTypes.contains(where: { $0.conforms(to: .image) }),
-                   let image = UIImage(data: data) {
+                   let image = UIImage(contentsOfFile: pickedFile.url.path) {
+                    systemPickedFileURL = pickedFile.url
                     systemPickedImage = image
+                    keepFile = true
                     CameraDiagnostics.shared.record("photo_library_picker_loaded", fields: [
                         "kind": "photo"
                     ])
                     return
                 }
 
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "mov"
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("shotguide-picker-\(UUID().uuidString).\(ext)")
-                try data.write(to: url, options: .atomic)
-                let player = AVPlayer(url: url)
-                systemPickedVideoURL = url
+                let player = AVPlayer(url: pickedFile.url)
+                systemPickedFileURL = pickedFile.url
                 systemPickedPlayer = player
+                keepFile = true
                 CameraDiagnostics.shared.record("photo_library_picker_loaded", fields: [
                     "kind": "video"
                 ])
@@ -757,9 +812,9 @@ struct PhotoLibraryView: View {
         systemPickedPlayer?.pause()
         systemPickedPlayer = nil
         systemPickedImage = nil
-        if let url = systemPickedVideoURL {
+        if let url = systemPickedFileURL {
             try? FileManager.default.removeItem(at: url)
-            systemPickedVideoURL = nil
+            systemPickedFileURL = nil
         }
     }
 
@@ -898,6 +953,19 @@ private struct PhotoLibraryVideoPage: View {
             if let player = loader.player {
                 VideoPlayer(player: player)
                     .onDisappear { loader.stop() }
+            } else if let poster = loader.poster {
+                ZStack {
+                    Image(uiImage: poster)
+                        .resizable()
+                        .scaledToFit()
+                    if case .loading(let progress) = loader.state {
+                        PhotoLibraryLoadProgressView(progress: progress)
+                    } else if case .failed(let message) = loader.state {
+                        PhotoLibraryRetryView(message: message) {
+                            loader.load(asset)
+                        }
+                    }
+                }
             } else if case .failed(let message) = loader.state {
                 PhotoLibraryRetryView(message: message) {
                     loader.load(asset)
