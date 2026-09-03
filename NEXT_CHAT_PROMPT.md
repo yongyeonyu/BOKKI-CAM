@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `3a6b806` (다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `3afe4b3` (다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
