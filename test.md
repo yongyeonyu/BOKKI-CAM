@@ -1,6 +1,6 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 18:47 KST
+Updated: 2026-09-03 18:59 KST
 Source baseline: `main@4eeaf67` (`origin/main` matched; SENMAX9041 runtime negotiation included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
@@ -9,6 +9,8 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `DALUT90401` was implemented on `main@f82177a5ff73e55ee8794506550c12c6bd01d614`: the global LUT item/intensity now feeds both Dual Aspect panes, with a prepared cube cached on selection change and LUT filtering before each pane crop; identity/zero intensity bypasses. The iPad Simulator app build succeeded and `CameraProcessingTests.testAppLUTBridgeUsesSharedPreparedCubeAndIntensity` passed `1/1` in `/private/tmp/DALUT90401-unit.xcresult`. A follow-up UI probe `/private/tmp/DALUT90401-ui.xcresult` reached the test body but the Simulator did not publish `dualAspect` and fell back to photo, so it is not a live color/pane pass; physical iPhone/iPad preview, dual-output color readback, performance, and thermal gates remain open.
 
 - `SENMAX9041` was implemented on `main@4eeaf6713c9be77095d752f6b2286d95028e33be`: `MultiCamCaptureService` now maps each selected sensor's `AVCaptureDevice.Format` inventory into `SensorVideoCapability`, negotiates front/back requests independently, applies the selected format ID and frame duration per input, and retains the existing cost-aware fallback scan when the preferred pair exceeds hardware/system limits. The iPad Simulator app build succeeded for `DFNOUT0903`; `DualCameraEngineTests` passed `20/20`, and `CameraFeatureModelsTests` passed `113/113` in `/private/tmp/SENMAX90401-tests-r2.xcresult`. No physical sensor active-format, encoded FPS/PTS, writer bitrate, cost, thermal, or Photos pass is claimed.
+
+- `SIMUI90425` ran the remaining iPad Simulator UI selectors on `DFNOUT0903` from source `main@4eeaf67`: launch surface, ride HUD, fullscreen bottom controls, video audio-setting omission, Advanced Analysis labels, Creator keyboard/safe-area editor, compact Dual Capture labels, and both vertical audio-meter checks passed `9/9` in `/private/tmp/SIMUI90425-r2-ipad.xcresult`. This closes those Simulator-only selectors; physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight gates remain separate.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.

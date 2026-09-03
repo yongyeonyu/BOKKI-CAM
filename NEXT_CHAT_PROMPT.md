@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `SENMAX9041`
-- 갱신일: 2026-09-03 18:47 KST
+- 인계 ID: `SIMUI90425`
+- 갱신일: 2026-09-03 18:59 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -65,6 +65,7 @@
 - `SIM904X023` passed `testModeNavigationSmoke` `1/1` and `SIM904X024` passed `testResourceStatusPanelShowsCurrentStateAndTrend` `1/1` on iPad Simulator `DFNOUT0903`; retain `/private/tmp/SIM904X023-ipad.xcresult` and `/private/tmp/SIM904X024-ipad.xcresult`. These do not close physical gates.
 - `DALUT90401` connected the global LUT item/intensity to both Dual Aspect live preview panes and was pushed in source commit `f82177a`; the shared LUT unit selector passed `1/1` in `/private/tmp/DALUT90401-unit.xcresult`. The Simulator did not publish `dualAspect` for the dedicated UI probe, so physical dual-pane LUT/color/saved-output/thermal readback remains next.
 - `SENMAX9041` connected `DualSensorVideoNegotiator` to `MultiCamCaptureService` and was pushed in source commit `4eeaf6713c9be77095d752f6b2286d95028e33be`; front/back format IDs and frame durations are applied independently, with existing cost-aware fallback retained. `DualCameraEngineTests` passed `20/20`; iPad Simulator `CameraFeatureModelsTests` passed `113/113` in `/private/tmp/SENMAX90401-tests-r2.xcresult`. Physical active-format, encoded output, writer PTS/bitrate, cost, thermal, and Photos readback remains next.
+- `SIMUI90425` ran nine remaining iPad Simulator selectors from `main@4eeaf67` and passed `9/9` in `/private/tmp/SIMUI90425-r2-ipad.xcresult`, covering launch/HUD, bottom controls, audio-setting omission, Advanced Analysis labels, Creator editor keyboard/safe-area, compact Dual Capture labels, and vertical audio meters. Physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight readback remains next.
 
 ## 다음 원자 아이템
 
