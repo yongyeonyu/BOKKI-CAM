@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `MUL831ORI1`
-- 갱신일: 2026-09-03 10:00 KST
+- 갱신일: 2026-09-03 10:20 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `5685dc06cd8013ed0684158747edf94930ef153e`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `ddb4d494c1df321bdaa0ff9006f3cc9b4c0a28ab`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -47,6 +47,7 @@
 - `MUL904X002` current-main iPhone retry `/private/tmp/MUL904X002-iphone.xcresult` reached the UI runner but failed before test-body execution with `LocalAuthentication`/AutoUnlock timeout (`1 failed / 0 passed`). Follow-up `IPH904XCT3` photo and `IPH904XCT4` video each passed `1/1` on the iPhone 14 Pro (`/private/tmp/IPH904XCT3-photo.xcresult`, `/private/tmp/IPH904XCT4-video.xcresult`) with Photos-original/dataBytes and MOV/audio/PTS readback; sensor/whole-mode/LUT/orientation gates remain.
 - `IPH904XCT5` sensor-preview, single-camera, LUT-orientation, and mode-drag retry was interrupted before test-body execution because preflight reported `Unlock ... iPhone to Continue`; `/private/tmp/IPH904XCT5-sensor-ui.xcresult` is retained as an interruption record, not a pass. Unlock the iPhone before resuming the sensor/whole-mode/LUT/orientation matrix.
 - `MUL831ORI1` current-main iPad retries `MUL904X005` and post-cleanup `MUL904X006` at `/private/tmp/MUL904X005-multi-orientation.xcresult` and `/private/tmp/MUL904X006-multi-orientation.xcresult` both reached the iPad runner but failed before test-body execution with `Timed out while enabling automation mode` (`1 failed / 0 passed` each). The iPad reported `passcodeRequired=false`, `unlockedSinceBoot=true`, and usable DDI; no orientation/sensor/focus/save pass is claimed. Reconnect/recover device automation mode before another run.
+- `SIM904X003` dedicated iPad Pro Simulator run `/private/tmp/SIM904X003-ui.xcresult` executed 16 selected UI tests with 11 passes and 5 failures. The failures are two mode rail `pano`/`portrait` mismatches, portrait UI rotation `299.1874`/`0`, top-control alignment `28.4861`/`38`, and missing 3×2 grid dimension control. The 6.7GB DerivedData and temporary simulator were removed after inspection; keep the result bundle as failure evidence.
 - Historical iPad follow-up capability plan was `3/3` with standalone rear 4K60 available and rear MultiCam 4K60 unavailable; its raw result was removed by `CLN904X001`, so `CAM28IP4K2` is reopened for rerun. Writer/thermal and iPhone gates remain separate.
 - iPad follow-up mode/idle plan `/private/tmp/IPAD904-next-gates.xcresult` passed `3/3`: two mode-drag paths and the 30-second idle photo-preview baseline passed. Long-duration thermal/power and iPhone mode/touch gates remain separate.
 - `LSTSCR8291` simulator verification passed `1/1` on `LST904X001-iPhone16Pro` (iOS 26.5) at `/private/tmp/LST904X007-video-format-scroll.xcresult`; the retained menu screenshot shows the scrolled `2160 × 3840 · 9:16` last row with checkmark, and the post-selection control readback shows the requested value with simulator fallback. Physical iPad last-item scroll/select remains open.

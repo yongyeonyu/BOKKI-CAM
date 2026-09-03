@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 10:00 KST
-Source baseline: `main@5685dc06cd8013ed0684158747edf94930ef153e` (`origin/main` matched)
+Updated: 2026-09-03 10:20 KST
+Source baseline: `main@ddb4d494c1df321bdaa0ff9006f3cc9b4c0a28ab` (`origin/main` matched)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -10,6 +10,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
 - A skipped test is recorded as capability-unavailable, not as a pass. A runner initialization failure has no test-body evidence.
 - `CLN904X001` removed regenerable historical result bundles and attachments. Any row below marked historical/requires rerun is not current completion evidence; retained result bundles are the only live artifact references.
+- `SIM904X003` ran 16 selected UI tests on a dedicated iPad Pro Simulator. The retained result `/private/tmp/SIM904X003-ui.xcresult` reports 11 passed and 5 failed; the simulator and its 6.7GB DerivedData were deleted after inspection. Failures remain open: mode rail swipe returned `pano` instead of `portrait` in two tests, portrait UI rotation was `299.1874` instead of `0`, top-control alignment was `28.4861` instead of `38`, and the 3×2 grid dimension control was not exposed.
 
 ## Device inventory
 
