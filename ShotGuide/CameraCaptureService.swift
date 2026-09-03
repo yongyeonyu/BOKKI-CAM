@@ -803,6 +803,11 @@ actor CameraCaptureService {
         )
         var results: [CaptureResult] = []
         lifecycle = .capturingPhoto
+        defer {
+            if lifecycle == .capturingPhoto {
+                lifecycle = .ready
+            }
+        }
         for _ in 0..<min(max(count, 2), 20) {
             try Task.checkCancellation()
             var result = embedPhotoMetadata(
@@ -824,7 +829,6 @@ actor CameraCaptureService {
             }
             results.append(result)
         }
-        lifecycle = .ready
         return results
     }
 
