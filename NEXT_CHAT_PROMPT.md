@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `MUL831ORI1`
-- 갱신일: 2026-09-03 14:40 KST
+- 인계 ID: `CRE904X008`
+- 갱신일: 2026-09-03 15:55 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `56a1992` (다음 채팅 시작 시 full SHA live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `00578c6` (다음 채팅 시작 시 full SHA live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -54,6 +54,8 @@
 - `CRETXT8271` current-main iPad Simulator retry `/tmp/CRETXT90401-r1.xcresult` reached the test body but failed because the software keyboard did not appear after tapping `shotguide.creator.editor`; do not count it as a pass. The retained iPhone Simulator run remains the safe-area/keyboard-dismiss evidence.
 - `CRE904X003` current-main iPhone 17 Pro Simulator retry `/private/tmp/CRETXT90401-iphone.xcresult` reached the test body but also failed because the software keyboard did not appear after tapping `shotguide.creator.editor` (`1 failed / 0 passed`); do not count it as a pass. The historical iPhone 16 Pro Simulator run remains the safe-area/keyboard-dismiss evidence.
 - `CRE904X004` repeated the same current-main iPhone 17 Pro Simulator selector after a clean simulator boot at `/private/tmp/CRETXT90401-iphone-r2.xcresult` and reproduced the keyboard-not-appearing failure (`1 failed / 0 passed`); do not count it as a pass.
+- `CRE904X006` current-main iPhone 17 Pro Simulator Creator rerun `/private/tmp/CRE904X006-iphone.xcresult` passed `1/1`: actual text input, keyboard-dismiss accessory discovery/tap/dismissal, and safe-area editor width `0…402`.
+- `CRE904X007` current-main iPad Pro 13-inch (M4) Simulator Creator rerun `/private/tmp/CRE904X007-ipad.xcresult` passed `1/1` with the same checks. Simulator Creator keyboard/safe-area gate is closed; physical-device keyboard and touch evidence remain separate.
 
 ## 다음 원자 아이템
 
