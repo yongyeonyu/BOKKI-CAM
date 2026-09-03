@@ -4261,6 +4261,7 @@ final class MultiCamPreviewView: UIView {
     private weak var backSensorDriver: CameraSensorDriver?
     private var frontLUTView: LUTCameraPreviewView?
     private var backLUTView: LUTCameraPreviewView?
+    private var configuredGridLayers: [CameraGridLayer] = []
     private lazy var paneTapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handlePaneTap(_:)))
     private lazy var pipPanRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
     private lazy var pipPinchRecognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePiPPinch(_:)))
@@ -4321,6 +4322,7 @@ final class MultiCamPreviewView: UIView {
         self.processingMode = processingMode
         self.frontSensorDriver = frontSensorDriver
         self.backSensorDriver = backSensorDriver
+        configuredGridLayers = gridLayers
         if self.session !== session {
             disconnectPreviewLayers()
             invalidateRotationCoordinators()
@@ -4427,6 +4429,8 @@ final class MultiCamPreviewView: UIView {
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
         let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        frontLayerView.gridLayers = effectiveGridLayers(for: .front, pipPane: pipPane)
+        backLayerView.gridLayers = effectiveGridLayers(for: .back, pipPane: pipPane)
         frontLayerView.gridPreset = effectiveGridPreset(for: .front, pipPane: pipPane)
         backLayerView.gridPreset = effectiveGridPreset(for: .back, pipPane: pipPane)
         frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
@@ -4485,6 +4489,21 @@ final class MultiCamPreviewView: UIView {
               pane == pipPane,
               configuration.pipMask == .circle else { return preset }
         return .centerCross
+    }
+
+    private func effectiveGridLayers(
+        for pane: MultiCamPreviewPane,
+        pipPane: MultiCamPreviewPane?
+    ) -> [CameraGridLayer] {
+        guard pane == pipPane,
+              configuration.pipMask == .circle,
+              let layer = configuredGridLayers.first else { return configuredGridLayers }
+        return [CameraGridLayer(
+            id: layer.id,
+            preset: .centerCross,
+            strokeStyle: layer.strokeStyle,
+            isVisible: layer.isVisible
+        )]
     }
 
     private func setupGestures() {

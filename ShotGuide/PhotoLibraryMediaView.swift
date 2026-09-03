@@ -518,7 +518,12 @@ struct PhotoLibraryView: View {
         }
         .task { await store.start() }
         .onChange(of: store.revision) { _, _ in
-            selection = min(selection, max(store.assets.count - 1, 0))
+            if let selectedAssetID,
+               let preservedSelection = store.assets.firstIndex(where: { $0.id == selectedAssetID }) {
+                selection = preservedSelection
+            } else {
+                selection = min(selection, max(store.assets.count - 1, 0))
+            }
             selectedAssetID = store.assets[safe: selection]?.id
         }
         .onChange(of: systemPickerItem) { _, item in
