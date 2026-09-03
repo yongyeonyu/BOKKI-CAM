@@ -96,6 +96,8 @@
 
 `CAMRV90406` current `main@5fcb065` passed `ShotGuideTests` `156/156` on iPad Pro 13-inch (M4) Simulator in `/private/tmp/CAMRV90406-tests.xcresult`. Burst capture now returns the single-camera service to `ready` after ordinary cancellation or delegate failure while preserving `idle`/reset state and any completed partial saves. Physical burst capture/save and recovery remain.
 
+`CAMUI90407` current-main iPad Simulator full `ShotGuideUITests` invocation was interrupted after `457.689s` at runner launch because Xcode repeatedly reported `IDELaunchParametersSnapshot ... no debugger version`; no test-body selector pass is claimed. The incomplete diagnostic bundle is `/private/tmp/CAMUI9047-full-ipad.xcresult`; its task-owned DerivedData was removed.
+
 ## 다음 원자 아이템
 
 `UIAUD90301` iPad mode rail/PiP clipping 수정·재캡처와 Dynamic Type/landscape semantic 검증은 완료했다. `LSTSCR8291` simulator menu scroll/last-option readback과 `ALBCHK9041` simulator 앨범 paging/open-close readback은 완료했지만 physical iPad last-item scroll/select, 실제 VoiceOver 실행·읽기 순서, iPhone sensor/whole-mode/LUT/orientation, iPad MultiPhoto orientation/save, build 63 `ShotGuide Internal` UI tester screen readback은 별도다. `MUL831ORI1`은 현재 iPad XCTest 자동화 모드 초기화 timeout으로 본문 미실행이며, 다음 작업은 기기 자동화 모드 복구 후 동일 matrix 재실행이다.
