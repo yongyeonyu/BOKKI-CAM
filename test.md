@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 20:53 KST
-Source baseline: `main@5d8310a` (`origin/main` matched; SENMAX9041 runtime negotiation, PIPAUD9041 circular PiP normalization, RESCHK9041 per-mode format memory, and current app/package regressions included)
+Updated: 2026-09-03 21:24 KST
+Source baseline: `main@8fcfc77` (`origin/main` matched; mode-fling prediction guard and Ride HUD accuracy readback included)
 Release artifact: `ShotGuide 1.0.0 (63)` from current main `4676c82e564829d4e7e1a5a01f15fdd492362cfb`
 
 ## Evidence rules
@@ -24,6 +24,8 @@ Release artifact: `ShotGuide 1.0.0 (63)` from current main `4676c82e564829d4e7e1
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
 - A skipped test is recorded as capability-unavailable, not as a pass. A runner initialization failure has no test-body evidence.
 - `PKG904X001` ran the seven local Swift packages from current source `main@5d8310a`: CameraContracts 31/31, CameraEngineKit 19/19, CameraLUTKit 10/10, CameraOverlayKit 5/5, CameraPreviewKit 2/2, CameraQualityKit 12/12, and ShotGuideCameraKit 120/120; total 199/199 passed on 2026-09-03 20:51 KST. Package build emitted only existing Core Image kernel deprecation warnings.
+- `FIN9041R21` current `main@8fcfc77` targeted regression passed `CameraInteractionKitTests` `9/9` in the local package run. The iPad Simulator mode-rail and Ride dashboard selectors passed `2/2` with `0` failures in `/private/tmp/FIN9041-ui-ipad-r2.xcresult`; the first post-audit run is retained separately at `/tmp/FIN9041-ui-ipad.xcresult` as a one-failure diagnostic for predicted fast-fling overshoot. The mode resolver now uses predicted translation only for short flicks, and the speedometer HUD reads actual location accuracy instead of assuming full accuracy. Physical fling/touch and reduced-accuracy sensor readback remain open.
+- `CAMUI9042` ran the complete default `ShotGuideUITests` plan on iPad Simulator `RUN0903G02` from `main@eee8415`: `59` tests executed, `38` capability/device-gated tests skipped, and `0` failures in `/private/tmp/CAMUI9042-all-ipad.xcresult`. This is the latest full Simulator UI baseline before the two small `FIN9041R21` source changes; the focused post-change selectors above cover their affected paths.
 - `CLN904X001` removed regenerable historical result bundles and attachments. Any row below marked historical/requires rerun is not current completion evidence; retained result bundles are the only live artifact references.
 - `SIM904X003` ran 16 selected UI tests on a dedicated iPad Pro Simulator. The retained result `/private/tmp/SIM904X003-ui.xcresult` reports 11 passed and 5 failed; the simulator and its 6.7GB DerivedData were deleted after inspection. Failures remain open: mode rail swipe returned `pano` instead of `portrait` in two tests, portrait UI rotation was `299.1874` instead of `0`, top-control alignment was `28.4861` instead of `38`, and the 3×2 grid dimension control was not exposed.
 - `SIMUI904X1` current-main focused UI rerun closed 4/5 isolated gates: top-control alignment `1/1` in `/private/tmp/SIMUI904X1-r2-ui.xcresult`, and mode drag, N×N grid persistence, and photo mode-picker separation `3/3` in `/private/tmp/SIMUI904X1-r3-ui.xcresult`. The portrait rotation gate remains open: `/private/tmp/SIMUI904X1-r6-orientation.xcresult` still reports XCTest frame `minX=299.1874` versus expected `0` after landscape readback; the accessibility hierarchy remains portrait-fixed. The simulator, task DerivedData, and duplicate export bundles were deleted after inspection.
