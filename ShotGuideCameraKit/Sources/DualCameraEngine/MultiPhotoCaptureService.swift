@@ -1501,10 +1501,57 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
                         )
                     }
-                    // baseline-v1 and non-ultra-wide requests retain the established
-                    // processor contract; measured rear fusion is only for a real
-                    // calibration profile targeting the ultra-wide canvas.
-                    if compositionRequest.targetFOV == .ultraWide,
+                    // baseline-v1 retains the established processor contract;
+                    // measured fusion/expansion requires a real calibration profile.
+                    if compositionRequest.targetFOV == .telephoto,
+                       compositionRequest.calibration.version != "baseline-v1" {
+                        do {
+                            let expansion = try TelephotoPanoramaExpansionCore().process(
+                                take: staged.take,
+                                dataByAssetID: staged.dataByAssetID,
+                                calibration: compositionRequest.calibration,
+                                outputFormat: outputFormat
+                            )
+                            guard expansion.isDerived, let asset = expansion.asset else {
+                                errors.append(MultiPhotoManifestError(
+                                    assetID: staged.take.takeID,
+                                    role: .backTelephoto,
+                                    stage: "composition",
+                                    message: "망원 reference-only fallback: \(expansion.fallbackReason ?? "expansion_unavailable")"
+                                ))
+                                return MultiPhotoMemoryResult(
+                                    take: staged.take,
+                                    manifest: MultiPhotoCaptureManifest(
+                                        takeID: staged.take.takeID,
+                                        plan: staged.take.plan,
+                                        commonStart: staged.take.commonStart,
+                                        phaseTimings: staged.phaseTimings,
+                                        assets: staged.take.assets,
+                                        lutConfiguration: lutConfiguration,
+                                        derivedAssets: derivativeResult.derivedAssets,
+                                        errors: errors
+                                    ),
+                                    dataByAssetID: staged.dataByAssetID,
+                                    dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
+                                )
+                            }
+                            let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
+                                + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
+                            guard retainedBytes <= maximumBytes,
+                                  expansion.data.count <= maximumBytes - retainedBytes else {
+                                throw MultiPhotoCompositionError.memoryLimitExceeded
+                            }
+                            compositionAssets.append(asset)
+                            dataByCompositionAssetID[asset.id] = expansion.data
+                        } catch {
+                            errors.append(MultiPhotoManifestError(
+                                assetID: staged.take.takeID,
+                                role: .backTelephoto,
+                                stage: "composition",
+                                message: error.localizedDescription
+                            ))
+                        }
+                    } else if compositionRequest.targetFOV == .ultraWide,
                        compositionRequest.calibration.version != "baseline-v1" {
                         do {
                             let fusion = try RearUltraWideDetailFusionCore().process(
