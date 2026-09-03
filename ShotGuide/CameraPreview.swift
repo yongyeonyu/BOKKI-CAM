@@ -3274,6 +3274,8 @@ struct DualAspectPreview: UIViewRepresentable {
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let overlayPhoto: CGImage?
+    let lutItem: CameraLUTItem?
+    let lutIntensity: Double
     let rotationAngle: CGFloat
     let configuration: DualAspectPreviewConfiguration
     let isInteractionEnabled: Bool
@@ -3286,6 +3288,8 @@ struct DualAspectPreview: UIViewRepresentable {
         gridLayers: [CameraGridLayer]? = nil,
         overlayDocument: OverlayVectorDocument? = nil,
         overlayPhoto: CGImage? = nil,
+        lutItem: CameraLUTItem? = nil,
+        lutIntensity: Double = 1,
         rotationAngle: CGFloat = 90,
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool = true,
@@ -3298,6 +3302,8 @@ struct DualAspectPreview: UIViewRepresentable {
             : [])
         self.overlayDocument = overlayDocument
         self.overlayPhoto = overlayPhoto
+        self.lutItem = lutItem
+        self.lutIntensity = lutIntensity
         self.rotationAngle = rotationAngle
         self.configuration = configuration
         self.isInteractionEnabled = isInteractionEnabled
@@ -3334,6 +3340,8 @@ struct DualAspectPreview: UIViewRepresentable {
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             overlayPhoto: overlayPhoto,
+            lutItem: lutItem,
+            lutIntensity: lutIntensity,
             rotationAngle: rotationAngle,
             configuration: configuration,
             isInteractionEnabled: isInteractionEnabled
@@ -3349,6 +3357,8 @@ struct DualAspectPreview: UIViewRepresentable {
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
             overlayPhoto: overlayPhoto,
+            lutItem: lutItem,
+            lutIntensity: lutIntensity,
             rotationAngle: rotationAngle,
             configuration: configuration,
             isInteractionEnabled: isInteractionEnabled
@@ -3396,6 +3406,8 @@ final class DualAspectPreviewView: UIView {
         gridLayers: [CameraGridLayer],
         overlayDocument: OverlayVectorDocument?,
         overlayPhoto: CGImage?,
+        lutItem: CameraLUTItem?,
+        lutIntensity: Double,
         rotationAngle: CGFloat,
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool
@@ -3419,6 +3431,8 @@ final class DualAspectPreviewView: UIView {
         horizontalPane.overlayDocument = overlayDocument
         verticalPane.overlayPhoto = overlayPhoto
         horizontalPane.overlayPhoto = overlayPhoto
+        verticalPane.configureLUT(item: lutItem, intensity: lutIntensity)
+        horizontalPane.configureLUT(item: lutItem, intensity: lutIntensity)
         self.rotationAngle = rotationAngle
         sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
@@ -3572,6 +3586,9 @@ final class DualAspectPreviewView: UIView {
 
         func render(
             _ source: CIImage,
+            lutItem: CameraLUTItem?,
+            lutIntensity: Double,
+            preparedLUTCube: CameraPreparedLUTCube?,
             cropCenter: DualAspectCropCenter,
             in view: MTKView
         ) -> Bool {
@@ -3582,7 +3599,16 @@ final class DualAspectPreviewView: UIView {
                   view.drawableSize.width > 0,
                   view.drawableSize.height > 0 else { return false }
             let destination = CGRect(origin: .zero, size: view.drawableSize)
-            let sourceExtent = source.extent.integral
+            let filtered = lutItem.flatMap {
+                CameraLUTRenderer.filteredImage(
+                    source,
+                    item: $0,
+                    intensity: lutIntensity,
+                    colorSpace: colorSpace,
+                    preparedCubeData: preparedLUTCube
+                )
+            } ?? source
+            let sourceExtent = filtered.extent.integral
             let targetRatio = destination.width / destination.height
             let sourceRatio = sourceExtent.width / max(sourceExtent.height, 1)
             let cropSize: CGSize
@@ -3599,7 +3625,7 @@ final class DualAspectPreviewView: UIView {
                 width: cropSize.width,
                 height: cropSize.height
             ).integral
-            let cropped = source.cropped(to: cropRect)
+            let cropped = filtered.cropped(to: cropRect)
             let normalized = cropped.transformed(by: CGAffineTransform(
                 translationX: -cropRect.minX,
                 y: -cropRect.minY
@@ -3638,6 +3664,9 @@ final class DualAspectPreviewView: UIView {
         private var inputFrameCount = 0
         private var renderedFrameCount = 0
         private var lastMetricsDate = Date()
+        private var lutItem: CameraLUTItem?
+        private var lutIntensity = 1.0
+        private var preparedLUTCube: CameraPreparedLUTCube?
         private var panStartCenter: DualAspectCropCenter?
         private var panGestureRecognizer: UIPanGestureRecognizer!
         var onCropCenterChanged: ((DualAspectCropCenter) -> Void)?
@@ -3760,6 +3789,25 @@ final class DualAspectPreviewView: UIView {
             }
         }
 
+        func configureLUT(item: CameraLUTItem?, intensity: Double) {
+            let clampedIntensity = min(max(intensity, 0), 1)
+            let itemChanged = lutItem?.id != item?.id
+                || (item != nil && preparedLUTCube == nil)
+            let intensityChanged = lutIntensity != clampedIntensity
+            lutItem = item
+            lutIntensity = clampedIntensity
+            if itemChanged {
+                preparedLUTCube = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
+            }
+            if itemChanged || intensityChanged {
+                metalView.setNeedsDisplay()
+                CameraDiagnostics.shared.record("dual_aspect_lut_preview_configuration_changed", fields: [
+                    "lut": item?.id ?? "none",
+                    "intensity": String(format: "%.3f", clampedIntensity)
+                ])
+            }
+        }
+
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             view.setNeedsDisplay()
         }
@@ -3771,7 +3819,15 @@ final class DualAspectPreviewView: UIView {
             let inputFrames = inputFrameCount
             drawRequestPending = false
             stateLock.unlock()
-            guard let image, renderer.render(image, cropCenter: cropCenter, in: view) else { return }
+            guard let image,
+                  renderer.render(
+                      image,
+                      lutItem: lutItem,
+                      lutIntensity: lutIntensity,
+                      preparedLUTCube: preparedLUTCube,
+                      cropCenter: cropCenter,
+                      in: view
+                  ) else { return }
             renderedFrameCount += 1
             if !didReportFirstRenderedFrame {
                 didReportFirstRenderedFrame = true

@@ -175,6 +175,8 @@ struct GuideEditorView: View {
                             gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             overlayPhoto: activeOverlayPhoto,
+                            lutItem: camera.activeDualPreviewLUT,
+                            lutIntensity: camera.lutIntensity,
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             isInteractionEnabled: !camera.isRecording && !camera.isBusy,
