@@ -1,8 +1,9 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 22:49 KST
-Source baseline: `main@5fcb065` (`origin/main` matched; photo cancellation, recording interruption finalization, start callback gate, focus-lock callback timeout, and burst lifecycle recovery included)
-Release artifact: `ShotGuide 1.0.0 (64)` from current main source `5fcb065ad16ce0d2d1571c32128e5e07c4bc822c`
+Updated: 2026-09-03 22:56 KST
+Source implementation baseline: `main@5fcb065` (photo cancellation, recording interruption finalization, start callback gate, focus-lock callback timeout, and burst lifecycle recovery included)
+Documentation/release tip: `main@becc14b` (`origin/main` matched)
+Release artifact: `ShotGuide 1.0.0 (64)` from source implementation baseline `5fcb065ad16ce0d2d1571c32128e5e07c4bc822c`
 
 ## Evidence rules
 
