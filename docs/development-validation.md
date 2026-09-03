@@ -1,19 +1,19 @@
 # ShotGuide development validation
 
 Updated: 2026-09-03
-Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`
+Requests: `REVIEW8271`, `MCOPT82901`, `REL29NEXT1`, `TFREL90301`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `CRETXT8271`, `PKG904X001`
 
 ## Current release evidence
 
 - Source was validated from `main`; the final pushed SHA must always be read back with `git rev-parse HEAD` and compared with `origin/main`.
-- Current canonical source: `main@d1b4fc2fca7b7fcf1e23d1767ada90bda8a7b2d9`, pushed and matched to `origin/main`. Build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
+- Current canonical source: `main@b276355` (full SHA must be read back live), pushed and matched to `origin/main`. The Creator settings duplicate script editor was removed at `6912ac6`; build 62 remains a release artifact from app source `28bd9f36c40071d941780fa26224d47e98826570`.
 - Current release: `ShotGuide 1.0.0 (62)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301.xcarchive`; Distribution IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build62-UIAUD90301-IPA-Export/ShotGuide.ipa`.
 - Build 62 IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
 - Build 62 ASC readback: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, build `62`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
 - Build 61 remains archived at `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`; its ASC delivery UUID was `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`.
 - Build 62 `ShotGuide Internal` association was written with ASC REST `204`; a follow-up `200` readback shows build 62 in the group list (`56` builds total) and one beta tester. The ASC UI tester screen was not available for this command-line run and remains a separate visual gate.
 - iPad Pro 12.9-inch 6th generation received the archived build 62 app and `device info apps` read back `com.taption.shotguide 1.0.0 (62)`; launch PID `12963` was observed and then terminated. This is install/launch evidence only, not a new sensor or touch result.
-- iPad physical XCTest: photo, video, LUT/orientation `3/3` pass with portrait `2048×2732` screenshot evidence. iPhone follow-up `IPH904XCT3` photo and `IPH904XCT4` video each passed `1/1`; `IPH904XCT5` sensor/mode/LUT retry stopped before the test body because the iPhone was locked (`Unlock ... iPhone to Continue`), so no sensor/mode/LUT pass is claimed from it.
+- iPad physical XCTest: ordinary photo and video shutter selectors each passed `1/1` with Photos/MOV readback in the retained bundles recorded by `test.md`; the latest iPad UI/capability automation retries stopped before the test body with `Timed out while enabling automation mode`, so no current iPad LUT/orientation/accessibility pass is claimed from those retries. iPhone follow-up `IPH904XCT3` photo and `IPH904XCT4` video each passed `1/1`; `IPH904XCT5` sensor/mode/LUT retry stopped before the test body because the iPhone was locked (`Unlock ... iPhone to Continue`), so no sensor/mode/LUT pass is claimed from it.
 - Historical iPad capability/UI XCTest summary: capability/resource/sensor and available-mode/source-control/shutter-label checks were previously reported as `3/3` on `main@c3fea40`; their raw result bundles were removed by cleanup `CLN904X001`, so the summary is not current evidence and must be rerun. The recorded readback was iPad `state=ready`, physical 4/virtual 2, MultiCam set 7, single rear 4K60, rear MultiCam 4K60 unavailable, tier maximum, buffer 8, encoder 2.
 - Historical iPad overlay XCTest summary: `GRDMX8311` shape editor and `GRDPH9042X` photo fixture/drawing/50% preview/save/photo removal/relaunch flow were previously reported as passing; raw result bundles were removed by cleanup `CLN904X001`, so both exercised gates require rerun. The prior note about the native Menu row hit-test clipping remains a design observation, not current result evidence.
 - iPad shutter XCTest: photo `1/1` (`/private/tmp/IPADBTNFIX8311-photo-r1.xcresult`) verified a real center tap, `state=completed;kind=photo`, Photos original save, preview return, and `errorCount=0`; video `1/1` (`/private/tmp/IPADBTNFIX8311-video-r1.xcresult`) verified center-tap recording entry/exit and validated MOV/audio/PTS readback. Current iPhone follow-ups `IPH904XCT3` photo and `IPH904XCT4` video also passed `1/1` each in `/private/tmp/IPH904XCT3-photo.xcresult` and `/private/tmp/IPH904XCT4-video.xcresult`, with Photos-original/dataBytes and MOV/audio/PTS readback. iPhone sensor/whole-mode/LUT/orientation and long-duration thermal/quality gates remain separate.
@@ -46,11 +46,12 @@ Physical-device gate ledger: [`test.md`](../test.md) records device state, actua
 
 Passed:
 
-- `swift test --package-path ShotGuideCameraKit`: 59 tests, 0 failures.
+- `swift test --package-path ShotGuideCameraKit`: 120 tests, 0 failures in the current `PKG904X001` run.
 - Generic iOS Debug app build with `CODE_SIGNING_ALLOWED=NO`.
 - Generic iOS Debug UI `build-for-testing` with `CODE_SIGNING_ALLOWED=NO`.
 - Signed Debug device build for the iPhone destination.
 - `git diff --check`.
+- Seven local Swift packages passed `199/199` on current main (`PKG904X001`): CameraContracts 31, CameraEngineKit 19, CameraLUTKit 10, CameraOverlayKit 5, CameraPreviewKit 2, CameraQualityKit 12, and ShotGuideCameraKit 120.
 
 Separate target note:
 

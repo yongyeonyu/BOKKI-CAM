@@ -3,7 +3,7 @@
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
 - 인계 ID: `MUL831ORI1`
-- 갱신일: 2026-09-03 10:20 KST
+- 갱신일: 2026-09-03 14:40 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `d1b4fc2fca7b7fcf1e23d1767ada90bda8a7b2d9`; build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `b276355` (다음 채팅 시작 시 full SHA live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -39,7 +39,7 @@
 - `MICWF82701` iPad 일반 비디오 waveform/finalization도 `1/1`(`/private/tmp/MERGE904-video-waveform.xcresult`) 통과했다.
 - `MICWF82701`·`DRECQ827A1` iPad Dual Capture도 전·후면·미사용 3개 audio lane 표시 `1/1`(`/private/tmp/MERGE904-dual-audio-lanes-r2.xcresult`) 및 실제 녹화 waveform 유지·finalization `1/1`(`/private/tmp/MERGE904-dual-recording-r2.xcresult`)을 통과했다. 독립 front/back 결과·각 route 동기·외장 route와 장시간 저장물은 별도다.
 - `DRECQ827A1` iPad 전·후면별 format summary와 메뉴 노출 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 front/back 결과·각 route 동기·외장 route와 장시간 저장물은 별도다.
-- `CAMUI82905` iPad photo shutter-label/resource·Creator·album/relaunch UI smoke 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. time-lapse layout result는 보존되어 있다.
+- `CAMUI82905` iPad photo shutter-label/resource·Creator·album/relaunch UI smoke 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. latest iPad UI/capability automation retries also stopped before the test body with `Timed out while enabling automation mode`; time-lapse layout result는 보존되어 있다.
 - `CAM91BEN01` iPad 현재 노출 모드 순차 전환·mode readback·graph idle 복귀 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. iPhone 센서/AF와 capability가 없는 MultiPhoto 4-role은 별도 미완료다.
 - `DUA831CFG1` iPad Dual Aspect source-controls 과거 raw result는 `CLN904X001`에서 삭제되어 현재 증거로 사용하지 않는다. 독립 output save와 미지원 조합은 별도 검증한다.
 - `UIAUD90301` 후속 iPad UI audit은 접근성 XXXL portrait, landscape readback, Dual Aspect source controls, Dual Capture audio lanes, Time-lapse preview를 `4/4`(`/private/tmp/UIAUD903-final-ui.xcresult`) 통과했다. mode rail 부분 라벨과 원형 PiP 확대 경계 이탈을 수정했고 compact audio/layout UI의 Dynamic Type 줄임표·겹침도 해소했다. 최종 2048×2732 캡처는 `/private/tmp/UIAUD903-final-attachments`에 export했다. mode/capture 접근성 semantic tree는 readback했지만 실제 VoiceOver 실행·읽기 순서는 별도 수동 gate다.
