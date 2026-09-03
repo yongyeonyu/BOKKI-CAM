@@ -53,6 +53,7 @@
 - `LSTSCR8291` simulator verification passed `1/1` on `LST904X001-iPhone16Pro` (iOS 26.5) at `/private/tmp/LST904X007-video-format-scroll.xcresult`; the retained menu screenshot shows the scrolled `2160 × 3840 · 9:16` last row with checkmark, and the post-selection control readback shows the requested value with simulator fallback. Physical iPad last-item scroll/select remains open.
 - `CRETXT8271` current-main iPad Simulator retry `/tmp/CRETXT90401-r1.xcresult` reached the test body but failed because the software keyboard did not appear after tapping `shotguide.creator.editor`; do not count it as a pass. The retained iPhone Simulator run remains the safe-area/keyboard-dismiss evidence.
 - `CRE904X003` current-main iPhone 17 Pro Simulator retry `/private/tmp/CRETXT90401-iphone.xcresult` reached the test body but also failed because the software keyboard did not appear after tapping `shotguide.creator.editor` (`1 failed / 0 passed`); do not count it as a pass. The historical iPhone 16 Pro Simulator run remains the safe-area/keyboard-dismiss evidence.
+- `CRE904X004` repeated the same current-main iPhone 17 Pro Simulator selector after a clean simulator boot at `/private/tmp/CRETXT90401-iphone-r2.xcresult` and reproduced the keyboard-not-appearing failure (`1 failed / 0 passed`); do not count it as a pass.
 
 ## 다음 원자 아이템
 
