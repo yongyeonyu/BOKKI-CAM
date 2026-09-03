@@ -1,7 +1,7 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 19:28 KST
-Source baseline: `main@4eeaf67` (`origin/main` matched; SENMAX9041 runtime negotiation included)
+Updated: 2026-09-03 19:43 KST
+Source baseline: `main@3a6b806` (`origin/main` pending final push readback; SENMAX9041 runtime negotiation and PIPAUD9041 circular PiP normalization included)
 Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780fa26224d47e98826570`
 
 ## Evidence rules
@@ -13,6 +13,7 @@ Release artifact: `ShotGuide 1.0.0 (62)` from app source `28bd9f36c40071d941780f
 - `SIMUI90425` ran the remaining iPad Simulator UI selectors on `DFNOUT0903` from source `main@4eeaf67`: launch surface, ride HUD, fullscreen bottom controls, video audio-setting omission, Advanced Analysis labels, Creator keyboard/safe-area editor, compact Dual Capture labels, and both vertical audio-meter checks passed `9/9` in `/private/tmp/SIMUI90425-r2-ipad.xcresult`. This closes those Simulator-only selectors; physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight gates remain separate.
 
 - `SIMUI90426` ran the complete default `ShotGuideUITests` plan on iPad Simulator `DFNOUT0903` from source `main@4eeaf67`: `59` tests executed, `38` capability/device-gated tests skipped, and `0` failures in `/private/tmp/SIMUI90425-full-ipad.xcresult`. All Simulator-eligible UI selectors, including Creator editor, overlay/grid, mode rail, orientation readback, resource panel, Ride HUD, and format-list scroll, passed; skipped physical sensor, recording, Photos, VoiceOver runtime, thermal, and soak gates remain separate.
+- `PIPAUD9041` ran on iPad Simulator `DFNOUT0903` from source `main@3a6b806`: circular PiP safe-bound and square-normalization selectors passed `2/2` with `0` failures in `/private/tmp/PIPAUD9041-ipad.xcresult`. Circular pan/pinch/focus exterior hit-testing and persisted square geometry are covered; common crop-transform/compositor/export and physical black-pixel/touch/save gates remain separate.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.

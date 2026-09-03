@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `SIMUI90426`
-- 갱신일: 2026-09-03 19:28 KST
+- 인계 ID: `PIPAUD9041`
+- 갱신일: 2026-09-03 19:43 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,7 +18,7 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA: `4eeaf67` (full SHA `4eeaf6713c9be77095d752f6b2286d95028e33be`, 다음 채팅 시작 시 live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
+- current canonical main SHA: `3a6b806` (다음 채팅 시작 시 `git rev-parse HEAD`·`origin/main` live readback); Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`이며 build 62 archive/export는 release source `28bd9f36c40071d941780fa26224d47e98826570`의 source state에서 생성했다.
 - 앱·Capture Extension·Controls Extension·Watch는 build 62 release artifact 기준 `1.0.0 (62)`이다.
 - build 62 Distribution export와 ASC processing은 통과했다. ASC REST `POST 204`로 `ShotGuide Internal`에 연결했고, 후속 `GET 200`에서 그룹 빌드 56개·build 62 포함·beta tester 1명을 readback했다. ASC UI tester screen readback만 별도다.
 
@@ -67,6 +67,8 @@
 - `SENMAX9041` connected `DualSensorVideoNegotiator` to `MultiCamCaptureService` and was pushed in source commit `4eeaf6713c9be77095d752f6b2286d95028e33be`; front/back format IDs and frame durations are applied independently, with existing cost-aware fallback retained. `DualCameraEngineTests` passed `20/20`, `CameraFeatureModelsTests` passed `113/113` in `/private/tmp/SENMAX90401-tests-r2.xcresult`, and full `ShotGuideTests` passed `153/153` in `/private/tmp/SENMAX90401-full-app.xcresult`. Physical active-format, encoded output, writer PTS/bitrate, cost, thermal, and Photos readback remains next.
 - `SIMUI90425` ran nine remaining iPad Simulator selectors from `main@4eeaf67` and passed `9/9` in `/private/tmp/SIMUI90425-r2-ipad.xcresult`, covering launch/HUD, bottom controls, audio-setting omission, Advanced Analysis labels, Creator editor keyboard/safe-area, compact Dual Capture labels, and vertical audio meters. Physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight readback remains next.
 - `SIMUI90426` ran the complete default `ShotGuideUITests` plan on iPad Simulator `DFNOUT0903` from `main@4eeaf67`: `59` executed, `38` physical-device/explicit-plan skips, `0` failures in `/private/tmp/SIMUI90425-full-ipad.xcresult`. All Simulator-eligible UI selectors passed; physical touch, VoiceOver runtime, sensor, recording, Photos, thermal, and TestFlight readback remains next.
+
+`PIPAUD9041` ran the iPad Simulator circular PiP geometry selectors `2/2` on `DFNOUT0903` in `/private/tmp/PIPAUD9041-ipad.xcresult`; square persistence and safe bounds passed, while common export/compositor and physical circular touch/pixel/save gates remain next.
 
 ## 다음 원자 아이템
 
