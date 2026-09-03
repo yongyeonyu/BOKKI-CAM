@@ -110,6 +110,30 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30AUD01-video-settings-without-audio-toggle")
     }
 
+    func testAdvancedAnalysisControlsShowTextLabelsOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "분석 도구 텍스트 노출은 simulator에서 확인합니다.")
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let advanced = app.buttons["고급 설정"]
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        advanced.tap()
+
+        for label in ["히스토그램", "제브라", "포커스 피킹", "웨이브폼", "RGB 퍼레이드", "벡터스코프"] {
+            let control = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", label))
+                .firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 5), "분석 도구 텍스트 누락: \(label)")
+        }
+        keepScreenshot("ADTXT82701-analysis-controls-with-text")
+    }
+
     func testTopControlsShareOneAlignedRowOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "Top control geometry check is simulator-only.")
         app.launchArguments = [
