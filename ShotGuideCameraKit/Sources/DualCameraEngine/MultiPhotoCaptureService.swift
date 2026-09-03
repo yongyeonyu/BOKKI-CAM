@@ -1457,6 +1457,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             var compositionAssets: [MultiPhotoCompositionAsset] = []
             var dataByCompositionAssetID: [String: Data] = [:]
             var fusionProvenance: RearUltraWideFusionProvenance?
+            var compositionProvenance: MultiPhotoFusionProvenance?
             if let compositionRequest {
                 let requiredRoles: Set<MultiCameraRole> = [
                     .backUltraWide,
@@ -1512,6 +1513,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                 calibration: compositionRequest.calibration,
                                 outputFormat: outputFormat
                             )
+                            compositionProvenance = expansion.provenance.manifestRecord
                             guard expansion.isDerived, let asset = expansion.asset else {
                                 errors.append(MultiPhotoManifestError(
                                     assetID: staged.take.takeID,
@@ -1529,7 +1531,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                         assets: staged.take.assets,
                                         lutConfiguration: lutConfiguration,
                                         derivedAssets: derivativeResult.derivedAssets,
-                                        errors: errors
+                                        errors: errors,
+                                        fusionProvenance: compositionProvenance
                                     ),
                                     dataByAssetID: staged.dataByAssetID,
                                     dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID
@@ -1561,6 +1564,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                 outputFormat: outputFormat
                             )
                             fusionProvenance = fusion.provenance
+                            compositionProvenance = fusion.provenance.manifestRecord
                             guard fusion.isDerived, let asset = fusion.asset else {
                                 errors.append(MultiPhotoManifestError(
                                     assetID: staged.take.takeID,
@@ -1579,7 +1583,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                         lutConfiguration: lutConfiguration,
                                         derivedAssets: derivativeResult.derivedAssets,
                                         errors: errors,
-                                        fusionProvenance: fusionProvenance?.manifestRecord
+                                        fusionProvenance: compositionProvenance
                                     ),
                                     dataByAssetID: staged.dataByAssetID,
                                     dataByDerivedAssetID: derivativeResult.dataByDerivedAssetID,
@@ -1648,7 +1652,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 derivedAssets: derivativeResult.derivedAssets,
                 compositionAssets: compositionAssets.isEmpty ? nil : compositionAssets,
                 errors: errors,
-                fusionProvenance: fusionProvenance?.manifestRecord
+                fusionProvenance: compositionProvenance
             )
             return MultiPhotoMemoryResult(
                 take: staged.take,
