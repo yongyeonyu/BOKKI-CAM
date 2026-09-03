@@ -61,6 +61,7 @@
 
 - `SIM904X012` full iPad Simulator UI-class run on `main@dcc7320` was interrupted at `testModeNavigationSmoke` during the system status-alert confirmation tap; partial `/private/tmp/SIM904X012-ipad.xcresult` recorded `8 passed / 16 skipped / 1 canceled` of 25 started tests. Treat as partial evidence only.
 - `SIM904X016` iPad Simulator UI smoke batch was interrupted after 13 individual selectors passed during result finalization; `/private/tmp/SIM904X016-ipad.xcresult` records 13 passes and 1 canceled selector. The canceled video-format picker passed separately in `/private/tmp/SIM904X017-ipad.xcresult` (`1/1`), and the two selectors not reached by the interruption passed in `/private/tmp/SIM904X018-ipad.xcresult` (`2/2`), closing all 16 selected Simulator smoke selectors individually. Treat the interrupted batch as partial evidence, and keep physical touch/sensor/VoiceOver/thermal/TestFlight gates separate.
+- `SIM904X020` passed the iPad Simulator overlay-photo editor selector `1/1`; `SIM904X021` passed the photo mode-picker geometry/swipe selector `1/1`. The `SIM904X019` group retry stalled during repeated mode-drag launch waits and was interrupted without a valid result bundle; do not count it as a pass.
 
 ## 다음 원자 아이템
 
