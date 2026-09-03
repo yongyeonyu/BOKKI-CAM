@@ -4634,6 +4634,18 @@ actor MultiCamCaptureService {
         })
     }
 
+    private static func sensorVideoCapability(for device: AVCaptureDevice) -> SensorVideoCapability {
+        let stream = streamCapability(for: device)
+        return SensorVideoCapability(
+            deviceID: stream.deviceID,
+            position: stream.position == .front ? .front : .back,
+            lensKind: CameraCore.CameraLensKind(
+                rawValue: CameraHardwareDiscovery.sensorKind(for: device.deviceType).rawValue
+            ) ?? .unknown,
+            formats: stream.formats
+        )
+    }
+
     private static func streamCapability(for device: AVCaptureDevice) -> DualCaptureStreamCapability {
         let formats = device.formats.enumerated().compactMap { index, format -> SensorVideoFormat? in
             guard format.isMultiCamSupported else { return nil }
@@ -4792,17 +4804,51 @@ actor MultiCamCaptureService {
             frameRate: requested.frameRate(for: .back),
             codec: requested.codec
         )
-        let frontOptions = Self.rankedFallbacks(
-            for: frontRequest,
-            options: Self.streamVideoOptions(device: front)
+        let negotiated = DualSensorVideoNegotiator().negotiate(
+            front: Self.sensorVideoCapability(for: front),
+            back: Self.sensorVideoCapability(for: back),
+            frontRequest: SensorVideoRequest(
+                width: frontRequest.resolution.isAutomatic ? nil : frontRequest.resolution.width,
+                height: frontRequest.resolution.isAutomatic ? nil : frontRequest.resolution.height,
+                frameRate: frontRequest.frameRate
+            ),
+            backRequest: SensorVideoRequest(
+                width: backRequest.resolution.isAutomatic ? nil : backRequest.resolution.width,
+                height: backRequest.resolution.isAutomatic ? nil : backRequest.resolution.height,
+                frameRate: backRequest.frameRate
+            )
         )
-        let backOptions = Self.rankedFallbacks(
-            for: backRequest,
-            options: Self.streamVideoOptions(device: back)
-        )
-        guard !frontOptions.isEmpty, !backOptions.isEmpty else {
+        guard let negotiated,
+              let negotiatedFrontFormat = Self.format(on: front, matching: negotiated.front.formatID),
+              let negotiatedBackFormat = Self.format(on: back, matching: negotiated.back.formatID) else {
             throw CaptureError.unsupported("요청한 전·후면 MultiCam 해상도와 FPS를 적용할 수 없습니다.")
         }
+        let negotiatedFrontOption = DualCaptureVideoOption(
+            resolution: CaptureVideoResolution(
+                width: negotiated.front.width,
+                height: negotiated.front.height
+            ),
+            frameRate: negotiated.front.frameRate,
+            width: negotiated.front.width,
+            height: negotiated.front.height
+        )
+        let negotiatedBackOption = DualCaptureVideoOption(
+            resolution: CaptureVideoResolution(
+                width: negotiated.back.width,
+                height: negotiated.back.height
+            ),
+            frameRate: negotiated.back.frameRate,
+            width: negotiated.back.width,
+            height: negotiated.back.height
+        )
+        let frontOptions = [negotiatedFrontOption] + Self.rankedFallbacks(
+            for: frontRequest,
+            options: Self.streamVideoOptions(device: front)
+        ).filter { $0 != negotiatedFrontOption }
+        let backOptions = [negotiatedBackOption] + Self.rankedFallbacks(
+            for: backRequest,
+            options: Self.streamVideoOptions(device: back)
+        ).filter { $0 != negotiatedBackOption }
         let codec: CaptureVideoCodec = requested.codec == .proRes422 ? .hevc : requested.codec
         let planKey = Self.formatPlanKey(
             front: front,
@@ -4924,18 +4970,22 @@ actor MultiCamCaptureService {
         }
         for (_, _, _, frontOption, backOption) in candidatePairs where selected == nil {
             try await checkpoint()
-            let frontFormats = Self.matchingMultiCamFormats(
-                on: front,
-                width: frontOption.width,
-                height: frontOption.height,
-                frameRate: frontOption.frameRate
-            )
-            let backFormats = Self.matchingMultiCamFormats(
-                on: back,
-                width: backOption.width,
-                height: backOption.height,
-                frameRate: backOption.frameRate
-            )
+            let frontFormats = frontOption == negotiatedFrontOption
+                ? [negotiatedFrontFormat]
+                : Self.matchingMultiCamFormats(
+                    on: front,
+                    width: frontOption.width,
+                    height: frontOption.height,
+                    frameRate: frontOption.frameRate
+                )
+            let backFormats = backOption == negotiatedBackOption
+                ? [negotiatedBackFormat]
+                : Self.matchingMultiCamFormats(
+                    on: back,
+                    width: backOption.width,
+                    height: backOption.height,
+                    frameRate: backOption.frameRate
+                )
             var best: (
                 front: AVCaptureDevice.Format,
                 back: AVCaptureDevice.Format,
@@ -5149,7 +5199,7 @@ actor MultiCamCaptureService {
         )
         let frontDimensions = CMVideoFormatDescriptionGetDimensions(selected.frontFormat.formatDescription)
         let backDimensions = CMVideoFormatDescriptionGetDimensions(selected.backFormat.formatDescription)
-        var fallbackReasons: [String] = []
+        var fallbackReasons = negotiated.fallbackReasons
         if pixelFormat == nil {
             fallbackReasons.append("pixel_format_fallback_native")
         }
