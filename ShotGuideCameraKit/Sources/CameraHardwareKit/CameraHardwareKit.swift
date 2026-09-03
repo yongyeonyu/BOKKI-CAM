@@ -226,13 +226,18 @@ public enum CameraHardwareDiscovery {
                   let minimumFrameRate = ranges.map(\.minFrameRate).min(),
                   let maximumFrameRate = ranges.map(\.maxFrameRate).max(),
                   maximumFrameRate > 0 else { return nil }
+#if os(iOS) || os(tvOS)
+            let supportsHDR = format.isVideoHDRSupported
+#else
+            let supportsHDR = false
+#endif
             return VideoFormat(
                 id: "format-\(index)-\(dimensions.width)x\(dimensions.height)-\(maximumFrameRate)",
                 width: Int(dimensions.width),
                 height: Int(dimensions.height),
                 minimumFrameRate: minimumFrameRate,
                 maximumFrameRate: maximumFrameRate,
-                supportsHDR: format.isVideoHDRSupported
+                supportsHDR: supportsHDR
             )
         }
         let ranges = device.formats.flatMap(\.videoSupportedFrameRateRanges)
