@@ -50,6 +50,8 @@ actor CameraCaptureService {
     private var photoContinuation: CheckedContinuation<CaptureResult, Error>?
     private var photoCaptureTimeoutTask: Task<Void, Never>?
     private var movieDelegate: MovieRecordingDelegate?
+    private var movieStartContinuation: CheckedContinuation<Void, Error>?
+    private var movieStartTimeoutTask: Task<Void, Never>?
     private var movieContinuation: CheckedContinuation<CaptureResult, Error>?
     private var movieStopTimeoutTask: Task<Void, Never>?
     private var timeLapseRecorder: TimeLapseRecordingCoordinator?
@@ -68,6 +70,7 @@ actor CameraCaptureService {
     private var sensorRegistryGeneration: UInt64 = 0
     private var zoomOperationGeneration: UInt64 = 0
     private static let photoCaptureTimeoutNanoseconds: UInt64 = 30_000_000_000
+    private static let movieStartTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
     nonisolated static func requestsDepthData(for mode: CameraMode) -> Bool {
@@ -87,6 +90,8 @@ actor CameraCaptureService {
     deinit {
         photoCaptureTimeoutTask?.cancel()
         photoContinuation?.resume(throwing: CaptureError.cancelled)
+        movieStartTimeoutTask?.cancel()
+        movieStartContinuation?.resume(throwing: CaptureError.cancelled)
         movieStopTimeoutTask?.cancel()
         movieContinuation?.resume(throwing: CaptureError.cancelled)
         timeLapseRecorder?.cancel()
@@ -451,6 +456,10 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("photo_capture_cancelled_for_graph_reset")
             completePhotoCapture(.failure(CaptureError.cancelled))
         }
+        if movieStartContinuation != nil {
+            CameraDiagnostics.shared.record("recording_start_cancelled_for_graph_reset")
+            completeMovieStart(.failure(CaptureError.cancelled))
+        }
         if session.isRunning { session.stopRunning() }
         timeLapseRecorder?.cancel()
         timeLapseRecorder = nil
@@ -480,6 +489,9 @@ actor CameraCaptureService {
         photoCaptureTimeoutTask?.cancel()
         photoCaptureTimeoutTask = nil
         movieDelegate = nil
+        movieStartContinuation = nil
+        movieStartTimeoutTask?.cancel()
+        movieStartTimeoutTask = nil
         movieContinuation = nil
         movieStopTimeoutTask?.cancel()
         movieStopTimeoutTask = nil
@@ -1305,17 +1317,48 @@ actor CameraCaptureService {
             lifecycle = .recording
             return
         }
-        let delegate = MovieRecordingDelegate { [weak self] url, error in
-            Task { [weak self] in
-                await self?.finishRecording(url: url, error: error)
+        let delegate = MovieRecordingDelegate(
+            didStart: { [weak self] in
+                Task { await self?.completeMovieStart(.success(())) }
+            },
+            didFinish: { [weak self] url, error in
+                Task { [weak self] in
+                    await self?.finishRecording(url: url, error: error)
+                }
             }
-        }
+        )
         movieDelegate = delegate
         recordingSettings = currentSettings
         recordingURL = url
         configureMovieOutput(for: requested)
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
-        movieOutput.startRecording(to: url, recordingDelegate: delegate)
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await withCheckedThrowingContinuation { continuation in
+                    movieStartContinuation = continuation
+                    movieStartTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
+                        do {
+                            try await Task.sleep(nanoseconds: Self.movieStartTimeoutNanoseconds)
+                        } catch {
+                            return
+                        }
+                        guard !Task.isCancelled else { return }
+                        await self?.movieRecordingStartTimedOut()
+                    }
+                    movieOutput.startRecording(to: url, recordingDelegate: delegate)
+                }
+            }, onCancel: { [weak self] in
+                Task { await self?.cancelMovieStart() }
+            })
+        } catch {
+            if movieOutput.isRecording {
+                movieOutput.stopRecording()
+            } else {
+                Self.removeFailedRecording(at: url, stage: "start")
+            }
+            lifecycle = .failed
+            throw error
+        }
         lifecycle = .recording
     }
 
@@ -3557,7 +3600,23 @@ actor CameraCaptureService {
     }
 
     private func finishRecording(url: URL?, error: Error?) {
-        guard movieContinuation != nil else { return }
+        if movieStartContinuation != nil {
+            let startError = error.map {
+                CaptureError.captureFailed($0.localizedDescription)
+            } ?? CaptureError.captureFailed("녹화가 시작되기 전에 종료되었습니다.")
+            completeMovieStart(.failure(startError))
+        }
+        guard movieContinuation != nil else {
+            if let recordingURL {
+                Self.removeFailedRecording(at: recordingURL, stage: "start")
+            }
+            movieDelegate = nil
+            recordingSettings = nil
+            recordingURL = nil
+            recordingMetadataSnapshot = nil
+            lifecycle = .failed
+            return
+        }
         let result: Result<CaptureResult, Error>
         if let error {
             result = .failure(CaptureError.captureFailed(error.localizedDescription))
@@ -3594,6 +3653,30 @@ actor CameraCaptureService {
         completeMovieRecording(
             .failure(CaptureError.captureFailed("동영상 녹화 종료 시간이 초과되었습니다."))
         )
+    }
+
+    private func movieRecordingStartTimedOut() {
+        guard movieStartContinuation != nil else { return }
+        CameraDiagnostics.shared.record("recording_start_timed_out", fields: [
+            "timeout_seconds": "10"
+        ])
+        completeMovieStart(
+            .failure(CaptureError.captureFailed("동영상 녹화 시작 시간이 초과되었습니다."))
+        )
+    }
+
+    private func cancelMovieStart() {
+        guard movieStartContinuation != nil else { return }
+        CameraDiagnostics.shared.record("recording_start_cancelled")
+        completeMovieStart(.failure(CaptureError.cancelled))
+    }
+
+    private func completeMovieStart(_ result: Result<Void, Error>) {
+        guard let continuation = movieStartContinuation else { return }
+        movieStartContinuation = nil
+        movieStartTimeoutTask?.cancel()
+        movieStartTimeoutTask = nil
+        continuation.resume(with: result)
     }
 
     private func photoCaptureTimedOut() {
@@ -4580,11 +4663,24 @@ private final class AudioWaveformSampleBufferDelegate: NSObject, AVCaptureAudioD
 }
 
 private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelegate {
-    private let completion: (URL?, Error?) -> Void
+    private let didStart: () -> Void
+    private let didFinish: (URL?, Error?) -> Void
 
-    init(completion: @escaping (URL?, Error?) -> Void) {
-        self.completion = completion
+    init(
+        didStart: @escaping () -> Void,
+        didFinish: @escaping (URL?, Error?) -> Void
+    ) {
+        self.didStart = didStart
+        self.didFinish = didFinish
         super.init()
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didStartRecordingTo outputFileURL: URL,
+        from connections: [AVCaptureConnection]
+    ) {
+        didStart()
     }
 
     func fileOutput(
@@ -4593,6 +4689,6 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
         from connections: [AVCaptureConnection],
         error: Error?
     ) {
-        completion(outputFileURL, error)
+        didFinish(outputFileURL, error)
     }
 }

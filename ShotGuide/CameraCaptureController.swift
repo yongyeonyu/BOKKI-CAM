@@ -5351,7 +5351,6 @@ final class CameraCaptureController: ObservableObject {
         ])
         let task = Task { [weak self] in
             guard let self else { return }
-            var backendStarted = false
             do {
                 audioWaveformSeenRoles.removeAll()
                 await applyVideoRotation(
@@ -5385,7 +5384,6 @@ final class CameraCaptureController: ObservableObject {
                         metadataSnapshot: metadataSnapshot
                     )
                 }
-                backendStarted = true
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else {
                     throw CancellationError()
@@ -5412,12 +5410,10 @@ final class CameraCaptureController: ObservableObject {
                     "generation": String(generation)
                 ])
             } catch is CancellationError {
-                if backendStarted {
-                    await discardStartedRecording(
-                        usesIndependentDualAspect: usesIndependentDualAspect,
-                        usesMultiCam: usesMultiCam
-                    )
-                }
+                await discardStartedRecording(
+                    usesIndependentDualAspect: usesIndependentDualAspect,
+                    usesMultiCam: usesMultiCam
+                )
                 await captureSessionCoordinator.markRecordingFinished(
                     generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                 )
@@ -5442,12 +5438,10 @@ final class CameraCaptureController: ObservableObject {
                     "generation": String(generation)
                 ])
             } catch {
-                if backendStarted {
-                    await discardStartedRecording(
-                        usesIndependentDualAspect: usesIndependentDualAspect,
-                        usesMultiCam: usesMultiCam
-                    )
-                }
+                await discardStartedRecording(
+                    usesIndependentDualAspect: usesIndependentDualAspect,
+                    usesMultiCam: usesMultiCam
+                )
                 await captureSessionCoordinator.markRecordingFinished(
                     generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                 )
