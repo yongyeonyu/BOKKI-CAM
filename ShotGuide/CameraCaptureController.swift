@@ -1899,7 +1899,6 @@ final class CameraCaptureController: ObservableObject {
 
     func setMode(_ mode: CameraMode) {
         if isBusy,
-           !isModeTransitioning,
            !isRecording,
            !isPanoramaCapturing,
            availableModes.contains(mode) {
