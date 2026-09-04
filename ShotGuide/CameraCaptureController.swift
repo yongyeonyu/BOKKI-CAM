@@ -1994,7 +1994,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
-        if isBusy && !isModeTransitioning && needsReconfiguration {
+        if isBusy && needsReconfiguration {
             deferCameraControl(.settings(updated))
             return
         }
@@ -4700,7 +4700,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
         let updated = updated.enforcingAudioPolicy()
-        guard !(isBusy && !isModeTransitioning && requiresReconfiguration) else { return }
+        guard !(isBusy && requiresReconfiguration) else { return }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode
             || previousSettings.videoResolution != updated.videoResolution
