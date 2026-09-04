@@ -691,6 +691,7 @@ final class CameraCaptureController: ObservableObject {
     )
     @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
     @Published private(set) var dualPreviewGeneration = 0
+    @Published private(set) var singlePreviewGeneration = 0
     @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
     @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
@@ -4455,6 +4456,9 @@ final class CameraCaptureController: ObservableObject {
         ))
         let sessionSnapshot = await captureSessionCoordinator.snapshot()
         activeCaptureGraph = graph
+        if graph == .single {
+            singlePreviewGeneration &+= 1
+        }
         hasActiveCaptureSession = true
         activeCaptureSignature = sessionSnapshot.plan?.signature
         preparingCaptureGraph = nil
@@ -8591,7 +8595,7 @@ final class CameraCaptureController: ObservableObject {
         [
             AudioWaveformSnapshot(
                 routeID: "front",
-                label: "전면 마이크",
+                label: "전면",
                 samples: Array(repeating: 0.12, count: 48),
                 rmsDecibels: -18,
                 peakDecibels: -8,
@@ -8603,7 +8607,7 @@ final class CameraCaptureController: ObservableObject {
             ),
             AudioWaveformSnapshot(
                 routeID: "back",
-                label: "후면 마이크",
+                label: "후면",
                 samples: Array(repeating: 0.07, count: 48),
                 rmsDecibels: -24,
                 peakDecibels: -14,
@@ -8615,7 +8619,7 @@ final class CameraCaptureController: ObservableObject {
             ),
             AudioWaveformSnapshot(
                 routeID: "unused",
-                label: "미사용 마이크",
+                label: "미사용",
                 samples: Array(repeating: 0.03, count: 48),
                 rmsDecibels: -32,
                 peakDecibels: -22,

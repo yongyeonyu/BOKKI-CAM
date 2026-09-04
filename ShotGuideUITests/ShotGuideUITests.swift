@@ -1785,9 +1785,9 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.audio.waveform.live")
         XCTAssertEqual(liveLanes.count, 3)
         let labels = liveLanes.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(labels.contains { $0.contains("전면 마이크") })
-        XCTAssertTrue(labels.contains { $0.contains("후면 마이크") })
-        XCTAssertTrue(labels.contains { $0.contains("미사용 마이크") })
+        XCTAssertTrue(labels.contains { $0.contains("전면") })
+        XCTAssertTrue(labels.contains { $0.contains("후면") })
+        XCTAssertTrue(labels.contains { $0.contains("미사용") })
         XCTAssertFalse(lanes[0].frame.intersects(lanes[1].frame))
         XCTAssertFalse(lanes[1].frame.intersects(lanes[2].frame))
     }
@@ -1815,7 +1815,10 @@ final class ShotGuideUITests: XCTestCase {
                 .firstMatch
         }
         XCTAssertTrue(waitForAccessibilityValuePrefix("portrait|", in: readback, timeout: 10) != nil)
-        for lane in lanes { XCTAssertTrue(lane.waitForExistence(timeout: 10)) }
+        for lane in lanes {
+            XCTAssertTrue(lane.waitForExistence(timeout: 10))
+            XCTAssertGreaterThan(lane.frame.height, lane.frame.width)
+        }
 
         XCUIDevice.shared.orientation = .landscapeRight
         XCTAssertTrue(waitForAccessibilityValuePrefix("landscapeRight|", in: readback, timeout: 15) != nil)
@@ -1823,9 +1826,28 @@ final class ShotGuideUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         for lane in lanes {
             XCTAssertTrue(screen.contains(lane.frame))
-            XCTAssertGreaterThan(lane.frame.width, 0)
-            XCTAssertGreaterThan(lane.frame.height, 0)
+            XCTAssertGreaterThan(lane.frame.width, lane.frame.height)
         }
+    }
+
+    func testLUTPickerUsesInlineCameraSettingsPanelOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "인라인 설정 패널 검증은 simulator에서 실행합니다.")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let controls = app.otherElements["shotguide.camera.controls"]
+        let lut = app.buttons["shotguide.camera.lut"]
+        XCTAssertTrue(lut.waitForExistence(timeout: 10))
+        lut.tap()
+
+        let panel = app.otherElements["shotguide.camera.settingsPanel"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        XCTAssertTrue(controls.exists, "설정 패널이 카메라 화면을 교체했습니다.")
+        let done = app.buttons["shotguide.lut.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        XCTAssertFalse(panel.waitForExistence(timeout: 1))
     }
 
     func testAudioInputMetersRemainVisibleAcrossVideoModeTransitionOnSimulator() throws {
@@ -1891,9 +1913,9 @@ final class ShotGuideUITests: XCTestCase {
             "전면·후면·미사용 마이크 3개 waveform lane이 모두 표시되지 않았습니다."
         )
         let labels = liveWaveforms.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(labels.contains { $0.contains("전면 마이크") })
-        XCTAssertTrue(labels.contains { $0.contains("후면 마이크") })
-        XCTAssertTrue(labels.contains { $0.contains("미사용 마이크") })
+        XCTAssertTrue(labels.contains { $0.contains("전면") })
+        XCTAssertTrue(labels.contains { $0.contains("후면") })
+        XCTAssertTrue(labels.contains { $0.contains("미사용") })
 
         let frontWaveform = app.descendants(matching: .any)
             .matching(identifier: "shotguide.audio.waveform.front")

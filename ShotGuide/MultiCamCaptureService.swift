@@ -4554,10 +4554,10 @@ actor MultiCamCaptureService {
 
     private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
         switch descriptor.role {
-        case .frontCamera: "전면 마이크"
-        case .backCamera: "후면 마이크"
-        case .aggregate: "공유 마이크"
-        case .unused: "미사용 마이크"
+        case .frontCamera: "전면"
+        case .backCamera: "후면"
+        case .aggregate: "공유"
+        case .unused: "미사용"
         }
     }
 
@@ -6413,10 +6413,10 @@ actor DualAspectLensCaptureService {
 
     private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
         switch descriptor.role {
-        case .frontCamera: "세로 마이크"
-        case .backCamera: "가로 마이크"
-        case .aggregate: "공유 마이크"
-        case .unused: "미사용 마이크"
+        case .frontCamera: "세로"
+        case .backCamera: "가로"
+        case .aggregate: "공유"
+        case .unused: "미사용"
         }
     }
 

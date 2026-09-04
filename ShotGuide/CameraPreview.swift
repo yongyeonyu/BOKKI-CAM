@@ -815,8 +815,12 @@ private struct AdjustableAudioWaveformCard: View {
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = min(76, max(62, containerSize.width * 0.18))
-        let baseHeight = min(216, max(168, containerSize.height * 0.26))
+        let baseWidth = orientation.isLandscape
+            ? min(216, max(168, containerSize.width * 0.26))
+            : min(76, max(62, containerSize.width * 0.18))
+        let baseHeight = orientation.isLandscape
+            ? min(76, max(62, containerSize.height * 0.18))
+            : min(216, max(168, containerSize.height * 0.26))
         let width = baseWidth * scale
         let height = baseHeight * scale
         let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
@@ -897,7 +901,7 @@ private struct AdjustableAudioWaveformCard: View {
             "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
             "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
             "scale": scale.formatted(.number.precision(.fractionLength(2))),
-            "layout": "vertical_level_meter"
+            "layout": orientation.isLandscape ? "horizontal_level_meter" : "vertical_level_meter"
         ])
     }
 
@@ -959,38 +963,12 @@ struct AudioWaveformCard: View {
     var orientation: CameraInterfaceOrientation = .portrait
 
     var body: some View {
-        VStack(spacing: compact ? 5 : 7) {
-            Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
-                .font(.caption.weight(.semibold))
-                .rotationEffect(.degrees(iconRotationDegrees))
-
-            Text(snapshot.label)
-                .font(.caption2.weight(.semibold))
-                .lineLimit(2)
-                .minimumScaleFactor(0.72)
-                .multilineTextAlignment(.center)
-
-            VerticalAudioLevelMeter(
-                samples: snapshot.samples,
-                rmsDecibels: snapshot.rmsDecibels,
-                peakDecibels: snapshot.peakDecibels,
-                peakHoldDecibels: snapshot.peakHoldDecibels,
-                isClipping: snapshot.isClipping,
-                color: waveformColor,
-                updateSequence: snapshot.updateSequence
-            )
-            .frame(width: compact ? 22 : 26)
-
-            VStack(spacing: 1) {
-                Text(levelText)
-                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
-                Text("H \(Int(snapshot.peakHoldDecibels.rounded()))")
-                    .foregroundStyle(.white.opacity(0.56))
+        Group {
+            if orientation.isLandscape {
+                HStack(spacing: compact ? 5 : 7) { content }
+            } else {
+                VStack(spacing: compact ? 5 : 7) { content }
             }
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
         }
         .foregroundStyle(.white)
         .dynamicTypeSize(.xSmall ... .large)
@@ -1006,6 +984,53 @@ struct AudioWaveformCard: View {
             "\(snapshot.isClipping ? "clipping" : "live") samples=\(snapshot.samples.count) update \(snapshot.updateSequence)"
         )
         .accessibilityIdentifier("shotguide.audio.waveform.live")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+            Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
+                .font(.caption.weight(.semibold))
+                .rotationEffect(.degrees(iconRotationDegrees))
+
+            Text(snapshot.label)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.72)
+                .multilineTextAlignment(.center)
+
+            if orientation.isLandscape {
+                HorizontalAudioLevelMeter(
+                    rmsDecibels: snapshot.rmsDecibels,
+                    peakDecibels: snapshot.peakDecibels,
+                    peakHoldDecibels: snapshot.peakHoldDecibels,
+                    isClipping: snapshot.isClipping,
+                    color: waveformColor,
+                    updateSequence: snapshot.updateSequence
+                )
+                .frame(height: compact ? 22 : 26)
+            } else {
+                VerticalAudioLevelMeter(
+                    samples: snapshot.samples,
+                    rmsDecibels: snapshot.rmsDecibels,
+                    peakDecibels: snapshot.peakDecibels,
+                    peakHoldDecibels: snapshot.peakHoldDecibels,
+                    isClipping: snapshot.isClipping,
+                    color: waveformColor,
+                    updateSequence: snapshot.updateSequence
+                )
+                .frame(width: compact ? 22 : 26)
+            }
+
+            VStack(spacing: 1) {
+                Text(levelText)
+                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
+                Text("H \(Int(snapshot.peakHoldDecibels.rounded()))")
+                    .foregroundStyle(.white.opacity(0.56))
+            }
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
     }
 
     private var waveformColor: Color {
@@ -1029,6 +1054,46 @@ struct AudioWaveformCard: View {
         case .portraitUpsideDown: 180
         case .landscapeLeft: -90
         }
+    }
+}
+
+private struct HorizontalAudioLevelMeter: View {
+    let rmsDecibels: Float
+    let peakDecibels: Float
+    let peakHoldDecibels: Float
+    let isClipping: Bool
+    let color: Color
+    let updateSequence: UInt64
+
+    var body: some View {
+        GeometryReader { proxy in
+            let rmsWidth = max(2, proxy.size.width * normalized(rmsDecibels))
+            let peakX = proxy.size.width * normalized(peakDecibels)
+            let holdX = proxy.size.width * normalized(peakHoldDecibels)
+
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.12))
+                Capsule()
+                    .fill(isClipping ? Color.red : color)
+                    .frame(width: rmsWidth)
+                    .animation(.linear(duration: 0.06), value: updateSequence)
+                marker(at: peakX, height: proxy.size.height, opacity: 0.92)
+                marker(at: holdX, height: proxy.size.height, opacity: 0.56)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func marker(at x: CGFloat, height: CGFloat, opacity: Double) -> some View {
+        Path { path in
+            path.move(to: CGPoint(x: x, y: -4))
+            path.addLine(to: CGPoint(x: x, y: height + 4))
+        }
+        .stroke(.white.opacity(opacity), lineWidth: opacity > 0.8 ? 1.4 : 0.8)
+    }
+
+    private func normalized(_ decibels: Float) -> CGFloat {
+        min(1, max(0, (CGFloat(decibels) + 60) / 60))
     }
 }
 
@@ -1569,6 +1634,7 @@ final class CameraSensorDriver: NSObject,
 /// such as panorama, quality processing, LUT, or analysis overlays.
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    let connectionGeneration: Int
     let mirrored: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
@@ -1576,12 +1642,14 @@ struct CameraPreview: UIViewRepresentable {
 
     init(
         session: AVCaptureSession,
+        connectionGeneration: Int = 0,
         mirrored: Bool = false,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
         coordinateConverter: CameraPreviewCoordinateConverter? = nil
     ) {
         self.session = session
+        self.connectionGeneration = connectionGeneration
         self.mirrored = mirrored
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
@@ -1592,6 +1660,7 @@ struct CameraPreview: UIViewRepresentable {
         let view = CameraPreviewView(frame: .zero)
         view.configure(
             session: session,
+            connectionGeneration: connectionGeneration,
             mirrored: mirrored,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
@@ -1603,6 +1672,7 @@ struct CameraPreview: UIViewRepresentable {
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
         uiView.configure(
             session: session,
+            connectionGeneration: connectionGeneration,
             mirrored: mirrored,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
@@ -1650,6 +1720,7 @@ final class CameraPreviewView: UIView {
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var rotationDeviceID: String?
+    private var connectionGeneration = -1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1665,13 +1736,16 @@ final class CameraPreviewView: UIView {
 
     func configure(
         session: AVCaptureSession,
+        connectionGeneration: Int,
         mirrored: Bool,
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool
     ) {
-        if previewLayer.session !== session {
+        if previewLayer.session !== session || self.connectionGeneration != connectionGeneration {
             invalidateRotationCoordinator()
+            previewLayer.session = nil
             previewLayer.session = session
+            self.connectionGeneration = connectionGeneration
         }
         isMirrored = mirrored
         self.rotationAngle = rotationAngle

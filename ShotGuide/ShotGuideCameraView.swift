@@ -246,6 +246,7 @@ struct GuideEditorView: View {
                         } else {
                             CameraPreview(
                                 session: camera.previewSession,
+                                connectionGeneration: camera.singlePreviewGeneration,
                                 mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                                 rotationAngle: camera.videoRotationAngle,
                                 usesHorizonLevelRotation: camera.orientationLock == .automatic,
@@ -723,28 +724,7 @@ struct GuideEditorView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingCreatorSettings) {
-            CreatorTeleprompterSettingsView(
-                script: $creatorScript,
-                fontSize: $creatorFontSize,
-                speed: $creatorSpeed,
-                opacity: $creatorOpacity
-            )
-        }
-        .sheet(isPresented: $showingLUTPicker) {
-            CameraLUTPickerView(
-                items: camera.availableLUTs,
-                selectedIdentifier: Binding(
-                    get: { camera.selectedLUTIdentifier },
-                    set: { camera.selectLUT($0) }
-                ),
-                intensity: $camera.lutIntensity,
-                onImport: camera.importLUT
-            )
-        }
-        .sheet(isPresented: $showingAdvancedSettings) {
-            CameraAdvancedSettingsView(camera: camera)
-        }
+        .overlay { settingsPanelOverlay }
         .alert("ShotGuide", isPresented: errorPresented) {
             Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
             Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
@@ -756,6 +736,54 @@ struct GuideEditorView: View {
         } message: {
             Text(camera.thermalWarningMessage ?? "")
         }
+    }
+
+    @ViewBuilder
+    private var settingsPanelOverlay: some View {
+        if showingCreatorSettings || showingLUTPicker || showingAdvancedSettings {
+            ZStack {
+                Color.black.opacity(0.42)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeSettingsPanels() }
+
+                Group {
+                    if showingCreatorSettings {
+                        CreatorTeleprompterSettingsView(
+                            script: $creatorScript,
+                            fontSize: $creatorFontSize,
+                            speed: $creatorSpeed,
+                            opacity: $creatorOpacity,
+                            onDone: closeSettingsPanels
+                        )
+                    } else if showingLUTPicker {
+                        CameraLUTPickerView(
+                            items: camera.availableLUTs,
+                            selectedIdentifier: Binding(
+                                get: { camera.selectedLUTIdentifier },
+                                set: { camera.selectLUT($0) }
+                            ),
+                            intensity: $camera.lutIntensity,
+                            onImport: camera.importLUT,
+                            onDone: closeSettingsPanels
+                        )
+                    } else {
+                        CameraAdvancedSettingsView(camera: camera, onDone: closeSettingsPanels)
+                    }
+                }
+                .frame(maxWidth: 620, maxHeight: 720)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .padding(20)
+            }
+            .zIndex(30)
+            .accessibilityIdentifier("shotguide.camera.settingsPanel")
+        }
+    }
+
+    private func closeSettingsPanels() {
+        showingCreatorSettings = false
+        showingLUTPicker = false
+        showingAdvancedSettings = false
     }
 
     @ViewBuilder
@@ -1546,11 +1574,11 @@ private struct CinematicSubjectOverlay: View {
 }
 
 private struct CameraLUTPickerView: View {
-    @Environment(\.dismiss) private var dismiss
     let items: [CameraLUTItem]
     @Binding var selectedIdentifier: String
     @Binding var intensity: Double
     let onImport: (URL) -> Void
+    let onDone: () -> Void
     @State private var importing = false
 
     var body: some View {
@@ -1622,7 +1650,7 @@ private struct CameraLUTPickerView: View {
                     Button(cameraUIString("camera.action.import")) { importing = true }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(cameraUIString("camera.action.done")) { dismiss() }
+                    Button(cameraUIString("camera.action.done")) { onDone() }
                         .accessibilityIdentifier("shotguide.lut.done")
                 }
             }
@@ -2080,11 +2108,11 @@ private struct CreatorPromptLayout: ViewModifier {
 }
 
 private struct CreatorTeleprompterSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     @Binding var script: String
     @Binding var fontSize: Double
     @Binding var speed: Double
     @Binding var opacity: Double
+    let onDone: () -> Void
     @State private var importingPrompt = false
     @State private var promptImportError: String?
 
@@ -2109,7 +2137,7 @@ private struct CreatorTeleprompterSettingsView: View {
                     .accessibilityIdentifier("shotguide.creator.prompt.import")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(cameraUIString("camera.action.done")) { dismiss() }
+                    Button(cameraUIString("camera.action.done")) { onDone() }
                 }
             }
         }
@@ -3161,8 +3189,8 @@ private struct DiagnosticsShareFallbackView: View {
 }
 
 private struct CameraAdvancedSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject var camera: CameraCaptureController
+    let onDone: () -> Void
     @State private var showingDeleteConfirmation = false
 
     var body: some View {
@@ -3232,7 +3260,7 @@ private struct CameraAdvancedSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { onDone() }
                 }
             }
             .confirmationDialog(
