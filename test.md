@@ -6,6 +6,8 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 
 ## 2026-09-04 temp queue cleanup
 
+- `PIPIM90401`: 녹화 시작 시 MultiCam preview 설정을 snapshot하고, front/back 원본과 최종 믹스 오디오를 Core Image custom compositor로 합성해 사각·둥근 사각·원형 PiP 파생 MOV를 생성한다. Creator는 PiP를 기본 미리보기로 하는 결과 허브를 촬영 종료 후 자동 표시하고 PiP·메인/보조 원본·최종 믹스를 역할별 공유하며, 허브 종료 시 로컬 staging만 정리한다. arm64 iPad Simulator 앱 build와 `CameraProcessingTests.testDualCapturePiPProcessorExportsSnapshotLayout` 1/1이 통과했다. 실제 전·후면 동기, 원형 edge, final-mix 오디오, Photos identifiers와 공유는 iPhone 실기기 gate로 이동한다.
+
 - `ALLRM90401` / `TMLAPS8271`: 타임랩스는 기존 고정 cadence와 video-data stabilization 적용을 유지하면서 공개 ISO·최대 ISO·노출시간으로 저조도 상태를 판정하고, low-light boost 지원/활성 및 요청·지원·실제 stabilization 값을 결과 metadata에 기록한다. `TimeLapsePolicyTests` 7/7과 arm64 iPad Simulator 앱 build가 통과했다. 실제 저조도 전환, active stabilization, cadence 및 결과 metadata readback은 iPhone 실기기 gate로 이동한다.
 
 - `ALLIM90421`: `MNU831DRP1`은 Creator·LUT·고급 설정을 camera-safe 단일 overlay로 통합했고, `MIC831ORI1`은 세로 waveform/가로 dB meter와 방향 아이콘·축약 라벨을 적용했다. 사진계열 warm reconfigure는 single preview generation 변경 때 native preview connection을 재결합한다. arm64 iPad Simulator 앱 build가 통과했고 `/private/tmp/ALLIM90421-ui-r2.xcresult`에서 관련 UI 테스트 `3/3`이 통과했다. 실제 센서 frame 전진, 모든 방향 meter, 물리 마이크 route는 iPhone 실기기 검증이 남았다.

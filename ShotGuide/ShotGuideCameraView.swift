@@ -42,6 +42,7 @@ struct GuideEditorView: View {
     @State private var controlsExpanded = false
     @State private var focusPoint: CGPoint?
     @State private var showingCreatorSettings = false
+    @State private var showingCreatorResultHub = false
     @State private var showingLUTPicker = false
     @State private var showingResourceStatus = false
     @State private var isRideHUDEditing = false
@@ -717,6 +718,10 @@ struct GuideEditorView: View {
         .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
             PhotoLibraryView()
         }
+        .modifier(CreatorResultHubPresenter(
+            camera: camera,
+            isPresented: $showingCreatorResultHub
+        ))
         .sheet(isPresented: diagnosticsSharePresented) {
             if let url = camera.diagnosticsShareURL {
                 DiagnosticsShareFallbackView(url: url) {
@@ -3995,6 +4000,101 @@ private struct CameraResourceHistoryGraph: View {
         case .limiting: 3
         case .critical: 4
         }
+    }
+}
+
+private struct CreatorResultHubPresenter: ViewModifier {
+    @ObservedObject var camera: CameraCaptureController
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: camera.creatorCaptureSet?.capturedAt) { _, capturedAt in
+                isPresented = capturedAt != nil
+            }
+            .fullScreenCover(
+                isPresented: $isPresented,
+                onDismiss: camera.dismissCreatorResultHub
+            ) {
+                if let result = camera.creatorCaptureSet {
+                    CreatorCaptureSetHubView(result: result) { isPresented = false }
+                }
+            }
+    }
+}
+
+private struct CreatorCaptureSetHubView: View {
+    let result: CaptureResult
+    let onDone: () -> Void
+    @State private var player: AVPlayer
+
+    init(result: CaptureResult, onDone: @escaping () -> Void) {
+        self.result = result
+        self.onDone = onDone
+        _player = State(initialValue: AVPlayer(url: result.fileURL ?? URL(fileURLWithPath: "/dev/null")))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if result.fileURL != nil {
+                    VideoPlayer(player: player)
+                        .frame(minHeight: 260)
+                        .listRowInsets(EdgeInsets())
+                        .accessibilityIdentifier("shotguide.creator.result.preview")
+                }
+                Section("촬영 세트") {
+                    captureRow("PiP 합성본", url: result.fileURL, primary: true)
+                    captureRow("메인 원본", url: mainOriginalURL)
+                    captureRow("보조 원본", url: subOriginalURL)
+                    captureRow("최종 믹스 오디오", url: metadataURL("finalMixAudioURL"))
+                    if let identifiers = result.metadata["photoLibraryVideoIdentifiers"],
+                       !identifiers.isEmpty {
+                        LabeledContent("사진 보관함", value: "\(identifiers.split(separator: ";").count)개 저장")
+                    }
+                }
+            }
+            .navigationTitle("Creator 결과")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("완료", action: onDone)
+                        .accessibilityIdentifier("shotguide.creator.result.done")
+                }
+            }
+            .onAppear { player.play() }
+            .onDisappear { player.pause() }
+        }
+        .accessibilityIdentifier("shotguide.creator.result.hub")
+    }
+
+    @ViewBuilder
+    private func captureRow(_ title: String, url: URL?, primary: Bool = false) -> some View {
+        if let url, FileManager.default.fileExists(atPath: url.path) {
+            HStack {
+                Label(title, systemImage: primary ? "rectangle.inset.filled" : "film")
+                Spacer()
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("\(title) 공유")
+            }
+        }
+    }
+
+    private var mainOriginalURL: URL? {
+        metadataURL(result.metadata["pipMainRole"] == MultiCamPreviewPane.front.rawValue
+            ? "frontVideoURL"
+            : "backVideoURL")
+    }
+
+    private var subOriginalURL: URL? {
+        metadataURL(result.metadata["pipMainRole"] == MultiCamPreviewPane.front.rawValue
+            ? "backVideoURL"
+            : "frontVideoURL")
+    }
+
+    private func metadataURL(_ key: String) -> URL? {
+        guard let path = result.metadata[key], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
     }
 }
 

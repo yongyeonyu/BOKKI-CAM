@@ -11,6 +11,39 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testDualCapturePiPProcessorExportsSnapshotLayout() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PIPIM90401-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let frontURL = directory.appendingPathComponent("front.mov")
+        let backURL = directory.appendingPathComponent("back.mov")
+        try makeVideo(at: frontURL, width: 160, height: 120, transform: .identity)
+        try makeVideo(at: backURL, width: 160, height: 120, transform: .identity)
+        let configuration = MultiCamPreviewConfiguration(
+            mode: .pictureInPicture,
+            mainPane: .back,
+            pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35),
+            pipMask: .circle
+        )
+
+        let outputURL = try await DualCapturePiPVideoProcessor().process(
+            frontURL: frontURL,
+            backURL: backURL,
+            configuration: configuration,
+            finalMixAudioURL: nil,
+            metadataSnapshot: nil
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: frontURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backURL.path))
+        let asset = AVURLAsset(url: outputURL)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertGreaterThan(duration.seconds, 0)
+    }
+
     func testPreviewFrameCopyDoesNotRetainCameraOwnedBuffer() throws {
         let source = try makePatternedPixelBuffer(width: 16, height: 12)
         let destination = try makePixelBuffer(width: 16, height: 12)

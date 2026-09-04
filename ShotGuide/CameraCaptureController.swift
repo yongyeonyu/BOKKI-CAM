@@ -656,6 +656,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var resourceHistory: [CameraResourceHistorySample] = []
     @Published private(set) var recentThumbnail: UIImage?
     @Published private(set) var recentResult: CaptureResult?
+    @Published private(set) var creatorCaptureSet: CaptureResult?
     @Published var lastError: String?
     @Published private(set) var thermalWarningMessage: String?
     @Published private(set) var diagnosticsExportStatus: String?
@@ -776,6 +777,7 @@ final class CameraCaptureController: ObservableObject {
     private let qualityLab = CameraQualityLab()
     private let panoramaEngine = PanoramaCaptureEngine()
     private let dualAspectProcessor = DualAspectVideoProcessor()
+    private let pipVideoProcessor = DualCapturePiPVideoProcessor()
     private let lutLibrary = CameraLUTLibrary()
     private let lutVideoProcessor = CameraLUTVideoProcessor()
     private let rideHUDVideoProcessor = RideHUDVideoProcessor()
@@ -822,6 +824,7 @@ final class CameraCaptureController: ObservableObject {
     private var orientationEpoch: UInt64 = 0
     private var recordingOrientationState: CameraOrientationState?
     private var recordingDualAspectConfiguration: DualAspectPreviewConfiguration?
+    private var recordingDualPreviewConfiguration: MultiCamPreviewConfiguration?
     private var recordingCommonEpoch: UInt64?
     private var captureOrientationState: CameraOrientationState?
     private var pendingRecoverySettings: ShotGuideCaptureSettings?
@@ -1793,6 +1796,27 @@ final class CameraCaptureController: ObservableObject {
 
     func dismissDiagnosticsShare() {
         diagnosticsShareURL = nil
+    }
+
+    func dismissCreatorResultHub() {
+        guard let result = creatorCaptureSet else { return }
+        creatorCaptureSet = nil
+        recentResult = captureResultWithoutLocalMedia(result)
+        let mediaKeys = [
+            "frontVideoURL", "backVideoURL", "pipVideoURL", "finalMixAudioURL",
+            "frontLUTVideoURL", "backLUTVideoURL", "audioURL"
+        ]
+        var files = Set(mediaKeys.compactMap { result.metadata[$0] }.map(URL.init(fileURLWithPath:)))
+        if let fileURL = result.fileURL { files.insert(fileURL) }
+        if let pairedVideoURL = result.pairedVideoURL { files.insert(pairedVideoURL) }
+        let directories = Set(
+            result.metadata["syncManifestURL"].map {
+                URL(fileURLWithPath: $0).deletingLastPathComponent()
+            }.map { [$0] } ?? []
+        )
+        Task { [weak self] in
+            _ = await self?.removeCaptureStaging(files: files, directories: directories)
+        }
     }
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
@@ -5335,6 +5359,7 @@ final class CameraCaptureController: ObservableObject {
             && dualAspectConfigurationSnapshot?.lensConfiguration.usesIndependentLenses == true
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
         recordingDualAspectConfiguration = dualAspectConfigurationSnapshot
+        recordingDualPreviewConfiguration = usesMultiCam ? dualPreviewConfiguration : nil
         recordingCommonEpoch = captureSettings.mode == .dualAspect ? commonEpoch : nil
         let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: captureSettings)
         applyPreviewFrameDeliveryPolicy(for: captureSettings)
@@ -5432,6 +5457,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingDualAspectConfiguration = nil
+                recordingDualPreviewConfiguration = nil
                 recordingCommonEpoch = nil
                 recordingLUTSnapshot = nil
                 recordingOutputStoragePolicySnapshot = nil
@@ -5465,6 +5491,7 @@ final class CameraCaptureController: ObservableObject {
                 }
                 recordingOrientationState = nil
                 recordingDualAspectConfiguration = nil
+                recordingDualPreviewConfiguration = nil
                 recordingCommonEpoch = nil
                 recordingLUTSnapshot = nil
                 recordingOutputStoragePolicySnapshot = nil
@@ -5515,6 +5542,7 @@ final class CameraCaptureController: ObservableObject {
         recordingRideTelemetryTimeline = RideTelemetryTimeline()
         isRecordingRideTelemetry = false
         let dualAspectConfigurationSnapshot = recordingDualAspectConfiguration
+        let dualPreviewConfigurationSnapshot = recordingDualPreviewConfiguration
         let captureCommonEpoch = recordingCommonEpoch ?? commonEpoch
         let usesIndependentDualAspect = recordingMode == .dualAspect
             && dualAspectConfigurationSnapshot?.lensConfiguration.usesIndependentLenses == true
@@ -5978,11 +6006,40 @@ final class CameraCaptureController: ObservableObject {
                         "\($0)=\(audioOutputFailures[$0] ?? "unknown")"
                     }.joined(separator: ";")
 
+                    var pipDerivedURL: URL?
+                    if !prioritizeDurableSave,
+                       let previewConfiguration = dualPreviewConfigurationSnapshot,
+                       previewConfiguration.mode == .pictureInPicture {
+                        do {
+                            let pipURL = try await pipVideoProcessor.process(
+                                frontURL: take.frontVideoURL,
+                                backURL: take.backVideoURL,
+                                configuration: previewConfiguration,
+                                finalMixAudioURL: audioRender.finalMixMovieURL,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                            pipDerivedURL = pipURL
+                            stagingFiles.insert(pipURL)
+                            metadata["pipVideoURL"] = pipURL.path
+                            metadata["pipMainRole"] = previewConfiguration.mainPane.rawValue
+                            metadata["pipMask"] = (previewConfiguration.pipMask ?? .roundedRectangle).rawValue
+                            metadata["pipAudioSource"] = audioRender.finalMixMovieURL == nil
+                                ? "main_embedded"
+                                : "final_mix"
+                        } catch {
+                            metadata["pipFailure"] = String(describing: error)
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "multicam_pip_derivative_failed"
+                            )
+                        }
+                    }
+
                     var videoIdentifiers: [String] = []
                     var audioIdentifiers: [String] = []
                     var photoLibrarySaveComplete = false
                     if wantsPhotoLibrarySave {
-                        let videoURLs = primaryVideoURLs
+                        let videoURLs = (pipDerivedURL.map { [$0] } ?? []) + primaryVideoURLs
                             + audioRender.videoURLs
                         let saveSummary = await saveDualCaptureArtifacts(
                             videoURLs: videoURLs,
@@ -6018,7 +6075,7 @@ final class CameraCaptureController: ObservableObject {
                     }
                     result = CaptureResult(
                         kind: .video,
-                        fileURL: rideHUDDerivedURL ?? preferredURL,
+                        fileURL: pipDerivedURL ?? rideHUDDerivedURL ?? preferredURL,
                         pairedVideoURL: pairedURL,
                         mode: settings.mode,
                         capturedAt: metadataSnapshot?.capturedAt ?? Date(),
@@ -6274,6 +6331,9 @@ final class CameraCaptureController: ObservableObject {
                 if !prioritizeDurableSave, let url = result.fileURL {
                     recentThumbnail = await Self.videoThumbnail(at: url)
                 }
+                if recordingMode == .creator {
+                    canDeleteStaging = false
+                }
                 if canDeleteStaging, result.savedToPhotos || !wantsPhotoLibrarySave {
                     let removed = await removeCaptureStaging(
                         files: stagingFiles,
@@ -6294,6 +6354,9 @@ final class CameraCaptureController: ObservableObject {
                     throw CaptureError.captureFailed("soak 미디어 readback 완료값이 없습니다.")
                 }
                 recentResult = result
+                if recordingMode == .creator {
+                    creatorCaptureSet = result
+                }
                 updateCaptureReliabilityReadback(for: result)
                 if isLifecycleActive {
                     photoLibrarySync.refresh()
@@ -6364,6 +6427,7 @@ final class CameraCaptureController: ObservableObject {
             recordingFinalizeTask = nil
             recordingOrientationState = nil
             recordingDualAspectConfiguration = nil
+            recordingDualPreviewConfiguration = nil
             recordingCommonEpoch = nil
             updateVideoRotation()
         }
@@ -7370,7 +7434,7 @@ final class CameraCaptureController: ObservableObject {
             "frontVideoURL", "backVideoURL", "vertical9x16URL", "horizontal16x9URL",
             "masterURL", "frontLUTVideoURL", "backLUTVideoURL", "nativeVideoURL",
             "lutVideoURL", "audioURL", "audioStemURLs", "unusedAudioCompanionURLs",
-            "syncManifestURL", "dualAspectManifestURL"
+            "syncManifestURL", "dualAspectManifestURL", "pipVideoURL", "finalMixAudioURL"
         ] {
             metadata.removeValue(forKey: key)
         }
