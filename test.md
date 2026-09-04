@@ -6,6 +6,8 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 
 ## 2026-09-04 temp queue cleanup
 
+- `DENOI90401` / `DENOI82801`: 일반 단일 영상 녹화 종료 후 기존 `CameraQualityRenderer`의 bounded 2-frame temporal denoise와 기존 `ClearSceneSelectiveFusion.v1` 단일-route 오디오 억제를 적용한 파생 MOV를 만들고 native 원본을 보존한다. 실패 시 native 결과로 fallback하며 serious/critical thermal·background에서는 처리를 건너뛴다. arm64 iPad Simulator 앱 build와 `CameraProcessingTests.testDenoisedVideoProcessorExportsDerivativeAndPreservesOriginal` 1/1이 통과했다. 실제 저조도 움직임·ghosting·오디오 잡음·열·처리시간은 iPhone 실기기 gate로 이동한다.
+
 - `PIPIM90401`: 녹화 시작 시 MultiCam preview 설정을 snapshot하고, front/back 원본과 최종 믹스 오디오를 Core Image custom compositor로 합성해 사각·둥근 사각·원형 PiP 파생 MOV를 생성한다. Creator는 PiP를 기본 미리보기로 하는 결과 허브를 촬영 종료 후 자동 표시하고 PiP·메인/보조 원본·최종 믹스를 역할별 공유하며, 허브 종료 시 로컬 staging만 정리한다. arm64 iPad Simulator 앱 build와 `CameraProcessingTests.testDualCapturePiPProcessorExportsSnapshotLayout` 1/1이 통과했다. 실제 전·후면 동기, 원형 edge, final-mix 오디오, Photos identifiers와 공유는 iPhone 실기기 gate로 이동한다.
 
 - `ALLRM90401` / `TMLAPS8271`: 타임랩스는 기존 고정 cadence와 video-data stabilization 적용을 유지하면서 공개 ISO·최대 ISO·노출시간으로 저조도 상태를 판정하고, low-light boost 지원/활성 및 요청·지원·실제 stabilization 값을 결과 metadata에 기록한다. `TimeLapsePolicyTests` 7/7과 arm64 iPad Simulator 앱 build가 통과했다. 실제 저조도 전환, active stabilization, cadence 및 결과 metadata readback은 iPhone 실기기 gate로 이동한다.

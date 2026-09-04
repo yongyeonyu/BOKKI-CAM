@@ -44,6 +44,28 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(duration.seconds, 0)
     }
 
+    func testDenoisedVideoProcessorExportsDerivativeAndPreservesOriginal() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DENOI90401-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceURL = directory.appendingPathComponent("source.mov")
+        try makeVideo(at: sourceURL, width: 160, height: 120, transform: .identity)
+
+        let outputURL = try await CameraDenoisedVideoProcessor().process(
+            sourceURL: sourceURL,
+            metadataSnapshot: nil
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertNotEqual(sourceURL, outputURL)
+        let output = AVURLAsset(url: outputURL)
+        let tracks = try await output.loadTracks(withMediaType: .video)
+        let duration = try await output.load(.duration)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertGreaterThan(duration.seconds, 0)
+    }
+
     func testPreviewFrameCopyDoesNotRetainCameraOwnedBuffer() throws {
         let source = try makePatternedPixelBuffer(width: 16, height: 12)
         let destination = try makePixelBuffer(width: 16, height: 12)

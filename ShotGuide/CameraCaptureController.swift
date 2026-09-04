@@ -778,6 +778,7 @@ final class CameraCaptureController: ObservableObject {
     private let panoramaEngine = PanoramaCaptureEngine()
     private let dualAspectProcessor = DualAspectVideoProcessor()
     private let pipVideoProcessor = DualCapturePiPVideoProcessor()
+    private let denoisedVideoProcessor = CameraDenoisedVideoProcessor()
     private let lutLibrary = CameraLUTLibrary()
     private let lutVideoProcessor = CameraLUTVideoProcessor()
     private let rideHUDVideoProcessor = RideHUDVideoProcessor()
@@ -6088,6 +6089,50 @@ final class CameraCaptureController: ObservableObject {
                     result = try await captureService.stopRecording()
                     backendRecordingStopped = true
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
+                    if !prioritizeDurableSave,
+                       recordingMode != .timeLapse,
+                       let sourceURL = result.fileURL {
+                        do {
+                            if shouldSaveToPhotos, !result.savedToPhotos {
+                                try await saveVideosToPhotoLibrary(
+                                    [sourceURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
+                            }
+                            let derivativeURL = try await denoisedVideoProcessor.process(
+                                sourceURL: sourceURL,
+                                metadataSnapshot: metadataSnapshot
+                            )
+                            stagingFiles.insert(derivativeURL)
+                            if shouldSaveToPhotos {
+                                try await saveVideosToPhotoLibrary(
+                                    [derivativeURL],
+                                    metadataSnapshot: metadataSnapshot
+                                )
+                            }
+                            var metadata = result.metadata
+                            metadata["nativeVideoURL"] = sourceURL.path
+                            metadata["denoisedVideoURL"] = derivativeURL.path
+                            metadata["videoNoiseReduction"] = "temporal_v1"
+                            metadata["audioNoiseReduction"] = "ClearSceneSelectiveFusion.v1"
+                            metadata["nativeOriginalPreserved"] = String(
+                                result.savedToPhotos || shouldSaveToPhotos
+                            )
+                            result = CaptureResult(
+                                kind: .video,
+                                fileURL: derivativeURL,
+                                mode: result.mode,
+                                capturedAt: result.capturedAt,
+                                metadata: metadata,
+                                savedToPhotos: shouldSaveToPhotos
+                            )
+                        } catch {
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "video_denoise_derivative_failed"
+                            )
+                        }
+                    }
                     if prioritizeDurableSave, let sourceURL = result.fileURL {
                         if shouldSaveToPhotos {
                             try await saveVideosToPhotoLibrary(
@@ -7434,7 +7479,8 @@ final class CameraCaptureController: ObservableObject {
             "frontVideoURL", "backVideoURL", "vertical9x16URL", "horizontal16x9URL",
             "masterURL", "frontLUTVideoURL", "backLUTVideoURL", "nativeVideoURL",
             "lutVideoURL", "audioURL", "audioStemURLs", "unusedAudioCompanionURLs",
-            "syncManifestURL", "dualAspectManifestURL", "pipVideoURL", "finalMixAudioURL"
+            "syncManifestURL", "dualAspectManifestURL", "pipVideoURL", "finalMixAudioURL",
+            "denoisedVideoURL"
         ] {
             metadata.removeValue(forKey: key)
         }

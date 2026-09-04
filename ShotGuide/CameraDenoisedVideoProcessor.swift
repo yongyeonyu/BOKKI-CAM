@@ -1,0 +1,226 @@
+@preconcurrency import AVFoundation
+import CameraCore
+import CameraQualityCore
+import CameraQualityRender
+import CoreImage
+import Foundation
+
+actor CameraDenoisedVideoProcessor {
+    private let renderer = CameraQualityRenderer()
+    private let audioProcessor = AudioCompanionMovieProcessor()
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func process(
+        sourceURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> URL {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let sourceTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("노이즈 제거 원본 영상 트랙을 찾을 수 없습니다.")
+        }
+        let size = try await sourceTrack.load(.naturalSize)
+        let width = max(2, Int(abs(size.width).rounded()))
+        let height = max(2, Int(abs(size.height).rounded()))
+        let directory = sourceURL.deletingLastPathComponent()
+        let silentURL = directory.appendingPathComponent(".denoised-\(UUID().uuidString).mov")
+        let audioURL = directory.appendingPathComponent(".suppressed-\(UUID().uuidString).mov")
+        let outputURL = directory.appendingPathComponent("denoised.mov")
+        defer {
+            try? FileManager.default.removeItem(at: silentURL)
+            try? FileManager.default.removeItem(at: audioURL)
+        }
+        try await renderVideo(
+            asset: asset,
+            track: sourceTrack,
+            width: width,
+            height: height,
+            outputURL: silentURL
+        )
+
+        let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
+        if hasAudio {
+            _ = try await audioProcessor.processFinalMix(
+                sources: [DualCaptureAudioOutputSource(
+                    routeID: "single",
+                    role: .aggregate,
+                    sourceURL: sourceURL
+                )],
+                outputURL: audioURL,
+                metadataSnapshot: metadataSnapshot
+            )
+        }
+        try await mux(
+            videoURL: silentURL,
+            audioURL: hasAudio ? audioURL : nil,
+            outputURL: outputURL,
+            metadataSnapshot: metadataSnapshot
+        )
+        return outputURL
+    }
+
+    private func renderVideo(
+        asset: AVAsset,
+        track: AVAssetTrack,
+        width: Int,
+        height: Int,
+        outputURL: URL
+    ) async throws {
+        try? FileManager.default.removeItem(at: outputURL)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("노이즈 제거 reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.hevc,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height
+            ]
+        )
+        input.transform = try await track.load(.preferredTransform)
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+        )
+        guard writer.canAdd(input) else {
+            throw CaptureError.captureFailed("노이즈 제거 writer를 구성할 수 없습니다.")
+        }
+        writer.add(input)
+        guard reader.startReading(), writer.startWriting() else {
+            throw reader.error ?? writer.error
+                ?? CaptureError.captureFailed("노이즈 제거 처리를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        let profile = NoiseProfileSnapshot.captureStart(
+            captureID: UUID().uuidString,
+            mediaKind: .video,
+            inputKind: .video,
+            inputSource: .nativeISP,
+            estimatedVariance: 0.12,
+            strength: .automatic,
+            maximumFrameWindow: 2
+        )
+        var previous: CIImage?
+        var firstPTS: CMTime?
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let sourceBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let current = CIImage(cvPixelBuffer: sourceBuffer)
+            let result = try renderer.process(
+                current,
+                options: CameraQualityRenderOptions(
+                    quality: .balanced,
+                    automaticAdjustment: false,
+                    hdrLikeTone: false,
+                    lowLightRecovery: false
+                ),
+                colorContract: .displayP3SDR,
+                noiseProfile: profile,
+                frameWindow: previous.map { [current, $0] } ?? [current],
+                ghostConfidence: 1,
+                occlusionConfidence: 1
+            )
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if firstPTS == nil { firstPTS = pts }
+            let outputPTS = CMTimeSubtract(pts, firstPTS ?? .zero)
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard let buffer = makePixelBuffer(width: width, height: height) else {
+                throw CaptureError.captureFailed("노이즈 제거 출력 buffer를 만들 수 없습니다.")
+            }
+            context.render(
+                result.image,
+                to: buffer,
+                bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+            guard adaptor.append(buffer, withPresentationTime: outputPTS) else {
+                throw writer.error ?? CaptureError.captureFailed("노이즈 제거 frame을 기록할 수 없습니다.")
+            }
+            previous = current
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting { continuation.resume() }
+        }
+        guard reader.status == .completed, writer.status == .completed else {
+            throw reader.error ?? writer.error
+                ?? CaptureError.captureFailed("노이즈 제거 영상 기록을 완료하지 못했습니다.")
+        }
+    }
+
+    private func mux(
+        videoURL: URL,
+        audioURL: URL?,
+        outputURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        guard let video = try await videoAsset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("노이즈 제거 결과 트랙이 없습니다.")
+        }
+        let duration = try await videoAsset.load(.duration)
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { throw CaptureError.captureFailed("노이즈 제거 결과를 병합할 수 없습니다.") }
+        try compositionVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: video, at: .zero)
+        compositionVideo.preferredTransform = try await video.load(.preferredTransform)
+        if let audioURL {
+            let audioAsset = AVURLAsset(url: audioURL)
+            if let audio = try await audioAsset.loadTracks(withMediaType: .audio).first,
+               let compositionAudio = composition.addMutableTrack(
+                   withMediaType: .audio,
+                   preferredTrackID: kCMPersistentTrackID_Invalid
+               ) {
+                let audioDuration = min(duration, try await audioAsset.load(.duration))
+                try compositionAudio.insertTimeRange(
+                    CMTimeRange(start: .zero, duration: audioDuration),
+                    of: audio,
+                    at: .zero
+                )
+            }
+        }
+        try? FileManager.default.removeItem(at: outputURL)
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+            throw CaptureError.captureFailed("노이즈 제거 결과 exporter를 만들 수 없습니다.")
+        }
+        exporter.metadata = metadataSnapshot?.addingMediaFields([
+            "videoNoiseReduction": "temporal_v1",
+            "audioNoiseReduction": audioURL == nil ? "unavailable" : "ClearSceneSelectiveFusion.v1"
+        ]).quickTimeMetadataItems ?? []
+        try await exporter.export(to: outputURL, as: .mov)
+    }
+
+    private func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &buffer
+        )
+        return buffer
+    }
+}
