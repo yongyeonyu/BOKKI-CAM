@@ -37,6 +37,28 @@ final class TimeLapsePolicyTests: XCTestCase {
         XCTAssertEqual(cadence.playbackDuration(forAcceptedFrameCount: -1), 0)
     }
 
+    func testLowLightSnapshotUsesPublicExposureValuesWithoutChangingCadence() {
+        let bright = TimeLapseLowLightSnapshot(
+            iso: 80,
+            maximumISO: 800,
+            exposureDurationSeconds: 1.0 / 120.0
+        )
+        XCTAssertFalse(bright.isLowLight)
+        XCTAssertEqual(bright.isoRatio, 0.1, accuracy: 0.000_001)
+
+        XCTAssertTrue(TimeLapseLowLightSnapshot(
+            iso: 400,
+            maximumISO: 800,
+            exposureDurationSeconds: 1.0 / 120.0
+        ).isLowLight)
+        XCTAssertTrue(TimeLapseLowLightSnapshot(
+            iso: 80,
+            maximumISO: 800,
+            exposureDurationSeconds: 1.0 / 15.0
+        ).isLowLight)
+        XCTAssertEqual(TimeLapseCadence(captureInterval: 5).captureInterval, 5)
+    }
+
     func testFrameAcceptanceIsPureAndDeterministic() {
         let policy = TimeLapseFrameAcceptancePolicy(
             cadence: TimeLapseCadence(captureInterval: 0.5)

@@ -6,6 +6,8 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 
 ## 2026-09-04 temp queue cleanup
 
+- `ALLRM90401` / `TMLAPS8271`: 타임랩스는 기존 고정 cadence와 video-data stabilization 적용을 유지하면서 공개 ISO·최대 ISO·노출시간으로 저조도 상태를 판정하고, low-light boost 지원/활성 및 요청·지원·실제 stabilization 값을 결과 metadata에 기록한다. `TimeLapsePolicyTests` 7/7과 arm64 iPad Simulator 앱 build가 통과했다. 실제 저조도 전환, active stabilization, cadence 및 결과 metadata readback은 iPhone 실기기 gate로 이동한다.
+
 - `ALLIM90421`: `MNU831DRP1`은 Creator·LUT·고급 설정을 camera-safe 단일 overlay로 통합했고, `MIC831ORI1`은 세로 waveform/가로 dB meter와 방향 아이콘·축약 라벨을 적용했다. 사진계열 warm reconfigure는 single preview generation 변경 때 native preview connection을 재결합한다. arm64 iPad Simulator 앱 build가 통과했고 `/private/tmp/ALLIM90421-ui-r2.xcresult`에서 관련 UI 테스트 `3/3`이 통과했다. 실제 센서 frame 전진, 모든 방향 meter, 물리 마이크 route는 iPhone 실기기 검증이 남았다.
 - `DAROT82701`·`DACFG82701`·`FLIP827001`·`DUFMT82701`, `ASPLNS8261`·`ASPFIX8271`·`ASPROT8271`·`ASORNT8271`, `GASERO8261`은 현재 소스 감사에서 pane별 capability/orientation/mirror snapshot, 세로·가로 writer/manifest/audio 결과 연결이 확인되어 구현 큐에서 제거했다. 실제 activeFormat, 저장 방향, 동시 Photos 결과 및 열·메모리 검증은 실기기 gate로 유지한다.
 - `LUTPIPE826`·`LUTPRV8271`·`LUTLS82701`·`LUTALL8271`·`LUTAD82701`과 `TLTIM82701`은 현재 소스 감사에서 공용 LUT selection/preview/still/video/dual 연결 및 타임랩스 간격 persistence/writer/metadata 연결이 확인되어 구현 큐에서 제거했다. LUT 색 일치·성능과 타임랩스 실제 cadence는 실기기 gate로 유지한다.

@@ -1426,6 +1426,7 @@ actor CameraCaptureService {
            let settings = recordingSettings,
            settings.mode == .timeLapse {
             let metadataSnapshot = recordingMetadataSnapshot
+            let deviceReadback = timeLapseDeviceReadback(settings: settings)
             let shouldSave = settings.saveToPhotos
             lifecycle = .processing
             videoDataMultiplexer.detach(recorder)
@@ -1437,6 +1438,7 @@ actor CameraCaptureService {
             do {
                 let summary = try await recorder.finish()
                 var metadata = summary.metadata
+                metadata.merge(deviceReadback) { _, latest in latest }
                 metadata["hdrEnabled"] = String(settings.hdrEnabled)
                 metadata["stabilization"] = settings.stabilization.rawValue
                 metadata["writerStatus"] = "completed"
@@ -2482,6 +2484,10 @@ actor CameraCaptureService {
             mode: settings.mode
         )
 
+        if device.isLowLightBoostSupported {
+            device.automaticallyEnablesLowLightBoostWhenAvailable = settings.mode == .timeLapse
+        }
+
         if let focusPoint = settings.focusPoint, device.isFocusPointOfInterestSupported {
             device.focusPointOfInterest = CGPoint(
                 x: min(max(focusPoint.x, 0), 1),
@@ -3292,6 +3298,32 @@ actor CameraCaptureService {
         }
         movieOutput.isSpatialVideoCaptureEnabled = settings.mode == .spatialVideo
             && movieOutput.isSpatialVideoCaptureSupported
+    }
+
+    private func timeLapseDeviceReadback(settings: ShotGuideCaptureSettings) -> [String: String] {
+        guard let device = currentVideoInput?.device else {
+            return ["low_light_readback": "device_unavailable"]
+        }
+        let exposureDuration = CMTimeGetSeconds(device.exposureDuration)
+        let snapshot = TimeLapseLowLightSnapshot(
+            iso: Double(device.iso),
+            maximumISO: Double(device.activeFormat.maxISO),
+            exposureDurationSeconds: exposureDuration
+        )
+        let connection = videoDataOutput.connection(with: .video)
+        return [
+            "low_light": String(snapshot.isLowLight),
+            "low_light_iso": String(device.iso),
+            "low_light_iso_ratio": String(snapshot.isoRatio),
+            "low_light_exposure_seconds": String(snapshot.exposureDurationSeconds),
+            "low_light_boost_supported": String(device.isLowLightBoostSupported),
+            "low_light_boost_enabled": String(device.isLowLightBoostEnabled),
+            "stabilization_requested": settings.stabilization.rawValue,
+            "stabilization_supported": String(connection?.isVideoStabilizationSupported == true),
+            "stabilization_applied": connection.map {
+                String($0.activeVideoStabilizationMode.rawValue)
+            } ?? "unavailable"
+        ]
     }
 
     private func configureVideoConnections(

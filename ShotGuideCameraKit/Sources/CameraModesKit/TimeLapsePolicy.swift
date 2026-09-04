@@ -34,6 +34,22 @@ public struct TimeLapseCadence: Equatable, Sendable {
     }
 }
 
+public struct TimeLapseLowLightSnapshot: Equatable, Sendable {
+    public let isLowLight: Bool
+    public let isoRatio: Double
+    public let exposureDurationSeconds: Double
+
+    public init(iso: Double, maximumISO: Double, exposureDurationSeconds: Double) {
+        let validISO = iso.isFinite ? max(0, iso) : 0
+        let validMaximumISO = maximumISO.isFinite ? max(0, maximumISO) : 0
+        self.isoRatio = validMaximumISO > 0 ? min(1, validISO / validMaximumISO) : 0
+        self.exposureDurationSeconds = exposureDurationSeconds.isFinite
+            ? max(0, exposureDurationSeconds)
+            : 0
+        self.isLowLight = isoRatio >= 0.45 || self.exposureDurationSeconds >= 1.0 / 30.0
+    }
+}
+
 public struct TimeLapseFrameTimestamp: Equatable, Sendable {
     public let seconds: Double
 
