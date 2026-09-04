@@ -3,7 +3,7 @@
 Updated: 2026-09-03 23:18 KST
 Source implementation baseline: `main@2801a60` (album PhotoKit/PhotosPicker memory bound and video poster loading included; prior capture lifecycle recovery included)
 Documentation/release tip: `main@f83deef` (docs/source tip before TestFlight build 65)
-Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseline `5fcb065ad16ce0d2d1571c32128e5e07c4bc822c`; build 65 is queued from `main@2801a60`
+Release artifact: `ShotGuide 1.0.0 (65)` from source implementation baseline `main@2801a60`
 
 ## Evidence rules
 
@@ -22,6 +22,8 @@ Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseli
 - `TFREL90410` `ShotGuide Internal` group readback includes build 63 among `57` builds; beta-tester API readback returns `1` tester in state `INSTALLED`. ASC UI tester screen readback remains separate.
 - `TFREL90411` archived, exported, and uploaded `ShotGuide 1.0.0 (64)` from source `main@5fcb065`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build64-CAMRV90406.xcarchive` passed deep strict code-sign verification. IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build64-CAMRV90406-IPA-Export/ShotGuide.ipa` is `1.0.0 (64)`, SHA-256 `1e7c2449657e44bb6367a3f2e089a2b18ba8249951e92fab5f8a2f00015a3f35`; delivery `4f348e3c-39bc-4f54-84d9-173ae6f4a8ec` is `VALID`, `APP_STORE_ELIGIBLE`, and `PROCESSINGSTATE=VALID`.
 - `TFREL90411` live ASC REST readback (`GET 200`) found `ShotGuide Internal` (`6a07ae25-4122-4f8d-b215-16874a39683b`); its build relationship has `58` builds and includes build 64, and its related beta-tester endpoint returned `1` tester in state `INSTALLED`. ASC UI tester-screen readback and physical install/touch remain separate.
+- `TFREL90412` archived, exported, and uploaded `ShotGuide 1.0.0 (65)` from source `main@2801a60`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build65-ALB9041A14.xcarchive` passed strict code-sign verification. IPA `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build65-ALB9041A14-IPA-Export/ShotGuide.ipa` is `1.0.0 (65)`, SHA-256 `93a49788cc03e4afb16ed580a02b594ba3f32958ad18eddeaa931253475bcad4`; delivery `56e1ad25-3263-4850-8892-858385711009` is `VALID`/`APP_STORE_ELIGIBLE`.
+- `TFREL90412` live ASC REST readback (`GET 200`) shows `ShotGuide Internal` with `59` group builds including build 65; the related beta-tester endpoint returns `1` tester in state `INSTALLED`. ASC UI tester-screen readback and physical install/touch remain separate.
 
 - Source/build/package tests, UI XCTest, device install/launch, actual touch, sensor output, saved artifacts, thermal/soak, and TestFlight processing/Internal readback are separate gates.
 - A simulator result or semantic accessibility tree does not prove physical VoiceOver, camera sensor, Photos, MOV, iCloud, thermal, or battery behavior.
@@ -78,7 +80,8 @@ Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseli
 | `GRDPH8311` | iPad overlay photo fixture/drawing/save/remove/relaunch | `/tmp/GRDCHK9041-overlay-ipad.xcresult`, current Simulator selector pass; combined overlay run `2/2` | simulator gate pass; physical Photos picker source and preview-only capture remain |
 | `CAMERR9041` | iPad MultiCam photo policy and background recovery | historical results removed by `CLN904X001` | rerun required |
 | `TFREL90410` | build 63 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 63, `57` builds, beta-testers `1` (`INSTALLED`) | historical; build 64 supersedes release artifact |
-| `TFREL90411` | build 64 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 64, `58` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
+| `TFREL90411` | build 64 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 64, `58` builds, beta-testers `1` (`INSTALLED`) | historical; build 65 supersedes release artifact |
+| `TFREL90412` | build 65 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 65, `59` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
 | `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag from left/capture/right and coordinate fallback | `/private/tmp/IPAD904-next-gates.xcresult`, 2/2 | pass on iPad; iPhone mode matrix remains separate |
 | `UILYT82801` / `GRIDM82801` | responsive layout, selected-pane settings inspector, grid preview geometry | source `main@832a847`; arm64 Simulator Debug build pass | physical iPhone/iPad pane selection, Dynamic Type, crop/rotation and saved-media burn-in 0 readback |
@@ -86,7 +89,7 @@ Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseli
 | `RESCAP8271` / `DEVCAP8271` / `SENMEM8271` | iPad resource, device capability, sensor bootstrap | historical result and attachments removed by `CLN904X001` | rerun required; cross-device and long-run gates remain separate |
 | `PWRPREV829` | iPad idle photo preview thermal baseline | `/private/tmp/IPAD904-next-gates.xcresult`, 1/1; 30-second idle snapshot | baseline pass; integrated duration/thermal governor remains separate |
 | `LSTSCR8291` | Simulator video format picker scroll and last-option selection | `/private/tmp/LST904X007-video-format-scroll.xcresult`, 1/1; screenshots exported to `/private/tmp/LST904X007-attachments.eHmkmV` | simulator pass: after swipe, `2160 × 3840 · 9:16` row/checkmark and post-selection value readback; physical iPad last-item touch/readback remains open |
-| `ALBSPN8271` | iPad photo-library paging and app/Photos return | current `main@7e45ae7`: `/private/tmp/ALB827A002-tests.xcresult`, app `156/156`; `/private/tmp/ALB827A002-ui.xcresult`, album open/close `1/1`; prior paging model `2/2` | physical 0/1/686/5,000 assets, latency, memory, paging, timeout/retry, limited/denied, offline and PhotosPicker selection/cancel readback |
+| `ALBSPN8271` | iPad photo-library paging and app/Photos return | source `main@2801a60`: `/private/tmp/ALBSPN90414-tests.xcresult`, app `156/156`; PhotoKit `FileRepresentation` picker transfer and fast video poster implemented | physical 0/1/686/5,000 assets, latency, memory, paging, timeout/retry, limited/denied, offline and PhotosPicker selection/cancel readback |
 
 ## Open gates
 
@@ -108,9 +111,10 @@ Release artifact: `ShotGuide 1.0.0 (64)` from prior source implementation baseli
 | `DUA831CFG1` | independent front/rear and rear/rear output save matrix | source-control touch pass only | per-pane MOV/Photos orientation, mirror, PTS and unsupported-combination readback |
 | `STAB3X8281` / `THRPRV8291` | long recording and preview-only thermal/power | no current duration/thermal measurement | device duration, pressure, thermal, memory, battery and recovery evidence |
 | `MODROT8311` / `CAM8290D01` / `TLCAL82801` | current orientation logs, cinematic depth/lens and calibration | current source tests pass; physical source payload unavailable | iPhone live logs, x1/x2 lens/depth/calibration payload, photo/video result and fallback reason |
+| `DALUT82801` / `R3FUS82801` / `TLPAN82801` | dual-aspect LUT and rear-three fusion/telephoto expansion | source paths are implemented through `main@0f43f84`; focused telephoto/image/dual tests 37/37 | iPhone/iPad preview-save color match, physical calibration, three-lens raster/Photos, peak RAM, thermal and fallback provenance readback |
 
 ## Release status
 
-- Build 64 archive/export/upload and ASC processing are complete: build ID `4f348e3c-39bc-4f54-84d9-173ae6f4a8ec`, `VALID`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` group build list includes build 64 (`58` builds) and beta-tester API readback returns `1` tester in state `INSTALLED`; ASC UI tester screen readback remains separate.
+- Build 65 archive/export/upload and ASC processing are complete: build ID `56e1ad25-3263-4850-8892-858385711009`, `VALID`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` group build list includes build 65 (`59` builds) and beta-tester API readback returns `1` tester in state `INSTALLED`; ASC UI tester screen readback remains separate.
 - `test.md` is the physical validation ledger; implementation/design queue remains in `temp.md`.

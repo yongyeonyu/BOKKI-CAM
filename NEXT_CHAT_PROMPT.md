@@ -2,8 +2,8 @@
 
 `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 개발을 이어서 진행한다.
 
-- 인계 ID: `ALB9041A14`
-- 갱신일: 2026-09-03 23:18 KST
+- 인계 ID: `TFREL90412`
+- 갱신일: 2026-09-03 23:31 KST
 - 대표님을 “대표님”으로 부르고 보고는 짧고 결론 중심으로 작성한다.
 
 ## 시작 프로토콜
@@ -18,8 +18,9 @@
 ## 현재 기준선
 
 - canonical `main`: 다음 채팅 시작 시 `git rev-parse HEAD`와 `git rev-parse origin/main`으로 live readback한다.
-- current canonical main SHA before TestFlight build 65: `f83deef` (full `f83deefd59401fca2485a41af846a67e28cefbc7`; next chat must live-read `git rev-parse HEAD` and `origin/main`); source implementation baseline `2801a60` includes `ALB9041A14` PhotosPicker file transfer and video poster loading. Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`, burst lifecycle recovery는 `5fcb065`이다.
-- 앱·Capture Extension·Controls Extension·Watch는 build 64 release artifact 기준 `1.0.0 (64)`이다.
+- current canonical main SHA before this release-doc commit: `8b3368f` (next chat must live-read `git rev-parse HEAD` and `origin/main`); source implementation baseline `2801a60` includes `ALB9041A14` PhotosPicker file transfer and video poster loading. Creator settings duplicate script editor 제거 commit은 `6912ac6`, editor tap-to-focus stabilization은 `00578c6`, MICFLK8311 simulator transition stabilization은 `247a8cd`, Dual Aspect global LUT preview 연결은 `f82177a`, SENMAX9041 independent sensor negotiation 연결은 `4eeaf67`, PIPAUD9041 circular PiP normalization/hit-testing은 `3a6b806`, RESCHK9041 per-mode video format memory는 `3afe4b3`, mode fling prediction guard와 Ride HUD accuracy readback은 `8fcfc77`, PhotoKit lazy indexed lookup은 `35ca107`, `ALB9041A14` PhotosPicker file transfer/video poster는 `2801a60`, photo capture cancellation/reset/timeout은 `7e45ae7`, recording interruption/runtime finalization은 `9d51c15`, recording start callback gate는 `13cc675`, focus lock callback timeout/cancellation/reset은 `0254455`, burst lifecycle recovery는 `5fcb065`이다.
+- 앱·Capture Extension·Controls Extension·Watch는 build 65 release artifact 기준 `1.0.0 (65)`이다.
+- build 65 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build65-ALB9041A14.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. IPA SHA-256은 `93a49788cc03e4afb16ed580a02b594ba3f32958ad18eddeaa931253475bcad4`, ASC delivery `56e1ad25-3263-4850-8892-858385711009`는 `VALID`/`APP_STORE_ELIGIBLE`이다. `ShotGuide Internal` 그룹 `GET 200`에서 59개 빌드·build 65와 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 - build 64 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build64-CAMRV90406.xcarchive`의 codesign 검증과 Xcode Distribution upload가 통과했다. IPA SHA-256은 `1e7c2449657e44bb6367a3f2e089a2b18ba8249951e92fab5f8a2f00015a3f35`, ASC delivery `4f348e3c-39bc-4f54-84d9-173ae6f4a8ec`는 `VALID`/`APP_STORE_ELIGIBLE`이다. `ShotGuide Internal` 그룹 `GET 200`에서 58개 빌드·build 64와 beta tester 1명(`INSTALLED`)을 readback했다. ASC UI tester screen readback만 별도다.
 
 ## 완료된 최신 실기기 증거
