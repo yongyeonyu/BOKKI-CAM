@@ -60,7 +60,7 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
         let usesDirectTimeLapseWriter = settings.mode == .timeLapse
         return CaptureGraphDescriptor(
             mode: settings.mode,
-            photoOutput: true,
+            photoOutput: settings.mode != .cinematic,
             movieOutput: recordsVideo && !usesDirectTimeLapseWriter,
             videoDataOutput: false,
             metadataOutput: settings.mode == .cinematic,

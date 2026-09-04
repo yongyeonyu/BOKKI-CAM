@@ -632,6 +632,13 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(videoGraph.videoDataOutput)
         XCTAssertTrue(videoGraph.audioInput)
 
+        var cinematicSettings = videoSettings
+        cinematicSettings.mode = .cinematic
+        let cinematicGraph = CaptureGraphDescriptor.forSettings(cinematicSettings)
+        XCTAssertFalse(cinematicGraph.photoOutput)
+        XCTAssertTrue(cinematicGraph.movieOutput)
+        XCTAssertTrue(cinematicGraph.metadataOutput)
+
         var timeLapseSettings = photoSettings
         timeLapseSettings.mode = .timeLapse
         let timeLapseGraph = CaptureGraphDescriptor.forSettings(timeLapseSettings)
