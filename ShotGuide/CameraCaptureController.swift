@@ -773,6 +773,7 @@ final class CameraCaptureController: ObservableObject {
     private let captureSessionCoordinator = CaptureSessionCoordinator()
     let multiPhotoCaptureService = MultiPhotoCaptureService()
     private let frameProcessor = CameraFrameProcessor()
+    private let rawBurstMerger = FocusStackMerger()
     private let burstMerger = CameraBurstMerger()
     private let qualityLab = CameraQualityLab()
     private let panoramaEngine = PanoramaCaptureEngine()
@@ -3839,14 +3840,41 @@ final class CameraCaptureController: ObservableObject {
             isBusy = true
             defer { isBusy = false }
             do {
-                let results = try await captureService.captureBurst(
-                    settings: settings,
-                    count: count,
-                    metadataSnapshot: captureMetadataSnapshot(
-                        mediaFields: ["captureType": "burst"]
-                    )
+                let captureSettings = settings
+                let metadataSnapshot = captureMetadataSnapshot(
+                    mediaFields: ["captureType": "burst"]
                 )
-                if let result = results.last {
+                let results = try await captureService.captureBurst(
+                    settings: captureSettings,
+                    count: count,
+                    metadataSnapshot: metadataSnapshot
+                )
+                var selectedResult = results.last
+                if captureSettings.photoCodec == .raw,
+                   let merged = try await rawBurstMerger.merge(
+                       imageData: results.compactMap(\.data),
+                       codec: .raw
+                   ) {
+                    selectedResult = try await captureService.saveProcessedPhoto(
+                        merged.data,
+                        mode: captureSettings.mode,
+                        metadata: [
+                            "burstPipeline": "raw_registered_focus_fusion_v1",
+                            "burstOriginalCount": String(results.count),
+                            "burstReferenceFrameIndex": String(merged.referenceFrameIndex),
+                            "burstAlignedFrameCount": String(merged.alignedFrameCount),
+                            "burstRejectedFrameIndices": merged.rejectedFrameIndices
+                                .map(String.init).joined(separator: ","),
+                            "nativeOriginalPreserved": String(
+                                results.allSatisfy(\.savedToPhotos)
+                            )
+                        ],
+                        saveToPhotos: captureSettings.saveToPhotos,
+                        codec: .heif,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                }
+                if let result = selectedResult {
                     recentResult = result
                     if let data = result.data { recentThumbnail = UIImage(data: data) }
                     photoLibrarySync.refresh()

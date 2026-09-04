@@ -6,6 +6,9 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 
 ## 2026-09-04 temp queue cleanup
 
+- `RAWBR90401` / `ISPTUNE826` / `CAMQUAL826`: RAW burst의 각 DNG 원본을 기존 저장 정책대로 보존한 뒤, 기존 Vision registration·motion gate·Core Image fusion을 RAW decode 결과에도 적용해 HEIF 계산사진을 추가 저장한다. 정렬 실패 시 마지막 native RAW 결과로 fallback한다. `CameraProcessingTests.testFocusStackMergerAlignsStableEncodedFrames`와 arm64 iPad Simulator 앱 build가 통과했다. 실제 DNG decode, 정지·이동·저조도 chart, 메모리·열·처리시간은 iPhone 실기기 gate로 이동한다.
+- `CAMREQ828E`: 원래 묶음의 오버레이 슬롯은 이미 구현·검증됐고 나머지는 독립된 수용 기준이 없는 포괄 문구라 중복 작업을 만들지 않도록 종료했다. 이후 재현 가능한 누락 기능은 새 10자리 번호로 접수한다.
+
 - `DENOI90401` / `DENOI82801`: 일반 단일 영상 녹화 종료 후 기존 `CameraQualityRenderer`의 bounded 2-frame temporal denoise와 기존 `ClearSceneSelectiveFusion.v1` 단일-route 오디오 억제를 적용한 파생 MOV를 만들고 native 원본을 보존한다. 실패 시 native 결과로 fallback하며 serious/critical thermal·background에서는 처리를 건너뛴다. arm64 iPad Simulator 앱 build와 `CameraProcessingTests.testDenoisedVideoProcessorExportsDerivativeAndPreservesOriginal` 1/1이 통과했다. 실제 저조도 움직임·ghosting·오디오 잡음·열·처리시간은 iPhone 실기기 gate로 이동한다.
 
 - `PIPIM90401`: 녹화 시작 시 MultiCam preview 설정을 snapshot하고, front/back 원본과 최종 믹스 오디오를 Core Image custom compositor로 합성해 사각·둥근 사각·원형 PiP 파생 MOV를 생성한다. Creator는 PiP를 기본 미리보기로 하는 결과 허브를 촬영 종료 후 자동 표시하고 PiP·메인/보조 원본·최종 믹스를 역할별 공유하며, 허브 종료 시 로컬 staging만 정리한다. arm64 iPad Simulator 앱 build와 `CameraProcessingTests.testDualCapturePiPProcessorExportsSnapshotLayout` 1/1이 통과했다. 실제 전·후면 동기, 원형 edge, final-mix 오디오, Photos identifiers와 공유는 iPhone 실기기 gate로 이동한다.

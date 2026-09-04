@@ -411,6 +411,14 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(result.alignedFrameCount, 2)
         XCTAssertTrue(result.rejectedFrameIndices.isEmpty)
         XCTAssertGreaterThan(result.data.count, 100)
+
+        let rawDerivative = try await FocusStackMerger().merge(
+            imageData: [firstData, secondData],
+            codec: .raw
+        )
+        let rawResult = try XCTUnwrap(rawDerivative)
+        XCTAssertEqual(rawResult.alignedFrameCount, 2)
+        XCTAssertNotNil(CIImage(data: rawResult.data))
     }
 
     func testProcessingOptionsDecodesLegacyPayloadWithQualityDefaults() throws {

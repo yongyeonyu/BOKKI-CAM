@@ -4015,7 +4015,7 @@ final class FocusStackMerger {
         imageData: [Data],
         codec: CapturePhotoCodec
     ) async throws -> FocusStackMergeResult? {
-        guard codec != .raw, imageData.count >= 2 else { return nil }
+        guard imageData.count >= 2 else { return nil }
         let images = imageData.compactMap {
             CIImage(data: $0, options: [.applyOrientationProperty: true])
         }
@@ -4102,7 +4102,15 @@ final class FocusStackMerger {
             ) else { throw CaptureError.captureFailed("초점 합성 HEIF를 인코딩할 수 없습니다.") }
             output = encoded
         case .raw:
-            return nil
+            guard let encoded = context.heifRepresentation(
+                of: composite,
+                format: .RGBA8,
+                colorSpace: colorSpace,
+                options: [
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
+                ]
+            ) else { throw CaptureError.captureFailed("RAW burst 합성 HEIF를 인코딩할 수 없습니다.") }
+            output = encoded
         }
         return FocusStackMergeResult(
             data: output,
