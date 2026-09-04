@@ -2831,8 +2831,8 @@ actor CameraCaptureService {
                     fields: diagnosticFields
                 )
             }
-            metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
             input.isCinematicVideoCaptureEnabled = true
+            metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
             let format = device.activeFormat
             input.simulatedAperture = min(
                 max(settings.simulatedAperture, format.minSimulatedAperture),
