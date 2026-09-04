@@ -2470,6 +2470,8 @@ final class CameraFeatureModelsTests: XCTestCase {
             entry.event == "multicam_test_event"
                 && entry.sessionID == "TEST-SESSION"
                 && entry.fields["front_type"] == "ultra_wide"
+                && entry.fields["app_version"] != nil
+                && entry.fields["build_number"] != nil
         })
         let exportedLegacy = try XCTUnwrap(entries.first(where: { $0.event == "legacy_event" }))
         XCTAssertEqual(exportedLegacy.fields["manifest"], CameraPrivacySanitizer.redacted)

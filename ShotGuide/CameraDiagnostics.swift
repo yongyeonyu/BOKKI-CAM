@@ -325,6 +325,8 @@ final class CameraDiagnostics: @unchecked Sendable {
     private(set) var resourceAllocationPlan: ResourceAllocationPlan?
 
     private let fileManager: FileManager
+    private let appVersion: String
+    private let buildNumber: String
     private let lock = NSLock()
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
@@ -349,6 +351,8 @@ final class CameraDiagnostics: @unchecked Sendable {
     ) {
         self.fileManager = fileManager
         self.sessionIdentifier = sessionIdentifier
+        appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         let base = baseDirectoryURL
             ?? (try? fileManager.url(
                 for: .applicationSupportDirectory,
@@ -379,8 +383,6 @@ final class CameraDiagnostics: @unchecked Sendable {
         runtimeResourceSnapshot = runtimeSnapshot
         resourceAllocationPlan = allocationPlan
         record("diagnostics_session_started", fields: [
-            "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-            "build_number": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             "hardware_model": hardwareModel,
             "processor_profile": resourceProfile?.processor ?? "runtime_probe_only",
             "preferred_buffered_frames": resourceProfile.map { String($0.preferredBufferedFrames) } ?? "runtime_probe_only",
@@ -423,7 +425,9 @@ final class CameraDiagnostics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         sequence += 1
-        let sanitizedFields = CameraPrivacySanitizer.sanitizedFields(fields)
+        var versionedFields = ["app_version": appVersion, "build_number": buildNumber]
+        versionedFields.merge(fields) { _, supplied in supplied }
+        let sanitizedFields = CameraPrivacySanitizer.sanitizedFields(versionedFields)
         let entry = CameraDiagnosticEntry(
             timestamp: Self.timestamp(Date()),
             sessionID: sessionIdentifier,
