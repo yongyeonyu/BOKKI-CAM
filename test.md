@@ -1,9 +1,14 @@
 # ShotGuide physical-device validation ledger
 
-Updated: 2026-09-03 23:18 KST
-Source implementation baseline: `main@2801a60` (album PhotoKit/PhotosPicker memory bound and video poster loading included; prior capture lifecycle recovery included)
-Documentation/release tip: `main@f83deef` (docs/source tip before TestFlight build 65)
-Release artifact: `ShotGuide 1.0.0 (65)` from source implementation baseline `main@2801a60`
+Updated: 2026-09-04 KST
+Source implementation baseline: `main@3720714`
+Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
+
+## 2026-09-04 temp queue cleanup
+
+- `TMPCL90420`: 소스 구현이 끝나고 물리 검증만 남은 항목을 `temp.md`에서 이 ledger로 이관했다.
+- 이관 범위: `CAMUI82905`, `ICL903FIX1`, `CAMUI90301`, `UIAUD90301`, `CAMUI82903`, `CAMUI83101`, `CAMUI82902`, `PWRPREV829`, `CAM91BEN01`, `CAM8290D01`, `MODROT8311`, `GRDPH8311`, `GRDMX8311`, `MUL831ORI1`, `MUL904X002`, `DUA831ENT1`, `DUA831CFG1`, `HUD831MAP1`, `HUD831SPD1`, `HUD831DSH1`, `MICFLK8311`, `ORI31TXT01`, `MOD31ANM01`, `CRE31MIC01`, `CAM30MIC01`, `CAM30FULL1`, `PRIVLG8271`, `TFLOG82801`, `STAB3X8281`, `XCUREL8271`, `DUALAV8261`, `MDMCM8C004`, `SENDRV8B01`, `MODCR82702`, `THERM82801`, `STBW828A01`, `RESCAP8271`, `DEVCAP8271`, `SENMEM8271`, `TLCAL82801`, `CINFOC8261`, `PANFIX8261`, `PORLOC8261`, `CINEFX8261`, `CAM28IPAD1`, `CAM28ERR01`, `HUD28POS01`, `FRM28RES01`, `MPREAR8291`, `MCORNT8291`, `THRSH82901`, `RPOS829001`, `THRPRV8291`, `MPVIEW2901`, `MOD29LOW01`, `THR29STOP1`, `MIC29LAY01`, `MOD29CEN03`, `RES29LST01`, `MOD29EDGE1`, `MIC29ALL03`, `CAM29UITST`, `MCOPT82901`, `ICLOUDLOG1`, `MURG260903`.
+- `CRASH90418` / `TFREL90419`: 시네마틱 입력 활성화 전에 필수 metadata type을 설정해 발생한 강제 종료 순서를 수정한 `main@3720714` 기반 build 69가 ASC `VALID`; `ShotGuide Internal` 63개 빌드 중 build 69 노출과 내부 테스터 1명 `INSTALLED`를 API로 readback했다. 브라우저 ASC 본문은 공백 상태여서 UI 화면 readback은 별도다.
 
 ## Evidence rules
 
