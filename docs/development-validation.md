@@ -1,7 +1,18 @@
 # ShotGuide development validation
 
-Updated: 2026-09-03 23:18 KST
-Requests: `REVIEW8271`, `MCOPT82901`, `SENMAX9041`, `REL29NEXT1`, `TFREL90301`, `TFREL90410`, `TFREL90411`, `TFREL90412`, `ALB9041A14`, `DOCSHA9041`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `SIM904X012`, `SIM904X016`, `MIC904X014`, `CRETXT8271`, `CRE904X003`, `CRE904X004`, `CRE904X006`, `CRE904X007`, `CRE904X008`, `PKG904X001`, `DALUT90401`, `SIMUI90426`, `PIPAUD9041`, `FINREV9041`, `CAMRV90401`, `CAMRV90402`, `CAMRV90403`, `CAMRV90404`, `CAMRV90405`, `CAMRV90406`, `CAMUI90407`, `CAMBLD9048`, `CAMUI9042`, `FIN9041R21`, `ALB827A002`
+Updated: 2026-09-05 KST
+Requests: `REVIEW8271`, `MCOPT82901`, `SENMAX9041`, `REL29NEXT1`, `TFREL90301`, `TFREL90410`, `TFREL90411`, `TFREL90412`, `ALB9041A14`, `DOCSHA9041`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `SIM904X012`, `SIM904X016`, `MIC904X014`, `CRETXT8271`, `CRE904X003`, `CRE904X004`, `CRE904X006`, `CRE904X007`, `CRE904X008`, `PKG904X001`, `DALUT90401`, `SIMUI90426`, `PIPAUD9041`, `FINREV9041`, `CAMRV90401`, `CAMRV90402`, `CAMRV90403`, `CAMRV90404`, `CAMRV90405`, `CAMRV90406`, `CAMUI90407`, `CAMBLD9048`, `CAMUI9042`, `FIN9041R21`, `ALB827A002`, `DRVST90401`, `DUSET90501`, `XCURE90501`, `TFREL90513`, `TFREL90514`, `HAND905A01`
+
+## Canonical handoff snapshot — HAND905A01
+
+- The repository was a single clean `main` worktree at `0e2543a5e7286f400bc2ecf6c1e87434800b24fd`, matching `origin/main`, before this documentation update. A new chat must live-read both SHAs because this document cannot contain its own final commit SHA.
+- The release source is `main@7369932d448debec7a3099505041546b72f26d36`; the consolidated implementation commit beneath it is `a16aa07`.
+- Current release artifact: `ShotGuide 1.0.0 (72)`, archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build72-TFREL90514.xcarchive`. Archive and deep strict code-sign verification passed; Xcode upload/export completed.
+- ASC build/delivery ID `a939050d-6a0b-4768-838c-271d0df8539c` read back `VALID`, `APP_STORE_ELIGIBLE`, and `READY_FOR_BETA_TESTING`.
+- `ShotGuide Internal` association returned `204`; API and ASC browser readback showed build 72 `테스트 중` among `66` builds and one internal tester in state `INSTALLED`. The tester screen showed build 70 installed, so build 72 TestFlight-client installation, launch, touch, and rendering are not claimed.
+- The active implementation queue contains only `DUSET90501` and `XCURE90501`. Their current causes, fixes, and acceptance criteria live in [`temp.md`](../temp.md); detailed retained evidence and all broader open gates live in [`test.md`](../test.md).
+- Source/build, upload/processing, Internal group API, ASC browser UI, developer install, TestFlight-client install, launch, XCTest, sensor/save, and touch/render are separate verdicts.
+- The canonical continuation procedure is [`NEXT_CHAT_PROMPT.md`](../NEXT_CHAT_PROMPT.md). Historical evidence below remains useful, but this snapshot and live readback supersede older “current” labels.
 
 ## Current release evidence
 
@@ -39,9 +50,11 @@ Requests: `REVIEW8271`, `MCOPT82901`, `SENMAX9041`, `REL29NEXT1`, `TFREL90301`, 
 - `TFREL90411` live ASC REST readback (`GET 200`) shows `ShotGuide Internal` with `58` group builds including build 64; the related beta-tester endpoint returns `1` tester in state `INSTALLED`. ASC UI tester-screen readback and physical install/touch remain separate.
 - `TFREL90412` archived/exported/uploaded `ShotGuide 1.0.0 (65)` from source `main@2801a60`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build65-ALB9041A14.xcarchive` passed strict code-sign verification, IPA SHA-256 is `93a49788cc03e4afb16ed580a02b594ba3f32958ad18eddeaa931253475bcad4`, and delivery `56e1ad25-3263-4850-8892-858385711009` is `VALID`/`APP_STORE_ELIGIBLE` with `PROCESSINGSTATE=VALID`.
 - `TFREL90412` live ASC REST readback (`GET 200`) shows `ShotGuide Internal` with `59` group builds including build 65; the related beta-tester endpoint returns `1` tester in state `INSTALLED`. ASC UI tester-screen readback and physical install/touch remain separate.
+- `TFREL90514` archived/exported/uploaded `ShotGuide 1.0.0 (72)` from source `main@7369932`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build72-TFREL90514.xcarchive` passed deep strict code-sign verification, and delivery `a939050d-6a0b-4768-838c-271d0df8539c` is `VALID`/`APP_STORE_ELIGIBLE` with internal state `READY_FOR_BETA_TESTING`.
+- `TFREL90514` associated build 72 with `ShotGuide Internal` by POST `204`; API and ASC browser readback showed `66` group builds including build 72 `테스트 중` and one tester `INSTALLED`. The tester's installed client remained build 70, so build 72 client install/touch remains separate.
 - `SIM904X023` passed `testModeNavigationSmoke` `1/1` on `DFNOUT0903` in `/private/tmp/SIM904X023-ipad.xcresult`; `SIM904X024` passed `testResourceStatusPanelShowsCurrentStateAndTrend` `1/1` in `/private/tmp/SIM904X024-ipad.xcresult`. These are Simulator-only UI results and do not close physical sensor, VoiceOver, thermal, or deployment gates.
-- Current canonical main tip: `main@8b3368f` (full SHA `8b3368f`; this docs update is not committed yet); source implementation baseline is `main@2801a60`. The next chat must live-read `git rev-parse HEAD` and `origin/main`. The Creator settings duplicate script editor was removed at `6912ac6`; Creator editor tap-to-focus stabilization was added at `00578c6`; MICFLK8311 simulator transition stabilization was added at `247a8cd`; `DALUT90401` connected the global LUT to both Dual Aspect live preview panes; `SENMAX9041` connected independent sensor video negotiation with cost fallback; `PIPAUD9041` normalized circular PiP geometry and hit testing; `RESCHK9041` added per-mode video format memory at `3afe4b3`; `FIN9041R21` guarded short mode fling prediction and passed Ride HUD accuracy through the location snapshot; `ALB827A002` changed PhotoKit assets to lazy indexed lookup; `ALB9041A14` bounded PhotosPicker transfer memory and added a video poster; `CAMRV90402` made photo capture cancellation/reset/timeout one-shot and bounded; `CAMRV90403` finalizes recording on current-session interruption/runtime error; `CAMRV90404` gates recording state on the actual start callback; `CAMRV90405` bounds focus-lock completion with timeout/cancellation/reset handling; `CAMRV90406` restores burst lifecycle after cancellation or delegate failure.
-- Current release: `ShotGuide 1.0.0 (65)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build65-ALB9041A14.xcarchive`; export/upload and `ShotGuide Internal` API readback completed.
+- Current canonical main before this documentation commit: `main@0e2543a`; the next chat must live-read `HEAD` and `origin/main`. Release source `main@7369932` includes the consolidated implementation at `a16aa07`; exact implementation and physical-device evidence is maintained in `test.md` rather than duplicated here.
+- Current release: `ShotGuide 1.0.0 (72)`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build72-TFREL90514.xcarchive`; export/upload, ASC processing, `ShotGuide Internal` API linkage, and browser build/tester readback completed.
 - Build 62 IPA readback: arm64, Apple Distribution, `get-task-allow=false`, Production iCloud container `iCloud.com.taption.shotguide`, and `codesign --verify --deep --strict` passed.
 - Build 62 ASC readback: Delivery UUID `c67eec82-3fda-4290-b69d-7e140d483722`, build `62`, `VALID`, `APP_STORE_ELIGIBLE`, and `is-on-app-store-connect=true`.
 - Build 61 remains archived at `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-03/ShotGuide-build61-CAMUI90301.xcarchive`; its ASC delivery UUID was `d97fdfcd-b1b7-4e45-99e1-1054174c1eeb`.
@@ -115,24 +128,24 @@ Unavailable or not run:
 
 ## Required commands
 
-```sh
+```zsh
+source '/Users/u_mo_c/Documents/taption studio/ios/Scripts/build_lock.sh'
+export TAPTION_BUILD_LOCK_TIMEOUT=3600
+taption_build_lock_acquire
+trap 'taption_build_lock_release' EXIT INT TERM
+
+request_id='REPLACE10ID'
+task_derived="/private/tmp/${request_id}-derived"
+
 swift test --package-path ShotGuideCameraKit
 
 xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
   -destination 'generic/platform=iOS' -configuration Debug \
-  -derivedDataPath "${TMPDIR:-/tmp}" \
+  -derivedDataPath "$task_derived" \
   CODE_SIGNING_ALLOWED=NO build
 
-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
-  -destination 'generic/platform=iOS' -configuration Debug \
-  -derivedDataPath "${TMPDIR:-/tmp}" \
-  CODE_SIGNING_ALLOWED=NO build-for-testing
-
-# Replace <signed-app-path> with the current signed ShotGuide.app output.
-xcrun devicectl device install app --device C44AF739-127D-572D-AD83-417C7E879045 \
-  <signed-app-path>
-xcrun devicectl device process launch --device C44AF739-127D-572D-AD83-417C7E879045 \
-  com.taption.shotguide
+# Resolve the current CoreDevice identifier live; do not reuse a historical ID.
+xcrun devicectl list devices
 ```
 
 ## Remaining engineering gates
