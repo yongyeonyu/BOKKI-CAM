@@ -173,6 +173,9 @@ Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 
 ## Release status
 
+- Build 73 archive/export/upload completed from commit `99bc683`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build73-MCSAV90501.xcarchive`; ASC browser shows `제출 준비 완료` and `90일 후 만료`.
+- Build 73 is added to `ShotGuide Internal`; group browser readback shows `67` builds, and tester screen shows `1` internal tester (`axony99@gmail.com`) still installed on build 70.
+
 - Build 72 archive/export/upload and ASC processing are complete: build ID `a939050d-6a0b-4768-838c-271d0df8539c`, `VALID`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` group build list includes build 72 (`66` builds); API and ASC browser show `1` internal tester in state `INSTALLED`, currently on build 70.
 - `test.md` is the physical validation ledger; `temp.md` retains `DUSET90501` validation and the device-local UI Automation approval gate `XCURE90501`.
