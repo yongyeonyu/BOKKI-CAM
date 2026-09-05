@@ -709,6 +709,8 @@ struct AdjustableAudioWaveformOverlay: View {
     let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
     let minimumTop: CGFloat
+    let safeTop: CGFloat
+    let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
 
     init(
@@ -716,12 +718,16 @@ struct AdjustableAudioWaveformOverlay: View {
         readiness: AudioWaveformInputReadiness,
         isGlobalEditing: Bool,
         minimumTop: CGFloat,
+        safeTop: CGFloat = 0,
+        safeLeading: CGFloat = 0,
         orientation: CameraInterfaceOrientation = .portrait
     ) {
         self.snapshots = snapshots
         self.readiness = readiness
         self.isGlobalEditing = isGlobalEditing
         self.minimumTop = minimumTop
+        self.safeTop = safeTop
+        self.safeLeading = safeLeading
         self.orientation = orientation
     }
 
@@ -744,6 +750,8 @@ struct AdjustableAudioWaveformOverlay: View {
                         containerSize: proxy.size,
                         isGlobalEditing: isGlobalEditing,
                         minimumTop: minimumTop,
+                        safeTop: safeTop,
+                        safeLeading: safeLeading,
                         orientation: orientation
                     )
                 }
@@ -773,6 +781,8 @@ private struct AdjustableAudioWaveformCard: View {
     let containerSize: CGSize
     let isGlobalEditing: Bool
     let minimumTop: CGFloat
+    let safeTop: CGFloat
+    let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
 
     @AppStorage private var normalizedX: Double
@@ -789,6 +799,8 @@ private struct AdjustableAudioWaveformCard: View {
         containerSize: CGSize,
         isGlobalEditing: Bool,
         minimumTop: CGFloat,
+        safeTop: CGFloat,
+        safeLeading: CGFloat,
         orientation: CameraInterfaceOrientation
     ) {
         self.snapshot = snapshot
@@ -796,6 +808,8 @@ private struct AdjustableAudioWaveformCard: View {
         self.containerSize = containerSize
         self.isGlobalEditing = isGlobalEditing
         self.minimumTop = minimumTop
+        self.safeTop = safeTop
+        self.safeLeading = safeLeading
         self.orientation = orientation
         let key = Self.storageKey(for: snapshot.routeID)
         _normalizedX = AppStorage(
@@ -815,19 +829,26 @@ private struct AdjustableAudioWaveformCard: View {
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = orientation.isLandscape
-            ? min(216, max(168, containerSize.width * 0.26))
-            : min(76, max(62, containerSize.width * 0.18))
-        let baseHeight = orientation.isLandscape
-            ? min(76, max(62, containerSize.height * 0.18))
-            : min(216, max(168, containerSize.height * 0.26))
-        let width = baseWidth * scale
-        let height = baseHeight * scale
+        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.28) : 48
+        let baseHeight = orientation.isLandscape ? 40 : min(124, containerSize.height * 0.16)
+        let displayedScale = isEditing ? scale : 1
+        let width = baseWidth * displayedScale
+        let height = baseHeight * displayedScale
         let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
-        let x = min(max(normalizedX * containerSize.width, width / 2 + edgeMargin), containerSize.width - width / 2 - edgeMargin)
+        let dockedX = safeLeading + edgeMargin + baseWidth / 2
+        let dockedY = safeTop
+            + CameraUIControlMetrics.topBarHeight
+            + edgeMargin
+            + baseHeight / 2
+            + CGFloat(index) * (baseHeight + 4)
+        let x = isEditing
+            ? min(max(normalizedX * containerSize.width, width / 2 + edgeMargin), containerSize.width - width / 2 - edgeMargin)
+            : dockedX
         let maximumY = containerSize.height - height / 2 - edgeMargin
         let minimumY = min(maximumY, max(height / 2 + edgeMargin, minimumTop + height / 2))
-        let y = min(max(normalizedY * containerSize.height, minimumY), maximumY)
+        let y = isEditing
+            ? min(max(normalizedY * containerSize.height, minimumY), maximumY)
+            : min(dockedY, maximumY)
 
         AudioWaveformCard(
             snapshot: snapshot,
@@ -835,7 +856,7 @@ private struct AdjustableAudioWaveformCard: View {
             orientation: orientation
         )
             .frame(width: baseWidth, height: baseHeight)
-            .scaleEffect(scale)
+            .scaleEffect(displayedScale)
             .overlay {
                 if isEditing {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)

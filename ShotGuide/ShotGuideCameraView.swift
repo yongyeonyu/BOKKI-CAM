@@ -479,6 +479,7 @@ struct GuideEditorView: View {
 
                 audioWaveformOverlay(
                     safeTop: safeTop,
+                    safeLeading: safeLeading,
                     isCreatorPromptEditing: isCreatorPromptEditing
                 )
 
@@ -810,6 +811,7 @@ struct GuideEditorView: View {
     @ViewBuilder
     private func audioWaveformOverlay(
         safeTop: CGFloat,
+        safeLeading: CGFloat,
         isCreatorPromptEditing: Bool
     ) -> some View {
         let mode = camera.settings.mode
@@ -822,40 +824,28 @@ struct GuideEditorView: View {
            mode != .timeLapse,
            !isCreatorPromptEditing,
            !hidesForDashboard {
-            if !camera.audioWaveforms.isEmpty && !isWaveformEditing {
-                switch camera.activeCaptureGraph {
-                case .multiCam:
-                    MultiCamAudioWaveformOverlay(
-                        snapshots: camera.audioWaveforms,
-                        configuration: camera.dualPreviewConfiguration,
-                        orientation: orientation
-                    )
-                    .allowsHitTesting(false)
-                case .dualAspect:
-                    DualAspectAudioWaveformOverlay(
-                        snapshots: camera.audioWaveforms,
-                        orientation: orientation
-                    )
-                    .allowsHitTesting(false)
-                default:
-                    adjustableAudioWaveformOverlay(mode: mode, orientation: orientation, safeTop: safeTop)
-                }
-            } else {
-                adjustableAudioWaveformOverlay(mode: mode, orientation: orientation, safeTop: safeTop)
-            }
+            adjustableAudioWaveformOverlay(
+                mode: mode,
+                orientation: orientation,
+                safeTop: safeTop,
+                safeLeading: safeLeading
+            )
         }
     }
 
     private func adjustableAudioWaveformOverlay(
         mode: CameraMode,
         orientation: CameraInterfaceOrientation,
-        safeTop: CGFloat
+        safeTop: CGFloat,
+        safeLeading: CGFloat
     ) -> some View {
         AdjustableAudioWaveformOverlay(
             snapshots: camera.audioWaveforms,
             readiness: camera.audioWaveformInputReadiness,
             isGlobalEditing: isWaveformEditing,
             minimumTop: mode == .dualAspect ? safeTop + 220 : 0,
+            safeTop: safeTop,
+            safeLeading: safeLeading,
             orientation: orientation
         )
     }

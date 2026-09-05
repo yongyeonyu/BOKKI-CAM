@@ -1814,14 +1814,16 @@ final class ShotGuideUITests: XCTestCase {
         for meter in [front, back, unused] {
             XCTAssertTrue(meter.waitForExistence(timeout: 10))
             XCTAssertGreaterThan(meter.frame.height, meter.frame.width * 2)
+            XCTAssertLessThanOrEqual(meter.frame.width, 56)
         }
 
-        XCTAssertLessThan(front.frame.midX, back.frame.midX)
-        XCTAssertLessThan(back.frame.midX, unused.frame.midX)
+        XCTAssertLessThan(abs(front.frame.midX - back.frame.midX), 2)
+        XCTAssertLessThan(abs(back.frame.midX - unused.frame.midX), 2)
+        XCTAssertLessThan(front.frame.midY, back.frame.midY)
+        XCTAssertLessThan(back.frame.midY, unused.frame.midY)
         XCTAssertFalse(front.frame.intersects(back.frame))
         XCTAssertFalse(back.frame.intersects(unused.frame))
-        XCTAssertLessThan(abs(front.frame.midY - back.frame.midY), 2)
-        XCTAssertLessThan(abs(back.frame.midY - unused.frame.midY), 2)
+        XCTAssertFalse(front.frame.intersects(app.otherElements["shotguide.camera.topBar"].frame))
 
         let liveMeters = app.descendants(matching: .any)
             .matching(identifier: "shotguide.audio.waveform.live")
@@ -1908,7 +1910,13 @@ final class ShotGuideUITests: XCTestCase {
         for lane in lanes {
             XCTAssertTrue(screen.contains(lane.frame))
             XCTAssertGreaterThan(lane.frame.width, lane.frame.height)
+            XCTAssertLessThanOrEqual(lane.frame.width, 180)
         }
+        XCTAssertLessThan(abs(lanes[0].frame.midX - lanes[1].frame.midX), 2)
+        XCTAssertLessThan(abs(lanes[1].frame.midX - lanes[2].frame.midX), 2)
+        XCTAssertLessThan(lanes[0].frame.midY, lanes[1].frame.midY)
+        XCTAssertLessThan(lanes[1].frame.midY, lanes[2].frame.midY)
+        XCTAssertFalse(lanes[0].frame.intersects(app.otherElements["shotguide.camera.topBar"].frame))
     }
 
     func testLUTPickerUsesInlineCameraSettingsPanelOnSimulator() throws {
