@@ -140,6 +140,30 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue((20...21).contains(acceptedAtThirtyFPS))
     }
 
+    func testIdlePreviewFrameRateCapsHighSpeedCaptureUntilRecordingStarts() {
+        XCTAssertEqual(
+            CameraCaptureService.frameRate(
+                forRequestedCaptureFrameRate: 120,
+                preparesRecording: false
+            ),
+            30
+        )
+        XCTAssertEqual(
+            CameraCaptureService.frameRate(
+                forRequestedCaptureFrameRate: 120,
+                preparesRecording: true
+            ),
+            120
+        )
+        XCTAssertEqual(
+            CameraCaptureService.frameRate(
+                forRequestedCaptureFrameRate: 24,
+                preparesRecording: false
+            ),
+            24
+        )
+    }
+
     func testVideoOutputStoragePolicyAddsOnlyDistinctProcessingOriginals() {
         let frontProcessed = URL(fileURLWithPath: "/tmp/front-processed.mov")
         let backProcessed = URL(fileURLWithPath: "/tmp/back-processed.mov")
@@ -1390,7 +1414,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     func testCinematicDepthAndBackgroundLUTPoliciesStayAligned() {
         XCTAssertTrue(CameraCaptureService.requestsDepthData(for: .portrait))
-        XCTAssertTrue(CameraCaptureService.requestsDepthData(for: .cinematic))
+        XCTAssertFalse(CameraCaptureService.requestsDepthData(for: .cinematic))
         XCTAssertFalse(CameraCaptureService.requestsDepthData(for: .photo))
         XCTAssertFalse(CameraCaptureService.requestsDepthData(for: .video))
 
@@ -1990,6 +2014,47 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.verticalCenter.x, 0.2)
         XCTAssertNil(decoded.lensConfiguration.verticalLensID)
         XCTAssertNil(decoded.lensConfiguration.horizontalLensID)
+        XCTAssertEqual(decoded.verticalOrientation, .landscapeRight)
+        XCTAssertEqual(decoded.horizontalOrientation, .portraitUpsideDown)
+    }
+
+    func testDualAspectPreviewConfigurationMigratesLegacyOrientationDefaults() throws {
+        let data = Data(#"{"verticalOrientation":"portrait","horizontalOrientation":"landscapeRight"}"#.utf8)
+        let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
+
+        XCTAssertEqual(decoded.verticalOrientation, .landscapeRight)
+        XCTAssertEqual(decoded.horizontalOrientation, .portraitUpsideDown)
+    }
+
+    func testDualAspectCropResolutionTracksPhysicalOrientation() {
+        XCTAssertEqual(
+            CaptureVideoResolution.hd1080.maximumAspectCrop(
+                portrait: true,
+                deviceOrientation: .portrait
+            ),
+            CaptureVideoResolution(width: 1_080, height: 1_920)
+        )
+        XCTAssertEqual(
+            CaptureVideoResolution.hd1080.maximumAspectCrop(
+                portrait: false,
+                deviceOrientation: .portrait
+            ),
+            CaptureVideoResolution(width: 1_080, height: 608)
+        )
+        XCTAssertEqual(
+            CaptureVideoResolution.hd1080.maximumAspectCrop(
+                portrait: true,
+                deviceOrientation: .landscapeRight
+            ),
+            CaptureVideoResolution(width: 608, height: 1_080)
+        )
+        XCTAssertEqual(
+            CaptureVideoResolution.hd1080.maximumAspectCrop(
+                portrait: false,
+                deviceOrientation: .landscapeRight
+            ),
+            .hd1080
+        )
     }
 
     func testDualAspectUnavailableReportHasExplicitReason() {
@@ -2091,6 +2156,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.resolution(for: .horizontal), CaptureVideoResolution(width: 3_840, height: 2_160))
         XCTAssertEqual(decoded.frameRate(for: .vertical), 60)
         XCTAssertEqual(decoded.frameRate(for: .horizontal), 30)
+        XCTAssertEqual(decoded.orientation(for: .vertical), .landscapeRight)
+        XCTAssertEqual(decoded.orientation(for: .horizontal), .portraitUpsideDown)
     }
 
     func testDualAspectConfigurationPersistsPaneMirrorAndOrientation() throws {

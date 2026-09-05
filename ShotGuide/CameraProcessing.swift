@@ -1612,8 +1612,8 @@ actor DualAspectVideoProcessor {
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         verticalMirrored: Bool = false,
         horizontalMirrored: Bool = false,
-        verticalOrientation: CameraPhysicalOrientation = .portrait,
-        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight,
+        verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
+        horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString

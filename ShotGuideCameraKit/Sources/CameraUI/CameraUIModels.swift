@@ -319,8 +319,8 @@ public enum CameraUIControlMetrics {
     /// Shared gap for the capture rail. The mode rail and shutter affordances
     /// use the same value so their visual rhythm stays aligned.
     public static let captureRailGap: CGFloat = 2
-    public static let modeItemWidth: CGFloat = 68
-    public static let modeItemSpacing: CGFloat = captureRailGap
+    public static let modeItemWidth: CGFloat = 76
+    public static let modeItemSpacing: CGFloat = 12
     public static let modeItemStride: CGFloat = modeItemWidth + modeItemSpacing
     public static let modeTextWidth: CGFloat = 56
     public static let modePillHeight: CGFloat = 34
@@ -334,6 +334,8 @@ public enum CameraUIControlMetrics {
     public static let photoShutterInnerDiameter: CGFloat = 68
     public static let videoShutterDiameter: CGFloat = 78
     public static let topBarHeight: CGFloat = 68
+    public static let topBarContentHorizontalPadding: CGFloat = 8
+    public static let topBarOuterMargin: CGFloat = 8
     public static let bottomControlsHeight: CGFloat = 218
     public static let expandedPanelMaximumHeight: CGFloat = 300
     public static let expandedPanelLandscapeMaximumHeight: CGFloat = 100
@@ -342,7 +344,8 @@ public enum CameraUIControlMetrics {
     // CameraUI owns the bottom control geometry; feature flows must not reposition it.
     public static let sideControlVerticalOffset: CGFloat = -41
     public static let shutterVerticalOffset: CGFloat = -22
-    public static let modePickerVerticalOffset: CGFloat = 25
+    public static let modePickerVerticalOffset: CGFloat = -53
+    public static let bottomControlsVerticalOffset: CGFloat = 36
 
     public static func expandedPanelHeight(availableHeight: CGFloat) -> CGFloat {
         expandedPanelHeight(

@@ -77,7 +77,15 @@ actor CameraCaptureService {
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
     nonisolated static func requestsDepthData(for mode: CameraMode) -> Bool {
-        mode == .portrait || mode == .cinematic
+        mode == .portrait
+    }
+
+    nonisolated static func frameRate(
+        forRequestedCaptureFrameRate requestedFrameRate: Double,
+        preparesRecording: Bool
+    ) -> Double {
+        let captureFrameRate = requestedFrameRate > 0 ? requestedFrameRate : 30
+        return preparesRecording ? captureFrameRate : min(captureFrameRate, 30)
     }
 
     init() {
@@ -247,7 +255,9 @@ actor CameraCaptureService {
             if lhs.width == rhs.width { return lhs.height < rhs.height }
             return lhs.width < rhs.width
         }
-        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
+        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
+            !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+        }
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
@@ -329,6 +339,12 @@ actor CameraCaptureService {
                 for: activeDevice,
                 requestedDisplayFactor: currentSettings.zoomFactor,
                 lenses: result.lenses
+            )
+        }
+        if currentSettings.mode == .cinematic {
+            result.zoomPresets = cinematicZoomPresets(
+                for: devices,
+                settings: currentSettings
             )
         }
         if let activeDevice = currentVideoInput?.device {
@@ -563,6 +579,14 @@ actor CameraCaptureService {
                 for: activeDevice,
                 requestedDisplayFactor: currentSettings.zoomFactor,
                 lenses: result.lenses
+            )
+        }
+        if currentSettings.mode == .cinematic {
+            result.zoomPresets = cinematicZoomPresets(
+                for: discoverDevices().filter {
+                    $0.position == (currentSettings.position == .front ? .front : .back)
+                },
+                settings: currentSettings
             )
         }
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
@@ -1337,14 +1361,18 @@ actor CameraCaptureService {
             && currentSettings == requestedSessionSettings
             && currentVideoInput?.device.position == expectedPosition
             && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
+            && requested.mode != .slowMotion
         currentSettings = requested
         if canReuseSession {
+            if let device = currentVideoInput?.device {
+                try configureDevice(device, for: requested, preparesRecording: true)
+            }
             CameraDiagnostics.shared.record("recording_session_configuration_reused", fields: [
                 "mode": requested.mode.rawValue,
                 "output_count": String(session.outputs.count)
             ])
         } else {
-            try configureSession(for: requested)
+            try configureSession(for: requested, preparesRecording: true)
         }
         if requested.includeAudio && requested.mode != .timeLapse {
             try addAudioInputIfNeeded()
@@ -1415,6 +1443,7 @@ actor CameraCaptureService {
             } else {
                 Self.removeFailedRecording(at: url, stage: "start")
             }
+            restoreIdlePreviewConfiguration(for: requested)
             lifecycle = .failed
             throw error
         }
@@ -1435,6 +1464,7 @@ actor CameraCaptureService {
             recordingSettings = nil
             recordingURL = nil
             recordingMetadataSnapshot = nil
+            restoreIdlePreviewConfiguration(for: settings)
             do {
                 let summary = try await recorder.finish()
                 var metadata = summary.metadata
@@ -1468,6 +1498,7 @@ actor CameraCaptureService {
         let expectsAudio = recordingSettings?.includeAudio == true
         let metadataSnapshot = recordingMetadataSnapshot
         let pendingURL = recordingURL
+        let stoppedSettings = recordingSettings ?? currentSettings
         defer { recordingMetadataSnapshot = nil }
         lifecycle = .processing
         var result: CaptureResult
@@ -1488,9 +1519,11 @@ actor CameraCaptureService {
             }
         } catch {
             if let pendingURL { Self.removeFailedRecording(at: pendingURL, stage: "writer") }
+            restoreIdlePreviewConfiguration(for: stoppedSettings)
             lifecycle = .failed
             throw error
         }
+        restoreIdlePreviewConfiguration(for: stoppedSettings)
         if let url = result.fileURL {
             do {
                 let readbackMetadata = try await Self.validateRecordingTrackReadback(
@@ -2108,7 +2141,10 @@ actor CameraCaptureService {
 
     // MARK: Private configuration
 
-    private func configureSession(for settings: ShotGuideCaptureSettings) throws {
+    private func configureSession(
+        for settings: ShotGuideCaptureSettings,
+        preparesRecording: Bool = false
+    ) throws {
         zoomOperationGeneration &+= 1
         let settings = settings.enforcingAudioPolicy()
         guard let device = resolveDevice(for: settings) else {
@@ -2199,6 +2235,8 @@ actor CameraCaptureService {
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         videoDataOutput.alwaysDiscardsLateVideoFrames = true
         let preferredPixelFormat = preferredVideoDataPixelFormat(for: settings)
+        // Configure once before activeFormat changes; resetting an attached
+        // output afterward raises an AVFoundation exception on physical iPhone.
         videoDataOutput.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat
         ]
@@ -2207,8 +2245,17 @@ actor CameraCaptureService {
             queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
         )
         configureAudioWaveformDelegate()
-        try configureModeSpecificCapture(for: settings, device: device)
-        try configureDevice(device, for: settings)
+        if settings.mode == .cinematic,
+           session.outputs.contains(where: { $0 === depthDataOutput }) {
+            depthDataOutput.setDelegate(nil, callbackQueue: nil)
+            session.removeOutput(depthDataOutput)
+        }
+        try configureModeSpecificCapture(
+            for: settings,
+            device: device,
+            preparesRecording: preparesRecording
+        )
+        try configureDevice(device, for: settings, preparesRecording: preparesRecording)
         let orientation = sensorOrientationRegistry.register(
             device: device,
             orientationEpoch: orientationEpoch
@@ -2226,28 +2273,31 @@ actor CameraCaptureService {
             "source": orientation.source.rawValue
         ])
         configurePreviewDepthOutput(for: settings, device: device)
-        photoOutput.maxPhotoDimensions = selectedPhotoDimensions(for: settings, device: device)
-        if !graph.movieOutput {
-            hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
+        if graph.photoOutput {
+            if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
+                photoOutput.maxPhotoDimensions = dimensions
+            }
+            if !graph.movieOutput {
+                hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
+            }
+            photoOutput.isLivePhotoCaptureEnabled = settings.livePhotoEnabled
+                && !graph.movieOutput
+                && settings.photoCodec != .raw
+                && (hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported)
+            let requestsDepthData = Self.requestsDepthData(for: settings.mode)
+            photoOutput.isDepthDataDeliveryEnabled = requestsDepthData
+                && photoOutput.isDepthDataDeliverySupported
+            photoOutput.isPortraitEffectsMatteDeliveryEnabled = requestsDepthData
+                && photoOutput.isPortraitEffectsMatteDeliverySupported
+            configurePhotoQualityPipeline(for: settings)
         }
-        photoOutput.isLivePhotoCaptureEnabled = settings.livePhotoEnabled
-            && !graph.movieOutput
-            && settings.photoCodec != .raw
-            && (hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported)
-        let requestsDepthData = Self.requestsDepthData(for: settings.mode)
-        photoOutput.isDepthDataDeliveryEnabled = requestsDepthData
-            && photoOutput.isDepthDataDeliverySupported
-        photoOutput.isPortraitEffectsMatteDeliveryEnabled = requestsDepthData
-            && photoOutput.isPortraitEffectsMatteDeliverySupported
-        configurePhotoQualityPipeline(for: settings)
         configureVideoConnections(
             mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front,
             stabilization: settings.mode == .timeLapse ? settings.stabilization : nil
         )
         configureVideoDataOutputBufferPolicy(
             for: device,
-            previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil,
-            pixelFormat: preferredPixelFormat
+            previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil
         )
         configureCaptureControls(for: device)
         activeGraph = graph
@@ -2303,11 +2353,9 @@ actor CameraCaptureService {
 
         guard isConfigured else { return }
         if let device = currentVideoInput?.device {
-            let pixelFormat = preferredVideoDataPixelFormat(for: currentSettings)
             configureVideoDataOutputBufferPolicy(
                 for: device,
-                previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil,
-                pixelFormat: pixelFormat
+                previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil
             )
         }
         videoDataOutput.setSampleBufferDelegate(
@@ -2474,7 +2522,11 @@ actor CameraCaptureService {
             && photoOutput.isContentAwareDistortionCorrectionSupported
     }
 
-    private func configureDevice(_ device: AVCaptureDevice, for settings: ShotGuideCaptureSettings) throws {
+    private func configureDevice(
+        _ device: AVCaptureDevice,
+        for settings: ShotGuideCaptureSettings,
+        preparesRecording: Bool = false
+    ) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
@@ -2598,27 +2650,37 @@ actor CameraCaptureService {
             }
         }
 
-        if settings.mode.requiresVideoRecording,
-           settings.mode != .spatialVideo,
-           (configuredCaptureFrameRate > 0 || settings.frameRate > 0),
-           let range = settings.mode == .cinematic
-            ? device.activeFormat.videoFrameRateRangeForCinematicVideo
-            : device.activeFormat.videoSupportedFrameRateRanges
+        if settings.mode != .spatialVideo {
+            let captureFrameRate = settings.mode.requiresVideoRecording
+                ? (configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : settings.frameRate)
+                : 30
+            let requestedFrameRate = Self.frameRate(
+                forRequestedCaptureFrameRate: captureFrameRate,
+                preparesRecording: preparesRecording
+            )
+            let frameRateRanges = if settings.mode == .cinematic,
+                                     let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
+                [range]
+            } else {
+                device.activeFormat.videoSupportedFrameRateRanges
+            }
+            if let range = frameRateRanges
                 .filter({
-                    let requested = configuredCaptureFrameRate > 0
-                        ? configuredCaptureFrameRate
-                        : settings.frameRate
-                    return $0.minFrameRate <= requested && $0.maxFrameRate >= requested
+                    $0.minFrameRate <= requestedFrameRate
+                        && $0.maxFrameRate >= requestedFrameRate
                 })
-                .min(by: { $0.maxFrameRate < $1.maxFrameRate })
-                ?? device.activeFormat.videoSupportedFrameRateRanges.max(by: { $0.maxFrameRate < $1.maxFrameRate }) {
-            let requestedFrameRate = configuredCaptureFrameRate > 0
-                ? configuredCaptureFrameRate
-                : settings.frameRate
-            let fps = min(max(requestedFrameRate, range.minFrameRate), range.maxFrameRate)
-            let timescale = Int32(max(1, Int(fps.rounded())))
-            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: timescale)
-            device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: timescale)
+                .min(by: { $0.maxFrameRate < $1.maxFrameRate }) {
+                let fps = min(max(requestedFrameRate, range.minFrameRate), range.maxFrameRate)
+                let timescale = Int32(max(1, Int(fps.rounded())))
+                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: timescale)
+                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: timescale)
+                CameraDiagnostics.shared.record("camera_frame_rate_policy_applied", fields: [
+                    "mode": settings.mode.rawValue,
+                    "phase": preparesRecording ? "recording" : "preview",
+                    "requested_fps": String(requestedFrameRate),
+                    "applied_fps": String(fps)
+                ])
+            }
         }
 
         configureNearFocus(
@@ -2632,6 +2694,31 @@ actor CameraCaptureService {
             if device.isVideoHDREnabled != settings.hdrEnabled {
                 device.isVideoHDREnabled = settings.hdrEnabled
             }
+        }
+    }
+
+    private func restoreIdlePreviewConfiguration(for settings: ShotGuideCaptureSettings) {
+        if settings.mode == .slowMotion {
+            do {
+                try configureSession(for: settings)
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "camera_preview_configuration_restore_failed",
+                    fields: ["mode": settings.mode.rawValue]
+                )
+            }
+            return
+        }
+        guard let device = currentVideoInput?.device else { return }
+        do {
+            try configureDevice(device, for: settings)
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "camera_preview_frame_rate_restore_failed",
+                fields: ["mode": settings.mode.rawValue]
+            )
         }
     }
 
@@ -2678,15 +2765,18 @@ actor CameraCaptureService {
 
     private func configureModeSpecificCapture(
         for settings: ShotGuideCaptureSettings,
-        device: AVCaptureDevice
+        device: AVCaptureDevice,
+        preparesRecording: Bool
     ) throws {
         guard let input = currentVideoInput else { throw CaptureError.notConfigured }
 
         configuredCaptureFrameRate = 0
         let preferredFormat: AVCaptureDevice.Format?
         switch settings.mode {
-        case .photo, .pano, .multiPhoto:
+        case .photo, .multiPhoto:
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
+        case .pano:
+            preferredFormat = preferredPanoramaFormat(for: device)
         case .portrait:
             preferredFormat = preferredPhotoFormat(for: device, requiresDepth: true, settings: settings)
         case .video, .timeLapse, .dualAspect, .creator:
@@ -2717,7 +2807,16 @@ actor CameraCaptureService {
                 return lhs.2 > rhs.2
             }.first
             configuredCaptureFrameRate = selected?.1 ?? 0
-            preferredFormat = selected?.0
+            if preparesRecording {
+                preferredFormat = selected?.0
+            } else {
+                var previewSettings = settings
+                previewSettings.frameRate = min(max(settings.frameRate, 1), 30)
+                preferredFormat = preferredVideoFormat(
+                    for: device,
+                    settings: previewSettings
+                ) ?? selected?.0
+            }
         case .spatialPhoto, .dualCapture:
             throw CaptureError.unsupported(settings.mode.rawValue)
         }
@@ -2784,9 +2883,25 @@ actor CameraCaptureService {
                 "device_type": device.deviceType.rawValue,
                 "width": String(dimensions.width),
                 "height": String(dimensions.height),
+                "phase": preparesRecording ? "recording" : "preview",
                 "requested_fps": String(max(120, settings.frameRate)),
-                "applied_fps": String(configuredCaptureFrameRate),
+                "applied_fps": String(
+                    preparesRecording ? configuredCaptureFrameRate : min(configuredCaptureFrameRate, 30)
+                ),
                 "session_preset": session.sessionPreset.rawValue
+            ])
+        }
+
+        if settings.mode == .pano,
+           let preferredFormat {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
+            CameraDiagnostics.shared.record("panorama_format_selected", fields: [
+                "device": device.uniqueID,
+                "width": String(dimensions.width),
+                "height": String(dimensions.height),
+                "max_fps": String(
+                    preferredFormat.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+                )
             ])
         }
 
@@ -2837,13 +2952,17 @@ actor CameraCaptureService {
                     fields: diagnosticFields
                 )
             }
-            input.isCinematicVideoCaptureEnabled = true
             metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
+            input.isCinematicVideoCaptureEnabled = true
             let format = device.activeFormat
             input.simulatedAperture = min(
                 max(settings.simulatedAperture, format.minSimulatedAperture),
                 format.maxSimulatedAperture
             )
+            CameraDiagnostics.shared.record("cinematic_capture_enabled", fields: [
+                "metadata_types": String(metadataOutput.metadataObjectTypes.count),
+                "simulated_aperture": String(input.simulatedAperture)
+            ])
         }
     }
 
@@ -2889,6 +3008,22 @@ actor CameraCaptureService {
             }
             return maximumPhotoPixelCount(lhs) > maximumPhotoPixelCount(rhs)
         }.first
+    }
+
+    private func preferredPanoramaFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        let maximumPreviewPixels: Int64 = 1_920 * 1_440
+        let thirtyFPSFormats = device.formats.filter { format in
+            format.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
+            }
+        }
+        let candidates = thirtyFPSFormats.isEmpty ? device.formats : thirtyFPSFormats
+        let boundedCandidates = candidates.filter {
+            previewPixelCount($0) <= maximumPreviewPixels
+        }
+        return (boundedCandidates.isEmpty ? candidates : boundedCandidates).max {
+            previewPixelCount($0) < previewPixelCount($1)
+        }
     }
 
     private func photoQualityRank(_ format: AVCaptureDevice.Format) -> Int {
@@ -2973,9 +3108,21 @@ actor CameraCaptureService {
                     - requestedFrameRate
             )
             if lhsFPSDistance != rhsFPSDistance { return lhsFPSDistance < rhsFPSDistance }
-            let lhsDepthPenalty = $0.supportedDepthDataFormats.isEmpty ? 1 : 0
-            let rhsDepthPenalty = $1.supportedDepthDataFormats.isEmpty ? 1 : 0
-            if lhsDepthPenalty != rhsDepthPenalty { return lhsDepthPenalty < rhsDepthPenalty }
+            let targetZoom = settings.zoomFactor
+            let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
+            let lhsZoomRange = (
+                Double($0.videoMinZoomFactorForCinematicVideo) * multiplier
+            )...(
+                Double($0.videoMaxZoomFactorForCinematicVideo) * multiplier
+            )
+            let rhsZoomRange = (
+                Double($1.videoMinZoomFactorForCinematicVideo) * multiplier
+            )...(
+                Double($1.videoMaxZoomFactorForCinematicVideo) * multiplier
+            )
+            let lhsZoomDistance = zoomDistance(targetZoom, from: lhsZoomRange)
+            let rhsZoomDistance = zoomDistance(targetZoom, from: rhsZoomRange)
+            if lhsZoomDistance != rhsZoomDistance { return lhsZoomDistance < rhsZoomDistance }
             return videoFormatScore($0, target: target, wantsHDR: settings.hdrEnabled)
                 < videoFormatScore($1, target: target, wantsHDR: settings.hdrEnabled)
         }
@@ -3008,11 +3155,11 @@ actor CameraCaptureService {
     private func selectedPhotoDimensions(
         for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
-    ) -> CMVideoDimensions {
+    ) -> CMVideoDimensions? {
         let supported = device.activeFormat.supportedMaxPhotoDimensions
         guard let largest = supported.max(by: {
             Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
-        }) else { return .init() }
+        }) else { return nil }
 
         let requested = settings.photoResolution.dimensions
         if let exact = supported.first(where: {
@@ -3263,6 +3410,38 @@ actor CameraCaptureService {
             }
     }
 
+    private func cinematicZoomPresets(
+        for devices: [AVCaptureDevice],
+        settings: ShotGuideCaptureSettings
+    ) -> [CameraZoomPreset] {
+        let values = devices.flatMap { device -> [Double] in
+            guard let format = preferredCinematicFormat(for: device, settings: settings) else {
+                return []
+            }
+            let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
+            let minimum = Double(format.videoMinZoomFactorForCinematicVideo) * multiplier
+            let maximum = Double(format.videoMaxZoomFactorForCinematicVideo) * multiplier
+            let switchovers = device.virtualDeviceSwitchOverVideoZoomFactors.map {
+                $0.doubleValue * multiplier
+            }
+            return ([minimum, maximum, 1, 2, 3, 4, 8] + switchovers).filter {
+                $0 >= minimum - 0.01 && $0 <= maximum + 0.01
+            }
+        }
+        var seen = Set<Int>()
+        return values.sorted().compactMap { value in
+            let key = Int((value * 100).rounded())
+            guard seen.insert(key).inserted else { return nil }
+            return CameraZoomPreset(factor: Double(key) / 100)
+        }
+    }
+
+    private func zoomDistance(_ factor: Double, from range: ClosedRange<Double>) -> Double {
+        if factor < range.lowerBound { return range.lowerBound - factor }
+        if factor > range.upperBound { return factor - range.upperBound }
+        return 0
+    }
+
     private func configureCaptureControls(for device: AVCaptureDevice) {
         guard session.supportsControls else { return }
         for control in captureControls where session.controls.contains(control) {
@@ -3400,8 +3579,7 @@ actor CameraCaptureService {
 
     private func configureVideoDataOutputBufferPolicy(
         for device: AVCaptureDevice,
-        previewSized: Bool,
-        pixelFormat: OSType
+        previewSized: Bool
     ) {
         // Let AVFoundation choose the preview proxy size for on-screen preview.
         // Setting deliversPreviewSizedOutputBuffers explicitly throws on this
@@ -3409,9 +3587,6 @@ actor CameraCaptureService {
         // sizing is the documented default and still exposes the effective
         // choice through the read-only getter below.
         videoDataOutput.automaticallyConfiguresOutputBufferDimensions = previewSized
-        videoDataOutput.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat
-        ]
         guard previewSized else { return }
         let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         CameraDiagnostics.shared.record("camera_preview_buffer_policy", fields: [
@@ -3444,8 +3619,10 @@ actor CameraCaptureService {
         let photoSettings: AVCapturePhotoSettings
         switch settings.photoCodec {
         case .raw:
-            guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first else {
-                throw CaptureError.unsupported("RAW")
+            guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            }) else {
+                throw CaptureError.unsupported("Bayer Sensor RAW")
             }
             photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
         case .heif:
@@ -3809,7 +3986,9 @@ actor CameraCaptureService {
     private func resolveDevice(for settings: ShotGuideCaptureSettings) -> AVCaptureDevice? {
         let position: AVCaptureDevice.Position = settings.position == .front ? .front : .back
         let devices = discoverDevices().filter { $0.position == position }
-        if let lensID = settings.lensID, let lens = devices.first(where: { $0.uniqueID == lensID }) {
+        if settings.mode != .cinematic,
+           let lensID = settings.lensID,
+           let lens = devices.first(where: { $0.uniqueID == lensID }) {
             let supportsRequestedMode: Bool = switch settings.mode {
             case .slowMotion:
                 supportsSlowMotion(lens, requestedFrameRate: max(120, settings.frameRate))
@@ -3823,6 +4002,23 @@ actor CameraCaptureService {
             }
         }
         if settings.mode == .cinematic {
+            let inventory = devices.map { device in
+                let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.001)
+                let formats = device.formats.filter {
+                    $0.isCinematicVideoCaptureSupported
+                        && $0.videoFrameRateRangeForCinematicVideo != nil
+                }
+                let minimum = formats.map {
+                    Double($0.videoMinZoomFactorForCinematicVideo) * multiplier
+                }.min() ?? 0
+                let maximum = formats.map {
+                    Double($0.videoMaxZoomFactorForCinematicVideo) * multiplier
+                }.max() ?? 0
+                return "\(device.deviceType.rawValue):\(formats.count):\(minimum)-\(maximum)"
+            }.joined(separator: "|")
+            CameraDiagnostics.shared.record("cinematic_device_inventory", fields: [
+                "devices": inventory
+            ])
             let capableDevices = devices.filter {
                 preferredCinematicFormat(for: $0, settings: settings) != nil
             }
@@ -3830,6 +4026,23 @@ actor CameraCaptureService {
                 ? [.builtInTrueDepthCamera, .builtInWideAngleCamera]
                 : [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
             return capableDevices.sorted { lhs, rhs in
+                let lhsFormat = preferredCinematicFormat(for: lhs, settings: settings)!
+                let rhsFormat = preferredCinematicFormat(for: rhs, settings: settings)!
+                let lhsMultiplier = max(Double(lhs.displayVideoZoomFactorMultiplier), 0.001)
+                let rhsMultiplier = max(Double(rhs.displayVideoZoomFactorMultiplier), 0.001)
+                let lhsRange = (
+                    Double(lhsFormat.videoMinZoomFactorForCinematicVideo) * lhsMultiplier
+                )...(
+                    Double(lhsFormat.videoMaxZoomFactorForCinematicVideo) * lhsMultiplier
+                )
+                let rhsRange = (
+                    Double(rhsFormat.videoMinZoomFactorForCinematicVideo) * rhsMultiplier
+                )...(
+                    Double(rhsFormat.videoMaxZoomFactorForCinematicVideo) * rhsMultiplier
+                )
+                let lhsDistance = zoomDistance(settings.zoomFactor, from: lhsRange)
+                let rhsDistance = zoomDistance(settings.zoomFactor, from: rhsRange)
+                if lhsDistance != rhsDistance { return lhsDistance < rhsDistance }
                 if lhs.constituentDevices.count != rhs.constituentDevices.count {
                     return lhs.constituentDevices.count > rhs.constituentDevices.count
                 }

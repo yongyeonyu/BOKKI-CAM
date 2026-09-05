@@ -1069,6 +1069,8 @@ final class CameraProcessingTests: XCTestCase {
         let result = try await DualAspectVideoProcessor().process(sourceURL: sourceURL)
         defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
 
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: result.masterURL.path))
         XCTAssertLessThan(result.vertical.outputWidth, result.vertical.outputHeight)
         XCTAssertGreaterThan(result.horizontal.outputWidth, result.horizontal.outputHeight)
         try await assertIdentityVideo(

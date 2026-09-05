@@ -126,6 +126,35 @@ public struct RuntimeResourceSnapshot: Codable, Equatable, Sendable {
             codecs: codecs
         )
     }
+
+    public func withRuntimeState(
+        availableMemoryBytes: UInt64,
+        residentMemoryBytes: UInt64,
+        thermalState: String,
+        lowPowerMode: Bool,
+        memoryPressure: String
+    ) -> Self {
+        Self(
+            machineIdentifier: machineIdentifier,
+            processorCount: processorCount,
+            activeProcessorCount: activeProcessorCount,
+            physicalMemoryBytes: physicalMemoryBytes,
+            availableMemoryBytes: availableMemoryBytes,
+            residentMemoryBytes: residentMemoryBytes,
+            gpuName: gpuName,
+            gpuRecommendedWorkingSetBytes: gpuRecommendedWorkingSetBytes,
+            availableStorageBytes: availableStorageBytes,
+            measuredStorageWriteBytesPerSecond: measuredStorageWriteBytesPerSecond,
+            thermalState: thermalState,
+            lowPowerMode: lowPowerMode,
+            memoryPressure: memoryPressure,
+            cameraHardwareCost: cameraHardwareCost,
+            cameraSystemPressureCost: cameraSystemPressureCost,
+            droppedFrameCount: droppedFrameCount,
+            writerBackPressureCount: writerBackPressureCount,
+            codecs: codecs
+        )
+    }
 }
 
 public enum ResourceFeature: String, Codable, CaseIterable, Sendable {

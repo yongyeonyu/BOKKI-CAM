@@ -608,6 +608,32 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         }
     }
 
+    func maximumAspectCrop(
+        portrait: Bool,
+        deviceOrientation: CameraPhysicalOrientation
+    ) -> CaptureVideoResolution {
+        guard !isAutomatic else { return self }
+        let deviceIsPortrait = deviceOrientation == .portrait
+            || deviceOrientation == .portraitUpsideDown
+        let canvasWidth = deviceIsPortrait ? min(width, height) : max(width, height)
+        let canvasHeight = deviceIsPortrait ? max(width, height) : min(width, height)
+        let targetRatio = portrait ? 9.0 / 16.0 : 16.0 / 9.0
+        let canvasRatio = Double(canvasWidth) / Double(max(canvasHeight, 1))
+        let even: (Double, Int) -> Int = { value, maximum in
+            min(maximum, max(2, Int((value / 2).rounded()) * 2))
+        }
+        if canvasRatio > targetRatio {
+            return CaptureVideoResolution(
+                width: even(Double(canvasHeight) * targetRatio, canvasWidth),
+                height: canvasHeight
+            )
+        }
+        return CaptureVideoResolution(
+            width: canvasWidth,
+            height: even(Double(canvasWidth) / targetRatio, canvasHeight)
+        )
+    }
+
     func displayLabel(portrait: Bool) -> String {
         guard !isAutomatic else { return cameraUIString("camera.value.automatic") }
         let displayWidth = portrait ? min(width, height) : max(width, height)

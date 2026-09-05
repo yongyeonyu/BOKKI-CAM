@@ -191,6 +191,36 @@ import Testing
     #expect(survival.reasons.contains("thermal_critical"))
 }
 
+@Test func refreshedRuntimeStateReenablesFeaturesAfterThermalRecovery() throws {
+    let catalog = try DeviceCapabilityCatalog.bundled()
+    let profile = try #require(catalog.profile(machineIdentifier: "iPhone15,2"))
+    let critical = RuntimeResourceSnapshot(
+        machineIdentifier: "iPhone15,2",
+        processorCount: 6,
+        activeProcessorCount: 6,
+        physicalMemoryBytes: 6_000_000_000,
+        availableMemoryBytes: 300_000_000,
+        residentMemoryBytes: 5_700_000_000,
+        availableStorageBytes: 20_000_000_000,
+        thermalState: "critical",
+        memoryPressure: "critical"
+    )
+    #expect(!ResourceFeatureGate.plan(snapshot: critical, profile: profile).allows(.multiPhotoCapture))
+
+    let recovered = critical.withRuntimeState(
+        availableMemoryBytes: 3_000_000_000,
+        residentMemoryBytes: 1_000_000_000,
+        thermalState: "nominal",
+        lowPowerMode: false,
+        memoryPressure: "normal"
+    )
+    let recoveredPlan = ResourceFeatureGate.plan(snapshot: recovered, profile: profile)
+
+    #expect(recoveredPlan.tier == .maximum)
+    #expect(recoveredPlan.allows(.multiPhotoCapture))
+    #expect(recovered.cameraHardwareCost == critical.cameraHardwareCost)
+}
+
 @Test func sensorRegistryKeepsPhysicalAndVirtualDevicesDistinct() {
     let snapshot = SensorRegistrySnapshot(
         generation: 3,

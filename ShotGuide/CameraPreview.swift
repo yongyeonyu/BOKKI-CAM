@@ -2102,7 +2102,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 matching: timestamp
               )?.pixelBuffer
             : nil
-        let segmentationRotation = rotationAngle
+        let segmentationRotation = sensorDriver?.orientationResolutionSnapshot
+            .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
         let segmentationMirrored = mirrored
         let segmentationGeneration = self.segmentationGeneration
         if shouldSegment { segmentationInFlight = true }
@@ -2168,7 +2169,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let item = item
         let preparedCubeData = preparedCubeData
         let intensity = intensity
-        let rotationAngle = rotationAngle
+        let rotationAngle = sensorDriver?.orientationResolutionSnapshot
+            .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
         let mirrored = mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
@@ -3398,8 +3400,8 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var horizontalFrameRate: Double = 30
     var verticalMirror = false
     var horizontalMirror = false
-    var verticalOrientation = CameraPhysicalOrientation.portrait
-    var horizontalOrientation = CameraPhysicalOrientation.landscapeRight
+    var verticalOrientation = CameraPhysicalOrientation.landscapeRight
+    var horizontalOrientation = CameraPhysicalOrientation.portraitUpsideDown
 
     private enum CodingKeys: String, CodingKey {
         case verticalCenter
@@ -3425,8 +3427,8 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         horizontalFrameRate: Double = 30,
         verticalMirror: Bool = false,
         horizontalMirror: Bool = false,
-        verticalOrientation: CameraPhysicalOrientation = .portrait,
-        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight
+        verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
+        horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown
     ) {
         self.verticalCenter = verticalCenter
         self.horizontalCenter = horizontalCenter
@@ -3458,14 +3460,22 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         horizontalFrameRate = try container.decodeIfPresent(Double.self, forKey: .horizontalFrameRate) ?? 30
         verticalMirror = try container.decodeIfPresent(Bool.self, forKey: .verticalMirror) ?? false
         horizontalMirror = try container.decodeIfPresent(Bool.self, forKey: .horizontalMirror) ?? false
-        verticalOrientation = try container.decodeIfPresent(
+        let decodedVerticalOrientation = try container.decodeIfPresent(
             CameraPhysicalOrientation.self,
             forKey: .verticalOrientation
         ) ?? .portrait
-        horizontalOrientation = try container.decodeIfPresent(
+        let decodedHorizontalOrientation = try container.decodeIfPresent(
             CameraPhysicalOrientation.self,
             forKey: .horizontalOrientation
         ) ?? .landscapeRight
+        if decodedVerticalOrientation == .portrait,
+           decodedHorizontalOrientation == .landscapeRight {
+            verticalOrientation = .landscapeRight
+            horizontalOrientation = .portraitUpsideDown
+        } else {
+            verticalOrientation = decodedVerticalOrientation
+            horizontalOrientation = decodedHorizontalOrientation
+        }
     }
 
     func resolution(for pane: DualAspectPreviewPane) -> CaptureVideoResolution {
@@ -3608,6 +3618,8 @@ final class DualAspectPreviewView: UIView {
         horizontalPane = AspectPreviewPane(title: "16:9", ratio: 16.0 / 9.0, renderer: renderer)
         super.init(frame: frame)
         backgroundColor = .black
+        verticalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.vertical"
+        horizontalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.horizontal"
         addSubview(verticalPane)
         addSubview(horizontalPane)
         configureCropCallbacks()

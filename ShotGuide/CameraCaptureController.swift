@@ -622,7 +622,7 @@ final class CameraCaptureController: ObservableObject {
         mode == .portrait || mode == .cinematic
     }
 
-    let sensorDriver = CameraSensorDriver(bufferLimit: 8)
+    let sensorDriver = CameraSensorDriver(bufferLimit: 6)
     let levelMonitor = CameraLevelMonitor()
     let previewCoordinateConverter = CameraPreviewCoordinateConverter()
 
@@ -1013,6 +1013,12 @@ final class CameraCaptureController: ObservableObject {
         func metadata(_ key: String) -> String {
             result.metadata[key] ?? "missing"
         }
+        let dualAspectRoleCount = result.metadata["dualAspectResultRoles"]?
+            .split(separator: ",").count ?? 0
+        let photoLibraryVideoCount = result.metadata["photoLibraryVideoIdentifiers"]?
+            .split(separator: ";").count ?? 0
+        let photoLibraryFailureCount = result.metadata["photoLibraryArtifactFailures"]?
+            .split(separator: ";").count ?? 0
         captureReliabilityReadbackValue = [
             "state=completed",
             "kind=video",
@@ -1031,6 +1037,9 @@ final class CameraCaptureController: ObservableObject {
             "audioStartPTS=\(metadata("recordingAudioStartPTS"))",
             "audioEndPTS=\(metadata("recordingAudioEndPTS"))",
             "avStartSkewMs=\(metadata("recordingAVStartSkewMs"))",
+            "dualAspectRoleCount=\(dualAspectRoleCount)",
+            "photoLibraryVideoCount=\(photoLibraryVideoCount)",
+            "photoLibraryFailureCount=\(photoLibraryFailureCount)",
             "previewRestored=\(previewRestored)",
             "errorCount=0"
         ].joined(separator: ";")
@@ -1374,6 +1383,14 @@ final class CameraCaptureController: ObservableObject {
 
     var activeDualPreviewLUT: CameraLUTItem? {
         dualHighCostPreviewEnabled ? activePreviewLUT : nil
+    }
+
+    var sensorRAWCaptureSelected: Bool {
+        settings.mode == .photo && settings.photoCodec == .raw
+    }
+
+    var sensorRAWCaptureAvailable: Bool {
+        settings.mode == .photo && capability.supportsRAW
     }
 
     nonisolated static func requiresLUTPreviewFrames(
@@ -2021,6 +2038,10 @@ final class CameraCaptureController: ObservableObject {
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
+            || (updated.mode == .cinematic
+                && previous.zoomFactor != updated.zoomFactor
+                && (updated.zoomFactor < capability.cinematicMinimumZoomFactor - 0.01
+                    || updated.zoomFactor > capability.cinematicMaximumZoomFactor + 0.01))
         if isBusy && needsReconfiguration {
             deferCameraControl(.settings(updated))
             return
@@ -2569,11 +2590,21 @@ final class CameraCaptureController: ObservableObject {
                 format.deviceID == lensID && (!requiresMultiCamFormat || format.supportsMultiCam)
             }
             .flatMap { format in
-                frameRateCandidates.compactMap { frameRate -> DualCaptureVideoOption? in
+                let sourceResolution = CaptureVideoResolution(
+                    width: format.width,
+                    height: format.height
+                )
+                let outputResolution = requiresMultiCamFormat
+                    ? sourceResolution.maximumAspectCrop(
+                        portrait: pane == .vertical,
+                        deviceOrientation: physicalDeviceOrientation
+                    )
+                    : sourceResolution
+                return frameRateCandidates.compactMap { frameRate -> DualCaptureVideoOption? in
                     guard format.minimumFrameRate <= frameRate,
                           format.maximumFrameRate >= frameRate else { return nil }
                     return DualCaptureVideoOption(
-                        resolution: CaptureVideoResolution(width: format.width, height: format.height),
+                        resolution: outputResolution,
                         frameRate: frameRate,
                         width: format.width,
                         height: format.height
@@ -2596,8 +2627,9 @@ final class CameraCaptureController: ObservableObject {
         guard !options.isEmpty else { return }
         let currentResolution = configuration.resolution(for: pane)
         if !options.contains(where: { $0.resolution == currentResolution }) {
-            let replacement = options.first(where: { $0.resolution == .hd1080 })?.resolution
-                ?? options.first?.resolution
+            let replacement = options.max {
+                $0.resolution.pixelCount < $1.resolution.pixelCount
+            }?.resolution
                 ?? .hd1080
             switch pane {
             case .vertical: configuration.verticalResolution = replacement
@@ -2774,6 +2806,8 @@ final class CameraCaptureController: ObservableObject {
             rejectCapture(for: settings.mode, reason: "capture_busy")
             return
         }
+        CameraDiagnostics.shared.refreshRuntimeResourceState()
+        refreshResourceHealth()
         if settings.mode == .multiPhoto {
             guard resourceAllows(.multiPhotoCapture) else {
                 publishError(CaptureError.unsupported(resourceBlockReason(.multiPhotoCapture)))
@@ -3929,12 +3963,35 @@ final class CameraCaptureController: ObservableObject {
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
         let previous = selectedLUTIdentifier
         selectedLUTIdentifier = identifier
+        if settings.photoCodec == .raw {
+            var updated = settings
+            updated.photoCodec = capability.photoQuality.supportsHEIF ? .heif : .jpeg
+            applySettings(updated)
+        }
         CameraDiagnostics.shared.record("lut_selection_changed", fields: [
             "from": previous,
             "to": identifier,
             "mode": settings.mode.rawValue,
             "orientation_epoch": String(cameraOrientationState.epoch),
             "rotation_angle": String(cameraOrientationState.videoRotationAngle)
+        ])
+    }
+
+    func selectSensorRAW() {
+        guard sensorRAWCaptureAvailable else {
+            publishError(CaptureError.unsupported("Sensor RAW는 지원되는 카메라의 Photo 모드에서 사용할 수 있습니다."))
+            return
+        }
+        selectedLUTIdentifier = "identity"
+        var updated = settings
+        updated.photoCodec = .raw
+        updated.livePhotoEnabled = false
+        updated.aspectRatio = .fourByThree
+        applySettings(updated)
+        CameraDiagnostics.shared.record("sensor_raw_selected", fields: [
+            "mode": settings.mode.rawValue,
+            "capture_format": "bayer_raw_dng",
+            "creative_lut": "identity"
         ])
     }
 
@@ -4062,7 +4119,12 @@ final class CameraCaptureController: ObservableObject {
                 defer {
                     if lifecycleGeneration == generation { startupTask = nil }
                 }
-                capability = Self.simulatorDemoCapability
+                let previewsMultiPhoto = ProcessInfo.processInfo.arguments.contains(
+                    "-ShotGuideUITestMultiPhotoReliability"
+                )
+                var demoCapability = Self.simulatorDemoCapability
+                demoCapability.supportsMultiPhoto = previewsMultiPhoto
+                capability = demoCapability
                 if !availableModes.contains(settings.mode) { settings.mode = .photo }
                 do {
                     let plan = try await prepareCaptureGraph(
@@ -4083,7 +4145,8 @@ final class CameraCaptureController: ObservableObject {
                     isModeTransitioning = false
                     accessState = .ready
                     hasActiveCaptureSession = true
-                    activeCaptureGraph = .single
+                    activeCaptureGraph = previewsMultiPhoto && settings.mode == .multiPhoto
+                        ? .multiPhoto : .single
                     activeCaptureSignature = plan.signature
                     levelMonitor.start()
                     if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAudioLevelMeters") {
@@ -4166,20 +4229,21 @@ final class CameraCaptureController: ObservableObject {
                 )
                 let requestedDualCapture = requestedMode.usesMultiCamSession
                 let requestedMultiPhoto = requestedMode == .multiPhoto
-                let requiredResourceFeature: ResourceFeature? = requestedMultiPhoto
-                    ? .multiPhotoCapture
-                    : requestedDualCapture ? .multiCameraCapture : nil
-                if let requiredResourceFeature,
-                   !resourceAllows(requiredResourceFeature) {
+                CameraDiagnostics.shared.refreshRuntimeResourceState()
+                refreshResourceHealth()
+                if requestedDualCapture,
+                   !resourceAllows(.multiCameraCapture) {
                     accessState = .unavailable
-                    publishError(CaptureError.unsupported(resourceBlockReason(requiredResourceFeature)))
+                    publishError(CaptureError.unsupported(resourceBlockReason(.multiCameraCapture)))
                     return
                 }
+                let usesDegradedMultiPhotoPreview = requestedMultiPhoto
+                    && !resourceAllows(.multiPhotoCapture)
                 let lensConfiguration = dualAspectPreviewConfiguration.lensConfiguration
                 let requestedIndependentDualAspect = requestedMode == .dualAspect
                     && lensConfiguration.usesIndependentLenses
                 let requiresAdvancedGraph = requestedDualCapture
-                    || requestedMultiPhoto
+                    || (requestedMultiPhoto && !usesDegradedMultiPhotoPreview)
                     || requestedIndependentDualAspect
 
                 var discovered: CaptureCapability
@@ -4189,6 +4253,13 @@ final class CameraCaptureController: ObservableObject {
                         : try await discoverAuthorizedCapabilities()
                 } else {
                     var singleCaptureSettings = settings
+                    if usesDegradedMultiPhotoPreview {
+                        singleCaptureSettings.mode = .photo
+                        singleCaptureSettings.position = .back
+                        singleCaptureSettings.lensID = nil
+                        singleCaptureSettings.livePhotoEnabled = false
+                        preparingCaptureGraph = .single
+                    }
                     if requestedMode == .dualAspect,
                        !lensConfiguration.usesIndependentLenses,
                        let sharedLensID = lensConfiguration.verticalLensID {
@@ -4210,11 +4281,24 @@ final class CameraCaptureController: ObservableObject {
                         )
                     }
                     let preparedSingleSettings = singleCaptureSettings
-                    let plan = try await prepareCaptureGraph(
-                        for: preparedSingleSettings,
-                        generation: generation
-                    )
                     let service = captureService
+                    let plan: CaptureGraphPlan
+                    if usesDegradedMultiPhotoPreview {
+                        plan = CaptureGraphPlan(
+                            generation: CaptureGeneration(rawValue: UInt64(max(0, generation))),
+                            signature: captureGraphSignature(for: preparedSingleSettings),
+                            settings: settings.contractSettings
+                        )
+                        try await captureSessionCoordinator.prepare(
+                            plan,
+                            stop: { await service.reset() }
+                        )
+                    } else {
+                        plan = try await prepareCaptureGraph(
+                            for: preparedSingleSettings,
+                            generation: generation
+                        )
+                    }
                     discovered = try await captureSessionCoordinator.start(
                         generation: plan.generation
                     ) { _ in
@@ -4229,7 +4313,7 @@ final class CameraCaptureController: ObservableObject {
                         )
                     }
                     if requestedMode != .dualAspect {
-                        await reconcileSingleCaptureSettings()
+                        await reconcileSingleCaptureSettings(using: discovered)
                     }
                 }
                 sensorRegistryReadbackValue = await captureService.sensorRegistryReadback()
@@ -4279,6 +4363,15 @@ final class CameraCaptureController: ObservableObject {
                             availableMultiPhotoPlan.reason
                                 ?? "이 기기에서 후면 3개 카메라 촬영 조합을 구성할 수 없습니다."
                         ))
+                        return
+                    }
+                    if usesDegradedMultiPhotoPreview {
+                        try await finishStartup(graph: .single, generation: generation)
+                        thermalWarningMessage = "기기 온도나 메모리가 회복될 때까지 멀티포토 촬영은 잠시 중지하고 기본 미리보기를 유지합니다."
+                        CameraDiagnostics.shared.record("multi_photo_degraded_preview_started", fields: [
+                            "resource_plan": resourceAllocationPlanReadbackValue,
+                            "capture_enabled": "false"
+                        ])
                         return
                     }
                     let plan = try await prepareCaptureGraph(
@@ -4348,6 +4441,7 @@ final class CameraCaptureController: ObservableObject {
                             verticalCropCenter: previewConfiguration.verticalCenter.point,
                             horizontalCropCenter: previewConfiguration.horizontalCenter.point,
                             rotationAngle: rotationAngle,
+                            physicalOrientation: self.physicalDeviceOrientation,
                             sourcePolicy: previewConfiguration.lensConfiguration.sourcePolicy,
                             verticalMirror: previewConfiguration.verticalMirror,
                             horizontalMirror: previewConfiguration.horizontalMirror,
@@ -4508,13 +4602,6 @@ final class CameraCaptureController: ObservableObject {
             microphone: microphoneCaptureReadiness(for: settings)
         ))
         let sessionSnapshot = await captureSessionCoordinator.snapshot()
-        activeCaptureGraph = graph
-        if graph == .single {
-            singlePreviewGeneration &+= 1
-        }
-        hasActiveCaptureSession = true
-        activeCaptureSignature = sessionSnapshot.plan?.signature
-        preparingCaptureGraph = nil
         if graph == .single || graph == .dualAspect {
             let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: settings)
             applyPreviewFrameDeliveryPolicy(for: settings)
@@ -4522,11 +4609,20 @@ final class CameraCaptureController: ObservableObject {
                 previewFramesRequired ? sensorDriver : nil
             )
         }
+        if graph == .single {
+            // Rebind the preview only after AVCaptureSession configuration has committed.
+            singlePreviewGeneration &+= 1
+        }
+        activeCaptureGraph = graph
+        hasActiveCaptureSession = true
+        activeCaptureSignature = sessionSnapshot.plan?.signature
+        preparingCaptureGraph = nil
         hasCompletedInitialCameraCheck = true
         runtimeRecoveryAttempts = 0
         isGraphRecoveryInProgress = false
         isModeTransitioning = false
         accessState = .ready
+        lastError = nil
         levelMonitor.start()
         updateVideoRotation()
         CameraDiagnostics.shared.record("camera_start_ready", fields: [
@@ -5114,12 +5210,15 @@ final class CameraCaptureController: ObservableObject {
         )
     }
 
-    private func reconcileSingleCaptureSettings() async {
+    private func reconcileSingleCaptureSettings(
+        using activeCapability: CaptureCapability? = nil
+    ) async {
+        let activeCapability = activeCapability ?? capability
         var didChange = false
         if settings.mode.isPhotoMode,
-           !capability.supportedPhotoResolutions.isEmpty,
-           !capability.supportedPhotoResolutions.contains(settings.photoResolution),
-           let highestSupported = capability.supportedPhotoResolutions.last {
+           !activeCapability.supportedPhotoResolutions.isEmpty,
+           !activeCapability.supportedPhotoResolutions.contains(settings.photoResolution),
+           let highestSupported = activeCapability.supportedPhotoResolutions.last {
             let requested = settings.photoResolution
             settings.photoResolution = highestSupported
             didChange = true
@@ -5140,19 +5239,40 @@ final class CameraCaptureController: ObservableObject {
             }
         }
         if settings.mode == .cinematic,
-           capability.zoomReadback.source != .unavailable {
-            let applied = capability.zoomReadback.appliedDisplayFactor
+           let activeFrameRate = activeCapability.activeVideoFrameRate,
+           activeFrameRate.isFinite,
+           activeFrameRate > 0,
+           abs(activeFrameRate - settings.frameRate) > 0.1 {
+            let requested = settings.frameRate
+            settings.frameRate = activeFrameRate.rounded()
+            didChange = true
+            CameraDiagnostics.shared.record("cinematic_frame_rate_controls_reconciled", fields: [
+                "requested_fps": String(requested),
+                "applied_fps": String(settings.frameRate)
+            ])
+        }
+        if settings.mode == .cinematic,
+           activeCapability.zoomReadback.source != .unavailable {
+            let applied = activeCapability.zoomReadback.appliedDisplayFactor
             if abs(applied - settings.zoomFactor) > 0.01 {
                 settings.zoomFactor = applied
                 didChange = true
                 CameraDiagnostics.shared.record("cinematic_zoom_controls_reconciled", fields: [
                     "applied_display_factor": String(applied),
-                    "source": capability.zoomReadback.source.rawValue,
-                    "fallback_reason": capability.zoomReadback.fallbackReason
+                    "source": activeCapability.zoomReadback.source.rawValue,
+                    "fallback_reason": activeCapability.zoomReadback.fallbackReason
                 ])
             }
         }
-        if didChange { Self.saveSettings(settings) }
+        if didChange {
+            if settings.mode.requiresVideoRecording {
+                modeVideoFormatMemory[settings.mode.rawValue] = CameraModeVideoFormatMemory(
+                    settings: settings
+                )
+                Self.saveModeVideoFormatMemory(modeVideoFormatMemory)
+            }
+            Self.saveSettings(settings)
+        }
     }
 
     private func reconcileDualVideoConfiguration() async {
@@ -6162,7 +6282,7 @@ final class CameraCaptureController: ObservableObject {
                         }
                     }
                     if prioritizeDurableSave, let sourceURL = result.fileURL {
-                        if shouldSaveToPhotos {
+                        if shouldSaveToPhotos, !result.savedToPhotos {
                             try await saveVideosToPhotoLibrary(
                                 [sourceURL],
                                 metadataSnapshot: metadataSnapshot
@@ -6178,6 +6298,7 @@ final class CameraCaptureController: ObservableObject {
                     if !prioritizeDurableSave,
                        settings.mode == .dualAspect,
                        let sourceURL = result.fileURL {
+                        var preservedSourceURL = sourceURL
                         do {
                             guard let captureConfiguration = dualAspectConfigurationSnapshot else {
                                 throw CaptureError.captureFailed("Dual Aspect 녹화 설정 snapshot이 없습니다.")
@@ -6194,6 +6315,7 @@ final class CameraCaptureController: ObservableObject {
                                 horizontalOrientation: captureConfiguration.horizontalOrientation,
                                 metadataSnapshot: metadataSnapshot
                             )
+                            preservedSourceURL = set.masterURL
                             try CameraPrivacySanitizer.sanitizedJSONData(set).write(
                                 to: set.manifestURL,
                                 options: .atomic
@@ -6280,7 +6402,7 @@ final class CameraCaptureController: ObservableObject {
                             )
                             let photoLibraryVideoURLs = Self.videoOutputURLs(
                                 processed: processedVideoURLs,
-                                processingOriginals: [sourceURL],
+                                processingOriginals: [preservedSourceURL],
                                 storagePolicy: outputStoragePolicySnapshot
                             )
                             let processingOriginalAssetCount = photoLibraryVideoURLs.count
@@ -6294,11 +6416,28 @@ final class CameraCaptureController: ObservableObject {
                             )
                             metadata["vertical9x16URL"] = verticalURL.path
                             metadata["horizontal16x9URL"] = horizontalURL.path
+                            var photoLibrarySaveComplete = false
                             if shouldSaveToPhotos {
-                                try await saveVideosToPhotoLibrary(
-                                    photoLibraryVideoURLs,
-                                    metadataSnapshot: metadataSnapshot
+                                let saveSummary = await saveDualCaptureArtifacts(
+                                    videoURLs: photoLibraryVideoURLs,
+                                    audioURLs: [],
+                                    directory: set.masterURL.deletingLastPathComponent(),
+                                    metadataSnapshot: metadataSnapshot,
+                                    pendingAudioRenderPlan: nil,
+                                    failures: [:],
+                                    deferUntilForeground: false
                                 )
+                                photoLibrarySaveComplete = saveSummary.isComplete
+                                canDeleteStaging = canDeleteStaging && saveSummary.isComplete
+                                metadata["photoLibraryVideoIdentifiers"] = saveSummary
+                                    .videoIdentifiers.joined(separator: ";")
+                                metadata["photoLibraryArtifactFailures"] = saveSummary.failures
+                                    .keys.sorted().map {
+                                        "\($0)=\(saveSummary.failures[$0] ?? "unknown")"
+                                    }.joined(separator: ";")
+                                if !saveSummary.isComplete {
+                                    metadata["photoLibrarySaveDeferred"] = "foreground"
+                                }
                             }
                             result = CaptureResult(
                                 kind: .video,
@@ -6307,7 +6446,7 @@ final class CameraCaptureController: ObservableObject {
                                 mode: .dualAspect,
                                 capturedAt: result.capturedAt,
                                 metadata: metadata,
-                                savedToPhotos: shouldSaveToPhotos
+                                savedToPhotos: shouldSaveToPhotos && photoLibrarySaveComplete
                             )
                         } catch {
                             CameraDiagnostics.shared.record(
@@ -6316,9 +6455,10 @@ final class CameraCaptureController: ObservableObject {
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
                             publishError(error)
-                            if shouldSaveToPhotos {
+                            if shouldSaveToPhotos,
+                               FileManager.default.fileExists(atPath: preservedSourceURL.path) {
                                 try await saveVideosToPhotoLibrary(
-                                    [sourceURL],
+                                    [preservedSourceURL],
                                     metadataSnapshot: metadataSnapshot
                                 )
                                 result.savedToPhotos = true
@@ -7109,11 +7249,19 @@ final class CameraCaptureController: ObservableObject {
     private func loadPendingDualCapturePhotoSaves() -> [
         (directory: URL, job: PendingDualCapturePhotoSave)
     ] {
-        guard let root = try? dualCaptureStagingRoot(),
-              let entries = try? FileManager.default.contentsOfDirectory(
-                at: root,
+        guard let applicationSupport = try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ) else { return [] }
+        let shotGuideRoot = applicationSupport.appendingPathComponent("ShotGuide", isDirectory: true)
+        let entries = ["DualCaptures", "DualAspectCaptures", "DualAspect"].flatMap { name in
+            (try? FileManager.default.contentsOfDirectory(
+                at: shotGuideRoot.appendingPathComponent(name, isDirectory: true),
                 includingPropertiesForKeys: [.isDirectoryKey]
-              ) else { return [] }
+            )) ?? []
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return entries.compactMap { directory in
@@ -7134,7 +7282,7 @@ final class CameraCaptureController: ObservableObject {
             }) else { return nil }
             return (directory: directory, job: job)
         }.sorted {
-            $0.directory.lastPathComponent < $1.directory.lastPathComponent
+            $0.directory.path < $1.directory.path
         }
     }
 
@@ -8072,13 +8220,26 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func handleDualResourcePressure(memoryWarning: Bool) {
+        CameraDiagnostics.shared.refreshRuntimeResourceState()
         refreshResourceHealth()
         let criticalWarning = resourceHealth.shouldPresentWarning
         let pressureToken = CameraResourcePressureToken(
             lifecycleGeneration: lifecycleGeneration,
             recordingEpoch: recordingEpoch
         )
-        if settings.mode == .multiPhoto {
+        if settings.mode == .multiPhoto,
+           activeCaptureGraph == .single,
+           !memoryWarning,
+           resourceAllows(.multiPhotoCapture),
+           !isBusy,
+           !isRecording {
+            CameraDiagnostics.shared.record("multi_photo_resource_recovery_requested", fields: [
+                "resource_plan": resourceAllocationPlanReadbackValue
+            ])
+            applySettings(settings, requiresReconfiguration: true)
+            return
+        }
+        if settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto {
             // Keep the persistent rear preview alive through the warning band.
             // Disabling every preview delegate as soon as the health level leaves
             // stable made the UI look frozen while no recording was active. Stop
@@ -8203,6 +8364,18 @@ final class CameraCaptureController: ObservableObject {
             ])
         }
         updateVideoRotation(preferredOrientation: captureOrientation)
+        if changed,
+           settings.mode == .dualAspect,
+           dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .independentSensors,
+           !isBusy,
+           !dualAspectConfigurationMutationBlocked {
+            var configuration = dualAspectPreviewConfiguration
+            reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
+            reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
+            if configuration != dualAspectPreviewConfiguration {
+                updateDualAspectPreviewConfiguration(configuration)
+            }
+        }
     }
 
     private func applyVideoRotation(

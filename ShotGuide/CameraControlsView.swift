@@ -49,6 +49,24 @@ extension CameraMode {
     var usesVideoShutter: Bool {
         requiresVideoRecording
     }
+
+    var controlTitle: String {
+        switch self {
+        case .photo: "Photo"
+        case .portrait: "Portrait"
+        case .pano: "Pano"
+        case .spatialPhoto: "Spatial Photo"
+        case .video: "Video"
+        case .cinematic: "Cinematic"
+        case .slowMotion: "Slo-mo"
+        case .timeLapse: "Time-lapse"
+        case .spatialVideo: "Spatial Video"
+        case .dualCapture: "Dual Capture"
+        case .multiPhoto: "Multi Photo"
+        case .dualAspect: "Dual Aspect"
+        case .creator: "Creator"
+        }
+    }
 }
 
 extension CameraLens {
@@ -317,10 +335,14 @@ struct CameraControlsView: View {
             topActionCapsule
         }
         .frame(height: 38)
-        .padding(.leading, 7)
-        .padding(.trailing, 8)
-        .padding(.top, 0)
-        .padding(.bottom, 30)
+        .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .padding(.top, CameraUIControlMetrics.topBarOuterMargin)
+        .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
+        .padding(.bottom, 22)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.topBar")
     }
 
     private var topLeadingStatusGroup: some View {
@@ -405,8 +427,6 @@ struct CameraControlsView: View {
             .minimumScaleFactor(0.72)
             .padding(.horizontal, 8)
             .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
-            .background(.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .accessibilityIdentifier("camera.dual.video.format.summary")
         .accessibilityLabel(
@@ -493,8 +513,6 @@ struct CameraControlsView: View {
                 .allowsTightening(true)
                 .padding(.horizontal, 8)
                 .frame(width: topFormatControlWidth, height: 38)
-                .background(.black.opacity(0.42), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .disabled(availablePhotoCodecs.isEmpty && availablePhotoResolutions.isEmpty)
         .accessibilityLabel("\(cameraUIString("camera.accessibility.photoFormat")), \(photoFormatTitle)")
@@ -511,8 +529,6 @@ struct CameraControlsView: View {
             .allowsTightening(true)
             .padding(.horizontal, 8)
             .frame(width: topFormatControlWidth, height: 38)
-            .background(.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
@@ -924,7 +940,7 @@ struct CameraControlsView: View {
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             }
             Button(action: onLUT) {
-                Image(systemName: "circle.lefthalf.filled")
+                Image(systemName: "camera.filters")
             }
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
@@ -939,14 +955,14 @@ struct CameraControlsView: View {
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
-                Image(systemName: "circle.grid.3x3.fill")
+                Image(systemName: "gearshape.fill")
             }
             .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
+            .accessibilityIdentifier("shotguide.camera.settings")
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
         .frame(width: 136, height: 38)
-        .background(.black.opacity(0.42), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
         .accessibilityIdentifier("shotguide.camera.topActions")
@@ -1575,11 +1591,12 @@ struct CameraControlsView: View {
 
                 ForEach(visibleModes) { candidate in
                     let selectionProgress = modePickerSelectionProgress(candidate)
-                    let hidesSelectedModeLabel = !modePickerDragging && mode == candidate
                     let itemCenter = modePickerItemCenter(
                         candidate,
                         viewportWidth: proxy.size.width
                     )
+                    let isBehindShutter = abs(itemCenter - proxy.size.width / 2)
+                        < (CameraUIControlMetrics.photoShutterOuterDiameter + CameraUIControlMetrics.modeItemWidth) / 2
                     let isFullyVisible = modePickerItemIsFullyVisible(
                         itemCenter,
                         viewportWidth: proxy.size.width
@@ -1591,11 +1608,11 @@ struct CameraControlsView: View {
                             candidate,
                             selectionProgress: selectionProgress
                         )
-                        .opacity(hidesSelectedModeLabel ? 0 : 1)
+                        .opacity(isBehindShutter ? 0 : 1)
                     }
                     .buttonStyle(.plain)
                     .opacity(isFullyVisible ? 1 : 0)
-                    .allowsHitTesting(selectionProgress < 0.9 && isFullyVisible)
+                    .allowsHitTesting(!isBehindShutter && selectionProgress < 0.9 && isFullyVisible)
                     .position(
                         x: itemCenter,
                         y: proxy.size.height / 2
@@ -1825,14 +1842,12 @@ struct CameraControlsView: View {
         }
         let targetMode = visibleModes[targetIndex]
         modePickerCommitScheduled = true
-        withAnimation(
-            .interactiveSpring(response: 0.16, dampingFraction: 0.9),
-            completionCriteria: .logicallyComplete
-        ) {
+        withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.9)) {
             modePickerHorizontalDrag = -CGFloat(targetIndex - currentIndex)
                 * CameraUIControlMetrics.modeItemStride
             modePickerCenteredID = targetMode.rawValue
-        } completion: {
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             guard self.modePickerDragging,
                   self.modePickerInteraction.gestureID == gestureID else { return }
             self.commitModePickerSnap(targetMode, gestureID: gestureID)
@@ -2098,19 +2113,18 @@ struct CameraControlsView: View {
             lensStrip
 
             ZStack(alignment: .bottom) {
+                modePicker
+                    .offset(y: CameraUIControlMetrics.modePickerVerticalOffset)
+
                 bottomBar
                     .frame(height: 72)
                     .offset(y: CameraUIControlMetrics.sideControlVerticalOffset)
 
                 shutterBar
                     .offset(y: CameraUIControlMetrics.shutterVerticalOffset)
-
-                modePicker
-                    .offset(y: CameraUIControlMetrics.modePickerVerticalOffset)
             }
             .frame(height: 160)
             .contentShape(Rectangle())
-            .simultaneousGesture(bottomModeDragGesture, including: .all)
             .onChange(of: modePickerDragInProgress) { wasInProgress, isInProgress in
                 guard wasInProgress,
                       !isInProgress,
@@ -2133,6 +2147,7 @@ struct CameraControlsView: View {
             }
         }
         .frame(height: 218)
+        .offset(y: CameraUIControlMetrics.bottomControlsVerticalOffset)
         .contentShape(Rectangle())
     }
 
@@ -2198,7 +2213,7 @@ struct CameraControlsView: View {
     }
 
     private var shutterModeTitle: some View {
-        Text(displayedShutterMode.title)
+        Text(displayedShutterMode.controlTitle)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
             .foregroundStyle(
                 displayedShutterMode.usesVideoShutter || isRecording
@@ -2693,7 +2708,7 @@ struct CameraControlsView: View {
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {
-        mode.title
+        mode.controlTitle
     }
 
     private func photoResolutionLabel(_ resolution: CapturePhotoResolution) -> String {

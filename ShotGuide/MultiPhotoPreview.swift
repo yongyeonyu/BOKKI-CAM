@@ -22,6 +22,8 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Sendable {
 /// surface while the AVFoundation graph rolls through three-sensor windows.
 /// JPEG thumbnails remain a final fallback and are never the normal swap path.
 struct MultiPhotoPreview: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     let service: MultiPhotoCaptureService
     let roles: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
@@ -92,36 +94,7 @@ struct MultiPhotoPreview: View {
     }
 
     var body: some View {
-        Group {
-            switch layout {
-            case .grid2x2:
-                grid2x2
-            case .rearThree:
-                rearThree
-            case .heroPlusThree:
-                heroPlusThree
-            case .verticalFilmstrip:
-                verticalFilmstrip
-            case .horizontalFilmstrip:
-                horizontalFilmstrip
-            case .carousel:
-                carousel
-            }
-        }
-        .background(Color.black)
-        .overlay(alignment: .bottomTrailing) {
-            compositionPreviewCard
-                .padding(14)
-        }
-        .onAppear {
-            previewInstanceID = UUID()
-            recordPreviewEvent("multi_photo_ui_preview_appeared")
-            surfaces.connect(to: service)
-        }
-        .onDisappear {
-            recordPreviewEvent("multi_photo_ui_preview_disappeared")
-            surfaces.disconnect(from: service)
-        }
+        lifecyclePreview
         .onChange(of: layout) { oldLayout, newLayout in
             recordPreviewEvent("multi_photo_ui_layout_changed", fields: [
                 "old_layout": oldLayout.rawValue,
@@ -150,6 +123,43 @@ struct MultiPhotoPreview: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.preview")
         .accessibilityValue(previewAccessibilityValue)
+    }
+
+    private var lifecyclePreview: some View {
+        Group {
+            switch layout {
+            case .grid2x2:
+                grid2x2
+            case .rearThree:
+                rearThree
+            case .heroPlusThree:
+                heroPlusThree
+            case .verticalFilmstrip:
+                verticalFilmstrip
+            case .horizontalFilmstrip:
+                horizontalFilmstrip
+            case .carousel:
+                carousel
+            }
+        }
+        .background(Color.black)
+        .overlay(alignment: .bottomTrailing) {
+            compositionPreviewCard
+                .padding(14)
+        }
+        .onAppear {
+            previewInstanceID = UUID()
+            recordPreviewEvent("multi_photo_ui_preview_appeared")
+            surfaces.connect(to: service)
+            surfaces.setDisplayActive(scenePhase == .active)
+        }
+        .onDisappear {
+            recordPreviewEvent("multi_photo_ui_preview_disappeared")
+            surfaces.disconnect(from: service)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            surfaces.setDisplayActive(newPhase == .active)
+        }
     }
 
     private var previewAccessibilityValue: String {
@@ -826,8 +836,8 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(
             minimum: 15,
-            maximum: 120,
-            preferred: 30
+            maximum: 15,
+            preferred: 15
         )
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -866,6 +876,20 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         reliabilityValue =
             "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;empty=0;black=0;missed=0;renderFailures=0"
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
+    }
+
+    func setDisplayActive(_ active: Bool) {
+        displayLink?.isPaused = !active
+        guard active else { return }
+        stateLock.withLock {
+            lastDisplayTimestamp = nil
+            metricsStartedUptime = DispatchTime.now().uptimeNanoseconds
+            displayTickCount = 0
+            missedDisplayDeadlineCount = 0
+            displayIntervalNanosecondsTotal = 0
+            renderLatencySamplesMilliseconds.removeAll(keepingCapacity: true)
+            renderFailureCount = 0
+        }
     }
 
     func register(

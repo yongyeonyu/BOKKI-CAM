@@ -133,9 +133,9 @@ struct GuideEditorView: View {
             let safeLeading = proxy.safeAreaInsets.leading
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
             let safeBottom = max(proxy.safeAreaInsets.bottom, keyboardHeight)
-            let safeContentHeight = max(1, proxy.size.height - safeTop - safeBottom)
+            let safeContentHeight = max(1, controlsCanvasSize.height - safeTop - safeBottom)
             let cameraLayout = CameraUILayoutSnapshot(
-                size: proxy.size,
+                size: controlsCanvasSize,
                 safeTop: safeTop,
                 safeBottom: proxy.safeAreaInsets.bottom,
                 keyboardHeight: keyboardHeight
@@ -155,6 +155,18 @@ struct GuideEditorView: View {
 
                 Group {
                     if camera.activeCaptureGraph == .multiPhoto {
+                        let previewTop = max(
+                            0,
+                            CameraUIControlMetrics.topBarHeight
+                                - CameraUIControlMetrics.topBarOuterMargin * 2
+                        )
+                        let previewBottom = cameraLayout.bottomControlsTop
+                            + CameraUIControlMetrics.bottomControlsHeight
+                            - CameraUIControlMetrics.photoShutterOuterDiameter
+                        let previewHeight = max(
+                            1,
+                            previewBottom - previewTop
+                        )
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             roles: camera.multiPhotoRoles,
@@ -176,8 +188,16 @@ struct GuideEditorView: View {
                             onToggleFocusExposureLock: camera.toggleMultiPhotoFocusExposureLock,
                             onPreviewError: camera.reportMultiPhotoPreviewError
                         )
-                        .padding(.top, cameraLayout.previewTop)
+                        .frame(width: proxy.size.width, height: previewHeight)
+                        .position(
+                            x: proxy.size.width / 2,
+                            y: previewTop + previewHeight / 2
+                        )
                     } else if camera.activeCaptureGraph == .dualAspect {
+                        let previewHeight = max(
+                            1,
+                            cameraLayout.bottomControlsTop - cameraLayout.previewTop
+                        )
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
@@ -191,25 +211,12 @@ struct GuideEditorView: View {
                             isInteractionEnabled: !camera.isRecording && !camera.isBusy,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
                         )
-                        .overlay(alignment: .top) {
-                            if !camera.dualAspectLensOptions.isEmpty {
-                                DualAspectLensPickerBar(
-                                    options: camera.dualAspectLensOptions,
-                                    verticalVideoOptions: camera.dualAspectVideoOptions(for: .vertical),
-                                    horizontalVideoOptions: camera.dualAspectVideoOptions(for: .horizontal),
-                                    configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
-                                    previewConfiguration: camera.dualAspectPreviewConfiguration,
-                                    onSelect: camera.setDualAspectLens,
-                                    onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
-                                    onSelectResolution: camera.setDualAspectResolution,
-                                    onSelectFrameRate: camera.setDualAspectFrameRate,
-                                    onSetMirror: camera.setDualAspectMirror,
-                                    onSetOrientation: camera.setDualAspectOrientation
-                                )
-                                .disabled(camera.isRecording || camera.isBusy)
-                                .padding(.top, cameraLayout.multiCameraBarTop)
-                            }
-                        }
+                        .frame(width: proxy.size.width, height: previewHeight)
+                        .position(
+                            x: proxy.size.width / 2,
+                            y: cameraLayout.previewTop + previewHeight / 2
+                        )
+                        .accessibilityIdentifier("shotguide.dualAspect.previewRegion")
                     } else if camera.activeCaptureGraph == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
@@ -258,7 +265,11 @@ struct GuideEditorView: View {
                         Color.black
                     }
                 }
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(
+                        edges: camera.activeCaptureGraph == .multiPhoto
+                            || camera.activeCaptureGraph == .dualAspect
+                            ? Edge.Set() : .all
+                    )
                     .onCameraCaptureEvent(
                         isEnabled: camera.accessState == .ready && !camera.isBusy,
                         defaultSoundDisabled: false
@@ -440,7 +451,7 @@ struct GuideEditorView: View {
                         onSelect: camera.setMultiPhotoPreviewLayout
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, cameraLayout.contextBarTop)
+                    .padding(.top, max(0, cameraLayout.contextBarTop - safeTop))
                     .padding(.horizontal, 18)
                 }
 
@@ -463,7 +474,7 @@ struct GuideEditorView: View {
                             height: safeContentHeight
                         )
                     )
-                    .zIndex(1)
+                    .zIndex(isCreatorPromptEditing ? 1 : 0)
                 }
 
                 audioWaveformOverlay(
@@ -666,6 +677,8 @@ struct GuideEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
             creatorPromptEditing = false
+            creatorEditorFocused = false
+            controlsExpanded = false
         }
         .onAppear(perform: handleCameraAppear)
         .onDisappear(perform: handleCameraDisappear)
@@ -768,6 +781,9 @@ struct GuideEditorView: View {
                                 set: { camera.selectLUT($0) }
                             ),
                             intensity: $camera.lutIntensity,
+                            sensorRAWSelected: camera.sensorRAWCaptureSelected,
+                            sensorRAWAvailable: camera.sensorRAWCaptureAvailable,
+                            onSelectSensorRAW: camera.selectSensorRAW,
                             onImport: camera.importLUT,
                             onDone: closeSettingsPanels
                         )
@@ -871,6 +887,8 @@ struct GuideEditorView: View {
         keyboardHeight = max(0, bottom - convertedFrame.minY)
         if keyboardHeight <= 0 {
             creatorPromptEditing = false
+            creatorEditorFocused = false
+            controlsExpanded = false
         }
     }
 
@@ -973,6 +991,7 @@ struct GuideEditorView: View {
     private func handleCameraModeChange(_ oldMode: CameraMode, _ newMode: CameraMode) {
         if newMode != .creator {
             creatorPromptEditing = false
+            creatorEditorFocused = false
         }
         recordCameraScreenEvent("camera_ui_mode_changed", fields: [
             "old_mode": oldMode.rawValue,
@@ -1582,6 +1601,9 @@ private struct CameraLUTPickerView: View {
     let items: [CameraLUTItem]
     @Binding var selectedIdentifier: String
     @Binding var intensity: Double
+    let sensorRAWSelected: Bool
+    let sensorRAWAvailable: Bool
+    let onSelectSensorRAW: () -> Void
     let onImport: (URL) -> Void
     let onDone: () -> Void
     @State private var importing = false
@@ -1591,6 +1613,44 @@ private struct CameraLUTPickerView: View {
             VStack(spacing: 20) {
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 10) {
+                        Button(action: onSelectSensorRAW) {
+                            HStack(spacing: 14) {
+                                Image(systemName: "camera.aperture")
+                                    .font(.system(size: 30, weight: .medium))
+                                    .frame(width: 112, height: 72)
+                                    .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay {
+                                        if sensorRAWSelected {
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .stroke(.yellow, lineWidth: 3)
+                                        }
+                                    }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Sensor RAW")
+                                        .font(.body.weight(.semibold))
+                                    Text(
+                                        sensorRAWAvailable
+                                            ? "Minimally processed Bayer RAW (DNG)"
+                                            : "Available in Photo mode on supported cameras"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if sensorRAWSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.yellow)
+                                }
+                            }
+                            .padding(10)
+                            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!sensorRAWAvailable)
+                        .accessibilityLabel("Sensor RAW")
+                        .accessibilityValue(sensorRAWSelected ? cameraUIString("camera.value.selected") : "")
+                        .accessibilityIdentifier("shotguide.lut.sensorRAW")
+
                         ForEach(items) { item in
                             Button {
                                 selectedIdentifier = item.id
@@ -1603,7 +1663,7 @@ private struct CameraLUTPickerView: View {
                                         .frame(width: 112, height: 72)
                                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                         .overlay {
-                                            if selectedIdentifier == item.id {
+                                            if !sensorRAWSelected && selectedIdentifier == item.id {
                                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                                     .stroke(.yellow, lineWidth: 3)
                                             }
@@ -1612,7 +1672,7 @@ private struct CameraLUTPickerView: View {
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    if selectedIdentifier == item.id {
+                                    if !sensorRAWSelected && selectedIdentifier == item.id {
                                         Image(systemName: "checkmark.circle.fill")
                                             .foregroundStyle(.yellow)
                                     }
@@ -1622,7 +1682,10 @@ private struct CameraLUTPickerView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("\(displayName(for: item)) \(cameraUIString("camera.lut.label"))")
-                            .accessibilityValue(selectedIdentifier == item.id ? cameraUIString("camera.value.selected") : "")
+                            .accessibilityValue(
+                                !sensorRAWSelected && selectedIdentifier == item.id
+                                    ? cameraUIString("camera.value.selected") : ""
+                            )
                             .accessibilityIdentifier("shotguide.lut.option.\(item.id)")
                         }
                     }
@@ -1638,8 +1701,10 @@ private struct CameraLUTPickerView: View {
                     }
                     Slider(value: $intensity, in: 0...1, step: 0.05)
                         .tint(.yellow)
+                        .disabled(sensorRAWSelected)
                 }
                 .padding(.horizontal, 20)
+                .opacity(sensorRAWSelected ? 0.45 : 1)
 
                 Text(cameraUIString("camera.lut.disclaimer"))
                     .font(.footnote)
@@ -3201,6 +3266,27 @@ private struct CameraAdvancedSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if camera.settings.mode == .dualAspect,
+                   !camera.dualAspectLensOptions.isEmpty {
+                    Section("Dual Recording") {
+                        DualAspectLensPickerBar(
+                            options: camera.dualAspectLensOptions,
+                            verticalVideoOptions: camera.dualAspectVideoOptions(for: .vertical),
+                            horizontalVideoOptions: camera.dualAspectVideoOptions(for: .horizontal),
+                            configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
+                            previewConfiguration: camera.dualAspectPreviewConfiguration,
+                            onSelect: camera.setDualAspectLens,
+                            onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
+                            onSelectResolution: camera.setDualAspectResolution,
+                            onSelectFrameRate: camera.setDualAspectFrameRate,
+                            onSetMirror: camera.setDualAspectMirror,
+                            onSetOrientation: camera.setDualAspectOrientation
+                        )
+                        .disabled(camera.isRecording || camera.isBusy)
+                    }
+                    .listRowInsets(EdgeInsets())
+                }
+
                 Section("Capture") {
                     Toggle("Save to Photos", isOn: settingBinding(\.saveToPhotos))
                     Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))

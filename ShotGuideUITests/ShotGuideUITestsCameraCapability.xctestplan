@@ -10,6 +10,10 @@
             "value" : "1"
           },
           {
+            "key" : "SHOTGUIDE_RUN_CINEMATIC_ZOOM",
+            "value" : "1"
+          },
+          {
             "key" : "SHOTGUIDE_RUN_RESOURCE_CAPABILITY",
             "value" : "1"
           },
@@ -37,6 +41,8 @@
       },
       "selectedTests" : [
         "ShotGuideUITests/testCameraFormatCapabilityInventoryWhenExplicitlyRequested",
+        "ShotGuideUITests/testCinematicRecordingKeepsAppRunningOnRealDevice",
+        "ShotGuideUITests/testCinematicZoomAppliesAvailableLensReadbackWhenExplicitlyRequested",
         "ShotGuideUITests/testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested",
         "ShotGuideUITests/testSensorBootstrapAndBufferPoolReadbackWhenExplicitlyRequested"
       ]

@@ -276,7 +276,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewPolicy: MultiPhotoPreviewPolicy = .balanced
     private var previewMasterPlan: MultiPhotoPreviewPlan?
     private var previewFallbackPlan: MultiPhotoPreviewPlan?
-    private var previewCadence = MultiPhotoPreviewCadenceController()
+    private var previewCadence = MultiPhotoPreviewCadenceController(tier: .milliseconds500)
     private var previewLatencyEstimator = MultiPhotoPreviewLatencyEstimator()
     private var previewNextPhaseDeadlineUptime: UInt64?
     private var previewResourceThrottled = false
@@ -2814,7 +2814,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             previewPolicy = .balanced
             previewMasterPlan = nil
             previewFallbackPlan = nil
-            previewCadence = MultiPhotoPreviewCadenceController()
+            previewCadence = MultiPhotoPreviewCadenceController(tier: .milliseconds500)
             previewLatencyEstimator = MultiPhotoPreviewLatencyEstimator()
         }
     }
@@ -2841,7 +2841,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.previewPolicy = plan.policy
                 self.previewMasterPlan = plan
                 self.previewFallbackPlan = fallbackPlan
-                self.previewCadence = MultiPhotoPreviewCadenceController()
+                self.previewCadence = MultiPhotoPreviewCadenceController(tier: .milliseconds500)
                 self.previewLatencyEstimator = MultiPhotoPreviewLatencyEstimator()
                 self.previewNextPhaseDeadlineUptime = nil
                 let generation = self.previewCycleGeneration

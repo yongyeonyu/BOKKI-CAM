@@ -225,6 +225,21 @@ private enum RuntimeResourceProbe {
         )
     }
 
+    static func refresh(_ snapshot: RuntimeResourceSnapshot) -> RuntimeResourceSnapshot {
+        let processInfo = ProcessInfo.processInfo
+        let availableMemory = UInt64(max(0, os_proc_available_memory()))
+        return snapshot.withRuntimeState(
+            availableMemoryBytes: availableMemory,
+            residentMemoryBytes: CameraDiagnostics.residentMemoryBytesForProbe(),
+            thermalState: thermalStateName(processInfo.thermalState),
+            lowPowerMode: processInfo.isLowPowerModeEnabled,
+            memoryPressure: memoryPressure(
+                availableMemoryBytes: availableMemory,
+                physicalMemoryBytes: processInfo.physicalMemory
+            )
+        )
+    }
+
     private static func measureStorageWrite(
         in directory: URL,
         fileManager: FileManager,
@@ -466,10 +481,11 @@ final class CameraDiagnostics: @unchecked Sendable {
         writerBackPressureCount: Int = 0
     ) {
         guard let snapshot = runtimeResourceSnapshot else { return }
-        let updated = snapshot.withCaptureMetrics(
-            cameraHardwareCost: hardwareCost.map { Double($0) } ?? snapshot.cameraHardwareCost,
+        let liveSnapshot = RuntimeResourceProbe.refresh(snapshot)
+        let updated = liveSnapshot.withCaptureMetrics(
+            cameraHardwareCost: hardwareCost.map { Double($0) } ?? liveSnapshot.cameraHardwareCost,
             cameraSystemPressureCost: systemPressureCost.map { Double($0) }
-                ?? snapshot.cameraSystemPressureCost,
+                ?? liveSnapshot.cameraSystemPressureCost,
             droppedFrameCount: UInt64(max(0, droppedFrameCount)),
             writerBackPressureCount: UInt64(max(0, writerBackPressureCount))
         )
@@ -483,6 +499,28 @@ final class CameraDiagnostics: @unchecked Sendable {
         var fields = updated.diagnosticFields
         fields.merge(plan.diagnosticFields) { _, new in new }
         record("runtime_resource_capture_update", fields: fields)
+    }
+
+    @discardableResult
+    func refreshRuntimeResourceState() -> ResourceAllocationPlan? {
+        guard let snapshot = runtimeResourceSnapshot else { return nil }
+        let updated = RuntimeResourceProbe.refresh(snapshot)
+        let plan = CameraDeviceHealthAdapter.allocationPlan(
+            snapshot: updated,
+            profile: runtimeResourceProfile ?? .unknown
+        )
+        let stateChanged = snapshot.thermalState != updated.thermalState
+            || snapshot.lowPowerMode != updated.lowPowerMode
+            || snapshot.memoryPressure != updated.memoryPressure
+            || resourceAllocationPlan != plan
+        runtimeResourceSnapshot = updated
+        resourceAllocationPlan = plan
+        if stateChanged {
+            var fields = updated.diagnosticFields
+            fields.merge(plan.diagnosticFields) { _, new in new }
+            record("runtime_resource_state_refreshed", fields: fields)
+        }
+        return plan
     }
 
     /// Device-only heartbeat for the opt-in long-running UI test. Simulator

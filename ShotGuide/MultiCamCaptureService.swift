@@ -5641,8 +5641,8 @@ actor DualAspectLensCaptureService {
     private var sourcePolicy: DualAspectSourcePolicy = .independentSensors
     private var verticalMirror = false
     private var horizontalMirror = false
-    private var verticalOrientation = CameraPhysicalOrientation.portrait
-    private var horizontalOrientation = CameraPhysicalOrientation.landscapeRight
+    private var verticalOrientation = CameraPhysicalOrientation.landscapeRight
+    private var horizontalOrientation = CameraPhysicalOrientation.portraitUpsideDown
     private var rotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
@@ -5839,11 +5839,12 @@ actor DualAspectLensCaptureService {
         verticalCropCenter: CGPoint,
         horizontalCropCenter: CGPoint,
         rotationAngle: CGFloat,
+        physicalOrientation: CameraPhysicalOrientation,
         sourcePolicy: DualAspectSourcePolicy = .independentSensors,
         verticalMirror: Bool = false,
         horizontalMirror: Bool = false,
-        verticalOrientation: CameraPhysicalOrientation = .portrait,
-        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight
+        verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
+        horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown
     ) throws -> DualAspectLensSupportReport {
         let report = supportReport(
             verticalLensID: verticalLensID,
@@ -5880,15 +5881,18 @@ actor DualAspectLensCaptureService {
         self.verticalOrientation = verticalOrientation
         self.horizontalOrientation = horizontalOrientation
         self.rotationAngle = rotationAngle
+        self.physicalOrientation = physicalOrientation
         let verticalFormat = try configureFormat(
             vertical,
             resolution: verticalResolution,
-            frameRate: verticalFrameRate
+            frameRate: verticalFrameRate,
+            pane: .vertical
         )
         let horizontalFormat = try configureFormat(
             horizontal,
             resolution: horizontalResolution,
-            frameRate: horizontalFrameRate
+            frameRate: horizontalFrameRate,
+            pane: .horizontal
         )
         self.verticalFrameRate = verticalFormat.frameRate
         self.horizontalFrameRate = horizontalFormat.frameRate
@@ -5947,8 +5951,13 @@ actor DualAspectLensCaptureService {
             "source_policy": sourcePolicy.rawValue,
             "vertical_applied_format": appliedConfiguration?.verticalFormatID ?? "none",
             "horizontal_applied_format": appliedConfiguration?.horizontalFormatID ?? "none",
+            "vertical_output_resolution": appliedConfiguration?.appliedVerticalResolution?.rawValue ?? "none",
+            "horizontal_output_resolution": appliedConfiguration?.appliedHorizontalResolution?.rawValue ?? "none",
             "vertical_applied_fps": String(appliedConfiguration?.appliedVerticalFrameRate ?? 0),
             "horizontal_applied_fps": String(appliedConfiguration?.appliedHorizontalFrameRate ?? 0),
+            "physical_orientation": physicalOrientation.rawValue,
+            "vertical_orientation": verticalOrientation.rawValue,
+            "horizontal_orientation": horizontalOrientation.rawValue,
             "fallback_reasons": appliedConfiguration?.fallbackReasons.joined(separator: ";") ?? "",
             "hardware_cost": String(session.hardwareCost),
             "system_pressure_cost": String(session.systemPressureCost)
@@ -6077,6 +6086,9 @@ actor DualAspectLensCaptureService {
             "common_epoch": recordingCommonEpoch.map(String.init) ?? "none",
             "vertical_resolution": verticalResolution.rawValue,
             "horizontal_resolution": horizontalResolution.rawValue,
+            "physical_orientation": physicalOrientation.rawValue,
+            "vertical_orientation": verticalOrientation.rawValue,
+            "horizontal_orientation": horizontalOrientation.rawValue,
             "vertical_frame_rate": String(verticalFrameRate),
             "horizontal_frame_rate": String(horizontalFrameRate),
             "audio_routing_mode": audioRoutingPlan.mode.rawValue,
@@ -6210,12 +6222,14 @@ actor DualAspectLensCaptureService {
             _ = try configureFormat(
                 vertical,
                 resolution: verticalResolution,
-                frameRate: verticalFrameRate
+                frameRate: verticalFrameRate,
+                pane: .vertical
             )
             _ = try configureFormat(
                 horizontal,
                 resolution: horizontalResolution,
-                frameRate: horizontalFrameRate
+                frameRate: horizontalFrameRate,
+                pane: .horizontal
             )
         }
         session.beginConfiguration()
@@ -6544,7 +6558,8 @@ actor DualAspectLensCaptureService {
     private func configureFormat(
         _ device: AVCaptureDevice,
         resolution: CaptureVideoResolution,
-        frameRate: Double
+        frameRate: Double,
+        pane: DualAspectPreviewPane
     ) throws -> ConfiguredFormat {
         let candidates = device.formats.filter(\.isMultiCamSupported)
         guard !candidates.isEmpty else {
@@ -6552,9 +6567,15 @@ actor DualAspectLensCaptureService {
         }
         let exactCandidates = candidates.filter { format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let outputResolution = CaptureVideoResolution(
+                width: Int(dimensions.width),
+                height: Int(dimensions.height)
+            ).maximumAspectCrop(
+                portrait: pane == .vertical,
+                deviceOrientation: physicalOrientation
+            )
             let matchesResolution = resolution.isAutomatic
-                || (Int(dimensions.width) == resolution.width
-                    && Int(dimensions.height) == resolution.height)
+                || outputResolution == resolution
             return matchesResolution && format.videoSupportedFrameRateRanges.contains {
                 $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
             }
@@ -6566,11 +6587,25 @@ actor DualAspectLensCaptureService {
         } ?? candidates.min { lhs, rhs in
             let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
             let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+            let leftOutput = CaptureVideoResolution(
+                width: Int(left.width),
+                height: Int(left.height)
+            ).maximumAspectCrop(
+                portrait: pane == .vertical,
+                deviceOrientation: physicalOrientation
+            )
+            let rightOutput = CaptureVideoResolution(
+                width: Int(right.width),
+                height: Int(right.height)
+            ).maximumAspectCrop(
+                portrait: pane == .vertical,
+                deviceOrientation: physicalOrientation
+            )
             let requestedPixels = resolution.isAutomatic
                 ? Int64.max
                 : Int64(max(resolution.width, 1)) * Int64(max(resolution.height, 1))
-            let leftPixels = Int64(left.width) * Int64(left.height)
-            let rightPixels = Int64(right.width) * Int64(right.height)
+            let leftPixels = Int64(leftOutput.pixelCount)
+            let rightPixels = Int64(rightOutput.pixelCount)
             if requestedPixels == Int64.max { return leftPixels > rightPixels }
             let leftDistance = abs(leftPixels - requestedPixels)
             let rightDistance = abs(rightPixels - requestedPixels)
@@ -6586,6 +6621,9 @@ actor DualAspectLensCaptureService {
         let appliedResolution = CaptureVideoResolution(
             width: Int(dimensions.width),
             height: Int(dimensions.height)
+        ).maximumAspectCrop(
+            portrait: pane == .vertical,
+            deviceOrientation: physicalOrientation
         )
         let formatIndex = device.formats.firstIndex { $0 === candidate }
         let maximumFrameRate = candidate.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0

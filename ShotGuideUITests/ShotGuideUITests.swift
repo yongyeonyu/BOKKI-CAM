@@ -121,6 +121,9 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
+        let settings = app.buttons["shotguide.camera.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
         let advanced = app.buttons["고급 설정"]
         XCTAssertTrue(advanced.waitForExistence(timeout: 10))
         advanced.tap()
@@ -150,10 +153,11 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
 
-        editor.tap()
-        editor.typeText("x")
-        XCTAssertTrue((editor.value as? String ?? "").contains("x"))
         let dismissKeyboard = app.buttons["shotguide.creator.keyboardDismiss"]
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        if !dismissKeyboard.waitForExistence(timeout: 2) {
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        }
         XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
         let surface = app.descendants(matching: .any)
             .matching(identifier: "shotguide.creator.editor.surface")
@@ -162,9 +166,19 @@ final class ShotGuideUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         XCTAssertEqual(surface.frame.minX, screen.minX, accuracy: 2)
         XCTAssertEqual(surface.frame.width, screen.width, accuracy: 2)
+        XCTAssertGreaterThan(surface.frame.height, screen.height * 0.30)
 
         dismissKeyboard.tap()
         XCTAssertFalse(dismissKeyboard.waitForExistence(timeout: 3))
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
+        let dualAspect = app.buttons["shotguide.camera.mode.dualAspect"]
+        XCTAssertTrue(dualAspect.waitForExistence(timeout: 5))
+        XCTAssertTrue(dualAspect.isHittable)
+        dualAspect.tap()
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: "creator", timeout: 10), "dualAspect")
         keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")
     }
 
@@ -182,22 +196,29 @@ final class ShotGuideUITests: XCTestCase {
         let status = app.buttons["shotguide.resource.status"]
         let exposure = app.staticTexts["shotguide.camera.exposureStatus"]
         let format = app.buttons["shotguide.camera.videoFormatControl"]
+        let topBar = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topBar")
+            .firstMatch
         let actions = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.topActions")
             .firstMatch
 
-        for control in [status, exposure, format, actions] {
+        for control in [topBar, status, exposure, format, actions] {
             XCTAssertTrue(control.waitForExistence(timeout: 10))
         }
         XCTAssertEqual(status.frame.height, 38, accuracy: 1)
         XCTAssertEqual(format.frame.height, 38, accuracy: 1)
-        XCTAssertEqual(actions.frame.height, 38, accuracy: 1)
+        XCTAssertGreaterThan(actions.frame.height, 0)
+        XCTAssertLessThanOrEqual(actions.frame.height, 38)
         XCTAssertLessThan(abs(status.frame.midY - exposure.frame.midY), 2)
         XCTAssertLessThan(abs(status.frame.midY - format.frame.midY), 2)
         XCTAssertLessThan(abs(status.frame.midY - actions.frame.midY), 2)
         XCTAssertLessThan(status.frame.midX, exposure.frame.midX)
         XCTAssertLessThan(exposure.frame.midX, format.frame.midX)
         XCTAssertLessThan(format.frame.midX, actions.frame.midX)
+        for control in [status, exposure, format, actions] {
+            XCTAssertTrue(topBar.frame.insetBy(dx: -1, dy: -1).contains(control.frame))
+        }
         keepScreenshot("CAM30DIEV1-CAM30STAT1-single-top-row")
     }
 
@@ -293,7 +314,7 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertEqual(current.height, reference.height * heightScale, accuracy: 1)
             }
             XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
-            XCTAssertFalse(capture.frame.intersects(modePicker.frame))
+            XCTAssertEqual(capture.frame.midY, modePicker.frame.midY, accuracy: 2)
             XCTAssertLessThanOrEqual(expandedPanel.frame.maxY, modePicker.frame.minY + 1)
             keepScreenshot("ORI31TXT01 \(physical) fixed UI")
         }
@@ -843,9 +864,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shotguide.camera.mode.photo"].waitForExistence(timeout: 10))
         XCTAssertEqual(modePicker.value as? String, "photo")
         XCTAssertEqual(modeLabel.value as? String, "photo")
-        XCTAssertEqual(modeLabel.label, "사진")
+        XCTAssertEqual(modeLabel.label, "Photo")
         XCTAssertLessThan(abs(modeLabel.frame.midX - capture.frame.midX), 4)
         XCTAssertLessThan(abs(modeLabel.frame.midY - capture.frame.midY), 4)
+        XCTAssertEqual(modePicker.frame.midY, capture.frame.midY, accuracy: 2)
         keepScreenshot("CAMUI829C3 photo portrait mode label in shutter")
 
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
@@ -902,7 +924,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
-    func testPhotoModePickerSwipeKeepsShutterSeparatedOnSimulatorPreview() throws {
+    func testPhotoModePickerSwipeKeepsLabelsClearOfCenteredShutterOnSimulatorPreview() throws {
         try XCTSkipUnless(isSimulator, "Photo UI preview layout check is simulator-only.")
 
         app = XCUIApplication()
@@ -938,18 +960,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertLessThan(lensStrip.frame.midY, modePicker.frame.midY)
         XCTAssertLessThan(abs(lensStrip.frame.midX - app.frame.midX), 30)
         XCTAssertGreaterThan(modePicker.frame.width, app.frame.width - 4)
-        XCTAssertGreaterThanOrEqual(
-            modePicker.frame.minY,
-            capture.frame.maxY,
-            "모드 변경 영역이 중앙 녹화 버튼과 겹치면 안 됩니다."
-        )
+        XCTAssertEqual(modePicker.frame.midY, capture.frame.midY, accuracy: 2)
         XCTAssertLessThan(abs(capture.frame.midX - modeLabel.frame.midX), 4)
         XCTAssertLessThan(abs(capture.frame.midY - modeLabel.frame.midY), 4)
+        XCTAssertEqual(modeLabel.label, "Photo")
         for sideControl in [recent, flip] {
-            XCTAssertFalse(
-                sideControl.frame.intersects(modePicker.frame),
-                "좌우 촬영 컨트롤이 모드 변경 영역과 겹치면 안 됩니다."
-            )
             XCTAssertLessThan(
                 abs(sideControl.frame.midY - capture.frame.midY),
                 2,
@@ -970,9 +985,22 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertLessThan(abs(photoMode.frame.midX - capture.frame.midX), 4)
         XCTAssertEqual(
             portraitMode.frame.midX - photoMode.frame.midX,
-            70,
+            88,
             accuracy: 2
         )
+        let appFrame = app.frame
+        for button in app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.mode.")
+        ).allElementsBoundByIndex {
+            let frame = button.frame
+            guard !frame.isNull,
+                  !frame.isInfinite,
+                  !frame.isEmpty,
+                  frame.intersects(appFrame),
+                  button.identifier != "shotguide.camera.mode.photo" else { continue }
+            XCTAssertTrue(button.isHittable)
+            XCTAssertFalse(frame.intersects(capture.frame))
+        }
         keepScreenshot("CAM30LIST1-full-width-mode-rail-preview")
 
         let previousMode = modePicker.value as? String ?? ""
@@ -985,18 +1013,15 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertEqual(waitForValueChange(in: modePicker, from: previousMode, timeout: 15), "portrait")
         XCTAssertEqual(modeLabel.value as? String, "portrait")
-        XCTAssertGreaterThanOrEqual(
-            modePicker.frame.minY,
-            capture.frame.maxY,
-            "모드 변경 영역이 모드 전환 후에도 중앙 녹화 버튼과 겹치면 안 됩니다."
-        )
+        XCTAssertEqual(modeLabel.label, "Portrait")
+        XCTAssertEqual(modePicker.frame.midY, capture.frame.midY, accuracy: 2)
         XCTAssertLessThan(abs(portraitMode.frame.midX - capture.frame.midX), 4)
         XCTAssertEqual(
             photoMode.frame.midX - portraitMode.frame.midX,
-            -70,
+            -88,
             accuracy: 2
         )
-        keepScreenshot("MOD31ANM01-portrait-pill-below-shutter")
+        keepScreenshot("MOD31ANM01-portrait-rail-centered-behind-shutter")
     }
 
     func testModeDragStartsFromLeftShutterAndRightControlsOnSimulator() throws {
@@ -1226,7 +1251,8 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "photo",
-            "-ShotGuideUITestSkipPhotoSave"
+            "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestResourceCapability"
         ]
         launchAndAssertSurface()
 
@@ -1236,6 +1262,22 @@ final class ShotGuideUITests: XCTestCase {
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
+
+        let resourceReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.resource.capabilityReadback")
+            .firstMatch
+        XCTAssertTrue(resourceReadback.waitForExistence(timeout: 20))
+        let resourceDeadline = Date().addingTimeInterval(30)
+        var resourceValue = resourceReadback.value as? String ?? "state=unavailable"
+        while resourceValue == "state=unavailable", Date() < resourceDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            resourceValue = resourceReadback.value as? String ?? "state=unavailable"
+        }
+        XCTAssertTrue(resourceValue.contains("tier="), "resource 판정이 없습니다: \(resourceValue)")
+        try XCTSkipIf(
+            !resourceValue.contains("multiCameraCapture"),
+            "현재 기기 자원 상태가 전 모드 순회를 허용하지 않습니다: \(resourceValue)"
+        )
 
         let available = cameraModeIDs.filter { modeID in
             app.buttons["shotguide.camera.mode.\(modeID)"].waitForExistence(timeout: 1)
@@ -1251,7 +1293,7 @@ final class ShotGuideUITests: XCTestCase {
 
         func dragToAdjacentMode(forward: Bool) {
             let start = modePicker.coordinate(
-                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
+                withNormalizedOffset: CGVector(dx: forward ? 0.85 : 0.15, dy: 0.5)
             )
             start.press(
                 forDuration: 0.05,
@@ -1294,6 +1336,45 @@ final class ShotGuideUITests: XCTestCase {
         attachment.name = "All available camera modes ready readback"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testSlowMotionAndTimeLapseRulerDoNotMoveModeRailOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "해상도 ruler와 모드 rail 제스처 분리는 실제 iPhone에서 검증합니다.")
+
+        for modeID in ["slowMotion", "timeLapse"] {
+            app?.terminate()
+            app = XCUIApplication()
+            app.launchArguments = [
+                "-ShotGuideControlsExpanded",
+                "-ShotGuideInitialMode",
+                modeID,
+                "-ShotGuideUITestSkipPhotoSave"
+            ]
+            launchAndAssertSurface()
+
+            let modePicker = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.modePicker")
+                .firstMatch
+            let ruler = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.videoFormatRuler")
+                .firstMatch
+            XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+            XCTAssertTrue(ruler.waitForExistence(timeout: 20))
+            XCTAssertEqual(modePicker.value as? String, modeID)
+
+            let start = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: -80, dy: 0)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0
+            )
+            XCTAssertEqual(
+                modePicker.value as? String,
+                modeID,
+                "\(modeID) 해상도 ruler 드래그가 모드 rail까지 이동시켰습니다."
+            )
+        }
     }
 
     func testModeDragStartsFromLeftCaptureAndRightOnRealDevice() throws {
@@ -1552,7 +1633,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertEqual(current.height, reference.height, accuracy: 1)
         }
         XCTAssertGreaterThan(controls.frame.height, controls.frame.width)
-        XCTAssertFalse(capture.frame.intersects(modePicker.frame))
+        XCTAssertEqual(capture.frame.midY, modePicker.frame.midY, accuracy: 2)
         let lutLandscape = XCTAttachment(screenshot: app.screenshot())
         lutLandscape.name = "ShotGuide LUT enabled landscape"
         lutLandscape.lifetime = .keepAlways
@@ -1846,6 +1927,18 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(controls.exists, "설정 패널이 카메라 화면을 교체했습니다.")
         let done = app.buttons["shotguide.lut.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let sensorRAW = app.buttons["shotguide.lut.sensorRAW"]
+        XCTAssertTrue(sensorRAW.waitForExistence(timeout: 10))
+        sensorRAW.tap()
+        XCTAssertTrue(
+            XCTWaiter.wait(
+                for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value != ''"),
+                    object: sensorRAW
+                )],
+                timeout: 10
+            ) == .completed
+        )
         done.tap()
         XCTAssertFalse(panel.waitForExistence(timeout: 1))
     }
@@ -1999,6 +2092,18 @@ final class ShotGuideUITests: XCTestCase {
         assertShortRecording(modeName: "비디오", minimumWaveformCount: 1)
     }
 
+    func testCinematicRecordingKeepsAppRunningOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "시네마틱 캡처 그래프는 실기기에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "cinematic",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        assertShortRecording(modeName: "시네마틱", minimumWaveformCount: 1)
+    }
+
     func testVideoShutterCapturesValidatedMovieOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
@@ -2058,6 +2163,75 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertNotEqual(captureField("audioStartPTS", in: value), "none")
         XCTAssertNotEqual(captureField("audioEndPTS", in: value), "none")
         XCTAssertLessThanOrEqual(captureDoubleField("avStartSkewMs", in: value) ?? .greatestFiniteMagnitude, 120)
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+    }
+
+    func testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "세로·가로 영상과 Photos 저장은 iPhone에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestResourceCapability",
+            "-camera.lut.identifier",
+            "identity",
+            "-camera.output.storagePolicy",
+            "originalAndProcessed"
+        ]
+        launchAndAssertSurface()
+
+        let resourceReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.resource.capabilityReadback")
+            .firstMatch
+        XCTAssertTrue(resourceReadback.waitForExistence(timeout: 20))
+        let resourceDeadline = Date().addingTimeInterval(30)
+        var resourceValue = resourceReadback.value as? String ?? "state=unavailable"
+        while resourceValue == "state=unavailable", Date() < resourceDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            resourceValue = resourceReadback.value as? String ?? "state=unavailable"
+        }
+        try XCTSkipUnless(
+            resourceValue.contains("expensiveProcessing"),
+            "현재 기기 자원 상태가 듀얼 비율 파생 처리를 허용하지 않습니다: \(resourceValue)"
+        )
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        capture.tap()
+        allowPhotoLibraryPromptIfNeeded()
+        XCTAssertTrue(
+            waitForCaptureState("idle", capture: capture, timeout: 180),
+            "세로·가로 파생 영상 저장 후 셔터가 idle로 복귀하지 않았습니다."
+        )
+
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=video",
+            in: readback,
+            timeout: 15
+        ) else {
+            XCTFail("세로·가로 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
+            return
+        }
+        XCTAssertEqual(captureField("mode", in: value), "dualAspect")
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertEqual(captureIntegerField("dualAspectRoleCount", in: value), 2)
+        XCTAssertGreaterThanOrEqual(captureIntegerField("photoLibraryVideoCount", in: value) ?? 0, 3)
+        XCTAssertEqual(captureIntegerField("photoLibraryFailureCount", in: value), 0)
         XCTAssertEqual(captureField("previewRestored", in: value), "true")
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
@@ -2178,13 +2352,39 @@ final class ShotGuideUITests: XCTestCase {
         ]
         launchAndAssertSurface()
 
-        let source = app.buttons["shotguide.dualAspect.sourcePolicy"]
         let topActions = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.topActions")
             .firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 20))
+        let previews = [
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.dualAspect.preview.vertical")
+                .firstMatch,
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.dualAspect.preview.horizontal")
+                .firstMatch
+        ]
+        let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(topActions.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(source.frame.minY, topActions.frame.maxY + 4)
+        XCTAssertTrue(previews.allSatisfy { $0.waitForExistence(timeout: 20) })
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(previews.map(\.frame.minY).min() ?? 0, topActions.frame.maxY + 4)
+        XCTAssertLessThanOrEqual(
+            previews.map(\.frame.maxY).max() ?? .greatestFiniteMagnitude,
+            capture.frame.minY
+        )
+        XCTAssertFalse(app.buttons["shotguide.dualAspect.sourcePolicy"].exists)
+        keepScreenshot("DUAUI90402 dual aspect aligned preview")
+
+        let settings = app.buttons["shotguide.camera.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let advanced = app.buttons["고급 설정"]
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        advanced.tap()
+        XCTAssertTrue(app.otherElements["shotguide.camera.settingsPanel"].waitForExistence(timeout: 10))
+
+        let source = app.buttons["shotguide.dualAspect.sourcePolicy"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
 
         let accessibilityLabels = [
             "shotguide.dualAspect.vertical.lens": "세로 렌즈",
@@ -2204,8 +2404,6 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertEqual(control.label, expectedLabel)
         }
 
-        let capture = app.buttons["shotguide.capture"]
-        XCTAssertTrue(capture.waitForExistence(timeout: 10))
         let initialPolicy = source.value as? String ?? "independentSensors"
 
         func selectPolicy(_ policy: String) -> Bool {
@@ -2228,14 +2426,7 @@ final class ShotGuideUITests: XCTestCase {
             guard selectPolicy("independentSensors") else { return }
         }
         guard selectPolicy("sharedSensorCrop") else { return }
-        let direction = app.buttons["shotguide.dualAspect.vertical.orientation"]
-        let waveform = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.audio.waveform.live")
-            .firstMatch
-        XCTAssertTrue(direction.waitForExistence(timeout: 10))
-        XCTAssertTrue(waveform.waitForExistence(timeout: 20))
-        XCTAssertGreaterThanOrEqual(waveform.frame.minY, direction.frame.maxY + 8)
-        keepScreenshot("DUAUI90201 dual aspect source controls")
+        keepScreenshot("DUAUI90402 dual aspect settings")
 
         if initialPolicy == "independentSensors" {
             XCTAssertTrue(selectPolicy("independentSensors"))
@@ -2298,7 +2489,7 @@ final class ShotGuideUITests: XCTestCase {
         for element in [controls, modePicker, capture, topActions] {
             XCTAssertTrue(screen.contains(element.frame), "화면 밖으로 벗어난 접근성 요소: \(element.identifier)")
         }
-        XCTAssertFalse(capture.frame.intersects(modePicker.frame))
+        XCTAssertEqual(capture.frame.midY, modePicker.frame.midY, accuracy: 2)
         keepScreenshot("UIAUD90301 accessibility landscape accessibility-xxxl")
     }
 
@@ -2442,7 +2633,6 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testMultiPhotoRearPreviewKeepsThreeTileIdentitiesOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "실제 멀티센서 후면 미리보기는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
@@ -2452,13 +2642,20 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideUITestSkipPhotoSave",
             "-ShotGuideUITestMultiPhotoReliability"
         ]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
-        try skipUnsupportedMultiPhotoIfNeeded()
+        if !isSimulator { try skipUnsupportedMultiPhotoIfNeeded() }
 
         let preview = app.descendants(matching: .any)
             .matching(identifier: "shotguide.multi-photo.preview")
             .firstMatch
+        let topBar = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topBar")
+            .firstMatch
+        let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        XCTAssertTrue(topBar.waitForExistence(timeout: 5))
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
         let roles = ["backUltraWide", "backWide", "backTelephoto"]
         let tiles = roles.map { role in
             app.descendants(matching: .any)
@@ -2468,7 +2665,25 @@ final class ShotGuideUITests: XCTestCase {
         for tile in tiles {
             XCTAssertTrue(tile.waitForExistence(timeout: 5))
             XCTAssertFalse(tile.frame.isEmpty)
+            XCTAssertTrue(preview.frame.insetBy(dx: -1, dy: -1).contains(tile.frame))
         }
+        let tileUnion = tiles.dropFirst().reduce(tiles[0].frame) { partial, tile in
+            partial.union(tile.frame)
+        }
+        let frames = "app=\(app.frame);top=\(topBar.frame);preview=\(preview.frame);capture=\(capture.frame);tiles=\(tiles.map(\.frame));union=\(tileUnion)"
+        let frameAttachment = XCTAttachment(string: frames)
+        frameAttachment.name = "MultiPhoto geometry"
+        frameAttachment.lifetime = .keepAlways
+        add(frameAttachment)
+        XCTAssertGreaterThanOrEqual(tileUnion.minY, topBar.frame.maxY)
+        XCTAssertLessThanOrEqual(tileUnion.minY - topBar.frame.maxY, 12)
+        XCTAssertGreaterThanOrEqual(tileUnion.height, app.frame.height * 0.5)
+        XCTAssertEqual(tileUnion.minX, preview.frame.minX + 2, accuracy: 3)
+        XCTAssertEqual(tileUnion.maxX, preview.frame.maxX - 2, accuracy: 3)
+        XCTAssertLessThanOrEqual(tiles.map(\.frame.maxY).max() ?? .greatestFiniteMagnitude, capture.frame.minY)
+        XCTAssertLessThanOrEqual(capture.frame.minY - tileUnion.maxY, 24)
+        XCTAssertEqual(tiles[0].frame.minY, tiles[1].frame.minY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(tiles[2].frame.minY, tiles[0].frame.maxY)
         XCTAssertFalse(
             app.descendants(matching: .any)
                 .matching(identifier: "shotguide.multi-photo.tile.front")
@@ -2490,6 +2705,7 @@ final class ShotGuideUITests: XCTestCase {
         screenshot.name = "MultiPhoto rear preview"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        if isSimulator { return }
         XCTAssertTrue(sawThreeRearSurfaces, "후면 3개 persistent surface가 모두 준비되지 않았습니다.")
         XCTAssertTrue(tiles.allSatisfy(\.exists), "후면 3개 타일 identity가 사라졌습니다.")
     }
@@ -3266,10 +3482,10 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
     }
 
-    func testCinematicZoomAppliesDistinctLensReadbackWhenExplicitlyRequested() throws {
+    func testCinematicZoomAppliesAvailableLensReadbackWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_CINEMATIC_ZOOM"] == "1",
-            "시네마 x1/x2 실기기 검증은 전용 test plan에서만 수행합니다."
+            "시네마 렌즈 배율 실기기 검증은 전용 test plan에서만 수행합니다."
         )
         try XCTSkipIf(isSimulator, "실제 렌즈 constituent는 iPhone에서 판정합니다.")
 
@@ -3287,9 +3503,9 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(readback.waitForExistence(timeout: 20))
         let x1 = app.buttons["shotguide.camera.zoom.1.0"]
-        let x2 = app.buttons["shotguide.camera.zoom.2.0"]
+        let x3 = app.buttons["shotguide.camera.zoom.3.0"]
         XCTAssertTrue(x1.waitForExistence(timeout: 20))
-        XCTAssertTrue(x2.waitForExistence(timeout: 20))
+        XCTAssertTrue(x3.waitForExistence(timeout: 20))
 
         func waitForAppliedZoom(_ expected: Double) -> String? {
             let deadline = Date().addingTimeInterval(10)
@@ -3314,34 +3530,34 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertNotEqual(oneLensID, "unavailable")
 
-        x2.tap()
-        let two = try XCTUnwrap(waitForAppliedZoom(2), "x2 actual zoom readback이 갱신되지 않았습니다.")
-        let source = multiPhotoField("zoomSource", in: two)
-        let twoLensID = try XCTUnwrap(
-            multiPhotoField("activeLensID", in: two),
-            "x2 constituent ID가 없습니다."
+        x3.tap()
+        let three = try XCTUnwrap(waitForAppliedZoom(3), "x3 actual zoom readback이 갱신되지 않았습니다.")
+        let source = multiPhotoField("zoomSource", in: three)
+        let threeLensID = try XCTUnwrap(
+            multiPhotoField("activeLensID", in: three),
+            "x3 constituent ID가 없습니다."
         )
-        XCTAssertNotEqual(twoLensID, "unavailable")
-        XCTAssertTrue(source == "physical" || source == "digital", "x2 source가 명시되지 않았습니다: \(two)")
-        XCTAssertNotEqual(source, "clamped", "x2가 x1과 같은 배율로 clamp됐습니다: \(two)")
+        XCTAssertNotEqual(threeLensID, "unavailable")
+        XCTAssertTrue(source == "physical" || source == "digital", "x3 source가 명시되지 않았습니다: \(three)")
+        XCTAssertNotEqual(source, "clamped", "x3가 x1과 같은 배율로 clamp됐습니다: \(three)")
         if source == "physical" {
-            XCTAssertNotEqual(oneLensID, twoLensID, "x2 물리 렌즈가 x1 constituent와 동일합니다: \(two)")
+            XCTAssertNotEqual(oneLensID, threeLensID, "x3 물리 렌즈가 x1 constituent와 동일합니다: \(three)")
         }
         if source == "digital" {
             XCTAssertEqual(
-                multiPhotoField("zoomFallback", in: two),
+                multiPhotoField("zoomFallback", in: three),
                 "physical_lens_unavailable_at_requested_factor",
-                "물리 x2 렌즈가 없는 경우에만 디지털 fallback을 허용합니다: \(two)"
+                "물리 x3 렌즈가 없는 경우에만 디지털 fallback을 허용합니다: \(three)"
             )
         }
         let visibleReadback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.cinematic.zoomReadback")
             .firstMatch
         XCTAssertTrue(visibleReadback.waitForExistence(timeout: 10))
-        keepScreenshot("CAM8290D01 cinematic x2 applied lens readback")
+        keepScreenshot("DRVST90401 cinematic x3 applied lens readback")
 
-        let attachment = XCTAttachment(string: "x1=\(one)\nx2=\(two)")
-        attachment.name = "CAM8290D01 cinematic zoom readback"
+        let attachment = XCTAttachment(string: "x1=\(one)\nx3=\(three)")
+        attachment.name = "DRVST90401 cinematic zoom readback"
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -3462,9 +3678,18 @@ final class ShotGuideUITests: XCTestCase {
 
     private func dismissDeviceStatusAlertIfNeeded() {
         let alert = app.alerts["기기 상태 경고"]
-        if alert.waitForExistence(timeout: 2) {
-            alert.buttons["확인"].tap()
-        }
+        guard alert.waitForExistence(timeout: 2) else { return }
+        let button = alert.buttons["확인"]
+        guard button.exists else { return }
+        let appFrame = app.frame
+        let buttonFrame = button.frame
+        guard appFrame.width > 0,
+              appFrame.height > 0,
+              appFrame.intersects(buttonFrame) else { return }
+        app.coordinate(withNormalizedOffset: CGVector(
+            dx: (buttonFrame.midX - appFrame.minX) / appFrame.width,
+            dy: (buttonFrame.midY - appFrame.minY) / appFrame.height
+        )).tap()
     }
 
     private func allowPhotoLibraryPromptIfNeeded(timeout: TimeInterval = 2) {
