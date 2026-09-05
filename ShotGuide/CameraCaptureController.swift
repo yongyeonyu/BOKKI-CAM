@@ -3998,7 +3998,7 @@ final class CameraCaptureController: ObservableObject {
         applySettings(updated)
         CameraDiagnostics.shared.record("sensor_raw_selected", fields: [
             "mode": settings.mode.rawValue,
-            "capture_format": "bayer_raw_dng",
+            "capture_format": "raw_dng",
             "creative_lut": "identity"
         ])
     }

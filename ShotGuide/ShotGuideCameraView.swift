@@ -959,7 +959,7 @@ struct GuideEditorView: View {
     }
 
     private var cameraContentRotationDegrees: Double {
-        sceneInterfaceOrientation.contentRotationDegrees(
+        CameraInterfaceOrientation.portrait.contentRotationDegrees(
             for: camera.physicalDeviceOrientation
         )
     }
@@ -1621,7 +1621,7 @@ private struct CameraLUTPickerView: View {
                                         .font(.body.weight(.semibold))
                                     Text(
                                         sensorRAWAvailable
-                                            ? "Minimally processed Bayer RAW (DNG)"
+                                            ? "Bayer RAW / Apple ProRAW (DNG)"
                                             : "Available in Photo mode on supported cameras"
                                     )
                                     .font(.caption)

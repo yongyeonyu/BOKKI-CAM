@@ -829,8 +829,8 @@ private struct AdjustableAudioWaveformCard: View {
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.28) : 48
-        let baseHeight = orientation.isLandscape ? 40 : min(124, containerSize.height * 0.16)
+        let baseWidth = orientation.isLandscape ? min(190, containerSize.width * 0.30) : 42
+        let baseHeight = orientation.isLandscape ? 32 : min(96, containerSize.height * 0.14)
         let displayedScale = isEditing ? scale : 1
         let width = baseWidth * displayedScale
         let height = baseHeight * displayedScale
@@ -986,17 +986,21 @@ struct AudioWaveformCard: View {
     var body: some View {
         Group {
             if orientation.isLandscape {
-                HStack(spacing: compact ? 5 : 7) { content }
+                HStack(spacing: 6) { content }
             } else {
-                VStack(spacing: compact ? 5 : 7) { content }
+                VStack(spacing: 4) { content }
             }
         }
         .foregroundStyle(.white)
         .dynamicTypeSize(.xSmall ... .large)
-        .padding(.horizontal, compact ? 7 : 9)
-        .padding(.vertical, compact ? 8 : 10)
+        .padding(.horizontal, compact ? 6 : 8)
+        .padding(.vertical, compact ? 5 : 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(.white.opacity(0.12), lineWidth: 0.5)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             "\(snapshot.label), 현재 \(Int(snapshot.rmsDecibels.rounded())) 데시벨, 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨"
@@ -1009,15 +1013,11 @@ struct AudioWaveformCard: View {
 
     @ViewBuilder
     private var content: some View {
-            Image(systemName: snapshot.isShared ? "mic.2.fill" : "mic.fill")
-                .font(.caption.weight(.semibold))
-                .rotationEffect(.degrees(iconRotationDegrees))
-
             Text(snapshot.label)
-                .font(.caption2.weight(.semibold))
-                .lineLimit(2)
-                .minimumScaleFactor(0.72)
-                .multilineTextAlignment(.center)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .frame(minWidth: orientation.isLandscape ? 38 : 0, alignment: orientation.isLandscape ? .leading : .center)
+                .minimumScaleFactor(0.65)
 
             if orientation.isLandscape {
                 HorizontalAudioLevelMeter(
@@ -1028,7 +1028,7 @@ struct AudioWaveformCard: View {
                     color: waveformColor,
                     updateSequence: snapshot.updateSequence
                 )
-                .frame(height: compact ? 22 : 26)
+                .frame(minWidth: 62, maxWidth: .infinity, minHeight: 5, maxHeight: 5)
             } else {
                 VerticalAudioLevelMeter(
                     samples: snapshot.samples,
@@ -1039,19 +1039,17 @@ struct AudioWaveformCard: View {
                     color: waveformColor,
                     updateSequence: snapshot.updateSequence
                 )
-                .frame(width: compact ? 22 : 26)
+                .frame(width: 5)
+                .frame(minHeight: 42, maxHeight: .infinity)
             }
 
-            VStack(spacing: 1) {
-                Text(levelText)
-                    .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
-                Text("H \(Int(snapshot.peakHoldDecibels.rounded()))")
-                    .foregroundStyle(.white.opacity(0.56))
-            }
-            .font(.caption2.weight(.semibold))
+            Text(levelText)
+                .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .frame(minWidth: orientation.isLandscape ? 34 : 0, alignment: orientation.isLandscape ? .trailing : .center)
             .monospacedDigit()
             .lineLimit(1)
-            .minimumScaleFactor(0.72)
+            .minimumScaleFactor(0.65)
     }
 
     private var waveformColor: Color {
@@ -1068,14 +1066,6 @@ struct AudioWaveformCard: View {
         return "\(Int(snapshot.rmsDecibels.rounded())) dB"
     }
 
-    private var iconRotationDegrees: Double {
-        switch orientation {
-        case .portrait: 0
-        case .landscapeRight: 90
-        case .portraitUpsideDown: 180
-        case .landscapeLeft: -90
-        }
-    }
 }
 
 private struct HorizontalAudioLevelMeter: View {
@@ -3519,8 +3509,15 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 struct DualAspectPreviewLayout: Equatable {
     let verticalFrame: CGRect
     let horizontalFrame: CGRect
+    var sourceFrame: CGRect? = nil
 
-    static func resolve(in bounds: CGRect, sharedSensor: Bool) -> Self {
+    static func resolve(
+        in bounds: CGRect,
+        sharedSensor: Bool,
+        sourceSize: CGSize? = nil,
+        verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    ) -> Self {
         let spacing: CGFloat = 2
         guard bounds.width > spacing * 2, bounds.height > spacing * 2 else {
             return Self(verticalFrame: bounds, horizontalFrame: bounds)
@@ -3561,6 +3558,22 @@ struct DualAspectPreviewLayout: Equatable {
         }
 
         let available = bounds.insetBy(dx: spacing, dy: spacing)
+        if let sourceSize, sourceSize.width > 0, sourceSize.height > 0 {
+            let size = aspectFitSize(ratio: sourceSize.width / sourceSize.height, in: available.size)
+            let source = CGRect(x: available.midX - size.width / 2, y: available.minY,
+                                width: size.width, height: size.height)
+            func guide(ratio: CGFloat, center: CGPoint) -> CGRect {
+                let crop = aspectFitSize(ratio: ratio, in: source.size)
+                return CGRect(
+                    x: source.minX + (source.width - crop.width) * min(max(center.x, 0), 1),
+                    y: source.minY + (source.height - crop.height) * (1 - min(max(center.y, 0), 1)),
+                    width: crop.width, height: crop.height
+                )
+            }
+            return Self(verticalFrame: guide(ratio: 9.0 / 16.0, center: verticalCenter),
+                        horizontalFrame: guide(ratio: 16.0 / 9.0, center: horizontalCenter),
+                        sourceFrame: source)
+        }
         let verticalSize = aspectFitSize(ratio: 9.0 / 16.0, in: available.size)
         let horizontalSize = aspectFitSize(ratio: 16.0 / 9.0, in: available.size)
         return Self(
@@ -3705,6 +3718,7 @@ final class DualAspectPreviewView: UIView {
     private var rotationAngle: CGFloat = 90
     private var sourceFramesNeedOrientation = false
     private var usesSharedSensor = true
+    private var sharedSourceSize: CGSize?
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
 
@@ -3722,6 +3736,11 @@ final class DualAspectPreviewView: UIView {
         addSubview(horizontalPane)
         addSubview(verticalFrameGuide)
         addSubview(horizontalFrameGuide)
+        verticalPane.onSourceSizeChanged = { [weak self] size in
+            guard let self, usesSharedSensor, sharedSourceSize != size else { return }
+            sharedSourceSize = size
+            setNeedsLayout()
+        }
         configureCropCallbacks()
     }
 
@@ -3750,6 +3769,7 @@ final class DualAspectPreviewView: UIView {
             verticalSensorDriver = sensorDriver
             horizontalSensorDriver = horizontalDriver
             usesSharedSensor = newUsesSharedSensor
+            sharedSourceSize = nil
             reportedFirstFrame = false
             if let secondarySensorDriver {
                 verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
@@ -3791,11 +3811,13 @@ final class DualAspectPreviewView: UIView {
         verticalPane.onCropCenterChanged = { [weak self] center in
             guard let self else { return }
             configuration.verticalCenter = center.clamped()
+            setNeedsLayout()
             onConfigurationChanged?(configuration)
         }
         horizontalPane.onCropCenterChanged = { [weak self] center in
             guard let self else { return }
             configuration.horizontalCenter = center.clamped()
+            setNeedsLayout()
             onConfigurationChanged?(configuration)
         }
     }
@@ -3900,9 +3922,21 @@ final class DualAspectPreviewView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let layout = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: usesSharedSensor)
-        verticalPane.frame = usesSharedSensor ? bounds : layout.verticalFrame
+        let layout = DualAspectPreviewLayout.resolve(
+            in: bounds, sharedSensor: usesSharedSensor, sourceSize: sharedSourceSize,
+            verticalCenter: CGPoint(x: configuration.verticalCenter.x, y: configuration.verticalCenter.y),
+            horizontalCenter: CGPoint(x: configuration.horizontalCenter.x, y: configuration.horizontalCenter.y)
+        )
+        verticalPane.frame = usesSharedSensor ? (layout.sourceFrame ?? bounds) : layout.verticalFrame
         horizontalPane.frame = layout.horizontalFrame
+        verticalPane.cropGuideTravel = layout.sourceFrame.map {
+            CGSize(width: max(0, $0.width - layout.verticalFrame.width),
+                   height: max(0, $0.height - layout.verticalFrame.height))
+        }
+        horizontalPane.cropGuideTravel = layout.sourceFrame.map {
+            CGSize(width: max(0, $0.width - layout.horizontalFrame.width),
+                   height: max(0, $0.height - layout.horizontalFrame.height))
+        }
         sharedDimmingView.frame = bounds
         sharedDimmingView.highlightedFrame = layout.horizontalFrame
         sharedDimmingView.isHidden = !usesSharedSensor
@@ -4034,7 +4068,7 @@ final class DualAspectPreviewView: UIView {
             let overflowY = max(0, sourceExtent.height - cropSize.height)
             let cropRect = CGRect(
                 x: sourceExtent.minX + overflowX * cropCenter.x,
-                y: sourceExtent.minY + overflowY * (1 - cropCenter.y),
+                y: sourceExtent.minY + overflowY * cropCenter.y,
                 width: cropSize.width,
                 height: cropSize.height
             ).integral
@@ -4061,6 +4095,8 @@ final class DualAspectPreviewView: UIView {
     }
 
     private final class AspectPreviewPane: UIView, MTKViewDelegate {
+        var onSourceSizeChanged: ((CGSize) -> Void)?
+        var cropGuideTravel: CGSize?
         private let stateLock = NSLock()
         private let metalView: MTKView
         private let renderer: DualAspectMetalRenderer
@@ -4169,7 +4205,7 @@ final class DualAspectPreviewView: UIView {
             super.layoutSubviews()
             let available = bounds.insetBy(dx: 2, dy: 2)
             if fillsAvailableBounds {
-                contentView.frame = available.integral
+                contentView.frame = bounds
             } else {
                 var size = CGSize(width: available.width, height: available.width / ratio)
                 if size.height > available.height {
@@ -4248,8 +4284,9 @@ final class DualAspectPreviewView: UIView {
             let inputFrames = inputFrameCount
             drawRequestPending = false
             stateLock.unlock()
-            guard let image,
-                  renderer.render(
+            guard let image else { return }
+            onSourceSizeChanged?(image.extent.size)
+            guard renderer.render(
                       image,
                       lutItem: lutItem,
                       lutIntensity: lutIntensity,
@@ -4291,10 +4328,17 @@ final class DualAspectPreviewView: UIView {
                       contentView.bounds.width > 0,
                       contentView.bounds.height > 0 else { return }
                 let translation = recognizer.translation(in: contentView)
-                cropCenter = DualAspectCropCenter(
-                    x: start.x - translation.x / contentView.bounds.width,
-                    y: start.y - translation.y / contentView.bounds.height
-                ).clamped()
+                if let travel = cropGuideTravel {
+                    cropCenter = DualAspectCropCenter(
+                        x: travel.width > 0 ? start.x + translation.x / travel.width : start.x,
+                        y: travel.height > 0 ? start.y - translation.y / travel.height : start.y
+                    ).clamped()
+                } else {
+                    cropCenter = DualAspectCropCenter(
+                        x: start.x - translation.x / contentView.bounds.width,
+                        y: start.y - translation.y / contentView.bounds.height
+                    ).clamped()
+                }
                 onCropCenterChanged?(cropCenter)
             case .ended, .cancelled, .failed:
                 panStartCenter = nil

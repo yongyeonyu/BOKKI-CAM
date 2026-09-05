@@ -2036,24 +2036,25 @@ struct CameraControlsView: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                VStack(spacing: CameraUIControlMetrics.captureRailGap) {
+                ZStack {
+                    captureButton
+                    shutterModeTitle
+                        .frame(
+                            width: CameraUIControlMetrics.modeItemWidth,
+                            height: CameraUIControlMetrics.modeItemHeight
+                        )
+                }
+                .overlay(alignment: .top) {
                     if showsResolutionRuler {
                         videoResolutionRuler
-                    }
-                    ZStack {
-                        captureButton
-                        shutterModeTitle
-                            .frame(
-                                width: CameraUIControlMetrics.modeItemWidth,
-                                height: CameraUIControlMetrics.modeItemHeight
-                            )
+                            .offset(y: -CameraUIControlMetrics.resolutionRulerHeight - CameraUIControlMetrics.captureRailGap)
                     }
                 }
             }
-            .frame(height: showsResolutionRuler ? 108 : 82)
+            .frame(height: 82)
         }
         .padding(.horizontal, 28)
-        .frame(height: showsResolutionRuler ? 136 : 110)
+        .frame(height: 110)
     }
 
     private var captureButton: some View {

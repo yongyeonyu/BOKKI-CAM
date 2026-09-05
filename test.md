@@ -1,5 +1,19 @@
 # ShotGuide physical-device validation ledger
 
+## 2026-09-06 TXTROT9061 / RECFRM9061 / AUDUI90601 / BARPOS9061 / RAWLUT9061
+
+- TXTROT9061: shutter text rotation now uses the actual fixed portrait controls canvas rather than the scene orientation, which can already be landscape.
+- BARPOS9061: the resolution ruler overlays the common capture rail; its presence no longer changes the rail height or album/capture/flip anchors.
+- RECFRM9061: shared-sensor guides map independent crop centers into the displayed source image; Core Image crop Y matches the saved video path. Independent-sensor panes stay separate, and shared preview still renders one image.
+- AUDUI90601: compact route labels and thin level meters replace the oversized microphone glyphs; RMS/peak/clipping and accessibility readback remain.
+- RAWLUT9061: RAW capability refresh includes Apple ProRAW, enables it for RAW selection, and falls back from Bayer RAW to available ProRAW. RAW preserves DNG; creative LUT remains a separate processed-photo choice, not a LUT burned into DNG.
+- Simulator source build and focused model/LUT tests: **128 passed / 0 failed / 0 skipped**, `build/validation/UIFIX90601/unit-r2.xcresult`. The initial combined invocation did not execute tests because the app scheme does not include the UI target; UI validation uses the existing `ShotGuideUITests` scheme.
+- UI validation: `ui-r2.xcresult` passed portrait/landscape mode-text rotation and video/time-lapse/slow-motion album/capture/flip geometry (2 passed); its audio-width failure was corrected to 42 x 96 pt portrait cards without relaxing the test. `ui-r3.xcresult` passed the audio meter/non-overlap/live-readback test (1 passed, 0 failed/skipped), and its screenshot was visually inspected.
+- Signed Debug build exit 0, strict deep codesign verification passed. iPhone 14 Pro devicectl install and launch succeeded, and installed app readback confirms **1.0.0 (90602)**. This is a developer installation, not TestFlight. Evidence: `build/validation/UIFIX90601/{device-r3.log,install-r3.json,apps-r3.json,launch-r3.json}`. CLI build-number override preserves release project settings. Initial device binary SHA-256 (`ShotGuide.debug.dylib`): `8a1a61b86ec0039bfb9a67e6504a8b958a88b8a2421bffb79e2c9d49391c1f7b`.
+- Landscape audio orientation regression: `orientation-r3.xcresult`, **1 passed / 0 failed / 0 skipped**. Together with the two rotation/rail tests and the corrected portrait audio test, four focused UI tests pass.
+- iPhone 14 Pro RAW gate: `raw-device-r3.xcresult`, **1 passed / 0 failed / 0 skipped**, exit 0. The test selected the enabled Sensor RAW option, confirmed selection, captured a photo, and read back `state=completed;kind=photo`, `savedToPhotos=true`, `nativeOriginalSavedToPhotos=true`, `errorCount=0`. The actual device screenshot shows `RAW 3024 x 4032` and an upright Photo shutter label. Bayer-versus-ProRAW pixel format is not separately asserted by this UI test.
+- Saved Dual Aspect crop alignment and physical preview/source controls remain separate gates; focused device tests are queued after the shared build lock.
+
 Updated: 2026-09-05 KST
 Source implementation baseline: `main@7369932`
 Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`

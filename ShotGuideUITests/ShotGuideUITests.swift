@@ -1164,6 +1164,30 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["최근 5분"].waitForExistence(timeout: 5))
     }
 
+    func testSpecialVideoModesKeepCaptureRailPositionsOnSimulator() throws {
+        try XCTSkipUnless(isSimulator)
+        var reference: [CGRect]?
+        for mode in ["video", "timeLapse", "slowMotion"] {
+            app.terminate()
+            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            let controls = ["shotguide.camera.recent", "shotguide.capture", "shotguide.camera.flip"]
+                .map { app.buttons[$0] }
+            for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 10)) }
+            let frames = controls.map(\.frame)
+            if let reference {
+                for (actual, expected) in zip(frames, reference) {
+                    XCTAssertEqual(actual.midX, expected.midX, accuracy: 1, mode)
+                    XCTAssertEqual(actual.midY, expected.midY, accuracy: 1, mode)
+                }
+            } else {
+                reference = frames
+            }
+            keepScreenshot("BARPOS9061-\(mode)")
+        }
+    }
+
     func testModeNavigationSmoke() throws {
         launchAndAssertSurface()
 
@@ -1917,6 +1941,44 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertLessThan(lanes[0].frame.midY, lanes[1].frame.midY)
         XCTAssertLessThan(lanes[1].frame.midY, lanes[2].frame.midY)
         XCTAssertFalse(lanes[0].frame.intersects(app.otherElements["shotguide.camera.topBar"].frame))
+    }
+
+    func testSensorRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
+        try XCTSkipIf(isSimulator, "RAW 센서 촬영은 실기기에서 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCaptureReliability"]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        let flip = app.buttons["shotguide.camera.flip"]
+        if flip.value as? String == "front" {
+            flip.tap()
+            XCTAssertNotNil(waitForValueChange(in: flip, from: "front", timeout: 30))
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        }
+        let lut = app.buttons["shotguide.camera.lut"]
+        XCTAssertTrue(lut.waitForExistence(timeout: 10))
+        lut.tap()
+        let raw = app.buttons["shotguide.lut.sensorRAW"]
+        XCTAssertTrue(raw.waitForExistence(timeout: 10))
+        XCTAssertTrue(raw.isEnabled, "지원 실기기 후면 Photo 모드에서 RAW를 선택할 수 없습니다.")
+        raw.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != ''"), object: raw
+        )], timeout: 10), .completed)
+        app.buttons["shotguide.lut.done"].tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        capture.tap()
+        allowPhotoLibraryPromptIfNeeded()
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+            "state=completed;kind=photo", in: readback, timeout: 60, allowingPhotoLibraryPrompt: true
+        ))
+        XCTAssertTrue(value.contains("savedToPhotos=true"))
+        XCTAssertTrue(value.contains("nativeOriginalSavedToPhotos=true"))
+        XCTAssertTrue(value.contains("errorCount=0"))
+        keepScreenshot("RAWLUT9061 RAW capture completed")
     }
 
     func testLUTPickerUsesInlineCameraSettingsPanelOnSimulator() throws {

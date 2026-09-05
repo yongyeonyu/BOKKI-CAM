@@ -25,6 +25,28 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testSharedDualAspectGuidesMapIndependentCropCentersIntoOneSource() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
+        let first = DualAspectPreviewLayout.resolve(
+            in: bounds, sharedSensor: true, sourceSize: CGSize(width: 1200, height: 1600),
+            verticalCenter: CGPoint(x: 0, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 0)
+        )
+        let source = try XCTUnwrap(first.sourceFrame)
+        XCTAssertEqual(first.verticalFrame.minX, source.minX, accuracy: 0.01)
+        XCTAssertEqual(first.verticalFrame.height, source.height, accuracy: 0.01)
+        XCTAssertEqual(first.horizontalFrame.maxY, source.maxY, accuracy: 0.01)
+        XCTAssertEqual(first.horizontalFrame.width, source.width, accuracy: 0.01)
+        XCTAssertEqual(first.verticalFrame.width / first.verticalFrame.height, 9.0 / 16.0, accuracy: 0.001)
+        XCTAssertEqual(first.horizontalFrame.width / first.horizontalFrame.height, 16.0 / 9.0, accuracy: 0.001)
+        let second = DualAspectPreviewLayout.resolve(
+            in: bounds, sharedSensor: true, sourceSize: CGSize(width: 1200, height: 1600),
+            verticalCenter: CGPoint(x: 1, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 1)
+        )
+        XCTAssertEqual(second.sourceFrame, source)
+        XCTAssertEqual(second.verticalFrame.maxX, source.maxX, accuracy: 0.01)
+        XCTAssertEqual(second.horizontalFrame.minY, source.minY, accuracy: 0.01)
+    }
+
     @MainActor
     func testMultiCamPreviewDoesNotAttachToStoppedGraphAndDetachesBothLayers() async {
         let service = MultiCamCaptureService()

@@ -255,9 +255,8 @@ actor CameraCaptureService {
             if lhs.width == rhs.width { return lhs.height < rhs.height }
             return lhs.width < rhs.width
         }
-        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
-            !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
-        }
+        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
+            || photoOutput.isAppleProRAWSupported
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
@@ -537,6 +536,8 @@ actor CameraCaptureService {
     private func refreshedActiveCapability() -> CaptureCapability {
         guard capability != .unavailable else { return capability }
         var result = capability
+        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
+            || photoOutput.isAppleProRAWSupported
         if let activeDevice = currentVideoInput?.device {
             let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
             result.activeVideoDeviceID = activeDevice.uniqueID
@@ -2274,6 +2275,9 @@ actor CameraCaptureService {
         ])
         configurePreviewDepthOutput(for: settings, device: device)
         if graph.photoOutput {
+            if photoOutput.isAppleProRAWSupported {
+                photoOutput.isAppleProRAWEnabled = settings.photoCodec == .raw
+            }
             if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
                 photoOutput.maxPhotoDimensions = dimensions
             }
@@ -3620,9 +3624,11 @@ actor CameraCaptureService {
         switch settings.photoCodec {
         case .raw:
             guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
-                !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+                AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+            }) ?? photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
             }) else {
-                throw CaptureError.unsupported("Bayer Sensor RAW")
+                throw CaptureError.unsupported("RAW / Apple ProRAW")
             }
             photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
         case .heif:
