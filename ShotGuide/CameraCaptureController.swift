@@ -630,6 +630,7 @@ final class CameraCaptureController: ObservableObject {
     /// Session mutations remain serialized inside `CameraCaptureService`.
     var previewSession: AVCaptureSession { captureService.session }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
+    var dualPreviewService: MultiCamCaptureService { multiCamService }
     var dualFrontSensorDriver: CameraSensorDriver { multiCamService.frontSensorDriver }
     var dualBackSensorDriver: CameraSensorDriver { multiCamService.backSensorDriver }
     var dualAspectPreviewSensorDriver: CameraSensorDriver {
@@ -640,17 +641,25 @@ final class CameraCaptureController: ObservableObject {
     }
 
     @Published private(set) var accessState: CameraAccessState = .checking
-    @Published private(set) var isModeTransitioning = false
+    @Published private(set) var isModeTransitioning = false {
+        didSet { scheduleDeferredCameraControlIfReady() }
+    }
     @Published private(set) var capability = CaptureCapability.unavailable
     @Published var settings: ShotGuideCaptureSettings
-    @Published private(set) var isRecording = false
+    @Published private(set) var isRecording = false {
+        didSet { scheduleDeferredCameraControlIfReady() }
+    }
     @Published private(set) var isRecordingPaused = false
     @Published private(set) var isQuickTake = false
-    @Published private(set) var isPanoramaCapturing = false
+    @Published private(set) var isPanoramaCapturing = false {
+        didSet { scheduleDeferredCameraControlIfReady() }
+    }
     @Published private(set) var panoramaProgress = PanoramaCaptureProgress.zero
     @Published private(set) var panoramaPreviewImage: UIImage?
     @Published private(set) var recordingDuration: TimeInterval = 0
-    @Published private(set) var isBusy = false
+    @Published private(set) var isBusy = false {
+        didSet { scheduleDeferredCameraControlIfReady() }
+    }
     @Published private(set) var countdown: Int?
     @Published private(set) var resourceHealth = CameraResourceHealth.unavailable
     @Published private(set) var resourceHistory: [CameraResourceHistorySample] = []
@@ -1119,7 +1128,8 @@ final class CameraCaptureController: ObservableObject {
         ].joined(separator: ";")
     }
 
-    init() {
+    init(capability: CaptureCapability = .unavailable) {
+        self.capability = capability
         let loadedSettings = Self.loadSettings()
         let launchArguments = ProcessInfo.processInfo.arguments
         Self.purgeUITestCaptureStagingIfRequested(arguments: launchArguments)
@@ -1942,7 +1952,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
-        if isBusy,
+        if isBusy || isModeTransitioning,
            !isRecording,
            !isPanoramaCapturing,
            availableModes.contains(mode) {
@@ -1961,6 +1971,7 @@ final class CameraCaptureController: ObservableObject {
             ])
             return
         }
+        guard mode != settings.mode else { return }
         CameraDiagnostics.shared.record("camera_mode_change_requested", fields: [
             "from": settings.mode.rawValue,
             "to": mode.rawValue
@@ -2042,7 +2053,7 @@ final class CameraCaptureController: ObservableObject {
                 && previous.zoomFactor != updated.zoomFactor
                 && (updated.zoomFactor < capability.cinematicMinimumZoomFactor - 0.01
                     || updated.zoomFactor > capability.cinematicMaximumZoomFactor + 0.01))
-        if isBusy && needsReconfiguration {
+        if (isBusy || isModeTransitioning) && needsReconfiguration {
             deferCameraControl(.settings(updated))
             return
         }
@@ -2116,7 +2127,6 @@ final class CameraCaptureController: ObservableObject {
     private func deferCameraControl(_ control: DeferredCameraControl) {
         let replacedPendingControl = deferredCameraControl != nil
         deferredCameraControl = control
-        deferredControlTask?.cancel()
         let controlKind = switch control {
         case .mode: "mode"
         case .settings: "settings"
@@ -2125,29 +2135,26 @@ final class CameraCaptureController: ObservableObject {
             "kind": controlKind,
             "replaced_pending": String(replacedPendingControl)
         ])
+        scheduleDeferredCameraControlIfReady()
+    }
+
+    private func scheduleDeferredCameraControlIfReady() {
+        guard deferredCameraControl != nil, deferredControlTask == nil,
+              isLifecycleActive, !isBusy, !isModeTransitioning,
+              !isRecording, !isPanoramaCapturing else { return }
+        // Run after the startup/finalization stack has released its task ownership.
         deferredControlTask = Task { [weak self] in
-            var waitIntervals = 0
-            while !Task.isCancelled {
-                guard let self, isLifecycleActive else { return }
-                if !isBusy && !isModeTransitioning && !isRecording && !isPanoramaCapturing {
-                    let pending = deferredCameraControl
-                    deferredCameraControl = nil
-                    deferredControlTask = nil
-                    switch pending {
-                    case .mode(let mode): setMode(mode)
-                    case .settings(let settings): applySettings(settings)
-                    case nil: break
-                    }
-                    return
-                }
-                waitIntervals += 1
-                if waitIntervals.isMultiple(of: 750) {
-                    CameraDiagnostics.shared.record("camera_control_deferred_waiting", fields: [
-                        "kind": controlKind,
-                        "waited_seconds": String(format: "%.1f", Double(waitIntervals) * 0.02)
-                    ])
-                }
-                try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled, let self else { return }
+            deferredControlTask = nil
+            guard isLifecycleActive,
+                  !isBusy, !isModeTransitioning,
+                  !isRecording, !isPanoramaCapturing else { return }
+            let pending = deferredCameraControl
+            deferredCameraControl = nil
+            switch pending {
+            case .mode(let mode): setMode(mode)
+            case .settings(let settings): applySettings(settings)
+            case nil: break
             }
         }
     }
@@ -4992,6 +4999,8 @@ final class CameraCaptureController: ObservableObject {
             defer {
                 if lifecycleGeneration == generation {
                     startupTask = nil
+                    preparingCaptureGraph = nil
+                    isModeTransitioning = false
                     isBusy = false
                 }
             }
@@ -5007,7 +5016,9 @@ final class CameraCaptureController: ObservableObject {
                     try await service.reconfigure(settings: updated)
                 }
                 try Task.checkCancellation()
-                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                guard isLifecycleActive,
+                      lifecycleGeneration == generation,
+                      transitionCoordinator.isCurrent(operation) else { return }
                 discovered.supportsDualCapture = capability.supportsDualCapture
                 discovered.supportsCreator = capability.supportsCreator
                 discovered.supportsMultiPhoto = capability.supportsMultiPhoto
@@ -5095,6 +5106,8 @@ final class CameraCaptureController: ObservableObject {
             defer {
                 if lifecycleGeneration == generation {
                     startupTask = nil
+                    preparingCaptureGraph = nil
+                    isModeTransitioning = false
                     isBusy = false
                 }
             }
@@ -8069,6 +8082,8 @@ final class CameraCaptureController: ObservableObject {
                     ]
                     if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
                         fields["error"] = error.localizedDescription
+                        fields["error_domain"] = (error as NSError).domain
+                        fields["error_code"] = String((error as NSError).code)
                     }
                     CameraDiagnostics.shared.record(
                         isCurrent ? "capture_session_runtime_error" : "capture_session_stale_runtime_error",

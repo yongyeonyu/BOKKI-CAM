@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import AudioToolbox
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
@@ -3516,6 +3516,78 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     }
 }
 
+struct DualAspectPreviewLayout: Equatable {
+    let verticalFrame: CGRect
+    let horizontalFrame: CGRect
+
+    static func resolve(in bounds: CGRect, sharedSensor: Bool) -> Self {
+        let spacing: CGFloat = 2
+        guard bounds.width > spacing * 2, bounds.height > spacing * 2 else {
+            return Self(verticalFrame: bounds, horizontalFrame: bounds)
+        }
+        guard sharedSensor else {
+            if bounds.width >= bounds.height {
+                let width = (bounds.width - spacing) / 2
+                return Self(
+                    verticalFrame: CGRect(
+                        x: bounds.minX,
+                        y: bounds.minY,
+                        width: width,
+                        height: bounds.height
+                    ),
+                    horizontalFrame: CGRect(
+                        x: bounds.minX + width + spacing,
+                        y: bounds.minY,
+                        width: width,
+                        height: bounds.height
+                    )
+                )
+            }
+            let height = (bounds.height - spacing) / 2
+            return Self(
+                verticalFrame: CGRect(
+                    x: bounds.minX,
+                    y: bounds.minY,
+                    width: bounds.width,
+                    height: height
+                ),
+                horizontalFrame: CGRect(
+                    x: bounds.minX,
+                    y: bounds.minY + height + spacing,
+                    width: bounds.width,
+                    height: height
+                )
+            )
+        }
+
+        let available = bounds.insetBy(dx: spacing, dy: spacing)
+        let verticalSize = aspectFitSize(ratio: 9.0 / 16.0, in: available.size)
+        let horizontalSize = aspectFitSize(ratio: 16.0 / 9.0, in: available.size)
+        return Self(
+            verticalFrame: CGRect(
+                x: available.midX - verticalSize.width / 2,
+                y: available.minY,
+                width: verticalSize.width,
+                height: verticalSize.height
+            ),
+            horizontalFrame: CGRect(
+                x: available.midX - horizontalSize.width / 2,
+                y: available.maxY - horizontalSize.height,
+                width: horizontalSize.width,
+                height: horizontalSize.height
+            )
+        )
+    }
+
+    private static func aspectFitSize(ratio: CGFloat, in bounds: CGSize) -> CGSize {
+        var size = CGSize(width: bounds.width, height: bounds.width / ratio)
+        if size.height > bounds.height {
+            size = CGSize(width: bounds.height * ratio, height: bounds.height)
+        }
+        return size
+    }
+}
+
 struct DualAspectPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let secondarySensorDriver: CameraSensorDriver?
@@ -3622,6 +3694,9 @@ final class DualAspectPreviewView: UIView {
     private let renderer: DualAspectMetalRenderer
     private let verticalPane: AspectPreviewPane
     private let horizontalPane: AspectPreviewPane
+    private let sharedDimmingView = CropDimmingView()
+    private let verticalFrameGuide = CropFrameGuideView()
+    private let horizontalFrameGuide = CropFrameGuideView()
     private weak var verticalSensorDriver: CameraSensorDriver?
     private weak var horizontalSensorDriver: CameraSensorDriver?
     private var verticalFrameHandlerID: UUID?
@@ -3629,6 +3704,7 @@ final class DualAspectPreviewView: UIView {
     private var reportedFirstFrame = false
     private var rotationAngle: CGFloat = 90
     private var sourceFramesNeedOrientation = false
+    private var usesSharedSensor = true
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
 
@@ -3642,7 +3718,10 @@ final class DualAspectPreviewView: UIView {
         verticalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.vertical"
         horizontalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.horizontal"
         addSubview(verticalPane)
+        addSubview(sharedDimmingView)
         addSubview(horizontalPane)
+        addSubview(verticalFrameGuide)
+        addSubview(horizontalFrameGuide)
         configureCropCallbacks()
     }
 
@@ -3663,16 +3742,27 @@ final class DualAspectPreviewView: UIView {
         isInteractionEnabled: Bool
     ) {
         let horizontalDriver = secondarySensorDriver ?? sensorDriver
-        if verticalSensorDriver !== sensorDriver || horizontalSensorDriver !== horizontalDriver {
+        let newUsesSharedSensor = secondarySensorDriver == nil
+        if verticalSensorDriver !== sensorDriver
+            || horizontalSensorDriver !== horizontalDriver
+            || usesSharedSensor != newUsesSharedSensor {
             removeLiveFrameHandlers()
             verticalSensorDriver = sensorDriver
             horizontalSensorDriver = horizontalDriver
+            usesSharedSensor = newUsesSharedSensor
             reportedFirstFrame = false
-            verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
-            }
-            horizontalFrameHandlerID = horizontalDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
+            if let secondarySensorDriver {
+                verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                    self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
+                }
+                horizontalFrameHandlerID = secondarySensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                    self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
+                }
+            } else {
+                verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
+                    self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
+                }
+                horizontalFrameHandlerID = nil
             }
         }
         verticalPane.gridLayers = gridLayers
@@ -3688,6 +3778,10 @@ final class DualAspectPreviewView: UIView {
         self.configuration = configuration
         verticalPane.isInteractionEnabled = isInteractionEnabled
         horizontalPane.isInteractionEnabled = isInteractionEnabled
+        verticalPane.showsTitle = !usesSharedSensor
+        horizontalPane.showsTitle = !usesSharedSensor
+        verticalPane.fillsAvailableBounds = usesSharedSensor
+        horizontalPane.showsContent = !usesSharedSensor
         verticalPane.cropCenter = configuration.verticalCenter
         horizontalPane.cropCenter = configuration.horizontalCenter
         setNeedsLayout()
@@ -3806,18 +3900,87 @@ final class DualAspectPreviewView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let spacing: CGFloat = 2
-        if bounds.width >= bounds.height {
-            let width = (bounds.width - spacing) / 2
-            verticalPane.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
-            horizontalPane.frame = CGRect(x: width + spacing, y: 0, width: width, height: bounds.height)
-        } else {
-            let height = (bounds.height - spacing) / 2
-            verticalPane.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-            horizontalPane.frame = CGRect(x: 0, y: height + spacing, width: bounds.width, height: height)
-        }
+        let layout = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: usesSharedSensor)
+        verticalPane.frame = usesSharedSensor ? bounds : layout.verticalFrame
+        horizontalPane.frame = layout.horizontalFrame
+        sharedDimmingView.frame = bounds
+        sharedDimmingView.highlightedFrame = layout.horizontalFrame
+        sharedDimmingView.isHidden = !usesSharedSensor
+        verticalFrameGuide.frame = layout.verticalFrame
+        verticalFrameGuide.isHidden = !usesSharedSensor
+        horizontalFrameGuide.frame = layout.horizontalFrame
+        horizontalFrameGuide.isHidden = !usesSharedSensor
         verticalPane.setNeedsLayout()
         horizontalPane.setNeedsLayout()
+    }
+
+    private final class CropDimmingView: UIView {
+        private let dimLayer = CAShapeLayer()
+        var highlightedFrame = CGRect.zero {
+            didSet { setNeedsLayout() }
+        }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            dimLayer.fillColor = UIColor.black.withAlphaComponent(0.58).cgColor
+            dimLayer.fillRule = .evenOdd
+            layer.addSublayer(dimLayer)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            dimLayer.frame = bounds
+            let path = UIBezierPath(rect: bounds)
+            path.append(UIBezierPath(rect: highlightedFrame.intersection(bounds)))
+            dimLayer.path = path.cgPath
+        }
+    }
+
+    private final class CropFrameGuideView: UIView {
+        private let borderLayer = CAShapeLayer()
+        private let cornerLayer = CAShapeLayer()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            borderLayer.fillColor = UIColor.clear.cgColor
+            borderLayer.strokeColor = UIColor.white.withAlphaComponent(0.44).cgColor
+            borderLayer.lineWidth = 1
+            cornerLayer.fillColor = UIColor.clear.cgColor
+            cornerLayer.strokeColor = UIColor.white.cgColor
+            cornerLayer.lineWidth = 3
+            cornerLayer.lineCap = .square
+            layer.addSublayer(borderLayer)
+            layer.addSublayer(cornerLayer)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let rect = bounds.insetBy(dx: 1.5, dy: 1.5)
+            borderLayer.frame = bounds
+            borderLayer.path = UIBezierPath(rect: rect).cgPath
+            cornerLayer.frame = bounds
+            let length = min(22, min(rect.width, rect.height) * 0.12)
+            let path = UIBezierPath()
+            for (corner, dx, dy) in [
+                (CGPoint(x: rect.minX, y: rect.minY), length, length),
+                (CGPoint(x: rect.maxX, y: rect.minY), -length, length),
+                (CGPoint(x: rect.minX, y: rect.maxY), length, -length),
+                (CGPoint(x: rect.maxX, y: rect.maxY), -length, -length)
+            ] {
+                path.move(to: CGPoint(x: corner.x + dx, y: corner.y))
+                path.addLine(to: corner)
+                path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy))
+            }
+            cornerLayer.path = path.cgPath
+        }
     }
 
     private final class DualAspectMetalRenderer {
@@ -3919,6 +4082,18 @@ final class DualAspectPreviewView: UIView {
         private var preparedLUTCube: CameraPreparedLUTCube?
         private var panStartCenter: DualAspectCropCenter?
         private var panGestureRecognizer: UIPanGestureRecognizer!
+        var showsTitle = true {
+            didSet { titleLayer.isHidden = !showsTitle }
+        }
+        var fillsAvailableBounds = false {
+            didSet { setNeedsLayout() }
+        }
+        var showsContent = true {
+            didSet {
+                contentView.isHidden = !showsContent
+                backgroundColor = showsContent ? .black : .clear
+            }
+        }
         var onCropCenterChanged: ((DualAspectCropCenter) -> Void)?
         var isInteractionEnabled = true {
             didSet { panGestureRecognizer?.isEnabled = isInteractionEnabled }
@@ -3993,16 +4168,20 @@ final class DualAspectPreviewView: UIView {
         override func layoutSubviews() {
             super.layoutSubviews()
             let available = bounds.insetBy(dx: 2, dy: 2)
-            var size = CGSize(width: available.width, height: available.width / ratio)
-            if size.height > available.height {
-                size = CGSize(width: available.height * ratio, height: available.height)
+            if fillsAvailableBounds {
+                contentView.frame = available.integral
+            } else {
+                var size = CGSize(width: available.width, height: available.width / ratio)
+                if size.height > available.height {
+                    size = CGSize(width: available.height * ratio, height: available.height)
+                }
+                contentView.frame = CGRect(
+                    x: available.midX - size.width / 2,
+                    y: available.midY - size.height / 2,
+                    width: size.width,
+                    height: size.height
+                ).integral
             }
-            contentView.frame = CGRect(
-                x: available.midX - size.width / 2,
-                y: available.midY - size.height / 2,
-                width: size.width,
-                height: size.height
-            ).integral
             metalView.frame = contentView.bounds
             photoLayer.frame = contentView.bounds
             gridLayer.frame = contentView.bounds
@@ -4347,17 +4526,14 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
 }
 
 /// Preview-only compositor for a configured AVCaptureMultiCamSession. The
-/// session owns the capture graph; this view only adds two preview connections
-/// and lays them out. The default initializer remains source-compatible with
-/// the original frontMain/backMain PiP API.
+/// service owns all capture graph mutations; this view lays out the two previews.
 struct MultiCamPreview: UIViewRepresentable {
     let session: AVCaptureMultiCamSession
+    let previewService: MultiCamCaptureService
     let graphGeneration: Int
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
     let processingMode: MultiCamProcessingMode
-    let layout: DualCapturePreviewLayout
-    let gridEnabled: Bool
     let configuration: MultiCamPreviewConfiguration
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
@@ -4372,35 +4548,11 @@ struct MultiCamPreview: UIViewRepresentable {
 
     init(
         session: AVCaptureMultiCamSession,
-        layout: DualCapturePreviewLayout,
-        gridEnabled: Bool
-    ) {
-        self.session = session
-        self.graphGeneration = 0
-        self.rotationAngle = 90
-        self.usesHorizonLevelRotation = true
-        self.processingMode = .hardwareOnly
-        self.layout = layout
-        self.gridEnabled = gridEnabled
-        self.configuration = MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
-        self.gridLayers = []
-        self.overlayDocument = nil
-        self.overlayPhoto = nil
-        self.frontSensorDriver = nil
-        self.backSensorDriver = nil
-        self.lutItem = nil
-        self.lutIntensity = 1
-        self.onActivePaneChanged = nil
-        self.onConfigurationChanged = nil
-        self.onFocusRequested = nil
-    }
-
-    init(
-        session: AVCaptureMultiCamSession,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
+        previewService: MultiCamCaptureService,
         configuration: MultiCamPreviewConfiguration,
         gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
@@ -4414,12 +4566,11 @@ struct MultiCamPreview: UIViewRepresentable {
         onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil
     ) {
         self.session = session
+        self.previewService = previewService
         self.graphGeneration = graphGeneration
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.processingMode = processingMode
-        self.layout = configuration.mainPane == .front ? .frontMain : .backMain
-        self.gridEnabled = configuration.frontGridEnabled || configuration.backGridEnabled
         self.configuration = configuration
         self.gridLayers = gridLayers
         self.overlayDocument = overlayDocument
@@ -4434,7 +4585,7 @@ struct MultiCamPreview: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> MultiCamPreviewView {
-        let view = MultiCamPreviewView(frame: .zero)
+        let view = MultiCamPreviewView(frame: .zero, previewService: previewService)
         view.onActivePaneChanged = onActivePaneChanged
         view.onConfigurationChanged = onConfigurationChanged
         view.onFocusRequested = onFocusRequested
@@ -4484,7 +4635,6 @@ struct MultiCamPreview: UIViewRepresentable {
 
 final class MultiCamPreviewView: UIView {
     private enum PreviewConnectionState: Equatable {
-        case waitingForInput
         case cannotAdd
         case connected
     }
@@ -4492,6 +4642,9 @@ final class MultiCamPreviewView: UIView {
     private let frontLayer: AVCaptureVideoPreviewLayer
     private let backLayer: AVCaptureVideoPreviewLayer
     private weak var session: AVCaptureMultiCamSession?
+    private let previewService: MultiCamCaptureService
+    private var previewConnectionTask: Task<Void, Never>?
+    private var previewConnectionGeneration: Int?
     private var rotationAngle: CGFloat = 90
     private var usesHorizonLevelRotation = true
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
@@ -4516,7 +4669,8 @@ final class MultiCamPreviewView: UIView {
     private lazy var pipPanRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
     private lazy var pipPinchRecognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePiPPinch(_:)))
 
-    override init(frame: CGRect) {
+    init(frame: CGRect, previewService: MultiCamCaptureService) {
+        self.previewService = previewService
         frontLayer = AVCaptureVideoPreviewLayer()
         backLayer = AVCaptureVideoPreviewLayer()
         super.init(frame: frame)
@@ -4525,24 +4679,7 @@ final class MultiCamPreviewView: UIView {
     }
 
     required init?(coder: NSCoder) {
-        frontLayer = AVCaptureVideoPreviewLayer()
-        backLayer = AVCaptureVideoPreviewLayer()
-        super.init(coder: coder)
-        setupLayers()
-        setupGestures()
-    }
-
-    func configure(
-        session: AVCaptureMultiCamSession,
-        layout: DualCapturePreviewLayout,
-        gridEnabled: Bool
-    ) {
-        configure(
-            session: session,
-            graphGeneration: 0,
-            rotationAngle: 90,
-            configuration: MultiCamPreviewConfiguration(legacy: layout, gridEnabled: gridEnabled)
-        )
+        return nil
     }
 
     func configure(
@@ -4574,25 +4711,44 @@ final class MultiCamPreviewView: UIView {
         self.backSensorDriver = backSensorDriver
         configuredGridLayers = gridLayers
         if self.session !== session {
+            previewConnectionTask?.cancel()
             disconnectPreviewLayers()
             invalidateRotationCoordinators()
             self.session = session
-            frontLayer.setSessionWithNoConnection(session)
-            backLayer.setSessionWithNoConnection(session)
             previewConnectionStates.removeAll()
         }
-        connectIfNeeded(
-            frontLayer,
-            position: .front,
-            to: session,
-            graphGeneration: graphGeneration
-        )
-        connectIfNeeded(
-            backLayer,
-            position: .back,
-            to: session,
-            graphGeneration: graphGeneration
-        )
+        if previewConnectionGeneration != graphGeneration {
+            previewConnectionGeneration = graphGeneration
+            previewConnectionStates.removeAll()
+            let previousTask = previewConnectionTask
+            previousTask?.cancel()
+            previewConnectionTask = Task { @MainActor [weak self, frontLayer, backLayer, previewService] in
+                await previousTask?.value
+                guard !Task.isCancelled else { return }
+                let startedUptime = ProcessInfo.processInfo.systemUptime
+                let connections = await previewService.attachPreviewConnections(
+                    frontLayer: frontLayer, backLayer: backLayer
+                )
+                guard !Task.isCancelled, let self,
+                      self.session === session,
+                      self.previewConnectionGeneration == graphGeneration else {
+                    await previewService.detachPreviewConnections(connections)
+                    return
+                }
+                let elapsed = (ProcessInfo.processInfo.systemUptime - startedUptime) * 1_000
+                for (layer, position) in [(frontLayer, AVCaptureDevice.Position.front), (backLayer, .back)] {
+                    let input = session.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+                        .first { $0.device.position == position }
+                    self.configureRotationCoordinator(device: input?.device, layer: layer, position: position)
+                    self.updateConnection(layer, position: position)
+                    self.reportPreviewConnection(
+                        layer.connection == nil ? .cannotAdd : .connected,
+                        position: position, session: session,
+                        graphGeneration: graphGeneration, elapsedMilliseconds: elapsed
+                    )
+                }
+            }
+        }
         updateConnection(frontLayer, position: .front)
         updateConnection(backLayer, position: .back)
         if lastConfiguredConfiguration != configuration {
@@ -4968,73 +5124,15 @@ final class MultiCamPreviewView: UIView {
         backLayerView.backgroundColor = .black
     }
 
-    private func connectIfNeeded(
-        _ layer: AVCaptureVideoPreviewLayer,
-        position: AVCaptureDevice.Position,
-        to session: AVCaptureMultiCamSession,
-        graphGeneration: Int
-    ) {
-        layer.videoGravity = .resizeAspect
-        let input = session.inputs
-            .compactMap { $0 as? AVCaptureDeviceInput }
-            .first { $0.device.position == position }
-        guard layer.connection == nil else {
-            configureRotationCoordinator(
-                device: input?.device,
-                layer: layer,
-                position: position
-            )
-            reportPreviewConnection(
-                .connected,
-                position: position,
-                session: session,
-                graphGeneration: graphGeneration
-            )
-            return
-        }
-        guard let port = input?.ports.first(where: { $0.mediaType == .video }) else {
-            reportPreviewConnection(
-                .waitingForInput,
-                position: position,
-                session: session,
-                graphGeneration: graphGeneration
-            )
-            return
-        }
-        let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
-        guard session.canAddConnection(connection) else {
-            reportPreviewConnection(
-                .cannotAdd,
-                position: position,
-                session: session,
-                graphGeneration: graphGeneration
-            )
-            return
-        }
-        session.addConnection(connection)
-        configureRotationCoordinator(
-            device: input?.device,
-            layer: layer,
-            position: position
-        )
-        reportPreviewConnection(
-            .connected,
-            position: position,
-            session: session,
-            graphGeneration: graphGeneration
-        )
-    }
-
     private func disconnectPreviewLayers() {
-        if let session {
-            for layer in [frontLayer, backLayer] {
-                guard let connection = layer.connection,
-                      session.connections.contains(where: { $0 === connection }) else { continue }
-                session.removeConnection(connection)
-            }
+        previewConnectionGeneration = nil
+        let previousTask = previewConnectionTask
+        previousTask?.cancel()
+        guard session != nil else { return }
+        previewConnectionTask = Task { [previewService, frontLayer, backLayer] in
+            await previousTask?.value
+            await previewService.detachPreviewConnections(frontLayer: frontLayer, backLayer: backLayer)
         }
-        frontLayer.session = nil
-        backLayer.session = nil
     }
 
     func disconnect() {
@@ -5054,23 +5152,27 @@ final class MultiCamPreviewView: UIView {
         _ state: PreviewConnectionState,
         position: AVCaptureDevice.Position,
         session: AVCaptureMultiCamSession,
-        graphGeneration: Int
+        graphGeneration: Int,
+        elapsedMilliseconds: Double? = nil
     ) {
         guard previewConnectionStates[position] != state else { return }
         previewConnectionStates[position] = state
         let event = switch state {
-        case .waitingForInput: "multicam_preview_connection_waiting"
         case .cannotAdd: "multicam_preview_connection_failed"
         case .connected: "multicam_preview_connection_added"
         }
-        CameraDiagnostics.shared.record(event, fields: [
+        var fields: [String: String] = [
             "position": position == .front ? "front" : "back",
             "graph_generation": String(graphGeneration),
             "session_running": String(session.isRunning),
             "input_count": String(session.inputs.count),
             "connection_count": String(session.connections.count),
             "layer_has_session": String((position == .front ? frontLayer : backLayer).session === session)
-        ])
+        ]
+        if let elapsedMilliseconds {
+            fields["elapsed_milliseconds"] = String(format: "%.3f", elapsedMilliseconds)
+        }
+        CameraDiagnostics.shared.record(event, fields: fields)
     }
 
     private func updateConnection(

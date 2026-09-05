@@ -25,6 +25,40 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testMultiCamPreviewDoesNotAttachToStoppedGraphAndDetachesBothLayers() async {
+        let service = MultiCamCaptureService()
+        let front = AVCaptureVideoPreviewLayer()
+        let back = AVCaptureVideoPreviewLayer()
+        let connections = await service.attachPreviewConnections(frontLayer: front, backLayer: back)
+        XCTAssertTrue(connections.isEmpty)
+        XCTAssertNil(front.session)
+        XCTAssertNil(back.session)
+
+        front.setSessionWithNoConnection(service.session)
+        back.setSessionWithNoConnection(service.session)
+        await service.detachPreviewConnections(frontLayer: front, backLayer: back)
+        XCTAssertNil(front.session)
+        XCTAssertNil(back.session)
+    }
+
+    @MainActor
+    func testSelectingCurrentModePreservesPreviewControlsWithoutReconfiguration() {
+        let controller = CameraCaptureController(capability: .init(hasBackCamera: true))
+        var settings = controller.settings
+        settings.mode = .photo
+        settings.histogramEnabled = true
+        settings.focusPeakingEnabled = true
+        controller.settings = settings
+        XCTAssertTrue(controller.availableModes.contains(.photo))
+
+        controller.setMode(.photo)
+
+        XCTAssertEqual(controller.settings, settings)
+        XCTAssertFalse(controller.isModeTransitioning)
+        XCTAssertFalse(controller.isBusy)
+    }
+
     func testDualAspectStartupWaitsForIndependentLensDriversBeforeGraphIsPublished() {
         let configuration = DualAspectLensConfiguration(
             verticalLensID: "rear-wide",
@@ -2132,6 +2166,21 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONEncoder().encode(configuration)
         )
         XCTAssertEqual(decoded, configuration)
+    }
+
+    func testDualAspectPreviewLayoutOverlaysSharedSensorAndSplitsIndependentSensors() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let shared = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: true)
+
+        XCTAssertEqual(shared.verticalFrame.midX, bounds.midX, accuracy: 1)
+        XCTAssertEqual(shared.verticalFrame.minY, bounds.minY + 2, accuracy: 1)
+        XCTAssertEqual(shared.verticalFrame.width / shared.verticalFrame.height, 9.0 / 16.0, accuracy: 0.01)
+        XCTAssertEqual(shared.horizontalFrame.maxY, bounds.maxY - 2, accuracy: 1)
+        XCTAssertEqual(shared.horizontalFrame.width / shared.horizontalFrame.height, 16.0 / 9.0, accuracy: 0.01)
+        XCTAssertTrue(shared.verticalFrame.intersects(shared.horizontalFrame))
+
+        let independent = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false)
+        XCTAssertFalse(independent.verticalFrame.intersects(independent.horizontalFrame))
     }
 
     func testDualAspectConfigurationPersistsEachPaneFormatIndependently() throws {

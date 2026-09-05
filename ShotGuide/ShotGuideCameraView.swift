@@ -224,6 +224,7 @@ struct GuideEditorView: View {
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             processingMode: camera.settings.multiCamProcessingMode,
+                            previewService: camera.dualPreviewService,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             gridLayers: camera.settings.previewGridLayers,
                             overlayDocument: activeOverlayDocument,

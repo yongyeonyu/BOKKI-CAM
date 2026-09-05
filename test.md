@@ -4,6 +4,20 @@ Updated: 2026-09-05 KST
 Source implementation baseline: `main@7369932`
 Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 
+## 2026-09-06 MODFIX9061 mode transition log diagnosis
+
+- iCloud evidence: `ShotGuideLogs-20260906-002150.jsonl`, build 73, session prefix `C9CD049D`. UTC 2026-09-05 15:21:19 `camera_start_ready` (multiCam), 15:21:28 front preview connected, 15:21:37 back preview connected and runtime error, 15:21:38 photo ready. The 18-second post-start preview attachment delay is distinct from capture startup. Current source baseline is newer than the logged build.
+- Source defect: native preview connection mutations ran on MainActor while capture configuration ran on the service actor. Attach/detach now serialize on the existing actor and batch both connections; view cancellation chains cleanup before a newer attachment. Layout, recording settings and HW-only policy stay unchanged.
+- Removed same-mode restarts and 20ms deferred-control polling. Deferred commands run after busy/transition/recording/panorama state clears; warm exit clears preparation/transition state. Added preview attachment milliseconds and runtime error domain/code. AVFoundation's underlying generic error remains unconfirmed until physical-device readback.
+- Validation: simulator app build and `CameraFeatureModelsTests` **125 passed / 0 failed / 0 skipped**, xcodebuild exit 0: `/private/tmp/MODFIX9061-model-tests-r1.xcresult`. Includes current-mode no-op and stopped-graph attach/both-layer detach checks. Mode-navigation UI smoke did not start: another project's full UI suite owns the shared lock; only this task's waiting shell was stopped, without interrupting the lock owner. iPhone 14 Pro readback is `unavailable`; physical-device preview continuity, rapid mode switching and before/after timing remain unverified.
+
+## 2026-09-06 RECFRM9061 Dual Aspect preview layout
+
+- 동일 센서 정책은 센서 화면을 한 번만 렌더링하고 그 위에 중앙 9:16 프레임과 셔터 직전 16:9 프레임을 중첩하며, 16:9 바깥만 디밍한다. 프레임 callback과 Metal 렌더도 하나만 사용한다.
+- 독립 센서 정책은 기존 가로/세로별 분리 preview를 유지한다. 상단 메뉴와 하단 촬영 제어 사이의 기존 preview container를 그대로 사용한다.
+- iPhone 17 Pro Max iOS 26.5 Simulator에서 최종 `CameraFeatureModelsTests` 123/123 통과, 실패·skip 0: `/private/tmp/RECFRM9061-model-tests-20260906-0040.xcresult`. 최초 clean build와 집중 layout selector도 1/1 통과: `/private/tmp/RECFRM9061-tests-20260906-0032.xcresult`.
+- 실기기 센서 영상 정합, crop pan, 방향 전환 및 저장 결과 판독은 별도 물리기기 gate다.
+
 ## 2026-09-05 MCSAV90501 / MCSPD90501 performance validation
 
 - 구현: 멀티사진 PhotoKit 저장·checkpoint를 정상 경로에서 한 번으로 통합한다. batch 실패는 항목별 재시도로 분리하고 원본 staging·성공 ID·실패 readback을 유지한다. 이미 저장된 사진은 metadata 처리에서 제외하고, 촬영 시각이 있는 재시도는 해당 시각의 앨범 자산만 조회한다.

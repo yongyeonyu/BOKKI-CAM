@@ -3309,6 +3309,55 @@ actor MultiCamCaptureService {
         session = AVCaptureMultiCamSession()
     }
 
+    func attachPreviewConnections(
+        frontLayer: AVCaptureVideoPreviewLayer,
+        backLayer: AVCaptureVideoPreviewLayer
+    ) -> [AVCaptureConnection] {
+        guard !Task.isCancelled, configured, session.isRunning else { return [] }
+        var addedConnections: [AVCaptureConnection] = []
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        for layer in [frontLayer, backLayer] {
+            if let connection = layer.connection,
+               session.connections.contains(where: { $0 === connection }) {
+                session.removeConnection(connection)
+            }
+            layer.setSessionWithNoConnection(session)
+        }
+        for (layer, position) in [(frontLayer, AVCaptureDevice.Position.front), (backLayer, .back)] {
+            guard let input = session.inputs
+                .compactMap({ $0 as? AVCaptureDeviceInput })
+                .first(where: { $0.device.position == position }),
+                  let port = input.ports.first(where: { $0.mediaType == .video }) else { continue }
+            let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
+            guard session.canAddConnection(connection) else { continue }
+            session.addConnection(connection)
+            addedConnections.append(connection)
+        }
+        return addedConnections
+    }
+
+    func detachPreviewConnections(
+        frontLayer: AVCaptureVideoPreviewLayer,
+        backLayer: AVCaptureVideoPreviewLayer
+    ) {
+        detachPreviewConnections([frontLayer.connection, backLayer.connection].compactMap { $0 })
+        frontLayer.session = nil
+        backLayer.session = nil
+    }
+
+    func detachPreviewConnections(_ connections: [AVCaptureConnection]) {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        for connection in connections {
+            let layer = connection.videoPreviewLayer
+            if session.connections.contains(where: { $0 === connection }) {
+                session.removeConnection(connection)
+            }
+            if layer?.connection == nil { layer?.session = nil }
+        }
+    }
+
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
         audioWaveformMeter = meter
         if configured, !isRecording {
