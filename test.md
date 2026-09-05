@@ -4,6 +4,17 @@ Updated: 2026-09-05 KST
 Source implementation baseline: `main@7369932`
 Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 
+## 2026-09-05 MCSAV90501 / MCSPD90501 performance validation
+
+- 구현: 멀티사진 PhotoKit 저장·checkpoint를 정상 경로에서 한 번으로 통합한다. batch 실패는 항목별 재시도로 분리하고 원본 staging·성공 ID·실패 readback을 유지한다. 이미 저장된 사진은 metadata 처리에서 제외하고, 촬영 시각이 있는 재시도는 해당 시각의 앨범 자산만 조회한다.
+- 구현: 동일 format description·크기·방향·FPS의 다중 영상 세그먼트는 passthrough 병합한다. 혼합 형식 또는 passthrough 실패는 재인코딩 경로로 복귀하며 성공 전에 입력 세그먼트를 삭제하지 않는다. 재인코딩 시 고정 60fps 대신 입력의 최대 FPS를 사용해 30fps 원본의 불필요한 프레임 복제를 줄인다.
+- 구현: 사진계열 초기 실행의 불필요한 마이크 준비를 생략한다. 합성 CIContext를 재사용하고 reference 평균색 중복 렌더를 제거한다. LUT 후처리의 autorelease 객체는 사진마다 정리한다. 합성 preview의 새 작업을 받지 않은 프레임이 처리 중 결과를 무효화하지 않도록 순서를 수정한다.
+- 발열 정책: serious/critical에서 보조 합성 preview 인코딩을 차단한다. 일반 센서 preview의 기존 critical 보호 기준과 촬영 해상도·FPS·`HW only` 기본 설정은 유지한다.
+- 패키지 검증: `/private/tmp/MCSAV90501-quality-tests-r2.log` — XCTest 13/13 + Swift Testing 7/7, 실패 0. 공유 processor의 동시 FOV 요청·실제 JPEG decode/크기·source ID 회귀 포함. `/private/tmp/MCSPD90501-engine-tests.log` — DualCameraEngineTests 20/20, 실패 0 (macOS 패키지 검증; iOS 센서 runtime 증거 아님).
+- 앱 검증: 공용 잠금 해제 후 Simulator `DFNOUT0903`에서 `ShotGuideTests/CameraProcessingTests`를 실행했으나 새 영상 병합 회귀 테스트가 90초 이상 완료되지 않아 중단했다. `/private/tmp/MCSAV90501-final.xcresult`는 불완전하며 앱 build/test PASS로 판정하지 않는다. 패키지 13/13 및 엔진 20/20은 통과했다.
+- 재개: 공용 잠금을 획득한 뒤 `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS Simulator,id=20EF2A74-FC96-48EA-AE7A-42123ABFD695' -derivedDataPath /private/tmp/XCURE90501-ipad-r11-dd -parallel-testing-enabled NO -jobs 2 -only-testing:ShotGuideTests/CameraProcessingTests -resultBundlePath /private/tmp/MCSAV90501-app-tests.xcresult CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO test`를 실행한다. 기기·Simulator ID는 실행 전에 live 재확인한다. 현재 변경은 앱 검증 전이므로 커밋·푸시하지 않았다.
+- 실기기: live readback에서 iPhone 14 Pro `unavailable`, iPad 유선 연결·Developer Mode/DDI 정상이나 `passcodeRequired=true`. 변경 전후 저장 시간·콜드/웜 실행·모드 전환·Photos·MOV/audio·지속 발열 비교는 아직 미검증이며 `temp.md` 항목을 유지한다. 기존 `DUSET90501`/`XCURE90501`도 이 실행으로 완료되지 않았다.
+
 ## 2026-09-04 temp queue cleanup
 
 - `RAWBR90401` / `ISPTUNE826` / `CAMQUAL826`: RAW burst의 각 DNG 원본을 기존 저장 정책대로 보존한 뒤, 기존 Vision registration·motion gate·Core Image fusion을 RAW decode 결과에도 적용해 HEIF 계산사진을 추가 저장한다. 정렬 실패 시 마지막 native RAW 결과로 fallback한다. `CameraProcessingTests.testFocusStackMergerAlignsStableEncodedFrames`와 arm64 iPad Simulator 앱 build가 통과했다. 실제 DNG decode, 정지·이동·저조도 chart, 메모리·열·처리시간은 iPhone 실기기 gate로 이동한다.

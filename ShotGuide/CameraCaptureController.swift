@@ -2249,8 +2249,9 @@ final class CameraCaptureController: ObservableObject {
     ) {
         guard settings.mode == .multiPhoto,
               settings.multiCamProcessingMode == .softwareAndHardware else { return }
-        if resourceHealth.thermalState == "critical"
-            || resourceHealth.memoryPressure == "critical" {
+        if resourceHealth.thermalState == "serious"
+            || resourceHealth.thermalState == "critical"
+            || resourceHealth.memoryPressure.lowercased() == "critical" {
             multiPhotoCompositionPreviewState = "throttled_thermal_or_memory"
             CameraDiagnostics.shared.record("multi_photo_composition_preview_throttled", fields: [
                 "thermal_state": resourceHealth.thermalState,
@@ -2284,8 +2285,6 @@ final class CameraCaptureController: ObservableObject {
             multiPhotoCompositionPreviewState = "stale_pts"
             return
         }
-        multiPhotoCompositionPreviewSequence &+= 1
-        let sequence = multiPhotoCompositionPreviewSequence
         guard multiPhotoCompositionPreviewTask == nil else {
             return
         }
@@ -2293,7 +2292,6 @@ final class CameraCaptureController: ObservableObject {
         guard now - lastMultiPhotoCompositionPreviewScheduledUptime >= 200_000_000 else {
             return
         }
-        lastMultiPhotoCompositionPreviewScheduledUptime = now
         let dataByRole = Dictionary(uniqueKeysWithValues: zip(requiredRoles, samples).map {
             ($0.0, $0.1.data)
         })
@@ -2305,12 +2303,15 @@ final class CameraCaptureController: ObservableObject {
             multiPhotoCompositionPreviewState = "calibration_unavailable"
             return
         }
+        multiPhotoCompositionPreviewSequence &+= 1
+        let sequence = multiPhotoCompositionPreviewSequence
+        lastMultiPhotoCompositionPreviewScheduledUptime = now
         multiPhotoCompositionPreviewState = "processing"
         multiPhotoCompositionPreviewTask = Task { [weak self] in
             defer { self?.multiPhotoCompositionPreviewTask = nil }
             let data = await Task.detached(priority: .utility) { () -> Data? in
                 do {
-                    return try MultiPhotoCompositionProcessor().process(
+                    return try MultiPhotoCompositionProcessor.shared.process(
                         originalDataByRole: dataByRole,
                         assetIDsByRole: assetIDsByRole,
                         request: MultiPhotoCompositionRequest(
@@ -4191,8 +4192,11 @@ final class CameraCaptureController: ObservableObject {
                     case .checking, .unavailable:
                         throw CaptureError.cameraUnavailable
                     }
-                    initialMicrophonePreparation = Task { [captureService] in
-                        await captureService.prepareMicrophoneRoutes()
+                    if settings.mode.requiresVideoRecording,
+                       settings.mode != .timeLapse {
+                        initialMicrophonePreparation = Task { [captureService] in
+                            await captureService.prepareMicrophoneRoutes()
+                        }
                     }
                 } else if settings.mode.requiresVideoRecording,
                           settings.mode != .timeLapse,
@@ -6913,12 +6917,16 @@ final class CameraCaptureController: ObservableObject {
         var identifiers = existingMultiPhotoIdentifiers(
             in: album,
             expectedIDs: Set(expectedIDs),
-            journalIdentifiers: existingIdentifiers
+            journalIdentifiers: existingIdentifiers,
+            capturedAt: metadataSnapshot?.capturedAt
         )
         var failures = existingFailures.filter { expectedIDs.contains($0.key) }
+        var pendingItems: [(
+            item: SaveItem,
+            metadata: CaptureMetadataSnapshot?
+        )] = []
         progress?(0, items.count)
-        for (index, item) in items.enumerated() {
-            let assetID = item.assetID
+        for item in items where identifiers[item.assetID] == nil {
             var mediaFields = [
                 "cameraRole": item.role.rawValue,
                 "captureType": "multiPhoto",
@@ -6930,63 +6938,81 @@ final class CameraCaptureController: ObservableObject {
                 mediaFields["guideComposited"] = "false"
             }
             let metadata = metadataSnapshot?.addingMediaFields(mediaFields)
-            let data = metadata?.embeddingImageMetadata(
-                in: item.data,
-                codec: .heif
-            ) ?? item.data
-            if identifiers[assetID] == nil {
-                var placeholderIdentifier: String?
-                var mutationError: Error?
-                do {
-                    let resourceOptions = PHAssetResourceCreationOptions()
-                    resourceOptions.originalFilename = multiPhotoResourceFilename(
-                        assetID: assetID,
-                        data: data
-                    )
-                    try await PHPhotoLibrary.shared().performChanges {
-                        guard let albumChange = PHAssetCollectionChangeRequest(for: album) else {
-                            mutationError = CaptureError.saveFailed("멀티 사진 앨범을 변경할 수 없습니다.")
-                            return
-                        }
+            pendingItems.append((
+                item: item,
+                metadata: metadata
+            ))
+        }
+        var batches = pendingItems.isEmpty ? [] : [pendingItems]
+        while let pendingItems = batches.popLast() {
+            var pendingIdentifiers: [String: String] = [:]
+            var missingPlaceholderIDs: Set<String> = []
+            var albumChangeUnavailable = false
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    guard let albumChange = PHAssetCollectionChangeRequest(for: album) else {
+                        albumChangeUnavailable = true
+                        return
+                    }
+                    for pending in pendingItems {
                         let request = PHAssetCreationRequest.forAsset()
-                        request.creationDate = metadata?.capturedAt ?? Date()
-                        request.location = metadata?.photoLibraryLocation
+                        request.creationDate = pending.metadata?.capturedAt ?? Date()
+                        request.location = pending.metadata?.photoLibraryLocation
+                        let data = autoreleasepool {
+                            pending.metadata?.embeddingImageMetadata(
+                                in: pending.item.data,
+                                codec: .heif
+                            ) ?? pending.item.data
+                        }
+                        let resourceOptions = PHAssetResourceCreationOptions()
+                        resourceOptions.originalFilename = self.multiPhotoResourceFilename(
+                            assetID: pending.item.assetID,
+                            data: data
+                        )
                         request.addResource(
                             with: .photo,
                             data: data,
                             options: resourceOptions
                         )
                         guard let placeholder = request.placeholderForCreatedAsset else {
-                            mutationError = CaptureError.saveFailed("사진 자산을 만들 수 없습니다.")
-                            return
+                            missingPlaceholderIDs.insert(pending.item.assetID)
+                            continue
                         }
-                        placeholderIdentifier = placeholder.localIdentifier
+                        pendingIdentifiers[pending.item.assetID] = placeholder.localIdentifier
                         albumChange.addAssets([placeholder] as NSArray)
                     }
-                    if let mutationError { throw mutationError }
-                    guard let placeholderIdentifier else {
-                        throw CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
+                }
+                for pending in pendingItems {
+                    let assetID = pending.item.assetID
+                    if let identifier = pendingIdentifiers[assetID] {
+                        identifiers[assetID] = identifier
+                        failures.removeValue(forKey: assetID)
+                    } else if albumChangeUnavailable || missingPlaceholderIDs.contains(assetID) {
+                        failures[assetID] = "photo_asset_identifier_missing"
                     }
-                    identifiers[assetID] = placeholderIdentifier
-                    failures.removeValue(forKey: assetID)
-                } catch {
-                    failures[assetID] = error.localizedDescription
+                }
+            } catch {
+                if pendingItems.count > 1 {
+                    // A bad derivative must not prevent the other originals from saving.
+                    batches.append(contentsOf: pendingItems.reversed().map { [$0] })
+                } else if let pending = pendingItems.first {
+                    failures[pending.item.assetID] = error.localizedDescription
                 }
             }
-            progress?(index + 1, items.count)
-            if let checkpointDirectory {
-                do {
-                    try await checkpointMultiPhotoStaging(
-                        at: checkpointDirectory,
-                        photoLibraryIdentifiers: identifiers,
-                        photoLibraryFailures: failures
-                    )
-                } catch {
-                    CameraDiagnostics.shared.record(
-                        error: error,
-                        event: "multi_photo_checkpoint_failed"
-                    )
-                }
+        }
+        progress?(items.count, items.count)
+        if let checkpointDirectory {
+            do {
+                try await checkpointMultiPhotoStaging(
+                    at: checkpointDirectory,
+                    photoLibraryIdentifiers: identifiers,
+                    photoLibraryFailures: failures
+                )
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "multi_photo_checkpoint_failed"
+                )
             }
         }
         for (assetID, localIdentifier) in Array(identifiers) {
@@ -7009,7 +7035,8 @@ final class CameraCaptureController: ObservableObject {
     private func existingMultiPhotoIdentifiers(
         in album: PHAssetCollection,
         expectedIDs: Set<String>,
-        journalIdentifiers: [String: String]
+        journalIdentifiers: [String: String],
+        capturedAt: Date?
     ) -> [String: String] {
         var identifiers: [String: String] = [:]
         for (assetID, localIdentifier) in journalIdentifiers where expectedIDs.contains(assetID) {
@@ -7019,7 +7046,15 @@ final class CameraCaptureController: ObservableObject {
             }
         }
         guard identifiers.count < expectedIDs.count else { return identifiers }
-        let assets = PHAsset.fetchAssets(in: album, options: nil)
+        let options = PHFetchOptions()
+        if let capturedAt {
+            options.predicate = NSPredicate(
+                format: "creationDate >= %@ AND creationDate <= %@",
+                capturedAt.addingTimeInterval(-1) as NSDate,
+                capturedAt.addingTimeInterval(1) as NSDate
+            )
+        }
+        let assets = PHAsset.fetchAssets(in: album, options: options)
         assets.enumerateObjects { asset, _, _ in
             for resource in PHAssetResource.assetResources(for: asset) {
                 guard resource.originalFilename.hasPrefix("ShotGuide-") else { continue }
@@ -7035,7 +7070,7 @@ final class CameraCaptureController: ObservableObject {
         return identifiers
     }
 
-    private func multiPhotoResourceFilename(assetID: String, data: Data) -> String {
+    private nonisolated func multiPhotoResourceFilename(assetID: String, data: Data) -> String {
         let isJPEG = data.count >= 2 && data[data.startIndex] == 0xFF
             && data[data.index(after: data.startIndex)] == 0xD8
         return "ShotGuide-\(assetID).\(isJPEG ? "jpg" : "heic")"
@@ -8255,6 +8290,11 @@ final class CameraCaptureController: ObservableObject {
                 "reason": reason,
                 "health": resourceHealth.accessibilityValue
             ])
+            if settings.multiCamProcessingMode == .softwareAndHardware,
+               shouldThrottlePreview || resourceHealth.thermalState == "serious" {
+                multiPhotoCompositionPreviewTask?.cancel()
+                multiPhotoCompositionPreviewState = "throttled_thermal_or_memory"
+            }
             Task { [weak self] in
                 guard let self else { return }
                 guard pressureToken.matches(

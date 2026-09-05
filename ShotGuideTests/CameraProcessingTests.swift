@@ -11,6 +11,91 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testMultiCamSegmentMergePreservesCompatibleVideoAndHandlesFormatChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MCSAV90501-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"),
+            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil,
+            stemURLs: [:], videoCodec: .h264, hdrEnabled: false,
+            frontFrameRate: 30, backFrameRate: 30, videoRotationAngle: 0
+        )
+        let rotation = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
+        let audioURL = directory.appendingPathComponent("tone.wav")
+        try makeWAV(at: audioURL, duration: 0.1)
+        let audioTracks = try await AVURLAsset(url: audioURL).loadTracks(withMediaType: .audio)
+        let sourceAudio = try XCTUnwrap(audioTracks.first)
+        for mixedSize in [false, true] {
+            let first = directory.appendingPathComponent("first-\(mixedSize).mov")
+            let second = directory.appendingPathComponent("second-\(mixedSize).mov")
+            let output = directory.appendingPathComponent("merged-\(mixedSize).mov")
+            try makeVideo(at: first, width: 160, height: 120, transform: rotation)
+            try makeVideo(at: second, width: mixedSize ? 80 : 160, height: 120, transform: rotation)
+            for segment in [first, second] {
+                let raw = segment.appendingPathExtension("raw.mov")
+                try FileManager.default.moveItem(at: segment, to: raw)
+                let rawAsset = AVURLAsset(url: raw)
+                let rawTracks = try await rawAsset.loadTracks(withMediaType: .video)
+                let rawVideo = try XCTUnwrap(rawTracks.first)
+                let rawDuration = try await rawAsset.load(.duration)
+                let composition = AVMutableComposition()
+                let video = try XCTUnwrap(composition.addMutableTrack(
+                    withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+                ))
+                let audio = try XCTUnwrap(composition.addMutableTrack(
+                    withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+                ))
+                let range = CMTimeRange(start: .zero, duration: rawDuration)
+                try video.insertTimeRange(range, of: rawVideo, at: .zero)
+                video.preferredTransform = rotation
+                try audio.insertTimeRange(range, of: sourceAudio, at: .zero)
+                let exporter = try XCTUnwrap(AVAssetExportSession(
+                    asset: composition, presetName: AVAssetExportPresetPassthrough
+                ))
+                try await exporter.export(to: segment, as: .mov)
+            }
+            let source = AVURLAsset(url: first)
+            let firstDuration = try await source.load(.duration)
+            let secondDuration = try await AVURLAsset(url: second).load(.duration)
+            try await coordinator.mergeVideoSegments([first, second], to: output, side: "front")
+            let merged = AVURLAsset(url: output)
+            let tracks = try await merged.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let duration = try await merged.load(.duration)
+            let mergedAudioTracks = try await merged.loadTracks(withMediaType: .audio)
+            XCTAssertEqual(mergedAudioTracks.count, 1)
+            let mergedAudio = try XCTUnwrap(mergedAudioTracks.first)
+            let audioRange = try await mergedAudio.load(.timeRange)
+            XCTAssertEqual(audioRange.duration.seconds, duration.seconds, accuracy: 1.0 / 30)
+            let transform = try await track.load(.preferredTransform)
+            let size = try await track.load(.naturalSize)
+            XCTAssertEqual(tracks.count, 1)
+            XCTAssertEqual(duration.seconds, (firstDuration + secondDuration).seconds, accuracy: 1.0 / 30)
+            let displaySize = CGRect(origin: .zero, size: size).applying(transform).standardized.size
+            XCTAssertEqual(displaySize.width, 120, accuracy: 1)
+            XCTAssertEqual(displaySize.height, 160, accuracy: 1)
+            if !mixedSize { XCTAssertEqual(transform, rotation) }
+            let reader = try AVAssetReader(asset: merged)
+            let decoded = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            reader.add(decoded)
+            XCTAssertTrue(reader.startReading())
+            var frameCount = 0
+            while let sample = decoded.copyNextSampleBuffer() {
+                XCTAssertNotNil(CMSampleBufferGetImageBuffer(sample))
+                frameCount += 1
+            }
+            XCTAssertEqual(reader.status, .completed)
+            XCTAssertEqual(frameCount, 6)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
+        }
+    }
+
     func testDualCapturePiPProcessorExportsSnapshotLayout() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("PIPIM90401-\(UUID().uuidString)")

@@ -39,6 +39,9 @@ public struct MultiPhotoCompositionResult: Sendable {
 /// uses a confidence-weighted nested-FOV blend instead of pretending that the
 /// three rear lenses are a side-by-side panorama.
 public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
+    // CIContext is thread-safe; per-request filters and images stay local.
+    public static let shared = MultiPhotoCompositionProcessor()
+
     private static let requiredRoles: [MultiCameraRole] = [
         .backUltraWide,
         .backWide,
@@ -118,6 +121,7 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
             }
             let normalized = exposureNormalized(
                 image,
+                sourceColor: role == referenceRole ? referenceColor : averageColor(image),
                 referenceColor: referenceColor
             )
             warpedByRole[role] = warp(
@@ -202,9 +206,9 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
 
     private func exposureNormalized(
         _ image: CIImage,
+        sourceColor source: (red: CGFloat, green: CGFloat, blue: CGFloat),
         referenceColor: (red: CGFloat, green: CGFloat, blue: CGFloat)
     ) -> CIImage {
-        let source = averageColor(image)
         let gain = { (reference: CGFloat, candidate: CGFloat) in
             min(max(reference / max(candidate, 0.02), 0.65), 1.55)
         }

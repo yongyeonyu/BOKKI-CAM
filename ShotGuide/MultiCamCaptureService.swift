@@ -819,7 +819,7 @@ enum DualCaptureCameraSide: String, Codable, Hashable, Sendable {
     case back
 }
 
-private struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
+struct DualCaptureAudioRouteDescriptor: Equatable, Sendable {
     let routeID: String
     let role: DualCaptureAudioRole
     let sourcePosition: String
@@ -1193,7 +1193,7 @@ enum DualCaptureBitratePlanner {
 /// and then trims every writer to the latest first PTS. That gives both movies
 /// and every route staging WAV the same media epoch without manufacturing
 /// timestamps or relying on private sensor APIs.
-private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
+final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private enum VideoAppendResult {
         case accepted
         case rejected(String)
@@ -1398,7 +1398,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
     }
 
-    func appendAudio(
+    fileprivate func appendAudio(
         _ sampleBuffer: CMSampleBuffer,
         routeID: String
     ) -> DualCaptureAudioAppendResult {
@@ -2574,7 +2574,7 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
-    private func mergeVideoSegments(
+    func mergeVideoSegments(
         _ segments: [URL],
         to destination: URL,
         side: String
@@ -2603,6 +2603,12 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         var compositionAudio: AVMutableCompositionTrack?
         var cursor = CMTime.zero
         var videoRanges: [(CMTimeRange, CGSize, CGAffineTransform)] = []
+        var firstVideoFormatDescription: CMFormatDescription?
+        var firstVideoNaturalSize: CGSize?
+        var firstVideoTransform: CGAffineTransform?
+        var firstVideoFrameRate: Float?
+        var maximumVideoFrameRate: Float = 0
+        var canPassThroughVideo = true
         for segment in segments {
             let asset = AVURLAsset(url: segment)
             guard let video = try await asset.loadTracks(withMediaType: .video).first else {
@@ -2655,6 +2661,39 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             }
             let naturalSize = try await video.load(.naturalSize)
             let preferredTransform = try await video.load(.preferredTransform)
+            let frameRate = try await video.load(.nominalFrameRate)
+            if frameRate.isFinite, frameRate > 0 {
+                maximumVideoFrameRate = max(maximumVideoFrameRate, frameRate)
+            }
+            if let formatDescription = try await video.load(.formatDescriptions).first {
+                if let firstVideoFormatDescription,
+                   !CMFormatDescriptionEqual(
+                        firstVideoFormatDescription,
+                        otherFormatDescription: formatDescription
+                    ) {
+                    canPassThroughVideo = false
+                } else if firstVideoFormatDescription == nil {
+                    firstVideoFormatDescription = formatDescription
+                }
+            } else {
+                canPassThroughVideo = false
+            }
+            if let firstVideoNaturalSize {
+                canPassThroughVideo = canPassThroughVideo && naturalSize == firstVideoNaturalSize
+            } else {
+                firstVideoNaturalSize = naturalSize
+            }
+            if let firstVideoTransform {
+                canPassThroughVideo = canPassThroughVideo && preferredTransform == firstVideoTransform
+            } else {
+                firstVideoTransform = preferredTransform
+            }
+            if let firstVideoFrameRate {
+                canPassThroughVideo = canPassThroughVideo
+                    && abs(frameRate - firstVideoFrameRate) <= 0.001
+            } else {
+                firstVideoFrameRate = frameRate
+            }
             let displayRect = CGRect(origin: .zero, size: naturalSize)
                 .applying(preferredTransform)
                 .standardized
@@ -2667,6 +2706,40 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 preferredTransform
             ))
             cursor = cursor + range.duration
+        }
+
+        if canPassThroughVideo, let preferredTransform = firstVideoTransform {
+            compositionVideo.preferredTransform = preferredTransform
+            if let exporter = AVAssetExportSession(
+                asset: composition,
+                presetName: AVAssetExportPresetPassthrough
+            ) {
+                let metadata = side == "front" ? frontMetadataSnapshot : backMetadataSnapshot
+                exporter.metadata = metadata?.quickTimeMetadataItems ?? []
+                do {
+                    try await exporter.export(to: destination, as: .mov)
+                    guard exporter.status == .completed else {
+                        throw exporter.error
+                            ?? CaptureError.captureFailed(
+                                "(side) 세그먼트 passthrough 병합이 완료되지 않았습니다."
+                            )
+                    }
+                    for segment in segments {
+                        try? FileManager.default.removeItem(at: segment)
+                    }
+                    CameraDiagnostics.shared.record("multicam_storage_segments_merged", fields: [
+                        "side": side,
+                        "segment_count": String(segments.count),
+                        "merge_mode": "passthrough",
+                        "duration_seconds": String(format: "%.3f", cursor.seconds)
+                    ])
+                    return
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    CameraDiagnostics.shared.record(error: error, event: "multicam_passthrough_merge_fallback")
+                }
+            }
+            compositionVideo.preferredTransform = .identity
         }
 
         let renderWidth = max(
@@ -2707,7 +2780,9 @@ private final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let videoComposition = AVMutableVideoComposition()
         videoComposition.instructions = instructions
         videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: 60)
+        videoComposition.frameDuration = maximumVideoFrameRate > 0
+            ? CMTime(seconds: 1 / Double(maximumVideoFrameRate), preferredTimescale: 60_000)
+            : CMTime(value: 1, timescale: 60)
         guard let exporter = AVAssetExportSession(
             asset: composition,
             presetName: AVAssetExportPresetHighestQuality

@@ -166,7 +166,7 @@ final class CameraMediaProcessingTests: XCTestCase {
                 .backTelephoto: MultiPhotoLensCalibration(zoomFactor: 3)
             ]
         )
-        let processor = MultiPhotoCompositionProcessor()
+        let processor = MultiPhotoCompositionProcessor.shared
 
         for fov in MultiPhotoCompositionFOV.allCases {
             let result = try processor.process(
@@ -203,6 +203,39 @@ final class CameraMediaProcessingTests: XCTestCase {
             outputFormat: .jpeg
         )) { error in
             XCTAssertEqual(error as? MultiPhotoCompositionError, .missingRole(.backTelephoto))
+        }
+    }
+
+    func testSharedMultiPhotoCompositionKeepsConcurrentRequestsIndependent() async throws {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let original = makePlainJPEG()
+        let sources = Dictionary(uniqueKeysWithValues: roles.map { ($0, original) })
+        let identifiers = Dictionary(uniqueKeysWithValues: roles.map { ($0, $0.rawValue) })
+        try await withThrowingTaskGroup(of: MultiPhotoCompositionResult.self) { group in
+            for fov in MultiPhotoCompositionFOV.allCases {
+                group.addTask {
+                    try MultiPhotoCompositionProcessor.shared.process(
+                        originalDataByRole: sources,
+                        assetIDsByRole: identifiers,
+                        request: MultiPhotoCompositionRequest(
+                            targetFOV: fov,
+                            outputDimensions: MultiPhotoDimensions(width: 8, height: 6)
+                        ),
+                        outputFormat: .jpeg
+                    )
+                }
+            }
+            var completed = Set<MultiPhotoCompositionFOV>()
+            for try await result in group {
+                completed.insert(result.asset.targetFOV)
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                XCTAssertEqual(image.width, 8)
+                XCTAssertEqual(image.height, 6)
+                XCTAssertEqual(result.asset.referenceRole, result.asset.targetFOV.referenceRole)
+                XCTAssertEqual(Set(result.asset.sourceAssetIDs), Set(identifiers.values))
+            }
+            XCTAssertEqual(completed, Set(MultiPhotoCompositionFOV.allCases))
         }
     }
 

@@ -1029,6 +1029,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         if compositionPreviewEnabled,
            let compositionHandler = previewHandlers.2,
            now - (previewCompositionLastEncodedUptime[role] ?? 0) >= 200_000_000,
+           ProcessInfo.processInfo.thermalState != .serious,
+           ProcessInfo.processInfo.thermalState != .critical,
            let previewData = makeCompositionPreviewData(
                from: pixelBuffer,
                orientationResolution: frameOrientationResolution
@@ -1617,7 +1619,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             uniqueKeysWithValues: capturedCompositionAssets.map { ($0.role, $0.id) }
                         )
                         do {
-                            let composition = try MultiPhotoCompositionProcessor().process(
+                            let composition = try MultiPhotoCompositionProcessor.shared.process(
                                 originalDataByRole: dataByRole,
                                 assetIDsByRole: assetIDsByRole,
                                 request: compositionRequest,
@@ -1719,12 +1721,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 continue
             }
             do {
-                let result = try processor.process(
-                    originalData: original,
-                    selection: selection,
-                    library: lutLibrary,
-                    outputFormat: outputFormat
-                )
+                let result = try autoreleasepool {
+                    try processor.process(
+                        originalData: original,
+                        selection: selection,
+                        library: lutLibrary,
+                        outputFormat: outputFormat
+                    )
+                }
                 guard totalBytes <= maximumBytes,
                       result.data.count <= maximumBytes - totalBytes else {
                     throw MultiPhotoCaptureError.memoryLimitExceeded
