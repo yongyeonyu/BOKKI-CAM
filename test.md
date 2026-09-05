@@ -1,8 +1,8 @@
 # ShotGuide physical-device validation ledger
 
 Updated: 2026-09-05 KST
-Source implementation baseline: `main@a16aa07`
-Release artifact: `ShotGuide 1.0.0 (71)` from `main@a16aa07`
+Source implementation baseline: `main@7369932`
+Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 
 ## 2026-09-04 temp queue cleanup
 
@@ -39,6 +39,8 @@ Release artifact: `ShotGuide 1.0.0 (71)` from `main@a16aa07`
 - `DUSET90501` / `XCURE90501`: 기기 승인 후 `/private/tmp/XCURE90501-ipad-r11.xcresult`는 실제 테스트 본문과 듀얼 설정 화면까지 진입했다. 접근성 hierarchy에서 부모 `shotguide.dualAspect.settings`가 소스 정책과 세로·가로 10개 버튼의 고유 identifier를 모두 덮어쓴 것을 확인해 부모 identifier를 제거했다. 수정 빌드는 성공했지만 `/private/tmp/XCURE90501-ipad-r12.xcresult`는 실행 직전 iPad가 잠겨 test body 전에 중단했으며, 잠금 해제 후 같은 selector 재실행이 필요하다.
 - `TFREL90513`: `main@a16aa07`을 build 71로 archive했고 `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build71-TFREL90513.xcarchive`의 `1.0.0 (71)` 및 deep strict code signature를 확인했다. Xcode export/upload가 성공했고 altool readback은 delivery `e203c788-06f5-45b7-bfd2-5f8e93dd66a6`을 `VALID`·`APP_STORE_ELIGIBLE`로 반환했다. ASC REST의 build 상태는 `VALID`, 내부 상태는 `READY_FOR_BETA_TESTING`이다.
 - `TFREL90513`: `ShotGuide Internal` 연결 POST가 `204`; REST readback은 65개 그룹 빌드 중 build 71 노출과 내부 테스터 1명 `INSTALLED`를 반환했다. ASC 브라우저도 그룹 요약 `1명의 테스터 · 65개의 빌드`, build 71 `테스트 중`, 테스터 화면 1명을 표시했다. 테스터가 실제 설치한 최신 버전은 build 70으로, build 71 TestFlight-client 설치는 별도 gate다.
+- `TFREL90514`: `main@7369932`을 build 72로 archive했고 `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build72-TFREL90514.xcarchive`의 `1.0.0 (72)` 및 deep strict code signature를 확인했다. Xcode export/upload가 성공했고 altool readback은 delivery `a939050d-6a0b-4768-838c-271d0df8539c`을 `VALID`·`APP_STORE_ELIGIBLE`로 반환했다. ASC REST의 build 상태는 `VALID`, 내부 상태는 `READY_FOR_BETA_TESTING`이다.
+- `TFREL90514`: `ShotGuide Internal` 연결 POST가 `204`; REST readback은 66개 그룹 빌드 중 build 72 `VALID` 노출과 내부 테스터 1명 `INSTALLED`를 반환했다. ASC 브라우저도 그룹 요약 `1명의 테스터 · 66개의 빌드`, build 72 `테스트 중`, 테스터 화면 1명을 표시했다. 테스터가 실제 설치한 최신 버전은 build 70으로, build 72 TestFlight-client 설치·터치는 별도 gate다.
 
 ## Evidence rules
 
@@ -124,6 +126,7 @@ Release artifact: `ShotGuide 1.0.0 (71)` from `main@a16aa07`
 | `TFREL90411` | build 64 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 64, `58` builds, beta-testers `1` (`INSTALLED`) | historical; build 65 supersedes release artifact |
 | `TFREL90412` | build 65 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 65, `59` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
 | `TFREL90513` | build 71 release upload and Internal readback | source `main@a16aa07`; ASC/altool `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 71 among `65` builds; beta-testers `1` (`INSTALLED`); browser group/build/tester screens confirmed | pass; tester's installed client remains build 70, so build 71 client install/touch is separate |
+| `TFREL90514` | build 72 release upload and Internal readback | source `main@7369932`; ASC/altool `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 72 among `66` builds; beta-testers `1` (`INSTALLED`); browser group/build/tester screens confirmed | pass; tester's installed client remains build 70, so build 72 client install/touch is separate |
 | `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag and time-lapse/slow-motion ruler separation | `/private/tmp/XCURE90501-ipad-mode-gestures-r1.xcresult`, 2/2 | pass on current source; iPhone mode matrix remains separate |
 | `UILYT82801` / `GRIDM82801` | responsive layout, selected-pane settings inspector, grid preview geometry | source `main@832a847`; arm64 Simulator Debug build pass | physical iPhone/iPad pane selection, Dynamic Type, crop/rotation and saved-media burn-in 0 readback |
@@ -159,6 +162,6 @@ Release artifact: `ShotGuide 1.0.0 (71)` from `main@a16aa07`
 
 ## Release status
 
-- Build 71 archive/export/upload and ASC processing are complete: build ID `e203c788-06f5-45b7-bfd2-5f8e93dd66a6`, `VALID`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` group build list includes build 71 (`65` builds); API and ASC browser show `1` internal tester in state `INSTALLED`, currently on build 70.
+- Build 72 archive/export/upload and ASC processing are complete: build ID `a939050d-6a0b-4768-838c-271d0df8539c`, `VALID`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` group build list includes build 72 (`66` builds); API and ASC browser show `1` internal tester in state `INSTALLED`, currently on build 70.
 - `test.md` is the physical validation ledger; `temp.md` retains `DUSET90501` validation and the device-local UI Automation approval gate `XCURE90501`.
