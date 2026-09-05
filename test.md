@@ -1,8 +1,8 @@
 # ShotGuide physical-device validation ledger
 
 Updated: 2026-09-05 KST
-Source implementation baseline: `main@df8a954` + current working tree
-Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
+Source implementation baseline: `main@a16aa07`
+Release artifact: `ShotGuide 1.0.0 (71)` from `main@a16aa07`
 
 ## 2026-09-04 temp queue cleanup
 
@@ -37,6 +37,8 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 - `CINFR90501` / `PRVDL90501`: cold start에서 실제 적용된 시네마틱 `30fps`로 설정·모드 메모리를 동기화했고 `/private/tmp/CINFR90501-cinematic-30fps-devicehub.png`에서 상단 표기와 실제 로그가 일치한다. preview/session 교착은 frame sink·depth session configuration을 마친 뒤 active graph와 preview generation을 공개하도록 순서를 조정했다. 현재 변경분 전체 `/private/tmp/CINFR90501-tests-r1.xcresult`가 `169/169`, 실패·skip `0`으로 통과했고, 최신 signed Debug `1.0.0 (61)` 설치·readback·launch 및 후속 물리 실행 뒤 00:29의 기존 watchdog 이후 신규 crash report가 없다. 물리 급속 모드 전환 터치는 XCTest automation-mode 초기화 timeout 복구 후 재검증한다.
 - `XCURE90501`: iPhone 14 Pro는 잠금 해제·Developer Mode·DDI가 정상이지만 `transportType=localNetwork`에서 `/private/tmp/XCURE90501-device-r1.xcresult`부터 `-r3.xcresult`까지 모두 runner 인증 뒤 automation-mode 활성화가 60초 timeout됐다. 같은 호스트에서 유선 iPad smoke `/private/tmp/XCURE90501-ipad-r1.xcresult`는 `1/1`, 지원 모드 9개 순회 `1/1`, 자원·센서 `2/2`, 듀얼 비율 저장 `1/1`, 사진·영상 저장 `2/2`, UI·LUT·PCM waveform `3/3`, 모드·ruler 제스처 `2/2`가 통과했다. 후속 `/private/tmp/XCURE90501-ipad-dual-controls-r4.xcresult`와 `-r5.xcresult`는 test body 전에 timeout됐고, Xcode 물리 화면 `/private/tmp/XCURE90501-ipad-automation-passcode.png`에서 `Enable UI Automation`용 6자리 기기 암호 입력 대기임을 확인했다. 현재 소스를 다시 빌드·서명한 `/private/tmp/XCURE90501-ipad-r8.xcresult`, 잠금 해제 상태의 `-r9.xcresult`, 유선 연결을 재확인한 `-r10.xcresult`도 같은 초기화 timeout으로 각각 `0 passed / 1 runner failure`였다. 앱 실패로 계산하지 않으며 기기 소유자가 직접 승인한 뒤 재시도한다.
 - `DUSET90501` / `XCURE90501`: 기기 승인 후 `/private/tmp/XCURE90501-ipad-r11.xcresult`는 실제 테스트 본문과 듀얼 설정 화면까지 진입했다. 접근성 hierarchy에서 부모 `shotguide.dualAspect.settings`가 소스 정책과 세로·가로 10개 버튼의 고유 identifier를 모두 덮어쓴 것을 확인해 부모 identifier를 제거했다. 수정 빌드는 성공했지만 `/private/tmp/XCURE90501-ipad-r12.xcresult`는 실행 직전 iPad가 잠겨 test body 전에 중단했으며, 잠금 해제 후 같은 selector 재실행이 필요하다.
+- `TFREL90513`: `main@a16aa07`을 build 71로 archive했고 `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build71-TFREL90513.xcarchive`의 `1.0.0 (71)` 및 deep strict code signature를 확인했다. Xcode export/upload가 성공했고 altool readback은 delivery `e203c788-06f5-45b7-bfd2-5f8e93dd66a6`을 `VALID`·`APP_STORE_ELIGIBLE`로 반환했다. ASC REST의 build 상태는 `VALID`, 내부 상태는 `READY_FOR_BETA_TESTING`이다.
+- `TFREL90513`: `ShotGuide Internal` 연결 POST가 `204`; REST readback은 65개 그룹 빌드 중 build 71 노출과 내부 테스터 1명 `INSTALLED`를 반환했다. ASC 브라우저도 그룹 요약 `1명의 테스터 · 65개의 빌드`, build 71 `테스트 중`, 테스터 화면 1명을 표시했다. 테스터가 실제 설치한 최신 버전은 build 70으로, build 71 TestFlight-client 설치는 별도 gate다.
 
 ## Evidence rules
 
@@ -121,6 +123,7 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 | `TFREL90410` | build 63 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 63, `57` builds, beta-testers `1` (`INSTALLED`) | historical; build 64 supersedes release artifact |
 | `TFREL90411` | build 64 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 64, `58` builds, beta-testers `1` (`INSTALLED`) | historical; build 65 supersedes release artifact |
 | `TFREL90412` | build 65 release upload and Internal readback | ASC build `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 65, `59` builds, beta-testers `1` (`INSTALLED`) | pass; ASC UI tester screen and physical install/touch remain separate |
+| `TFREL90513` | build 71 release upload and Internal readback | source `main@a16aa07`; ASC/altool `VALID`/`APP_STORE_ELIGIBLE`; group list includes build 71 among `65` builds; beta-testers `1` (`INSTALLED`); browser group/build/tester screens confirmed | pass; tester's installed client remains build 70, so build 71 client install/touch is separate |
 | `CAM28IP4K2` | iPad rear format capability probe | historical result and attachments removed by `CLN904X001` | rerun required; prior summary reported standalone rear 4K60 available and rear MultiCam 4K60 unavailable |
 | `MODEUP8271` / `MOD29EDGE1` | iPad mode rail drag and time-lapse/slow-motion ruler separation | `/private/tmp/XCURE90501-ipad-mode-gestures-r1.xcresult`, 2/2 | pass on current source; iPhone mode matrix remains separate |
 | `UILYT82801` / `GRIDM82801` | responsive layout, selected-pane settings inspector, grid preview geometry | source `main@832a847`; arm64 Simulator Debug build pass | physical iPhone/iPad pane selection, Dynamic Type, crop/rotation and saved-media burn-in 0 readback |
@@ -156,6 +159,6 @@ Release artifact: `ShotGuide 1.0.0 (69)` from `main@3720714`
 
 ## Release status
 
-- Build 65 archive/export/upload and ASC processing are complete: build ID `56e1ad25-3263-4850-8892-858385711009`, `VALID`, `APP_STORE_ELIGIBLE`.
-- `ShotGuide Internal` group build list includes build 65 (`59` builds) and beta-tester API readback returns `1` tester in state `INSTALLED`; ASC UI tester screen readback remains separate.
+- Build 71 archive/export/upload and ASC processing are complete: build ID `e203c788-06f5-45b7-bfd2-5f8e93dd66a6`, `VALID`, `APP_STORE_ELIGIBLE`.
+- `ShotGuide Internal` group build list includes build 71 (`65` builds); API and ASC browser show `1` internal tester in state `INSTALLED`, currently on build 70.
 - `test.md` is the physical validation ledger; `temp.md` retains `DUSET90501` validation and the device-local UI Automation approval gate `XCURE90501`.
