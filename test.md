@@ -173,6 +173,9 @@ Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 
 ## Release status
 
+- Build 74 from `main@61e2135` archived and uploaded successfully: delivery/build ID `9a76e545-275e-4e38-aa43-7bf38379103c`; altool readback is `BUILD-STATUS: VALID`, `IMPORT-STATUS: VALID`, `APP_STORE_ELIGIBLE`.
+- App Store Connect API readback confirms build 74 in `ShotGuide Internal` (`68` builds) and `1` tester in state `INSTALLED`; browser session expired and is waiting for the representative's Touch ID passkey approval before group/tester UI readback.
+
 - Build 73 archive/export/upload completed from commit `99bc683`; archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build73-MCSAV90501.xcarchive`; ASC browser shows `제출 준비 완료` and `90일 후 만료`.
 - Build 73 is added to `ShotGuide Internal`; group browser readback shows `67` builds, and tester screen shows `1` internal tester (`axony99@gmail.com`) still installed on build 70.
 
