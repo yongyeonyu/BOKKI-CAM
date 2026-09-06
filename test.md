@@ -345,3 +345,46 @@ Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 - `TFREL90610` `main@676ba42` Release archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-06/ShotGuide-build90610-TFREL90610.xcarchive` contains `1.0.0 (90610)` and passed deep strict code-sign verification. Xcode export/upload completed; ASC build `81ac6547-3af8-478a-b1fc-e2c7e34e99e2` is `VALID`/`APP_STORE_ELIGIBLE`.
 - `TFREL90610` `ShotGuide Internal` association returned `204`; ASC REST readback shows the target build in the group (`69` builds) and `1` internal tester (`axony99@gmail.com`) in state `INSTALLED`.
 - `TFREL90610` ASC browser readback completed: iOS build list shows `빌드 90610`, status `제출 준비 완료`, and group `ShotGuide Internal`; the group page shows `내부 그룹 · 1명의 테스터 · 69개의 빌드`, with tester `axony99@gmail.com` displayed as `설치됨` on the currently installed build `1.0.0 (74)`. Build 90610 TestFlight-client installation remains a separate gate.
+
+## ALLTMP9061 — superseded queue history (2026-09-06)
+
+The following stale requests were explicitly superseded by ALLTMP9061. This is history preservation, not a new PASS. TFREL90611 is excluded: no TestFlight upload in this batch. DUSET90501 and XCURE90501 remain open.
+
+- `RAWISP9061` [P1, RAWLUT9061 정정] 대표님이 RAW 의미를 ISP 현상 전 Bayer 센서 RAW로 명확화. 원인: root가 ProRAW 지원을 RAW 대체 경로로 넓혀 요구를 잘못 해석했다. 해결: ProRAW fallback/활성화 제거, 실제 Bayer 지원만 capability로 표시, Bayer DNG 원본 저장 재검증. 기존 90602 RAW 저장 PASS는 Bayer 전용 보장의 근거가 아니므로 이 기준으로 완료 판정을 재개한다. 미리보기의 화면 표시용 현상과 저장 원본을 구분한다.
+
+- `DEVINS9067` [P1 실행 승인] 최신 Bayer RAW 수정 포함 소스를 iPhone에 개발 설치. 원인: 최신 수정은 이전 설치본에 포함되지 않았음. 계획: 공용 잠금으로 서명 빌드 → codesign → 연결 기기 설치 → 버전 readback → 정상 실행. 기능 검증 및 TestFlight와 설치 완료를 구분한다.
+  - 상태: 최신 소스 Debug 빌드·strict codesign·iPhone 14 Pro 설치 및 `1.0.0 (90605)` readback 완료. 실행은 기기 잠금으로 거절되어 잠금 해제 후 재실행만 남음. RAW 저장 기능 검증은 별도 미완료.
+
+## `DALCHK9061` — [P1, 진단 완료·수정 미승인] Dual Aspect 레이아웃 미반영
+
+- 요청: 20:29 첨부 화면의 세로·가로 미리보기 배치가 변경되지 않은 원인을 확인한다.
+- 확인: DAFIX90612는 공통 센서 crop의 가로 중심만 변경했고 독립 센서 배치는 그대로 유지했다(test.md 명시). CameraCaptureController의 secondary driver 유무로 실제 분기가 선택되며 CameraPreview.swift의 독립 분기는 bounds 가로/세로 비교로 반분, 각 pane 내부는 고정 9:16/16:9 aspect-fit 중앙 정렬한다. 첨부의 분리 화면·9:16/16:9 라벨은 독립 센서 경로와 부합한다.
+- 한계: 첨부 시각의 신규 iCloud 로그는 아직 없어 실제 bounds와 활성 소스 정책은 직접 readback하지 못했다. 좌우 반분이 선택된 구체적인 bounds 원인은 런타임 확인 필요.
+- 해결방안: 공통 센서 crop 수정과 별개로 독립 센서의 요청 배치 계약을 적용하고, 화면 방향 판정에 실제 기기 방향과 preview bounds가 혼동되지 않는지 확인한다. 센서 정책과 저장 crop은 임의 변경하지 않는다.
+- 완료 기준: 두 소스 정책에서 세로/가로 실기기 배치·미리보기 영역 readback. 이번 요청은 진단만이며 코드 수정하지 않음.
+
+- `RECFRM9061` [P1 재개] Dual Aspect 요청 반영 재검증·수정. 원인 후보: 설치본과 main 차이 또는 공통 센서 crop 좌표/화면 비율 불일치. 해결: 동일 센서는 한 영상에 세로·가로 crop 가이드 및 가로 바깥 디밍, 독립 센서는 별도 preview. 기존 사용자 참조 이미지/배치 의도 유지.
+- 계획: Luna 병렬 작업으로 버튼/배치, Dual Aspect, 오디오 UI를 분리하고 root가 RAW/LUT와 통합 검증 담당. 설치본 버전 숫자만으로 소스 일치 판정하지 않으며 최신 소스 빌드·설치 readback까지 확인.
+- 상태: 공통 센서의 9:16은 상단부터 source 높이를 사용하고 16:9는 preview 하단(촬영 버튼 위)에 고정. 가로 바깥 58% 디밍, Metal preview와 저장 crop도 같은 하단 좌표를 사용하며 독립 센서 분할은 유지. 현재 소스 모델 회귀는 r8 127 pass/1 구계약 fail 후 갱신 selector r9 3/3 pass. 물리기기 저장·preview 제어 검증은 계속 대기하며 결과 근거는 test.md.
+
+## `TFREL90611` — [P1, ㄱㄱ 실행 승인] TestFlight 빌드업
+
+- 요청: 현재 clean `main` 소스를 TestFlight에 빌드업한다.
+- 원인 분석: `main@dabdc62`의 카메라 UI·파노라마·Apple ProRAW 변경은 iPhone 개발 설치까지만 완료됐고 App Store Connect의 최신 처리 빌드 `90610`에는 포함되지 않았다.
+- 해결방안: 동일 커밋에서 build `90611` Release archive/export/upload를 수행하고 App Store Connect 처리 상태를 확인한다. 처리 완료 후 `ShotGuide Internal` 그룹에 추가하며 그룹 내 빌드 목록과 테스터 화면 노출을 API와 브라우저에서 각각 readback한다.
+- 완료 기준: 서명/버전/소스 provenance, 업로드 및 `VALID`/`APP_STORE_ELIGIBLE`, Internal 그룹 연결, 그룹 빌드와 테스터 화면 노출, 최종 `main == origin/main` 및 clean. TestFlight 클라이언트 설치·터치는 별도 게이트로 구분한다.
+
+
+## ALLTMP9061 — 통합 구현 및 검증 (2026-09-06)
+
+- 범위: LUTORI9061/LANDOR9061 잔여 preview 회전, 공통 물리 방향, MultiPhoto GPU LUT/처리본 전용 Photos 저장, 메뉴 popover, Creator 프롬프터, Dual Aspect 전체 영역/crop/order. 캡처 회전은 기존 계약 유지. TestFlight 제외.
+- 소스: CameraOrientationResolution.previewRotationDegrees는 전달된 버퍼에서 남은 회전이며 actual connection rotation/mirroring을 차감한다. LUT 변경은 orientation target을 변경하지 않는다. 비동기 segmentation과 MultiPhoto의 이전 epoch 결과를 버린다.
+- 모델/실제 CI LUT 변환: `build/validation/ALLTMP9061/models-r6.xcresult` executed 131, passed 131, failed 0, skipped 0, xcodebuild exit 0. 비대칭 모서리 프레임에 LUT 없음/내장/가져온 LUT, target/applied 각도 조합, 양쪽 미러링을 적용하고 캡처 각도 불변을 검증했다. 후속 shared aspect-fill/Panorama 가이드 변경은 별도 재검증 중.
+- Simulator UI: `ui-r1.xcresult` 3 passed/1 failed. Creator 가로 프롬프터, 통합 HUD·layout·색상 설정, 해상도 스크롤 선택은 통과. Overlay 실패는 이전 테스트의 절대 좌표 탭에 의한 것으로 식별자 탭으로 교체. `ui-overlay-r2.xcresult`는 실제 삭제·즉시 preview 상태 검증 후 이미 열린 popover를 재탭하는 테스트에서 실패; 조건부 재열기로 수정하고 재실행 중. 이 두 실행 전체를 PASS로 표시하지 않는다.
+- 기존 iPhone 14 Pro 개발 빌드 1.0.0 (90612), photo 동일 설정 5회 launch diagnostics: ready [1,4,1,1,1] s, 중앙값 1 s/최악 4 s, thermal serious 5/5. 로그 timestamp 해상도가 1초이므로 millisecond 성능 근거가 아니다. 각 파일은 최신 diagnostics session만 추출했다.
+- 실기기 기능/저장·가로 실제 센서 방향·초점·10분 thermal 및 신규 설치 readback은 아직 미완료. `DUSET90501`, `XCURE90501` iPad 게이트 유지. 신규 로그만 완료 근거로 사용한다.
+
+- 최종 모델 재검증: `models-r7.xcresult` passed 131/131, failed 0/skipped 0, exit 0. shared source aspect-fill/crop geometry까지 포함한다.
+- Overlay 최종: `ui-r3.xcresult` 해당 selector PASS (91.869 s). Panorama selector는 물리 방향 readback이 portrait에 머물러 실패했고 `ui-pano-r4`에서도 동일; Creator selector와 비교 재현 중.
+- iPhone 개발 빌드: CURRENT_PROJECT_VERSION=90613, `device-build-90613.log` TEST BUILD SUCCEEDED, strict/deep codesign 검증 성공. 설치·실행·실기기 기능 판정과 구분한다.
+- 기존 90612 장기 thermal 시도는 photo→Creator→Dual Aspect 수동 조작 후 앱 background가 관측되어 동일 설정 10분 비교 근거로 사용하지 않는다. 최초 무선 로그 복사는 socket timeout, 재시도는 성공했다.
