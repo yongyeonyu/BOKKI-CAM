@@ -33,6 +33,7 @@ actor CameraCaptureService {
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
     private var audioWaveformMeter: AudioWaveformMeter?
     private var audioWaveformDelegate: AudioWaveformSampleBufferDelegate?
+    private var audioWaveformRouteID: String?
 
     private var currentVideoInput: AVCaptureDeviceInput?
     private var currentAudioInput: AVCaptureDeviceInput?
@@ -255,9 +256,7 @@ actor CameraCaptureService {
             if lhs.width == rhs.width { return lhs.height < rhs.height }
             return lhs.width < rhs.width
         }
-        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
-            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
-        }
+        result.supportsRAW = photoOutput.isAppleProRAWSupported
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
@@ -509,6 +508,7 @@ actor CameraCaptureService {
         currentVideoInput = nil
         currentAudioInput = nil
         audioWaveformDelegate = nil
+        audioWaveformRouteID = nil
         photoDelegate = nil
         photoContinuation = nil
         photoCaptureTimeoutTask?.cancel()
@@ -537,9 +537,7 @@ actor CameraCaptureService {
     private func refreshedActiveCapability() -> CaptureCapability {
         guard capability != .unavailable else { return capability }
         var result = capability
-        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
-            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
-        }
+        result.supportsRAW = photoOutput.isAppleProRAWSupported
         if let activeDevice = currentVideoInput?.device {
             let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
             result.activeVideoDeviceID = activeDevice.uniqueID
@@ -1832,9 +1830,7 @@ actor CameraCaptureService {
         let operationGeneration = zoomOperationGeneration
         try Task.checkCancellation()
         try device.lockForConfiguration()
-        let applied: CGFloat = currentSettings.mode.isPhotoMode && currentSettings.photoCodec == .raw
-            ? 1
-            : clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
+        let applied = clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
         device.videoZoomFactor = applied
         device.unlockForConfiguration()
         let readback = await settledZoomReadback(
@@ -2189,6 +2185,7 @@ actor CameraCaptureService {
         if !needsAudio {
             audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
             audioWaveformDelegate = nil
+            audioWaveformRouteID = nil
             if session.outputs.contains(where: { $0 === audioDataOutput }) {
                 session.removeOutput(audioDataOutput)
             }
@@ -2279,6 +2276,11 @@ actor CameraCaptureService {
         ])
         configurePreviewDepthOutput(for: settings, device: device)
         if graph.photoOutput {
+            let enablesAppleProRAW = settings.photoCodec == .raw
+                && photoOutput.isAppleProRAWSupported
+            if photoOutput.isAppleProRAWEnabled != enablesAppleProRAW {
+                photoOutput.isAppleProRAWEnabled = enablesAppleProRAW
+            }
             if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
                 photoOutput.maxPhotoDimensions = dimensions
             }
@@ -2535,7 +2537,7 @@ actor CameraCaptureService {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
-        device.videoZoomFactor = settings.mode.isPhotoMode && settings.photoCodec == .raw ? 1 : clampedHardwareZoomFactor(
+        device.videoZoomFactor = clampedHardwareZoomFactor(
             forDisplayFactor: settings.zoomFactor,
             device: device,
             mode: settings.mode
@@ -2695,8 +2697,9 @@ actor CameraCaptureService {
         )
 
         if device.activeFormat.isVideoHDRSupported {
-            device.automaticallyAdjustsVideoHDREnabled = false
-            if device.isVideoHDREnabled != settings.hdrEnabled {
+            device.automaticallyAdjustsVideoHDREnabled = settings.mode == .portrait
+            if settings.mode != .portrait,
+               device.isVideoHDREnabled != settings.hdrEnabled {
                 device.isVideoHDREnabled = settings.hdrEnabled
             }
         }
@@ -3604,9 +3607,6 @@ actor CameraCaptureService {
 
     private func preferredVideoDataPixelFormat(for settings: ShotGuideCaptureSettings) -> OSType {
         let available = Set(videoDataOutput.availableVideoPixelFormatTypes)
-        if settings.mode == .pano, available.contains(kCVPixelFormatType_32BGRA) {
-            return kCVPixelFormatType_32BGRA
-        }
         if available.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
             return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         }
@@ -3625,15 +3625,15 @@ actor CameraCaptureService {
         switch settings.photoCodec {
         case .raw:
             guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
-                AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
             }) else {
-                throw CaptureError.unsupported("Bayer Sensor RAW")
+                throw CaptureError.unsupported("Apple ProRAW")
             }
             photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
             CameraDiagnostics.shared.record("sensor_raw_capture_configured", fields: [
-                "capture_format": "bayer_raw_dng",
+                "capture_format": "apple_proraw_dng",
                 "pixel_format": String(rawType),
-                "apple_proraw": "false"
+                "apple_proraw": "true"
             ])
         case .heif:
             if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
@@ -3661,7 +3661,7 @@ actor CameraCaptureService {
         }
         let policy = CameraQualityPolicy.decision(requested: .maximum)
         let effectivePrioritization: AVCapturePhotoOutput.QualityPrioritization
-        if settings.photoCodec == .raw || prioritization == .speed || policy.effective == .economy {
+        if prioritization == .speed || policy.effective == .economy {
             effectivePrioritization = .speed
         } else if policy.effective == .balanced {
             effectivePrioritization = .balanced
@@ -3713,16 +3713,32 @@ actor CameraCaptureService {
               let audioWaveformMeter else {
             audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
             audioWaveformDelegate = nil
+            audioWaveformRouteID = nil
             return
+        }
+        let route = Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
+        if audioWaveformRouteID != route.id {
+            audioWaveformMeter.reset()
+            audioWaveformRouteID = route.id
         }
         let delegate = AudioWaveformSampleBufferDelegate(
             meter: audioWaveformMeter,
-            routeID: "single.shared",
-            label: "마이크 입력",
-            isShared: true
+            routeID: route.id,
+            label: route.label,
+            isShared: route.isShared
         )
         audioWaveformDelegate = delegate
         audioDataOutput.setSampleBufferDelegate(delegate, queue: audioWaveformQueue)
+    }
+
+    nonisolated static func audioWaveformRoute(
+        for position: AVCaptureDevice.Position
+    ) -> (id: String, label: String, isShared: Bool) {
+        switch position {
+        case .front: ("single.front", "전면 마이크", false)
+        case .back: ("single.back", "후면 마이크", false)
+        default: ("single.shared", "마이크 입력", true)
+        }
     }
 
     private func enrichedMetadataSnapshot(
@@ -4317,6 +4333,7 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
         }
         var resultMetadata = metadata
         resultMetadata["captureTimestampSeconds"] = String(timestampSeconds)
+        resultMetadata["rawPhotoDimensions"] = "\(resolvedSettings.rawPhotoDimensions.width)x\(resolvedSettings.rawPhotoDimensions.height)"
         resultMetadata["focusStackFrameCountRecommended"] = String(focusStackPlan.frameCount)
         resultMetadata["focusStackCaptureExecuted"] = "false"
         if let lensPosition {

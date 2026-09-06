@@ -182,6 +182,37 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")
     }
 
+    func testCreatorPrompterRotatesWithLandscapeDeviceOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "Creator 프롬프터 방향은 simulator에서 확인합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "creator",
+            "-ShotGuideUITestOrientation"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let prompter = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.creator.editor.surface")
+            .firstMatch
+        let readback = app.staticTexts["shotguide.camera.orientationReadback"]
+        XCTAssertTrue(prompter.waitForExistence(timeout: 10))
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+
+        for (orientation, valuePrefix) in [
+            (UIDeviceOrientation.landscapeLeft, "landscapeLeft|90|"),
+            (UIDeviceOrientation.landscapeRight, "landscapeRight|-90|")
+        ] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertNotNil(waitForAccessibilityValuePrefix(valuePrefix, in: readback, timeout: 10))
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(prompter.frame))
+        }
+    }
+
     func testTopControlsShareOneAlignedRowOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "Top control geometry check is simulator-only.")
         app.launchArguments = [
@@ -1203,6 +1234,8 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(ruler.frame.width, 200, mode)
                 XCTAssertFalse(ruler.frame.intersects(controls[1].frame), mode)
                 XCTAssertFalse(ruler.frame.intersects(lensStrip.frame), mode)
+                XCTAssertGreaterThan(ruler.frame.minY, lensStrip.frame.maxY, mode)
+                XCTAssertLessThan(ruler.frame.maxY, controls[1].frame.minY, mode)
             }
             keepScreenshot("BOTUI90608 \(mode) bottom controls")
         }
@@ -1963,8 +1996,8 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(lanes[0].frame.intersects(app.otherElements["shotguide.camera.topBar"].frame))
     }
 
-    func testBayerRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
-        try XCTSkipIf(isSimulator, "RAW 센서 촬영은 실기기에서 검증합니다.")
+    func testAppleProRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Apple ProRAW 촬영은 실기기에서 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCaptureReliability"]
         launchAndAssertSurface()
@@ -1989,7 +2022,7 @@ final class ShotGuideUITests: XCTestCase {
             dismissDeviceStatusAlertIfNeeded()
         }
         XCTAssertTrue(raw.waitForExistence(timeout: 10))
-        XCTAssertTrue(raw.isEnabled, "지원 실기기 후면 Photo 모드에서 RAW를 선택할 수 없습니다.")
+        XCTAssertTrue(raw.isEnabled, "지원 실기기 Photo 모드에서 Apple ProRAW를 선택할 수 없습니다.")
         raw.tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value != ''"), object: raw
@@ -2008,9 +2041,18 @@ final class ShotGuideUITests: XCTestCase {
         ))
         XCTAssertTrue(value.contains("savedToPhotos=true"))
         XCTAssertTrue(value.contains("nativeOriginalSavedToPhotos=true"))
-        XCTAssertTrue(value.contains("bayerRAW=true"))
+        XCTAssertTrue(value.contains("bayerRAW=false"))
+        XCTAssertTrue(value.contains("appleProRAW=true"))
+        XCTAssertFalse(value.contains("rawPhotoDimensions=0x0"))
         XCTAssertTrue(value.contains("errorCount=0"))
-        keepScreenshot("RAWLUT9061 RAW capture completed")
+        let review = app.otherElements["shotguide.sensorRAW.review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.images["shotguide.sensorRAW.review.image"].exists)
+        let done = app.buttons["shotguide.sensorRAW.review.done"]
+        XCTAssertTrue(done.exists)
+        keepScreenshot("PRORAW9062 Apple ProRAW review")
+        done.tap()
+        XCTAssertFalse(review.waitForExistence(timeout: 2))
     }
 
     func testLUTPickerUsesInlineCameraSettingsPanelOnSimulator() throws {

@@ -1,6 +1,83 @@
 # ShotGuide physical-device validation ledger
 
-## 2026-09-06 RECFRM9061 shared-sensor bottom landscape frame
+## 2026-09-06 PRORAW9062 Apple ProRAW capture
+
+- Photo RAW now uses `isAppleProRAWSupported`, enables the ProRAW render pipeline before session start, and selects only an `isAppleProRAWPixelFormat` format. Bayer-only physical-lens and 1× zoom forcing were removed.
+- The original DNG save and full-screen review path are reused with Core Image's native ProRAW rendering defaults. Capture readback now requires `appleProRAW=true`, `bayerRAW=false` and nonzero resolved RAW dimensions; the existing 48MP setting is requested only when the active format exposes it through `supportedMaxPhotoDimensions`.
+- Swift parse, `git diff --check`, app compilation, focused model regression and LUT-panel UI regression passed: **2 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `Test-ShotGuide-2026.09.06_19-00-16-+0900.xcresult` and `build/validation/PRORAW9062-r1/ui.xcresult`.
+- iPhone 14 Pro selection, DNG save, resolved 48MP/12MP dimensions and review UI remain a separate physical-device gate.
+
+## 2026-09-06 RAWREV9062 Bayer DNG linear review — superseded by PRORAW9062
+
+- Sensor RAW capture now keeps the original Bayer DNG unchanged and asynchronously renders a full-screen review with `CIRAWFilter`; baseline exposure, shadow bias, boost, local tone mapping, noise reduction, sharpness, detail, moire reduction and lens correction are disabled, with the display render bounded to 2048 px.
+- The review is gated by the delivered result metadata `codec=raw` and `bayerRAW=true`, so Apple ProRAW and processed HEIF/JPEG cannot be mislabeled as the minimally processed Bayer review.
+- Swift parse, `git diff --check`, app compilation and the focused Simulator predicate regression passed: **1 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `Test-ShotGuide-2026.09.06_18-27-42-+0900.xcresult`.
+- The iPhone 14 Pro runner installed, but CoreDevice never launched it (`PID: 0`); after 567 seconds the run was cancelled and recorded as **0 passed / 1 cancelled** in `build/validation/RAWREV9062-r1/results.xcresult`. This is an XCTest infrastructure block, not a Bayer capture/review PASS. Physical DNG save, automatic review display and close/re-capture remain open gates.
+
+## 2026-09-06 SETUI90611 settings menu visual consistency
+
+- The inline settings panel now shares one style contract: 10pt section spacing, 6pt internal spacing, 12pt horizontal padding, 10pt vertical padding, 44pt minimum rows, 12pt corners and caption semibold primary text.
+- Dropdowns now use a single-line title/value layout; adjustment tiles, analysis toggles, Advanced Settings and diagnostics actions use the same density. The advanced `Form` and Dual Aspect controls use the same font/minimum row height, and the prior zero-inset Dual Aspect row now matches the other sections.
+- Swift parse, `git diff --check`, and the iPhone 17 Pro Max simulator app build passed (`xcodebuild` exit 0). The expanded Video settings screen was captured from the XCTest recording after the device-status alert was dismissed and visually inspected: row margins, padding, type size and alignment were consistent without clipping.
+- The existing `testAdvancedAnalysisControlsShowTextLabelsOnSimulator` did not reach its assertions because it launches with settings already expanded and then taps the settings button, closing the panel; this is an existing test-scenario issue rather than an app build failure. Physical iPhone visual/touch verification remains a separate gate because this request did not include device installation.
+
+## 2026-09-06 PANOSS9061 panorama stabilization
+
+- Historical iPhone logs showed the first accepted panorama frame reporting `14.187 rad/s`, followed by one-frame-only `panorama_cancelled_no_travel`; another session started panorama while video recording was still active.
+- The first sample no longer computes velocity without a previous timestamp, sensor frame sequence blocks duplicate-buffer capture, and video recording blocks panorama start. Panorama input now prefers NV12.
+- Existing Apache-2.0 OpenCV now uses ORB plus adjacent range matching, 0.3 component confidence, horizontal wave correction and result-mask cropping. Full frames are bounded to 1920 px / 18 frames; preview stitching runs every six accepted frames with a 700 ms floor, and YUV/BGR conversion is performed once per frame.
+- Objective-C++ syntax, app compilation and focused Simulator regression passed: **7 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `Test-ShotGuide-2026.09.06_17-49-53-+0900.xcresult`. The saved metadata/diagnostic now distinguishes `opencv_orb_range` from `core_image_strip_fallback`.
+- Physical iPhone left/right sweep, low-texture stitching, output inspection and thermal measurement remain a separate gate; this request did not include device installation.
+
+## 2026-09-06 PRCOLR9061 Portrait automatic lighting color adaptation
+
+- Entering or cold-launching into Portrait now clears inherited manual/locked exposure and white balance, then uses continuous automatic exposure and white balance. Explicit controls in other modes are unchanged.
+- On HDR-capable Portrait formats, AVFoundation now manages video HDR automatically instead of using the app's fixed HDR switch; this follows Apple's default automatic streaming behavior as scene lighting changes.
+- Swift parse, `git diff --check`, app build and focused simulator regression passed: **1 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/PRCOLR9061-r2/results.xcresult`.
+- Physical-device warm/cool-light preview and captured-photo comparison remain a separate gate; a selected creative LUT still intentionally changes color beyond Apple Camera's native rendering.
+
+## 2026-09-06 CRPRMT9061 Creator landscape teleprompter rotation
+
+- Creator teleprompter now uses the existing physical-device content rotation: portrait remains 0°, landscape-left uses +90°, and landscape-right uses -90°. Camera preview, recording orientation and other controls are unchanged.
+- The editing frame swaps width and height for quarter-turn rotations so the rotated editor stays within the portrait-locked canvas instead of clipping horizontally.
+- Swift parse and `git diff --check` passed. Focused simulator UI regression passed: **1 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/CRPRMT9061-r5/results.xcresult`; it exercises both landscape directions and verifies the prompt surface remains inside the screen.
+- Physical iPhone visual/touch verification remains separate; the device is currently available but this request did not include installation.
+
+## 2026-09-06 MICCAM9061 video camera/microphone widget sync
+
+- Single-camera waveform routes now follow the active video input: back uses `single.back` / `후면 마이크` / cyan, while front uses `single.front` / `전면 마이크` / green. An unspecified input retains the shared mint fallback.
+- A camera-route change resets the meter generation, and Video rejects snapshots from the previous camera route so stale labels/colors cannot remain during reconfiguration.
+- Swift parse and `git diff --check` passed. Focused simulator regression passed: **4 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/MICCAM9061-r3/results.xcresult`.
+- The iPhone 14 Pro is unavailable, so physical microphone-route and widget color readback remain separate.
+
+## 2026-09-06 RESPOS9061 slow-motion/time-lapse resolution UI
+
+- Removed the rounded pill stroke from the slow-motion/time-lapse resolution ruler while preserving its text, ticks, selection marker, tap/drag behavior and accessibility identifier.
+- Raised the ruler by 6pt from its previous position. A 12pt trial overlapped the lens strip and was rejected; the final position is below the zoom/lens strip and above the shutter without moving the album, shutter, camera-flip or mode rail controls.
+- Swift parse and `git diff --check` passed. The all-mode simulator geometry UI test passed: **1 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/RESPOS9061-r3/results.xcresult`.
+- Physical iPhone visual/touch confirmation remains separate because the iPhone 14 Pro is unavailable.
+
+## 2026-09-06 CINORI9061 portrait Cinematic preview rotation
+
+- Extended the verified `VIDORI9061` policy to Cinematic: native and background-LUT previews now keep the controller's resolved portrait angle (`90`) instead of accepting an initial AVFoundation horizon value (`0`). Other modes and capture orientation-lock behavior are unchanged.
+- Swift parse, `git diff --check`, and focused simulator regression passed: **3 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/CINORI9061-r1/results.xcresult`.
+- The iPhone 14 Pro is unavailable, so physical Cinematic preview and saved-video orientation readback remain separate open gates.
+
+## 2026-09-06 VIDORI9061 portrait Video preview rotation
+
+- Root cause: the single-camera Video preview replaced the controller's resolved portrait angle (`90`) with an initial AVFoundation horizon-level snapshot (`0`), so both the native preview and LUT preview could render landscape while the device was portrait.
+- Video mode now uses `camera.videoRotationAngle` as the final preview angle in both paths. Other camera modes retain horizon-level preview rotation, and capture orientation-lock behavior is unchanged.
+- Swift parse, `git diff --check`, and focused simulator regression passed: **3 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/VIDORI9061-r2/results.xcresult`. The focused run covers Video rotation policy, orientation-angle mapping, and the pending Dual Aspect crop regression.
+- The iPhone 14 Pro is unavailable, so physical portrait preview and saved-video orientation readback remain separate open gates.
+
+## 2026-09-06 DAFIX90612 DAPRVI9061 layout alignment
+
+- Root cause: `DAPRVI9061` centers the shared-sensor 16:9 guide at normalized Y `0.5`, but `DualAspectPreviewConfiguration.appliedHorizontalCenter` and `DualAspectPreviewLayout.resolve` forced it to Y `0`. That mismatch affected both the on-screen guide and the saved horizontal crop path.
+- Restored the shared-sensor effective horizontal center to Y `0.5` and made the layout resolver honor the supplied center. The existing preview, Metal crop and derivative-save paths continue to share that effective coordinate; independent-sensor positioning is unchanged.
+- Swift parse, `git diff --check`, and focused simulator regression passed: **3 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/DAFIX90612-r1/results.xcresult`.
+- The connected iPhone 14 Pro is currently unavailable, so physical preview and saved 9:16/16:9 MOV readback remain separate open gates.
+
+## 2026-09-06 RECFRM9061 shared-sensor bottom landscape frame — superseded by DAFIX90612
 
 - Applied the previously missing shared-sensor layout rule: with live source dimensions, the 16:9 guide now anchors to `sourceFrame.maxY`, directly above the bottom controls, while the 9:16 guide keeps its existing full-height/top alignment. The 16:9 exterior remains dimmed at 58%. Independent-sensor portrait top/bottom and landscape left/right splitting is unchanged.
 - `DualAspectPreviewConfiguration.appliedHorizontalCenter` preserves the stored horizontal X position but forces shared-sensor Y to 0. Preview layout, Metal crop, independent-lens service input and post-recording derivative processing all consume this same effective center. Shared-mode vertical panning of the landscape guide is disabled; independent-sensor center behavior remains unchanged.

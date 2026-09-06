@@ -2,6 +2,7 @@
 
 #include <OpenCV/opencv.hpp>
 #include <OpenCV/stitching.hpp>
+#include <OpenCV/stitching/detail/matchers.hpp>
 #include <OpenCV/stitching/warpers.hpp>
 
 #include <algorithm>
@@ -12,10 +13,11 @@
 
 namespace {
 
-constexpr int kPreviewMaxDimension = 720;
-constexpr int kFullMaxDimension = 2048;
-constexpr size_t kMaximumFrameCount = 48;
-constexpr auto kMinimumPreviewInterval = std::chrono::milliseconds(250);
+constexpr int kPreviewMaxDimension = 640;
+constexpr int kFullMaxDimension = 1920;
+constexpr size_t kMaximumFrameCount = 18;
+constexpr size_t kPreviewFrameInterval = 6;
+constexpr auto kMinimumPreviewInterval = std::chrono::milliseconds(700);
 
 struct PanoramaState {
     std::vector<cv::Mat> fullFrames;
@@ -100,11 +102,17 @@ NSData *stitchFrames(
         ? std::vector<cv::Mat>(frames.rbegin(), frames.rend())
         : frames;
     cv::Ptr<cv::Stitcher> stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+    stitcher->setFeaturesFinder(cv::ORB::create(1'500));
+    stitcher->setFeaturesMatcher(
+        cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(2, false, 0.3f)
+    );
     stitcher->setWarper(cv::makePtr<cv::CylindricalWarper>());
     stitcher->setRegistrationResol(preview ? 0.2 : 0.6);
     stitcher->setSeamEstimationResol(preview ? 0.05 : 0.1);
     stitcher->setCompositingResol(preview ? 0.6 : -1);
-    stitcher->setPanoConfidenceThresh(0.6);
+    stitcher->setPanoConfidenceThresh(0.3);
+    stitcher->setWaveCorrection(true);
+    stitcher->setWaveCorrectKind(cv::detail::WAVE_CORRECT_HORIZ);
     if (stitcher->estimateTransform(ordered) != cv::Stitcher::OK
         || cancellationRequested.load(std::memory_order_relaxed)) {
         return nil;
@@ -114,6 +122,13 @@ NSData *stitchFrames(
         || panorama.empty()
         || cancellationRequested.load(std::memory_order_relaxed)) {
         return nil;
+    }
+    cv::UMat resultMask = stitcher->resultMask();
+    if (!resultMask.empty()) {
+        const cv::Rect contentBounds = cv::boundingRect(resultMask);
+        if (contentBounds.area() > 0 && contentBounds != cv::Rect(0, 0, panorama.cols, panorama.rows)) {
+            panorama = panorama(contentBounds).clone();
+        }
     }
     return jpegData(panorama, preview ? 82 : 94);
 }
@@ -171,8 +186,15 @@ extern "C" BOOL sgPanoramaAppend(
         || state->cancellationRequested.load(std::memory_order_relaxed)
         || state->fullFrames.size() >= kMaximumFrameCount) return false;
     cv::Mat full = imageFromPixelBuffer(pixelBuffer, kFullMaxDimension);
-    cv::Mat low = imageFromPixelBuffer(pixelBuffer, kPreviewMaxDimension);
-    if (full.empty() || low.empty()) return false;
+    if (full.empty()) return false;
+    cv::Mat low;
+    const int fullMaximum = std::max(full.cols, full.rows);
+    if (fullMaximum > kPreviewMaxDimension) {
+        const double scale = static_cast<double>(kPreviewMaxDimension) / fullMaximum;
+        cv::resize(full, low, cv::Size(), scale, scale, cv::INTER_AREA);
+    } else {
+        low = full.clone();
+    }
     state->fullFrames.push_back(std::move(full));
     state->previewFrames.push_back(std::move(low));
     const auto now = std::chrono::steady_clock::now();
@@ -180,7 +202,7 @@ extern "C" BOOL sgPanoramaAppend(
         || now - state->lastPreviewTime >= kMinimumPreviewInterval;
     if (preview
         && state->previewFrames.size() >= 3
-        && state->previewFrames.size() % 3 == 0
+        && state->previewFrames.size() % kPreviewFrameInterval == 0
         && previewIntervalElapsed) {
         state->lastPreviewTime = now;
         state->hasPreviewTime = true;

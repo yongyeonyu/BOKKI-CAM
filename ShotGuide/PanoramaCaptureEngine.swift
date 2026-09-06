@@ -28,6 +28,7 @@ struct PanoramaCaptureUpdate: Sendable {
 struct PanoramaCaptureOutput: Sendable {
     let data: Data
     let progress: PanoramaCaptureProgress
+    let pipeline: String
 }
 
 enum PanoramaCaptureError: LocalizedError {
@@ -132,8 +133,9 @@ actor PanoramaCaptureEngine {
         let signedTravel = normalizedYaw - (initialYaw ?? normalizedYaw)
         let directionalTravel = signedTravel * direction
         let delta = normalizedYaw - (previousYaw ?? normalizedYaw)
-        let elapsed = max(1.0 / 120.0, timestamp - (previousTimestamp ?? timestamp))
-        let angularVelocity = abs(delta) / elapsed
+        let angularVelocity = previousTimestamp.map {
+            abs(delta) / max(1.0 / 120.0, timestamp - $0)
+        } ?? 0
         let movingWrongDirection = directionalTravel < -0.018
         let frameTravel = frames.last.map { (normalizedYaw - $0.yaw) * direction } ?? 0
         let exceedsSpeedLimit = angularVelocity > 1.25
@@ -214,7 +216,11 @@ actor PanoramaCaptureEngine {
         guard canFinish else { throw PanoramaCaptureError.insufficientFrames }
 
         if let stitched = sgPanoramaFinishJPEG(nativeHandle.rawValue) {
-            return PanoramaCaptureOutput(data: Data(stitched), progress: finalProgress)
+            return PanoramaCaptureOutput(
+                data: Data(stitched),
+                progress: finalProgress,
+                pipeline: "opencv_orb_range"
+            )
         }
         guard !nativeHandle.isCancellationRequested else { throw CancellationError() }
         try Task.checkCancellation()
@@ -270,7 +276,11 @@ actor PanoramaCaptureEngine {
         ) else {
             throw PanoramaCaptureError.renderFailed
         }
-        return PanoramaCaptureOutput(data: data, progress: finalProgress)
+        return PanoramaCaptureOutput(
+            data: data,
+            progress: finalProgress,
+            pipeline: "core_image_strip_fallback"
+        )
     }
 
     private func featheredComposite(

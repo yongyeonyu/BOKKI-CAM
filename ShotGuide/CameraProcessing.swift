@@ -2322,6 +2322,39 @@ struct CameraLUTProcessingResult {
     let qualityDecision: QualityDecisionReadback
 }
 
+struct SensorRAWReviewRender: Sendable {
+    let imageData: Data
+    let nativeWidth: Int
+    let nativeHeight: Int
+}
+
+enum SensorRAWReviewRenderer {
+    static func shouldRender(codec: CapturePhotoCodec, metadata: [String: String]) -> Bool {
+        codec == .raw && metadata["appleProRAW"] == "true"
+    }
+
+    static func render(_ data: Data, maximumDimension: CGFloat = 2_048) -> SensorRAWReviewRender? {
+        guard let filter = CIRAWFilter(imageData: data, identifierHint: nil) else { return nil }
+        let nativeSize = filter.nativeSize
+        let longestEdge = max(nativeSize.width, nativeSize.height)
+        filter.scaleFactor = Float(longestEdge > 0 ? min(1, maximumDimension / longestEdge) : 1)
+        guard let outputImage = filter.outputImage else { return nil }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let context = CIContext(options: [.cacheIntermediates: false])
+        guard let imageData = context.pngRepresentation(
+            of: outputImage,
+            format: .RGBA8,
+            colorSpace: colorSpace,
+            options: [:]
+        ) else { return nil }
+        return SensorRAWReviewRender(
+            imageData: imageData,
+            nativeWidth: Int(nativeSize.width.rounded()),
+            nativeHeight: Int(nativeSize.height.rounded())
+        )
+    }
+}
+
 enum CameraLUTRenderer {
     static func apply(
         _ item: CameraLUTItem,

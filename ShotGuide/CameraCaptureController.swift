@@ -481,6 +481,13 @@ private struct DualCapturePhotoSaveSummary {
     }
 }
 
+struct SensorRAWReview {
+    let image: UIImage
+    let nativeWidth: Int
+    let nativeHeight: Int
+    let capturedAt: Date
+}
+
 /// Main-actor presentation model around the actor-isolated capture service.
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
@@ -512,6 +519,14 @@ final class CameraCaptureController: ObservableObject {
             && targetMode.requiresVideoRecording
             && targetMode != .timeLapse
             && hasDisplayedWaveforms
+    }
+
+    nonisolated static func audioWaveformsMatchVideoCamera(
+        _ snapshots: [AudioWaveformSnapshot],
+        position: CameraLensPosition
+    ) -> Bool {
+        let expectedRouteID = position == .front ? "single.front" : "single.back"
+        return snapshots.allSatisfy { $0.routeID == expectedRouteID }
     }
 
     nonisolated static func dualAspectReadinessUsesIndependentDrivers(
@@ -665,6 +680,7 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var resourceHistory: [CameraResourceHistorySample] = []
     @Published private(set) var recentThumbnail: UIImage?
     @Published private(set) var recentResult: CaptureResult?
+    @Published private(set) var sensorRAWReview: SensorRAWReview?
     @Published private(set) var creatorCaptureSet: CaptureResult?
     @Published var lastError: String?
     @Published private(set) var thermalWarningMessage: String?
@@ -800,6 +816,7 @@ final class CameraCaptureController: ObservableObject {
     private var startupTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var sensorRAWReviewTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
     private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
     private var exposureTask: Task<Void, Never>?
@@ -815,6 +832,7 @@ final class CameraCaptureController: ObservableObject {
     private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
+    private var lastPanoramaFrameSequence: UInt64?
     private var panoramaStartTask: Task<Void, Never>?
     private var panoramaAppendTask: Task<Void, Never>?
     private var panoramaFinishTask: Task<Void, Never>?
@@ -1014,6 +1032,8 @@ final class CameraCaptureController: ObservableObject {
                 "nativeOriginalBytes=\(result.photoPayload?.imageData.count ?? 0)",
                 "nativeOriginalSavedToPhotos=\(nativeOriginalSaved)",
                 "bayerRAW=\(result.metadata["bayerRAW"] ?? "false")",
+                "appleProRAW=\(result.metadata["appleProRAW"] ?? "false")",
+                "rawPhotoDimensions=\(result.metadata["rawPhotoDimensions"] ?? "0x0")",
                 "previewRestored=\(previewRestored)",
                 "errorCount=0"
             ].joined(separator: ";")
@@ -1205,6 +1225,7 @@ final class CameraCaptureController: ObservableObject {
                 "back_frame_rate": String(soakProfile.frameRate)
             ])
         }
+        settings.enforcePortraitColorAdaptation()
         if launchRecovery.pendingSettings != nil {
             Self.saveSettings(launchRecovery.settings)
         }
@@ -1349,6 +1370,7 @@ final class CameraCaptureController: ObservableObject {
         startupTask?.cancel()
         shutdownTask?.cancel()
         captureTask?.cancel()
+        sensorRAWReviewTask?.cancel()
         multiPhotoProcessingTask?.cancel()
         multiPhotoCompositionPreviewTask?.cancel()
         multiPhotoCaptureService.previewCompositionFrameHandler = nil
@@ -1401,17 +1423,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var sensorRAWCaptureAvailable: Bool {
-        settings.mode == .photo && (capability.supportsRAW || sensorRAWPhysicalLens != nil)
-    }
-
-    private var sensorRAWPhysicalLens: CameraLens? {
-        guard capability.lenses.first(where: { $0.id == capability.activeVideoDeviceID })?.isVirtualDevice == true else {
-            return nil
-        }
-        let lenses = availableLenses.filter {
-            !$0.isVirtualDevice && [.wide, .ultraWide, .telephoto].contains($0.kind)
-        }.sorted { $0.nativeZoomFactor < $1.nativeZoomFactor }
-        return lenses.last(where: { $0.nativeZoomFactor <= settings.zoomFactor * 1.05 }) ?? lenses.first
+        settings.mode == .photo && capability.supportsRAW
     }
 
     nonisolated static func requiresLUTPreviewFrames(
@@ -1860,6 +1872,11 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
+        if settings.mode == .video,
+           !Self.audioWaveformsMatchVideoCamera(snapshots, position: settings.position) {
+            audioWaveforms = []
+            return
+        }
         guard !snapshots.isEmpty else {
             let shouldRetainDuringTransition = Self.shouldRetainAudioWaveforms(
                 duringModeTransition: isModeTransitioning,
@@ -2865,6 +2882,8 @@ final class CameraCaptureController: ObservableObject {
         }
         setCaptureReliabilityState("busy", mode: settings.mode)
         captureTask?.cancel()
+        sensorRAWReviewTask?.cancel()
+        sensorRAWReview = nil
         isBusy = true
         let colorEffectSnapshot = currentLUTSelectionSnapshot(
             allowsCreativeEffect: settings.photoCodec != .raw
@@ -3022,6 +3041,7 @@ final class CameraCaptureController: ObservableObject {
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
                 }
+                scheduleSensorRAWReview(for: result, codec: request.photoCodec)
                 updateCaptureReliabilityReadback(for: result)
                 photoLibrarySync.refresh()
                 recordQualitySampleIfEnabled()
@@ -3031,6 +3051,42 @@ final class CameraCaptureController: ObservableObject {
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
+        }
+    }
+
+    func dismissSensorRAWReview() {
+        sensorRAWReviewTask?.cancel()
+        sensorRAWReviewTask = nil
+        sensorRAWReview = nil
+    }
+
+    private func scheduleSensorRAWReview(for result: CaptureResult, codec: CapturePhotoCodec) {
+        guard SensorRAWReviewRenderer.shouldRender(codec: codec, metadata: result.metadata),
+              let data = result.data else { return }
+        sensorRAWReviewTask = Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                SensorRAWReviewRenderer.render(data)
+            }.value
+            guard !Task.isCancelled,
+                  let rendered,
+                  let image = UIImage(data: rendered.imageData),
+                  let self else {
+                CameraDiagnostics.shared.record("sensor_raw_review_failed", fields: [
+                    "capture_format": "apple_proraw_dng"
+                ])
+                return
+            }
+            sensorRAWReview = SensorRAWReview(
+                image: image,
+                nativeWidth: rendered.nativeWidth,
+                nativeHeight: rendered.nativeHeight,
+                capturedAt: result.capturedAt
+            )
+            CameraDiagnostics.shared.record("sensor_raw_review_ready", fields: [
+                "capture_format": "apple_proraw_dng",
+                "native_dimensions": "\(rendered.nativeWidth)x\(rendered.nativeHeight)",
+                "rendering": "core_image_raw_review"
+            ])
         }
     }
 
@@ -3998,24 +4054,18 @@ final class CameraCaptureController: ObservableObject {
 
     func selectSensorRAW() {
         guard sensorRAWCaptureAvailable else {
-            publishError(CaptureError.unsupported("Sensor RAW는 지원되는 카메라의 Photo 모드에서 사용할 수 있습니다."))
+            publishError(CaptureError.unsupported("Apple ProRAW는 지원되는 iPhone Pro의 Photo 모드에서 사용할 수 있습니다."))
             return
         }
         selectedLUTIdentifier = "identity"
         var updated = settings
         updated.photoCodec = .raw
-        if !capability.supportsRAW, let lens = sensorRAWPhysicalLens {
-            updated.lensID = lens.id
-            updated.zoomFactor = lens.nativeZoomFactor
-        } else if let lens = capability.lenses.first(where: { $0.id == capability.activeVideoDeviceID }) {
-            updated.zoomFactor = lens.nativeZoomFactor
-        }
         updated.livePhotoEnabled = false
         updated.aspectRatio = .fourByThree
         applySettings(updated)
         CameraDiagnostics.shared.record("sensor_raw_selected", fields: [
             "mode": settings.mode.rawValue,
-            "capture_format": "bayer_raw_dng",
+            "capture_format": "apple_proraw_dng",
             "creative_lut": "identity"
         ])
     }
@@ -7740,7 +7790,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func startPanorama() {
-        guard accessState == .ready, !isBusy, !isPanoramaCapturing else { return }
+        guard accessState == .ready, !isBusy, !isRecording, !isPanoramaCapturing else { return }
         panoramaGeneration &+= 1
         let generation = panoramaGeneration
         let yaw = levelMonitor.yaw
@@ -7748,6 +7798,7 @@ final class CameraCaptureController: ObservableObject {
         let direction = panoramaDirection
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
         panoramaPreviewImage = nil
+        lastPanoramaFrameSequence = nil
         panoramaMetadataSnapshot = captureMetadataSnapshot(
             mediaFields: ["captureType": "panorama"]
         )
@@ -7782,7 +7833,9 @@ final class CameraCaptureController: ObservableObject {
                       generation == panoramaGeneration,
                       isPanoramaCapturing,
                       panoramaAppendTask == nil,
-                      let buffer = sensorDriver.currentPixelBuffer() else { return }
+                      let frame = sensorDriver.currentFrameSnapshot(),
+                      frame.sequence != lastPanoramaFrameSequence else { return }
+                lastPanoramaFrameSequence = frame.sequence
                 let previousFrameCount = panoramaProgress.acceptedFrameCount
                 let yaw = levelMonitor.yaw
                 let level = levelMonitor.angle.radians
@@ -7793,7 +7846,7 @@ final class CameraCaptureController: ObservableObject {
                     guard let self else { return }
                     let update = await panoramaEngine.append(
                         generation: generation,
-                        pixelBuffer: buffer,
+                        pixelBuffer: frame.pixelBuffer,
                         yaw: yaw,
                         level: level,
                         timestamp: timestamp
@@ -7866,7 +7919,7 @@ final class CameraCaptureController: ObservableObject {
                     data,
                     mode: .pano,
                     metadata: [
-                        "pipeline": "shotguide_panorama_v1",
+                        "pipeline": output.pipeline,
                         "guideComposited": "false"
                     ],
                     codec: .jpeg,
@@ -7879,6 +7932,7 @@ final class CameraCaptureController: ObservableObject {
                 CameraDiagnostics.shared.record("panorama_saved", fields: [
                     "frame_count": String(output.progress.acceptedFrameCount),
                     "travel_radians": String(output.progress.travelRadians),
+                    "pipeline": output.pipeline,
                     "byte_count": String(data.count)
                 ])
             } catch PanoramaCaptureError.insufficientFrames {
@@ -7911,6 +7965,7 @@ final class CameraCaptureController: ObservableObject {
             await panoramaEngine.cancel(generation: generation)
         }
         panoramaPreviewImage = nil
+        lastPanoramaFrameSequence = nil
         panoramaMetadataSnapshot = nil
         isPanoramaCapturing = false
         panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)

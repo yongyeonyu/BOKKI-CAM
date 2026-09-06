@@ -1190,6 +1190,12 @@ final class CameraSensorDriver: NSObject,
         let presentationTimestamp: CMTime?
     }
 
+    struct FrameSnapshot: @unchecked Sendable {
+        let pixelBuffer: CVPixelBuffer
+        let sequence: UInt64
+        let presentationTimestamp: CMTime?
+    }
+
     struct DepthFrame: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
         let timestamp: CMTime
@@ -1549,6 +1555,17 @@ final class CameraSensorDriver: NSObject,
         return pixelBuffer
     }
 
+    func currentFrameSnapshot() -> FrameSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let latestBuffer else { return nil }
+        return FrameSnapshot(
+            pixelBuffer: latestBuffer,
+            sequence: frameSequence,
+            presentationTimestamp: latestPresentationTimestamp
+        )
+    }
+
     func recentPixelBuffers(limit: Int = 6) -> [CVPixelBuffer] {
         lock.lock()
         let buffers = Array(recentBuffers.suffix(max(1, min(limit, recentBufferLimit))))
@@ -1836,6 +1853,7 @@ struct LUTCameraPreview: UIViewRepresentable {
     let item: CameraLUTItem
     let intensity: Double
     let rotationAngle: CGFloat
+    let usesHorizonLevelRotation: Bool
     let mirrored: Bool
     let backgroundOnly: Bool
     let fillsBounds: Bool
@@ -1846,6 +1864,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         item: CameraLUTItem,
         intensity: Double,
         rotationAngle: CGFloat,
+        usesHorizonLevelRotation: Bool = true,
         mirrored: Bool,
         backgroundOnly: Bool = false,
         fillsBounds: Bool = true,
@@ -1855,6 +1874,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.item = item
         self.intensity = intensity
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
         self.fillsBounds = fillsBounds
@@ -1868,6 +1888,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             item: item,
             intensity: intensity,
             rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
             fillsBounds: fillsBounds,
@@ -1882,6 +1903,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             item: item,
             intensity: intensity,
             rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
             fillsBounds: fillsBounds,
@@ -1910,6 +1932,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var preparedCubeData: CameraPreparedLUTCube?
     private var intensity: Double = 1
     private var rotationAngle: CGFloat = 0
+    private var usesHorizonLevelRotation = true
     private var mirrored = false
     private var backgroundOnly = false
     private var latestBackgroundMask: CIImage?
@@ -1974,6 +1997,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         item: CameraLUTItem?,
         intensity: Double,
         rotationAngle: CGFloat = 0,
+        usesHorizonLevelRotation: Bool = true,
         mirrored: Bool = false,
         backgroundOnly: Bool = false,
         fillsBounds: Bool = false,
@@ -1982,7 +2006,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let driverChanged = self.sensorDriver !== sensorDriver
         renderLock.lock()
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
-        let transformChanged = self.rotationAngle != rotationAngle || self.mirrored != mirrored
+        let transformChanged = self.rotationAngle != rotationAngle
+            || self.usesHorizonLevelRotation != usesHorizonLevelRotation
+            || self.mirrored != mirrored
         let scopeChanged = self.backgroundOnly != backgroundOnly
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
@@ -1999,6 +2025,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let cubeByteCount = preparedCubeData?.rgbaFloatData.count ?? 0
         self.intensity = clampedIntensity
         self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
         if scopeChanged || transformChanged || driverChanged {
@@ -2113,8 +2140,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 matching: timestamp
               )?.pixelBuffer
             : nil
-        let segmentationRotation = sensorDriver?.orientationResolutionSnapshot
-            .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
+        let segmentationRotation = usesHorizonLevelRotation
+            ? sensorDriver?.orientationResolutionSnapshot
+                .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
+            : rotationAngle
         let segmentationMirrored = mirrored
         let segmentationGeneration = self.segmentationGeneration
         if shouldSegment { segmentationInFlight = true }
@@ -2180,8 +2209,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let item = item
         let preparedCubeData = preparedCubeData
         let intensity = intensity
-        let rotationAngle = sensorDriver?.orientationResolutionSnapshot
-            .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
+        let rotationAngle = usesHorizonLevelRotation
+            ? sensorDriver?.orientationResolutionSnapshot
+                .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
+            : rotationAngle
         let mirrored = mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
@@ -3416,7 +3447,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 
     var appliedHorizontalCenter: DualAspectCropCenter {
         guard lensConfiguration.sourcePolicy == .sharedSensorCrop else { return horizontalCenter }
-        return DualAspectCropCenter(x: horizontalCenter.x, y: 0)
+        return DualAspectCropCenter(x: horizontalCenter.x, y: 0.5)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -3577,7 +3608,7 @@ struct DualAspectPreviewLayout: Equatable {
             }
             return Self(verticalFrame: guide(ratio: 9.0 / 16.0, center: verticalCenter),
                         horizontalFrame: guide(ratio: 16.0 / 9.0,
-                                               center: CGPoint(x: horizontalCenter.x, y: 0)),
+                                               center: horizontalCenter),
                         sourceFrame: source)
         }
         let verticalSize = aspectFitSize(ratio: 9.0 / 16.0, in: available.size)

@@ -125,6 +125,10 @@ enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
         case .landscape: return "camera.orientation.landscape"
         }
     }
+
+    func usesHorizonLevelPreviewRotation(for mode: CameraMode) -> Bool {
+        self == .automatic && mode != .video && mode != .cinematic
+    }
 }
 
 enum CameraInterfaceOrientation: String, CaseIterable, Sendable {
@@ -1521,6 +1525,13 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
 }
 
 extension ShotGuideCaptureSettings {
+    mutating func enforcePortraitColorAdaptation() {
+        guard mode == .portrait else { return }
+        exposureControlMode = .automatic
+        whiteBalanceControlMode = .automatic
+        focusExposureLocked = false
+    }
+
     mutating func enforceAudioPolicy() {
         if mode == .timeLapse {
             includeAudio = false
@@ -1600,6 +1611,7 @@ extension ShotGuideCaptureSettings {
         aspectRatio = CameraAspectRatio(rawValue: selection.aspectRatio.rawValue) ?? .fourByThree
         hdrEnabled = selection.hdrEnabled
         includeAudio = selection.includeAudio
+        enforcePortraitColorAdaptation()
         if selection.mode == .cinematic || selection.mode == .spatialVideo {
             stabilization = .cinematic
         } else if !selection.stabilizationEnabled {

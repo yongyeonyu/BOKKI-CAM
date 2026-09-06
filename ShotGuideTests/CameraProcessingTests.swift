@@ -11,6 +11,20 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testSensorRAWReviewRequiresAppleProRAWDNGResult() {
+        XCTAssertTrue(SensorRAWReviewRenderer.shouldRender(
+            codec: .raw,
+            metadata: ["bayerRAW": "false", "appleProRAW": "true"]
+        ))
+        XCTAssertFalse(SensorRAWReviewRenderer.shouldRender(
+            codec: .raw,
+            metadata: ["bayerRAW": "true", "appleProRAW": "false"]
+        ))
+        XCTAssertFalse(SensorRAWReviewRenderer.shouldRender(
+            codec: .heif,
+            metadata: ["appleProRAW": "true"]
+        ))
+    }
     func testMultiCamSegmentMergePreservesCompatibleVideoAndHandlesFormatChanges() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MCSAV90501-\(UUID().uuidString)")
@@ -1621,13 +1635,14 @@ final class CameraProcessingTests: XCTestCase {
         _ = await engine.append(
             generation: 1,
             pixelBuffer: buffer,
-            yaw: 0.04,
+            yaw: 0.10,
             timestamp: 1.2
         )
         let output = try await engine.finish(generation: 1)
         let data = try XCTUnwrap(output?.data)
         XCTAssertGreaterThan(data.count, 100)
         XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8])
+        XCTAssertEqual(output?.pipeline, "core_image_strip_fallback")
     }
 
     func testPanoramaProgressDetectsDirectionSpeedAndLevel() async throws {
@@ -1653,6 +1668,30 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertTrue(progress.isMovingTooFast)
         XCTAssertTrue(progress.isOffLevel)
         XCTAssertLessThan(progress.alignmentConfidence, 1)
+        await engine.cancel(generation: 2)
+    }
+
+    func testPanoramaFirstFrameDoesNotEnterFastSweepRecovery() async throws {
+        let engine = PanoramaCaptureEngine()
+        let buffer = try makePixelBuffer(width: 64, height: 32)
+        await engine.start(generation: 1, yaw: 0)
+
+        let first = await engine.append(
+            generation: 1,
+            pixelBuffer: buffer,
+            yaw: 0.12,
+            timestamp: 10
+        )
+        let second = await engine.append(
+            generation: 1,
+            pixelBuffer: buffer,
+            yaw: 0.22,
+            timestamp: 10.2
+        )
+
+        XCTAssertFalse(first?.progress.isMovingTooFast == true)
+        XCTAssertFalse(second?.progress.isMovingTooFast == true)
+        XCTAssertEqual(second?.progress.acceptedFrameCount, 2)
         await engine.cancel(generation: 2)
     }
 
@@ -1751,7 +1790,7 @@ final class CameraProcessingTests: XCTestCase {
         let engine = PanoramaCaptureEngine()
         let buffer = try makePixelBuffer(width: 16, height: 8)
         let maximumFrameCount = Int(sgPanoramaMaximumFrameCount())
-        XCTAssertGreaterThanOrEqual(maximumFrameCount, 2)
+        XCTAssertEqual(maximumFrameCount, 18)
         await engine.start(generation: 1, yaw: 0)
 
         var update: PanoramaCaptureUpdate?

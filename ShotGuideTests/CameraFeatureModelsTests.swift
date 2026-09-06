@@ -28,16 +28,16 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
-    func testSharedDualAspectGuidesMapPortraitCenterAndPinHorizontalCropToBottom() throws {
+    func testSharedDualAspectGuidesMapPortraitCenterAndCenterHorizontalCrop() throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
         let first = DualAspectPreviewLayout.resolve(
             in: bounds, sharedSensor: true, sourceSize: CGSize(width: 1200, height: 1600),
-            verticalCenter: CGPoint(x: 0, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 0)
+            verticalCenter: CGPoint(x: 0, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 0.5)
         )
         let source = try XCTUnwrap(first.sourceFrame)
         XCTAssertEqual(first.verticalFrame.minX, source.minX, accuracy: 0.01)
         XCTAssertEqual(first.verticalFrame.height, source.height, accuracy: 0.01)
-        XCTAssertEqual(first.horizontalFrame.maxY, source.maxY, accuracy: 0.01)
+        XCTAssertEqual(first.horizontalFrame.midY, source.midY, accuracy: 0.01)
         XCTAssertEqual(first.horizontalFrame.width, source.width, accuracy: 0.01)
         XCTAssertEqual(first.verticalFrame.width / first.verticalFrame.height, 9.0 / 16.0, accuracy: 0.001)
         XCTAssertEqual(first.horizontalFrame.width / first.horizontalFrame.height, 16.0 / 9.0, accuracy: 0.001)
@@ -47,7 +47,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(second.sourceFrame, source)
         XCTAssertEqual(second.verticalFrame.maxX, source.maxX, accuracy: 0.01)
-        XCTAssertEqual(second.horizontalFrame.maxY, source.maxY, accuracy: 0.01)
+        XCTAssertEqual(second.horizontalFrame.minY, source.minY, accuracy: 0.01)
     }
 
     @MainActor
@@ -695,6 +695,28 @@ final class CameraFeatureModelsTests: XCTestCase {
         settings.applyModeSelection(selection)
         XCTAssertEqual(settings.frameRate, 30)
         XCTAssertEqual(settings.stabilization, .cinematic)
+
+        settings.exposureControlMode = .manual
+        settings.whiteBalanceControlMode = .manual
+        settings.focusExposureLocked = true
+        selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .portrait,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+        XCTAssertEqual(settings.exposureControlMode, .automatic)
+        XCTAssertEqual(settings.whiteBalanceControlMode, .automatic)
+        XCTAssertFalse(settings.focusExposureLocked)
+
+        var restoredPortrait = ShotGuideCaptureSettings.default
+        restoredPortrait.mode = .portrait
+        restoredPortrait.exposureControlMode = .manual
+        restoredPortrait.whiteBalanceControlMode = .locked
+        restoredPortrait.focusExposureLocked = true
+        restoredPortrait.enforcePortraitColorAdaptation()
+        XCTAssertEqual(restoredPortrait.exposureControlMode, .automatic)
+        XCTAssertEqual(restoredPortrait.whiteBalanceControlMode, .automatic)
+        XCTAssertFalse(restoredPortrait.focusExposureLocked)
     }
 
     func testCaptureGraphsKeepMovieOutputOutOfPhotoModes() {
@@ -2020,6 +2042,10 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraOrientationLock.portrait.rawValue, "portrait")
         XCTAssertEqual(CameraOrientationLock.landscape.rawValue, "landscape")
         XCTAssertEqual(CameraOrientationLock.allCases.count, 3)
+        XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .video))
+        XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .cinematic))
+        XCTAssertTrue(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .photo))
+        XCTAssertFalse(CameraOrientationLock.portrait.usesHorizonLevelPreviewRotation(for: .video))
     }
 
     func testCameraOrientationStateMapsInterfaceOrientationToVideoRotation() {
@@ -2249,7 +2275,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         var shared = configuration
         shared.horizontalCenter = DualAspectCropCenter(x: 0.2, y: 0.8)
-        XCTAssertEqual(shared.appliedHorizontalCenter, DualAspectCropCenter(x: 0.2, y: 0))
+        XCTAssertEqual(shared.appliedHorizontalCenter, DualAspectCropCenter(x: 0.2, y: 0.5))
         shared.lensConfiguration.sourcePolicy = .independentSensors
         XCTAssertEqual(shared.appliedHorizontalCenter, shared.horizontalCenter)
     }
@@ -2273,7 +2299,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         let sourceFrame = try! XCTUnwrap(liveSource.sourceFrame)
         XCTAssertEqual(liveSource.verticalFrame.minY, sourceFrame.minY, accuracy: 1)
         XCTAssertEqual(liveSource.verticalFrame.maxY, sourceFrame.maxY, accuracy: 1)
-        XCTAssertEqual(liveSource.horizontalFrame.maxY, sourceFrame.maxY, accuracy: 1)
+        XCTAssertEqual(liveSource.horizontalFrame.midY, sourceFrame.midY, accuracy: 1)
 
         let independent = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false)
         XCTAssertFalse(independent.verticalFrame.intersects(independent.horizontalFrame))
@@ -2464,6 +2490,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertGreaterThan(snapshot.peakHoldDecibels, -0.1)
         XCTAssertTrue(snapshot.isClipping)
         XCTAssertEqual(snapshot.updateSequence, 1)
+    }
+
+    func testSingleCameraAudioWaveformRouteFollowsCameraPosition() {
+        let front = CameraCaptureService.audioWaveformRoute(for: .front)
+        XCTAssertEqual(front.id, "single.front")
+        XCTAssertEqual(front.label, "전면 마이크")
+        XCTAssertFalse(front.isShared)
+
+        let back = CameraCaptureService.audioWaveformRoute(for: .back)
+        XCTAssertEqual(back.id, "single.back")
+        XCTAssertEqual(back.label, "후면 마이크")
+        XCTAssertFalse(back.isShared)
+
+        let shared = CameraCaptureService.audioWaveformRoute(for: .unspecified)
+        XCTAssertEqual(shared.id, "single.shared")
+        XCTAssertTrue(shared.isShared)
+    }
+
+    func testVideoAudioWaveformRejectsPreviousCameraRoute() {
+        let front = AudioWaveformSnapshot(
+            routeID: "single.front",
+            label: "전면 마이크",
+            samples: [],
+            rmsDecibels: -60,
+            peakDecibels: -60,
+            peakHoldDecibels: -60,
+            isClipping: false,
+            isShared: false,
+            presentationTime: 0,
+            updateSequence: 1
+        )
+
+        XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera([front], position: .front))
+        XCTAssertFalse(CameraCaptureController.audioWaveformsMatchVideoCamera([front], position: .back))
     }
 
     func testAudioWaveformMeterCapsAggregatePublicationRate() throws {

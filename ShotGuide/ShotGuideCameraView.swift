@@ -246,6 +246,8 @@ struct GuideEditorView: View {
                                 item: lut,
                                 intensity: camera.lutIntensity,
                                 rotationAngle: camera.videoRotationAngle,
+                                usesHorizonLevelRotation: camera.orientationLock
+                                    .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                                 mirrored: false,
                                 backgroundOnly: camera.settings.mode == .cinematic
                                     || camera.settings.mode == .portrait,
@@ -258,7 +260,8 @@ struct GuideEditorView: View {
                                 connectionGeneration: camera.singlePreviewGeneration,
                                 mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                                 rotationAngle: camera.videoRotationAngle,
-                                usesHorizonLevelRotation: camera.orientationLock == .automatic,
+                                usesHorizonLevelRotation: camera.orientationLock
+                                    .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                                 coordinateConverter: camera.previewCoordinateConverter
                             )
                         }
@@ -472,9 +475,11 @@ struct GuideEditorView: View {
                             width: safeWidth,
                             leading: safeLeading,
                             top: safeTop,
-                            height: safeContentHeight
+                            height: safeContentHeight,
+                            rotatesQuarterTurn: abs(cameraContentRotationDegrees) == 90
                         )
                     )
+                    .rotationEffect(.degrees(cameraContentRotationDegrees))
                     .zIndex(isCreatorPromptEditing ? 1 : 0)
                 }
 
@@ -732,6 +737,12 @@ struct GuideEditorView: View {
         }
         .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
             PhotoLibraryView()
+        }
+        .fullScreenCover(isPresented: sensorRAWReviewPresented, onDismiss: camera.resumePreview) {
+            if let review = camera.sensorRAWReview {
+                SensorRAWReviewView(review: review, onDone: camera.dismissSensorRAWReview)
+                    .onAppear(perform: camera.stop)
+            }
         }
         .modifier(CreatorResultHubPresenter(
             camera: camera,
@@ -1381,6 +1392,13 @@ struct GuideEditorView: View {
         )
     }
 
+    private var sensorRAWReviewPresented: Binding<Bool> {
+        Binding(
+            get: { camera.sensorRAWReview != nil },
+            set: { if !$0 { camera.dismissSensorRAWReview() } }
+        )
+    }
+
     private var diagnosticsSharePresented: Binding<Bool> {
         Binding(
             get: { camera.diagnosticsShareURL != nil },
@@ -1554,6 +1572,46 @@ struct GuideEditorView: View {
     }()
 }
 
+private struct SensorRAWReviewView: View {
+    let review: SensorRAWReview
+    let onDone: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Image(uiImage: review.image)
+                .resizable()
+                .scaledToFit()
+                .accessibilityLabel("Apple ProRAW DNG 리뷰")
+                .accessibilityIdentifier("shotguide.sensorRAW.review.image")
+        }
+        .safeAreaInset(edge: .top) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple ProRAW · DNG")
+                        .font(.headline)
+                    Text("\(review.nativeWidth) × \(review.nativeHeight) · 원본 RAW 리뷰")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button(action: onDone) {
+                    Image(systemName: "xmark")
+                        .font(.headline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("RAW 리뷰 닫기")
+                .accessibilityIdentifier("shotguide.sensorRAW.review.done")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .foregroundStyle(.white)
+            .background(.black.opacity(0.82))
+        }
+        .accessibilityIdentifier("shotguide.sensorRAW.review")
+    }
+}
+
 private struct CinematicSubjectOverlay: View {
     let subjects: [CinematicSubject]
     let coordinateConverter: CameraPreviewCoordinateConverter
@@ -1617,12 +1675,12 @@ private struct CameraLUTPickerView: View {
                                         }
                                     }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("Sensor RAW")
+                                    Text("Apple ProRAW")
                                         .font(.body.weight(.semibold))
                                     Text(
                                         sensorRAWAvailable
-                                            ? "Minimally processed Bayer RAW (DNG)"
-                                            : "Available in Photo mode on supported cameras"
+                                            ? "Apple image processing + editable RAW (DNG)"
+                                            : "Available on supported iPhone Pro models"
                                     )
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -1638,7 +1696,7 @@ private struct CameraLUTPickerView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!sensorRAWAvailable)
-                        .accessibilityLabel("Sensor RAW")
+                        .accessibilityLabel("Apple ProRAW")
                         .accessibilityValue(sensorRAWSelected ? cameraUIString("camera.value.selected") : "")
                         .accessibilityIdentifier("shotguide.lut.sensorRAW")
 
@@ -2153,12 +2211,16 @@ private struct CreatorPromptLayout: ViewModifier {
     let leading: CGFloat
     let top: CGFloat
     let height: CGFloat
+    let rotatesQuarterTurn: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if isEditing {
             content
-                .frame(width: width, height: height)
+                .frame(
+                    width: rotatesQuarterTurn ? height : width,
+                    height: rotatesQuarterTurn ? width : height
+                )
                 .position(x: leading + width / 2, y: top + height / 2)
         } else {
             content
@@ -3272,10 +3334,17 @@ private struct CameraAdvancedSettingsView: View {
                             onSelectFrameRate: camera.setDualAspectFrameRate,
                             onSetMirror: camera.setDualAspectMirror,
                             onSetOrientation: camera.setDualAspectOrientation
-                        )
+                    )
                         .disabled(camera.isRecording || camera.isBusy)
                     }
-                    .listRowInsets(EdgeInsets())
+                    .listRowInsets(
+                        EdgeInsets(
+                            top: CameraSettingsUIStyle.rowVerticalPadding,
+                            leading: 16,
+                            bottom: CameraSettingsUIStyle.rowVerticalPadding,
+                            trailing: 16
+                        )
+                    )
                 }
 
                 Section("Capture") {
@@ -3338,6 +3407,8 @@ private struct CameraAdvancedSettingsView: View {
                     Text("Unsupported modes are hidden. Framing guides appear only in the preview and are never composited into saved media.")
                 }
             }
+            .font(CameraSettingsUIStyle.rowFont)
+            .environment(\.defaultMinListRowHeight, CameraSettingsUIStyle.rowMinimumHeight)
             .navigationTitle("Camera Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3423,7 +3494,7 @@ private struct DualAspectLensPickerBar: View {
     let onSetOrientation: (CameraPhysicalOrientation, DualAspectPreviewPane) -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
             Menu {
                 ForEach(DualAspectSourcePolicy.allCases, id: \.rawValue) { policy in
                     Button {
@@ -3447,7 +3518,7 @@ private struct DualAspectLensPickerBar: View {
             .accessibilityLabel(dualAspectUIString("camera.dualAspect.source", fallback: "소스"))
             .accessibilityIdentifier("shotguide.dualAspect.sourcePolicy")
             .accessibilityValue(configuration.sourcePolicy.rawValue)
-            HStack(spacing: 10) {
+            HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 picker(
                     title: cameraUIString("camera.dualAspect.vertical"),
                     selectedID: configuration.verticalLensID,
@@ -3462,8 +3533,11 @@ private struct DualAspectLensPickerBar: View {
                 )
             }
         }
-        .padding(8)
-        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(CameraSettingsUIStyle.rowVerticalPadding)
+        .background(
+            .black.opacity(0.68),
+            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+        )
     }
 
     private func picker(
@@ -3472,7 +3546,7 @@ private struct DualAspectLensPickerBar: View {
         pane: DualAspectPreviewPane,
         videoOptions: [DualCaptureVideoOption]
     ) -> some View {
-        VStack(spacing: 5) {
+        VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
             Menu {
                 ForEach(options) { lens in
                     Button {
@@ -3584,18 +3658,20 @@ private struct DualAspectLensPickerBar: View {
     }
 
     private func menuLabel(title: String, value: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: CameraSettingsUIStyle.rowSpacing) {
             Text(title)
             Text(value).fontWeight(.semibold)
         }
-        .font(.caption2)
+        .font(CameraSettingsUIStyle.rowFont)
         .foregroundStyle(.white)
         .lineLimit(1)
         .minimumScaleFactor(0.65)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
-        .background(.white.opacity(0.16), in: Capsule())
+        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+        .background(
+            .white.opacity(0.16),
+            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+        )
     }
 
     private func frameRates(

@@ -125,6 +125,16 @@ private struct CameraVideoRulerOption: Hashable, Identifiable {
     }
 }
 
+enum CameraSettingsUIStyle {
+    static let sectionSpacing: CGFloat = 10
+    static let rowSpacing: CGFloat = 6
+    static let rowHorizontalPadding: CGFloat = 12
+    static let rowVerticalPadding: CGFloat = 10
+    static let rowMinimumHeight: CGFloat = 44
+    static let cornerRadius: CGFloat = 12
+    static let rowFont: Font = .caption.weight(.semibold)
+}
+
 private extension CaptureVideoResolution {
     var shortRulerLabel: String {
         guard !isAutomatic else { return "자동" }
@@ -739,10 +749,6 @@ struct CameraControlsView: View {
                 ? options[selectedVideoRulerIndex]
                 : nil
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(.white.opacity(0.42), lineWidth: 1)
-                    .frame(height: CameraUIControlMetrics.resolutionRulerHeight)
-
                 ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                     let isSelected = option == selectedOption
                     VStack(spacing: 1) {
@@ -1006,7 +1012,7 @@ struct CameraControlsView: View {
 
     private func expandedPanel(maxHeight: CGFloat) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 14) {
+            VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 settingMenu(
                     title: cameraUIString("camera.control.orientation"),
                     value: cameraUIString(orientationLock.localizationKey)
@@ -1063,7 +1069,7 @@ struct CameraControlsView: View {
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
-                    HStack(spacing: 12) {
+                    HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                         adjustmentTile(
                             title: cameraUIString("camera.control.exposure"),
                             value: exposureText,
@@ -1101,18 +1107,12 @@ struct CameraControlsView: View {
                 ) {
                     gridSelectionMenuItems
                 }
-                Button(action: onAdvancedSettings) {
-                    Label("고급 설정", systemImage: "gearshape")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                }
-                .buttonStyle(.bordered)
-                Button(action: onDiagnostics) {
-                    Label(cameraUIString("camera.diagnostics.save"), systemImage: "icloud.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                }
-                .buttonStyle(.bordered)
+                actionButton(title: "고급 설정", symbol: "gearshape", action: onAdvancedSettings)
+                actionButton(
+                    title: cameraUIString("camera.diagnostics.save"),
+                    symbol: "icloud.and.arrow.up",
+                    action: onDiagnostics
+                )
                 .accessibilityIdentifier("button.camera.export_diagnostics")
             }
             .padding(.horizontal, 18)
@@ -1126,8 +1126,8 @@ struct CameraControlsView: View {
     }
 
     private var photoCameraControls: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
+        VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
+            HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 if currentLightSupported {
                     Button(action: cycleLightMode) {
                         Label(cameraUIString("camera.control.flash"), systemImage: lightEnabled ? "bolt.fill" : "bolt.slash")
@@ -2054,7 +2054,11 @@ struct CameraControlsView: View {
             .overlay(alignment: .top) {
                 if showsResolutionRuler {
                     videoResolutionRuler
-                        .offset(y: -CameraUIControlMetrics.resolutionRulerHeight - CameraUIControlMetrics.captureRailGap)
+                        .offset(
+                            y: -CameraUIControlMetrics.resolutionRulerHeight
+                                - CameraUIControlMetrics.resolutionRulerTickSpacing / 2
+                                - CameraUIControlMetrics.captureRailGap
+                        )
                 }
             }
         }
@@ -2282,32 +2286,37 @@ struct CameraControlsView: View {
         action: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
             Button(action: action) {
                 Label {
                     Text("\(title)  \(value)")
-                        .font(.caption.weight(.semibold))
+                        .font(CameraSettingsUIStyle.rowFont)
                 } icon: {
                     Image(systemName: symbol)
                 }
             }
             content()
         }
-        .padding(10)
+        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
+        .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            .white.opacity(0.1),
+            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+        )
     }
 
     private func compactToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             Label(title, systemImage: symbol)
                 .labelStyle(.titleAndIcon)
-                .font(.caption2.weight(.semibold))
+                .font(CameraSettingsUIStyle.rowFont)
                 .lineLimit(2)
                 .minimumScaleFactor(0.75)
         }
         .toggleStyle(.button)
         .tint(.yellow)
+        .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
         .accessibilityLabel(title)
     }
 
@@ -2322,10 +2331,14 @@ struct CameraControlsView: View {
     private func actionButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .font(CameraSettingsUIStyle.rowFont)
+                .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+                .background(
+                    .white.opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+                )
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
     }
 
@@ -2354,26 +2367,25 @@ struct CameraControlsView: View {
         }
 
         var body: some View {
-            VStack(spacing: 6) {
+            VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
                 Button {
                     withAnimation(.snappy(duration: 0.18)) {
                         isPresented.toggle()
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(title)
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.66))
-                            Text(value)
-                                .font(.caption.weight(.semibold))
-                        }
+                    HStack(spacing: CameraSettingsUIStyle.rowSpacing) {
+                        Text(title)
+                            .foregroundStyle(.white.opacity(0.66))
                         Spacer(minLength: 0)
+                        Text(value)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Image(systemName: isPresented ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.bold))
                             .foregroundStyle(.white.opacity(0.72))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .font(CameraSettingsUIStyle.rowFont)
+                    .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
+                    .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -2384,14 +2396,21 @@ struct CameraControlsView: View {
                             content()
                         }
                         .padding(8)
+                        .font(CameraSettingsUIStyle.rowFont)
                     }
                     .frame(maxHeight: 240)
-                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(
+                        Color.black.opacity(0.72),
+                        in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+                    )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .foregroundStyle(.white)
-            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                .white.opacity(0.1),
+                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+            )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(title), \(value)")
         }
