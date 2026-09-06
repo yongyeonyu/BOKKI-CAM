@@ -107,7 +107,7 @@ struct RacingHUDMapSurface: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     } else {
-                        Text("GPS 레이더")
+                        Text("GPS radar")
                             .font(.system(size: 8, weight: .semibold))
                     }
 
@@ -123,7 +123,7 @@ struct RacingHUDMapSurface: View {
             }
 
             if location == nil {
-                Text("GPS 대기")
+                Text("Waiting for GPS")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
@@ -133,8 +133,8 @@ struct RacingHUDMapSurface: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("shotguide.ride.hud.map")
-        .accessibilityLabel(forceRadar || !mapAvailable ? "GPS 레이더 지도" : "OpenFreeMap 주행 지도")
-        .accessibilityValue(location == nil ? "GPS 대기" : headingText)
+        .accessibilityLabel(forceRadar || !mapAvailable ? "GPS radar map" : "OpenFreeMap driving map")
+        .accessibilityValue(location == nil ? "Waiting for GPS" : headingText)
     }
 
     private var headingText: String {

@@ -243,7 +243,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
                 self.requestID = nil
             }
             self.generation &+= 1
-            self.state = .failed("사진을 불러오는 시간이 초과되었습니다.")
+            self.state = .failed("Timed out while loading the photo.")
             CameraDiagnostics.shared.record("photo_library_image_timeout")
         }
 
@@ -291,7 +291,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
                     self.image = image
                     self.state = degraded ? .loading(progress: nil) : .loaded
                 } else if !degraded {
-                    self.state = .failed("사진을 불러오지 못했습니다.")
+                    self.state = .failed("Could not load the photo.")
                     CameraDiagnostics.shared.record("photo_library_image_failed", fields: [
                         "reason": "empty_result"
                     ])
@@ -361,7 +361,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
                 self.requestID = nil
             }
             self.generation &+= 1
-            self.state = .failed("비디오를 불러오는 시간이 초과되었습니다.")
+            self.state = .failed("Timed out while loading the video.")
             CameraDiagnostics.shared.record("photo_library_video_timeout")
         }
 
@@ -421,7 +421,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
                     return
                 }
                 guard let avAsset else {
-                    self.state = .failed("비디오를 불러오지 못했습니다.")
+                    self.state = .failed("Could not load the video.")
                     CameraDiagnostics.shared.record("photo_library_video_failed", fields: [
                         "reason": "empty_result"
                     ])
@@ -544,20 +544,20 @@ struct PhotoLibraryView: View {
     private var content: some View {
         switch store.accessState {
         case .checking:
-            ProgressView("사진 보관함 확인 중")
+            ProgressView("Checking Photos library")
                 .tint(.white)
                 .foregroundStyle(.white)
         case .denied:
-            accessMessage(title: "사진 접근이 꺼져 있음", detail: "설정에서 ShotGuide의 사진 접근을 허용하세요.")
+            accessMessage(title: "Photos access is off", detail: "Allow ShotGuide to access Photos in Settings.")
         case .restricted:
-            accessMessage(title: "사진 접근이 제한됨", detail: "기기 관리 정책에서 사진 접근을 허용해야 합니다.")
+            accessMessage(title: "Photos access is restricted", detail: "Device management policy must allow Photos access.")
         case .authorized, .limited:
             if let systemPickedImage {
                 systemPickedViewer(image: systemPickedImage)
             } else if let systemPickedPlayer {
                 systemPickedViewer(player: systemPickedPlayer)
             } else if store.assets.isEmpty {
-                accessMessage(title: "사진과 비디오가 없음", detail: "기기 사진 앱에 저장된 항목이 여기에 표시됩니다.")
+                accessMessage(title: "No photos or videos", detail: "Items saved in the Photos app on this device appear here.")
             } else {
                 viewer
             }
@@ -604,9 +604,9 @@ struct PhotoLibraryView: View {
                 }
 
                 HStack {
-                    Button("완료") { close() }
+                    Button("Done") { close() }
                         .font(.body.weight(.semibold))
-                        .accessibilityHint("사진 보관함을 닫습니다")
+                        .accessibilityHint("Closes the Photos library")
                         .accessibilityIdentifier("shotguide.photo.library.close")
                     Spacer()
                     PhotosPicker(
@@ -616,8 +616,8 @@ struct PhotoLibraryView: View {
                     ) {
                         Image(systemName: "photo.on.rectangle")
                     }
-                    .accessibilityLabel("시스템 사진에서 선택")
-                    .accessibilityHint("기본 사진 보관함에서 사진 또는 비디오를 엽니다")
+                    .accessibilityLabel("Choose from Photos")
+                    .accessibilityHint("Opens a photo or video from the Photos library")
                     Text("\(selection + 1) / \(store.assets.count)")
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.85))
@@ -742,7 +742,7 @@ struct PhotoLibraryView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button("완료") { close() }
+            Button("Done") { close() }
                 .font(.body.weight(.semibold))
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -757,7 +757,7 @@ struct PhotoLibraryView: View {
             VideoPlayer(player: player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onAppear { player.play() }
-            Button("완료") { close() }
+            Button("Done") { close() }
                 .font(.body.weight(.semibold))
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -832,7 +832,7 @@ struct PhotoLibraryView: View {
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.72))
                 .multilineTextAlignment(.center)
-            Button("닫기") { dismiss() }
+            Button("Close") { dismiss() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("shotguide.photo.library.close")
             PhotosPicker(
@@ -840,7 +840,7 @@ struct PhotoLibraryView: View {
                 matching: .any(of: [.images, .videos]),
                 photoLibrary: .shared()
             ) {
-                Label("시스템 사진에서 선택", systemImage: "photo.badge.plus")
+                Label("Choose from Photos", systemImage: "photo.badge.plus")
             }
             .buttonStyle(.bordered)
         }
@@ -934,7 +934,7 @@ private struct PhotoLibraryImagePage: View {
             }
         }
         .onDisappear { loader.cancel() }
-        .accessibilityLabel("사진")
+        .accessibilityLabel("Photo")
     }
 }
 
@@ -995,7 +995,7 @@ private struct PhotoLibraryVideoPage: View {
             }
         }
         .onDisappear { loader.stop() }
-        .accessibilityLabel("비디오")
+        .accessibilityLabel("Video")
     }
 }
 
@@ -1010,7 +1010,7 @@ private struct PhotoLibraryRetryView: View {
             Text(message)
                 .font(.footnote)
                 .multilineTextAlignment(.center)
-            Button("다시 시도", action: retry)
+            Button("Try Again", action: retry)
                 .buttonStyle(.bordered)
         }
         .foregroundStyle(.white.opacity(0.9))
@@ -1027,10 +1027,10 @@ private struct PhotoLibraryLoadProgressView: View {
                 ProgressView(value: progress)
                     .tint(.white)
                     .frame(width: 160)
-                Text("iCloud에서 불러오는 중 \(Int(progress * 100))%")
+                Text("Loading from iCloud \(Int(progress * 100))%")
             } else {
                 ProgressView().tint(.white)
-                Text("iCloud에서 불러오는 중")
+                Text("Loading from iCloud")
             }
         }
         .font(.footnote)

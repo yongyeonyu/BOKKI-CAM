@@ -9,8 +9,14 @@ import Foundation
 import PhotosUI
 import SwiftUI
 
+private let cameraEnglishBundle: Bundle = {
+    guard let path = Bundle.main.path(forResource: "en", ofType: "lproj"),
+          let bundle = Bundle(path: path) else { return .main }
+    return bundle
+}()
+
 func cameraUIString(_ key: String) -> String {
-    String(localized: String.LocalizationValue(key))
+    cameraEnglishBundle.localizedString(forKey: key, value: key, table: nil)
 }
 
 extension CameraMode {
@@ -112,19 +118,6 @@ private struct ModePickerCenterPreferenceKey: PreferenceKey {
     }
 }
 
-private struct CameraVideoRulerOption: Hashable, Identifiable {
-    let resolution: CaptureVideoResolution
-    let frameRate: Double
-
-    var id: String {
-        "\(resolution.rawValue)-\(Int(frameRate))"
-    }
-
-    var displayLabel: String {
-        "\(resolution.shortRulerLabel) \(Int(frameRate))"
-    }
-}
-
 enum CameraSettingsUIStyle {
     static let sectionSpacing: CGFloat = 10
     static let rowSpacing: CGFloat = 6
@@ -221,6 +214,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
                 .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
         }
         .buttonStyle(.plain)
+        .foregroundStyle(.white)
         .popover(
             isPresented: $isPresented,
             attachmentAnchor: .rect(.bounds),
@@ -257,24 +251,6 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
     }
 }
 
-extension CaptureVideoResolution {
-    var isHDOrLower: Bool {
-        !isAutomatic && max(width, height) <= 1_280 && min(width, height) <= 720
-    }
-}
-
-private extension CaptureVideoResolution {
-    var shortRulerLabel: String {
-        guard !isAutomatic else { return "자동" }
-        switch max(width, height) {
-        case 3_840...: return "4K"
-        case 1_920...: return "1080p"
-        case 1_280...: return "720p"
-        default: return "\(max(width, height))p"
-        }
-    }
-}
-
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -293,11 +269,6 @@ struct CameraControlsView: View {
     @State private var modePickerLastPredictedEndTranslation: CGSize = .zero
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
-    @State private var videoRulerDragOffset: CGFloat = 0
-    @State private var videoRulerBaseIndex: Int?
-    @State private var videoRulerDragging = false
-    @State private var isVideoFormatPickerPresented = false
-    @State private var isLowVideoResolutionSectionExpanded = false
     @State private var isGridSelectionPopoverPresented = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
@@ -531,7 +502,7 @@ struct CameraControlsView: View {
         .buttonStyle(.plain)
         .frame(width: 38, height: 38)
         .accessibilityIdentifier("shotguide.resource.status")
-        .accessibilityLabel("기기 상태")
+        .accessibilityLabel("Device status")
         .accessibilityValue(resourceHealth.accessibilityValue)
     }
 
@@ -553,7 +524,7 @@ struct CameraControlsView: View {
             .frame(width: 8, height: 8)
             .overlay(Circle().stroke(.black.opacity(0.35), lineWidth: 1))
             .frame(width: 8, height: 38)
-            .accessibilityLabel("카메라 사용 중")
+            .accessibilityLabel("Camera ready")
             .accessibilityIdentifier("shotguide.camera.captureReady")
     }
 
@@ -571,24 +542,21 @@ struct CameraControlsView: View {
     }
 
     private var dualVideoSummaryControl: some View {
-        videoFormatPopoverButton {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(dualVideoSummaryLine(for: .front))
-                Text(dualVideoSummaryLine(for: .back))
-            }
-            .font(.caption2.weight(.semibold).monospacedDigit())
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-            .padding(.horizontal, 8)
-            .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
+        VStack(alignment: .leading, spacing: 1) {
+            Text(dualVideoSummaryLine(for: .front))
+            Text(dualVideoSummaryLine(for: .back))
         }
+        .font(.caption2.weight(.semibold).monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .padding(.horizontal, 8)
+        .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
         .accessibilityIdentifier("camera.dual.video.format.summary")
         .accessibilityLabel(
             "\(cameraUIString("camera.accessibility.videoFormat")), "
                 + "\(dualVideoSummaryLine(for: .front)), "
                 + "\(dualVideoSummaryLine(for: .back))"
         )
-        .accessibilityHint("카메라별 영상 포맷 설정을 엽니다.")
     }
 
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
@@ -646,17 +614,6 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.photoFormat.codec.\(codec.rawValue)")
                 }
             }
-            Section(cameraUIString("camera.menu.resolution")) {
-                ForEach(availablePhotoResolutions, id: \.self) { resolution in
-                    Button {
-                        settings.photoResolution = resolution
-                        notifySettingsChanged()
-                    } label: {
-                        Label(photoResolutionLabel(resolution), systemImage: settings.photoResolution == resolution ? "checkmark" : "")
-                    }
-                    .accessibilityIdentifier("shotguide.camera.photoFormat.resolution.\(resolution.rawValue)")
-                }
-            }
         } label: {
             (
                 Text(photoCodecTitle)
@@ -670,241 +627,20 @@ struct CameraControlsView: View {
                 .padding(.horizontal, 8)
                 .frame(width: topFormatControlWidth, height: 38)
         }
-        .disabled(availablePhotoCodecs.isEmpty && availablePhotoResolutions.isEmpty)
+        .disabled(availablePhotoCodecs.isEmpty)
         .accessibilityLabel("\(cameraUIString("camera.accessibility.photoFormat")), \(photoFormatTitle)")
     }
 
     private var videoFormatControl: some View {
-        videoFormatPopoverButton {
-            Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
-                .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .allowsTightening(true)
-                .padding(.horizontal, 8)
-                .frame(width: topFormatControlWidth, height: 38)
-        }
-        .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
+        Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
+            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .allowsTightening(true)
+            .padding(.horizontal, 8)
+            .frame(width: topFormatControlWidth, height: 38)
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
-    }
-
-    private func videoFormatPopoverButton<Label: View>(
-        @ViewBuilder label: @escaping () -> Label
-    ) -> some View {
-        Button {
-            isVideoFormatPickerPresented.toggle()
-        } label: {
-            label()
-        }
-        .buttonStyle(.plain)
-        .popover(
-            isPresented: $isVideoFormatPickerPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .top
-        ) {
-            videoFormatPickerContent
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private var videoFormatPickerContent: some View {
-        CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
-            if mode.usesMultiCamSession {
-                dualVideoFormatPickerSection
-            } else {
-                singleVideoFormatPickerSection
-            }
-        }
-        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
-        .accessibilityIdentifier("shotguide.camera.videoFormat.options")
-        .foregroundStyle(.white)
-        .background(Color.black.opacity(0.94))
-    }
-
-    private var singleVideoFormatPickerSection: some View {
-        Group {
-            formatPickerHeader(cameraUIString("camera.menu.resolution"))
-            videoResolutionMenuContent(
-                resolutions: videoResolutionChoices,
-                selected: settings.videoResolution,
-                identifierPrefix: "shotguide.camera.videoFormat.resolution"
-            ) { resolution in
-                    setVideoResolution(resolution)
-                    isVideoFormatPickerPresented = false
-            }
-            Divider().padding(.vertical, 4)
-            formatPickerHeader(cameraUIString("camera.menu.frameRate"))
-            ForEach(videoFrameRateChoices, id: \.self) { frameRate in
-                formatPickerButton(
-                    "\(Int(frameRate)) FPS",
-                    identifier: "shotguide.camera.videoFormat.fps.\(Int(frameRate))",
-                    selected: abs(settings.frameRate - frameRate) < 0.1
-                ) {
-                    settings.frameRate = frameRate
-                    notifySettingsChanged()
-                }
-            }
-        }
-    }
-
-    private var dualVideoFormatPickerSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            dualVideoFormatPickerRow(for: .front)
-            Divider()
-            dualVideoFormatPickerRow(for: .back)
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private func dualVideoFormatPickerRow(for side: DualCaptureCameraSide) -> some View {
-        HStack(spacing: 6) {
-            Text(cameraUIString(
-                side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
-            ))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.72))
-            .frame(width: 36, alignment: .leading)
-
-            settingMenu(
-                title: cameraUIString("camera.menu.resolution"),
-                value: dualResolutionTitle(for: side),
-                dismissOnContentTap: false
-            ) {
-                videoResolutionMenuContent(
-                    resolutions: dualOptions(for: side).map(\.resolution),
-                    selected: dualResolution(for: side),
-                    identifierPrefix: "shotguide.camera.videoFormat.\(side.rawValue).resolution"
-                ) { resolution in
-                    setDualResolution(resolution, side: side)
-                }
-            }
-            .accessibilityIdentifier("shotguide.camera.videoFormat.\(side.rawValue).resolution")
-
-            settingMenu(
-                title: cameraUIString("camera.menu.fps"),
-                value: dualFrameRateTitle(for: side)
-            ) {
-                ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
-                    Button("\(Int(frameRate)) FPS") {
-                        setDualFrameRate(frameRate, side: side)
-                    }
-                    .accessibilityIdentifier(
-                        "shotguide.camera.videoFormat.\(side.rawValue).fps.\(Int(frameRate))"
-                    )
-                }
-            }
-            .accessibilityIdentifier("shotguide.camera.videoFormat.\(side.rawValue).fps")
-        }
-    }
-
-    private func formatPickerHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.68))
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
-    }
-
-    private func formatPickerButton(
-        _ title: String,
-        identifier: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            action()
-            isVideoFormatPickerPresented = false
-        } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                if selected { Image(systemName: "checkmark") }
-            }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-    }
-
-    private struct VideoResolutionGroups {
-        let standard: [CaptureVideoResolution]
-        let low: [CaptureVideoResolution]
-    }
-
-    private func videoResolutionGroups(
-        _ resolutions: [CaptureVideoResolution]
-    ) -> VideoResolutionGroups {
-        let unique = CaptureVideoResolution.sortedUnique(resolutions)
-        return VideoResolutionGroups(
-            standard: unique.filter { !$0.isHDOrLower },
-            low: unique.filter(\.isHDOrLower)
-        )
-    }
-
-    private func videoResolutionMenuContent(
-        resolutions: [CaptureVideoResolution],
-        selected: CaptureVideoResolution,
-        identifierPrefix: String,
-        action: @escaping (CaptureVideoResolution) -> Void
-    ) -> some View {
-        let groups = videoResolutionGroups(resolutions)
-        return Group {
-            ForEach(groups.standard, id: \.self) { resolution in
-                Button {
-                    action(resolution)
-                } label: {
-                    HStack {
-                        Text(videoResolutionLabel(resolution))
-                        Spacer()
-                        if selected == resolution { Image(systemName: "checkmark") }
-                    }
-                }
-                .accessibilityIdentifier("\(identifierPrefix).\(resolution.rawValue)")
-            }
-
-            if !groups.low.isEmpty {
-                Button {
-                    isLowVideoResolutionSectionExpanded.toggle()
-                } label: {
-                    HStack {
-                        Text("…")
-                        Spacer()
-                        Image(systemName: isLowVideoResolutionSectionExpanded ? "chevron.up" : "chevron.down")
-                    }
-                }
-                .accessibilityLabel("낮은 해상도 펼치기")
-                .accessibilityValue(
-                    groups.low.contains(selected)
-                        ? "\(videoResolutionLabel(selected)) 선택됨"
-                        : (isLowVideoResolutionSectionExpanded ? "펼침" : "접힘")
-                )
-                .accessibilityIdentifier("\(identifierPrefix).low")
-
-                if isLowVideoResolutionSectionExpanded {
-                    ForEach(groups.low, id: \.self) { resolution in
-                        Button {
-                            action(resolution)
-                        } label: {
-                            HStack {
-                                Text(videoResolutionLabel(resolution))
-                                Spacer()
-                                if selected == resolution { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .accessibilityIdentifier("\(identifierPrefix).\(resolution.rawValue)")
-                    }
-                }
-            }
-
-            if groups.standard.isEmpty && groups.low.isEmpty {
-                Text("사용할 수 없음")
-                    .foregroundStyle(.white.opacity(0.68))
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
-        }
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -915,209 +651,9 @@ struct CameraControlsView: View {
         return codecs
     }
 
-    private var availablePhotoResolutions: [CapturePhotoResolution] {
-        capability.supportedPhotoResolutions
-    }
-
-    private var availableVideoResolutions: [CaptureVideoResolution] {
-        CaptureVideoResolution.sortedUnique(activeCameraFormats.filter(formatSupportsCurrentMode).map {
-            CaptureVideoResolution(width: $0.width, height: $0.height)
-        })
-    }
-
-    private var videoResolutionChoices: [CaptureVideoResolution] {
-        if mode.usesMultiCamSession {
-            return CaptureVideoResolution.sortedUnique(dualVideoOptions.map(\.resolution))
-        }
-        return availableVideoResolutions
-    }
-
-    private var allVideoRulerOptions: [CameraVideoRulerOption] {
-        guard mode == .slowMotion || mode == .timeLapse else { return [] }
-        let frameRates: [Double] = mode == .slowMotion ? [120, 240] : [30]
-        let options = activeCameraFormats.flatMap { format in
-            frameRates.compactMap { frameRate -> CameraVideoRulerOption? in
-                guard format.minimumFrameRate <= frameRate,
-                      format.maximumFrameRate >= frameRate else { return nil }
-                return CameraVideoRulerOption(
-                    resolution: CaptureVideoResolution(width: format.width, height: format.height),
-                    frameRate: frameRate
-                )
-            }
-        }
-        let unique = Array(Set(options)).sorted {
-            if $0.resolution.pixelCount != $1.resolution.pixelCount {
-                return $0.resolution.pixelCount < $1.resolution.pixelCount
-            }
-            return $0.frameRate < $1.frameRate
-        }
-        return unique
-    }
-
-    private var videoRulerOptions: [CameraVideoRulerOption] {
-        allVideoRulerOptions.filter { !$0.resolution.isHDOrLower }
-    }
-
-    private var lowVideoRulerOptions: [CameraVideoRulerOption] {
-        allVideoRulerOptions.filter { $0.resolution.isHDOrLower }
-    }
-
-    private var selectedVideoRulerOption: CameraVideoRulerOption? {
-        videoRulerOptions.first(where: {
-            $0.resolution == settings.videoResolution
-                && abs($0.frameRate - settings.frameRate) < 0.1
-        })
-    }
-
-    private var selectedLowVideoRulerOption: CameraVideoRulerOption? {
-        lowVideoRulerOptions.first(where: {
-            $0.resolution == settings.videoResolution
-                && abs($0.frameRate - settings.frameRate) < 0.1
-        })
-    }
-
-    private var selectedVideoRulerIndex: Int {
-        videoRulerOptions.firstIndex(where: {
-            $0.resolution == settings.videoResolution
-                && abs($0.frameRate - settings.frameRate) < 0.1
-        }) ?? 0
-    }
-
     private var videoCodecChoices: [CaptureVideoCodec] {
         mode == .timeLapse ? [.hevc] : capability.supportedVideoCodecs
     }
-
-    private var videoFrameRateChoices: [Double] {
-        guard mode.usesMultiCamSession else { return availableFrameRates }
-        let selectedResolution = settings.videoResolution
-        let supportedRates = dualVideoOptions
-            .filter { selectedResolution.isAutomatic || $0.resolution == selectedResolution }
-            .map(\.frameRate)
-        return Array(Set(supportedRates)).sorted()
-    }
-
-    private func setVideoResolution(_ resolution: CaptureVideoResolution) {
-        settings.videoResolution = resolution
-        let supportedRates = videoFrameRateChoices
-        if !supportedRates.contains(settings.frameRate), let replacement = supportedRates.max() {
-            settings.frameRate = replacement
-        }
-        notifySettingsChanged()
-    }
-
-    private func selectVideoRulerOption(_ option: CameraVideoRulerOption) {
-        guard mode == .slowMotion || mode == .timeLapse else { return }
-        guard videoRulerOptions.contains(option) else { return }
-        settings.videoResolution = option.resolution
-        settings.frameRate = option.frameRate
-        notifySettingsChanged()
-    }
-
-    private var videoResolutionRuler: some View {
-        let options = videoRulerOptions
-        return GeometryReader { proxy in
-            let baseIndex = videoRulerBaseIndex ?? selectedVideoRulerIndex
-            let hasLowResolutions = !lowVideoRulerOptions.isEmpty
-            let selectedOption = selectedVideoRulerOption
-            ZStack {
-                ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                    let isSelected = option == selectedOption
-                    VStack(spacing: 1) {
-                        Text(option.displayLabel)
-                            .font(.system(size: 11, weight: isSelected ? .bold : .medium).monospacedDigit())
-                            .foregroundStyle(isSelected ? .yellow : .white.opacity(0.72))
-                            .lineLimit(1)
-                        Capsule()
-                            .fill(isSelected ? Color.yellow : Color.white.opacity(0.58))
-                            .frame(width: 1, height: isSelected ? 8 : 5)
-                    }
-                    .frame(width: CameraUIControlMetrics.resolutionRulerTickSpacing * 8)
-                    .position(
-                        x: proxy.size.width / 2
-                            + CGFloat(index - baseIndex) * CameraUIControlMetrics.resolutionRulerTickSpacing * 8
-                            + videoRulerDragOffset,
-                        y: proxy.size.height / 2
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectVideoRulerOption(option) }
-                }
-
-                Rectangle()
-                    .fill(.yellow)
-                    .frame(width: 2, height: CameraUIControlMetrics.resolutionRulerHeight - 4)
-                    .allowsHitTesting(false)
-
-                if hasLowResolutions {
-                    Button(action: openLowVideoResolutionPicker) {
-                        Text("…")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.yellow)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .position(
-                        x: max(22, proxy.size.width - 22),
-                        y: proxy.size.height / 2
-                    )
-                    .accessibilityLabel("낮은 해상도 펼치기")
-                    .accessibilityIdentifier("shotguide.camera.videoFormatRuler.low")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        if !videoRulerDragging {
-                            videoRulerDragging = true
-                            videoRulerBaseIndex = selectedVideoRulerIndex
-                        }
-                        videoRulerDragOffset = value.translation.width
-                        updateVideoRulerSelection(value.translation.width)
-                    }
-                    .onEnded { _ in
-                        withAnimation(.snappy(duration: 0.18)) {
-                            videoRulerDragOffset = 0
-                            videoRulerBaseIndex = nil
-                            videoRulerDragging = false
-                        }
-                    }
-            )
-        }
-        .frame(height: 44)
-        .offset(y: -(44 - CameraUIControlMetrics.resolutionRulerHeight) / 2)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("shotguide.camera.videoFormatRuler")
-        .accessibilityLabel("해상도 및 프레임 레이트")
-        .accessibilityValue(
-            selectedVideoRulerOption?.displayLabel
-                ?? selectedLowVideoRulerOption.map { "\($0.displayLabel) · 낮은 해상도" }
-                ?? "사용할 수 없음"
-        )
-    }
-
-    private func updateVideoRulerSelection(_ translation: CGFloat) {
-        guard let baseIndex = videoRulerBaseIndex, !videoRulerOptions.isEmpty else { return }
-        let stride = CameraUIControlMetrics.resolutionRulerTickSpacing * 8
-        let index = min(
-            max(Int((CGFloat(baseIndex) - translation / stride).rounded()), 0),
-            videoRulerOptions.count - 1
-        )
-        selectVideoRulerOption(videoRulerOptions[index])
-    }
-
-    private func openLowVideoResolutionPicker() {
-        guard !lowVideoRulerOptions.isEmpty else { return }
-        isLowVideoResolutionSectionExpanded = true
-        isVideoFormatPickerPresented = true
-    }
-
-    private func dualOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
-        side == .front ? dualFrontVideoOptions : dualBackVideoOptions
-    }
-
     private func dualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
         side == .front ? settings.dualFrontVideoResolution : settings.dualBackVideoResolution
     }
@@ -1148,106 +684,6 @@ struct CameraControlsView: View {
             return "\(requested)"
         }
         return "\(requested) → \(Int(applied))"
-    }
-
-    private var sharedDualFormatTitle: String {
-        guard dualResolution(for: .front) == dualResolution(for: .back),
-              abs(dualFrameRate(for: .front) - dualFrameRate(for: .back)) < 0.1 else {
-            return cameraUIString("camera.value.individual")
-        }
-        return "\(videoResolutionLabel(dualResolution(for: .front))) · \(Int(dualFrameRate(for: .front))) FPS"
-    }
-
-    private func dualVideoOptionTitle(_ option: DualCaptureVideoOption) -> String {
-        "\(videoResolutionLabel(option.resolution)) · \(Int(option.frameRate)) FPS"
-    }
-
-    private var sharedDualVideoOptionMenuContent: some View {
-        let standard = dualVideoOptions.filter { !$0.resolution.isHDOrLower }
-        let low = dualVideoOptions.filter(\.resolution.isHDOrLower)
-        return Group {
-            ForEach(standard, id: \.self) { option in
-                Button(dualVideoOptionTitle(option)) {
-                    setSharedDualVideoOption(option)
-                }
-                .accessibilityIdentifier(
-                    "shotguide.camera.videoFormat.shared.\(option.resolution.rawValue).\(Int(option.frameRate))"
-                )
-            }
-
-            if !low.isEmpty {
-                Button("…") {
-                    isLowVideoResolutionSectionExpanded.toggle()
-                }
-                .accessibilityLabel("낮은 해상도 펼치기")
-                .accessibilityValue(isLowVideoResolutionSectionExpanded ? "펼침" : "접힘")
-                .accessibilityIdentifier("shotguide.camera.videoFormat.shared.low")
-
-                if isLowVideoResolutionSectionExpanded {
-                    ForEach(low, id: \.self) { option in
-                        Button(dualVideoOptionTitle(option)) {
-                            setSharedDualVideoOption(option)
-                        }
-                        .accessibilityIdentifier(
-                            "shotguide.camera.videoFormat.shared.\(option.resolution.rawValue).\(Int(option.frameRate))"
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private func setSharedDualVideoOption(_ option: DualCaptureVideoOption) {
-        var updated = settings
-        updated.videoResolution = option.resolution
-        updated.frameRate = option.frameRate
-        updated.dualFrontVideoResolution = option.resolution
-        updated.dualFrontFrameRate = option.frameRate
-        updated.dualBackVideoResolution = option.resolution
-        updated.dualBackFrameRate = option.frameRate
-        settings = updated
-        notifySettingsChanged()
-    }
-
-    private func dualFrameRateChoices(for side: DualCaptureCameraSide) -> [Double] {
-        let resolution = dualResolution(for: side)
-        return Array(Set(dualOptions(for: side).filter {
-            $0.resolution == resolution
-        }.map(\.frameRate))).sorted()
-    }
-
-    private func setDualResolution(
-        _ resolution: CaptureVideoResolution,
-        side: DualCaptureCameraSide
-    ) {
-        var updated = settings
-        if side == .front {
-            updated.dualFrontVideoResolution = resolution
-        } else {
-            updated.dualBackVideoResolution = resolution
-        }
-        let rates = dualOptions(for: side).filter {
-            $0.resolution == resolution
-        }.map(\.frameRate)
-        let currentFrameRate = side == .front ? updated.dualFrontFrameRate : updated.dualBackFrameRate
-        if !rates.contains(currentFrameRate), let replacement = rates.max() {
-            if side == .front {
-                updated.dualFrontFrameRate = replacement
-            } else {
-                updated.dualBackFrameRate = replacement
-            }
-        }
-        settings = updated
-        notifySettingsChanged()
-    }
-
-    private func setDualFrameRate(_ frameRate: Double, side: DualCaptureCameraSide) {
-        if side == .front {
-            settings.dualFrontFrameRate = frameRate
-        } else {
-            settings.dualBackFrameRate = frameRate
-        }
-        notifySettingsChanged()
     }
 
     private var gridSelectionPopoverButton: some View {
@@ -1357,17 +793,6 @@ struct CameraControlsView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 settingMenu(
-                    title: cameraUIString("camera.control.orientation"),
-                    value: cameraUIString(orientationLock.localizationKey)
-                ) {
-                    ForEach(CameraOrientationLock.allCases) { lock in
-                        Button(cameraUIString(lock.localizationKey)) {
-                            onOrientationLockChanged(lock)
-                        }
-                    }
-                }
-                .disabled(isRecording)
-                settingMenu(
                     title: cameraUIString("camera.output.storagePolicy"),
                     value: outputStoragePolicyTitle
                 ) {
@@ -1390,7 +815,7 @@ struct CameraControlsView: View {
                 }
                 if mode == .creator {
                     actionButton(
-                        title: "Creator 프롬프터",
+                        title: "Creator Prompter",
                         symbol: "text.bubble",
                         action: onCreatorSettings
                     )
@@ -1399,7 +824,7 @@ struct CameraControlsView: View {
                 }
                 if mode == .multiPhoto {
                     settingMenu(
-                        title: "합성 화각",
+                        title: "Composition FOV",
                         value: multiPhotoCompositionFOVTitle(multiPhotoCompositionFOV)
                     ) {
                         ForEach(MultiPhotoCompositionFOV.allCases, id: \.self) { fov in
@@ -1468,7 +893,7 @@ struct CameraControlsView: View {
                 ) {
                     gridSelectionMenuItems
                 }
-                actionButton(title: "고급 설정", symbol: "gearshape", action: onAdvancedSettings)
+                actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
                 actionButton(
                     title: cameraUIString("camera.diagnostics.save"),
                     symbol: "icloud.and.arrow.up",
@@ -1584,80 +1009,6 @@ struct CameraControlsView: View {
 
     private var videoFormatControls: some View {
         VStack(spacing: 10) {
-            if mode.usesMultiCamSession {
-                ForEach([DualCaptureCameraSide.front, .back], id: \.self) { side in
-                    HStack(spacing: 10) {
-                        settingMenu(
-                            title: cameraUIString(
-                                side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
-                            ),
-                            value: dualResolutionTitle(for: side),
-                            dismissOnContentTap: false
-                        ) {
-                            videoResolutionMenuContent(
-                                resolutions: dualOptions(for: side).map(\.resolution),
-                                selected: dualResolution(for: side),
-                                identifierPrefix: "shotguide.camera.videoFormat.\(side.rawValue).resolution"
-                            ) { resolution in
-                                setDualResolution(resolution, side: side)
-                            }
-                        }
-                        .accessibilityIdentifier("shotguide.camera.videoFormat.\(side.rawValue).resolution")
-                        settingMenu(
-                            title: cameraUIString(
-                                side == .front ? "camera.menu.frontFPS" : "camera.menu.backFPS"
-                            ),
-                            value: dualFrameRateTitle(for: side)
-                        ) {
-                            ForEach(dualFrameRateChoices(for: side), id: \.self) { frameRate in
-                                Button("\(Int(frameRate)) fps") {
-                                    setDualFrameRate(frameRate, side: side)
-                                }
-                                .accessibilityIdentifier(
-                                    "shotguide.camera.videoFormat.\(side.rawValue).fps.\(Int(frameRate))"
-                                )
-                            }
-                        }
-                    }
-                }
-                if !dualVideoOptions.isEmpty {
-                    settingMenu(
-                        title: cameraUIString("camera.menu.dualSharedFormat"),
-                        value: sharedDualFormatTitle,
-                        dismissOnContentTap: false
-                    ) {
-                        sharedDualVideoOptionMenuContent
-                    }
-                }
-            } else {
-                HStack(spacing: 10) {
-                    settingMenu(
-                        title: cameraUIString("camera.menu.resolution"),
-                        value: currentVideoResolutionTitle,
-                        dismissOnContentTap: false
-                    ) {
-                        videoResolutionMenuContent(
-                            resolutions: videoResolutionChoices,
-                            selected: settings.videoResolution,
-                            identifierPrefix: "shotguide.camera.videoFormat.resolution"
-                        ) { resolution in
-                            setVideoResolution(resolution)
-                        }
-                    }
-                    .accessibilityIdentifier("shotguide.camera.videoFormat.resolution")
-                    settingMenu(title: cameraUIString("camera.menu.fps"), value: currentVideoFrameRateTitle) {
-                        ForEach(videoFrameRateChoices, id: \.self) { frameRate in
-                            Button("\(Int(frameRate)) fps") {
-                                settings.frameRate = frameRate
-                                notifySettingsChanged()
-                            }
-                            .accessibilityIdentifier(
-                                "shotguide.camera.videoFormat.fps.\(Int(frameRate))"
-                            )
-                        }
-                    }
-                }
-            }
             HStack(spacing: 10) {
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
                     ForEach(videoCodecChoices, id: \.self) { codec in
@@ -1669,7 +1020,7 @@ struct CameraControlsView: View {
                     }
                 }
                 if mode == .timeLapse {
-                    settingMenu(title: "간격", value: timeLapseIntervalTitle) {
+                    settingMenu(title: "Interval", value: timeLapseIntervalTitle) {
                         ForEach([0.5, 1, 2, 5, 10], id: \.self) { interval in
                             Button(timeLapseIntervalTitle(interval)) {
                                 settings.timeLapseIntervalSeconds = interval
@@ -1772,10 +1123,10 @@ struct CameraControlsView: View {
 
     private var proControls: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 10) {
+            VStack(spacing: 8) {
                 if capability.supportsManualExposure {
                     settingMenu(
-                        title: cameraUIString("camera.control.exposureMode"),
+                        title: "Exposure",
                         value: settings.exposureControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
                     ) {
                         Button(cameraUIString("camera.value.automatic")) {
@@ -1790,7 +1141,7 @@ struct CameraControlsView: View {
                 }
                 if capability.supportsManualFocus {
                     settingMenu(
-                        title: cameraUIString("camera.control.focusMode"),
+                        title: "Focus",
                         value: settings.focusControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
                     ) {
                         Button(cameraUIString("camera.value.automatic")) {
@@ -1834,7 +1185,7 @@ struct CameraControlsView: View {
 
             if settings.waveformEnabled {
                 Button(action: onEdit) {
-                    Label("마이크 위젯 조정", systemImage: "arrow.up.left.and.arrow.down.right")
+                            Label("Adjust microphone widget", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -2369,8 +1720,6 @@ struct CameraControlsView: View {
     }
 
     private var shutterBar: some View {
-        let showsResolutionRuler = mode == .slowMotion || mode == .timeLapse
-
         return VStack(spacing: 0) {
             ZStack {
                 if isRecording && mode != .timeLapse {
@@ -2424,16 +1773,6 @@ struct CameraControlsView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 82)
-            .overlay(alignment: .top) {
-                if showsResolutionRuler {
-                    videoResolutionRuler
-                        .offset(
-                            y: -CameraUIControlMetrics.resolutionRulerHeight
-                                - CameraUIControlMetrics.resolutionRulerTickSpacing / 2
-                                - CameraUIControlMetrics.captureRailGap
-                        )
-                }
-            }
         }
         .padding(.horizontal, 28)
         .frame(height: 110)
@@ -2703,7 +2042,7 @@ struct CameraControlsView: View {
     }
 
     private func timeLapseIntervalTitle(_ interval: Double) -> String {
-        interval == 0.5 ? "0.5초" : "\(Int(interval))초"
+        interval == 0.5 ? "0.5s" : "\(Int(interval))s"
     }
 
     private func actionButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -3129,10 +2468,6 @@ struct CameraControlsView: View {
         mode.controlTitle
     }
 
-    private func photoResolutionLabel(_ resolution: CapturePhotoResolution) -> String {
-        resolution.displayLabel(portrait: outputIsPortrait)
-    }
-
     private var currentVideoResolutionTitle: String {
         let requested = videoResolutionLabel(settings.videoResolution)
         guard !mode.usesMultiCamSession,
@@ -3166,7 +2501,7 @@ struct CameraControlsView: View {
         case .h264: return "H.264"
         case .hevc: return "HEVC"
         case .proRes422: return "ProRes"
-        case .av1Experimental: return "AV1 실험"
+        case .av1Experimental: return "AV1 Experimental"
         }
     }
 
@@ -3205,61 +2540,9 @@ struct CameraControlsView: View {
 
     private func multiPhotoCompositionFOVTitle(_ fov: MultiPhotoCompositionFOV) -> String {
         switch fov {
-        case .ultraWide: "0.5x 전체 화각"
-        case .wide: "1x 표준 화각"
-        case .telephoto: "3x 망원 화각"
-        }
-    }
-
-    private var availableFrameRates: [Double] {
-        let formats = activeCameraFormats.filter { format in
-            let selectedResolution = settings.videoResolution
-            return selectedResolution.isAutomatic
-                || (format.width == selectedResolution.width && format.height == selectedResolution.height)
-        }
-        switch mode {
-        case .slowMotion:
-            return [120, 240].filter { frameRate in
-                formats.contains { $0.minimumFrameRate <= frameRate && $0.maximumFrameRate >= frameRate }
-            }
-        case .cinematic:
-            let minimum = capability.cinematicMinimumFrameRate
-            let maximum = capability.cinematicMaximumFrameRate
-            let supported = [24.0, 25.0, 30.0, 60.0].filter {
-                (minimum == 0 || $0 >= minimum) && (maximum == 0 || $0 <= maximum)
-            }
-            return supported.isEmpty ? [30] : supported
-        case .spatialVideo:
-            return [30]
-        case .timeLapse:
-            return [30]
-        default:
-            return [24, 25, 30, 48, 50, 60, 120, 240].filter { frameRate in
-                formats.contains { $0.minimumFrameRate <= frameRate && $0.maximumFrameRate >= frameRate }
-            }
-        }
-    }
-
-    private var activeCameraFormats: [CameraFormat] {
-        let deviceID = settings.lensID ?? capability.activeVideoDeviceID
-        return capability.formats.filter {
-            $0.position == settings.position && (deviceID == nil || $0.deviceID == deviceID)
-        }
-    }
-
-    private func formatSupportsCurrentMode(_ format: CameraFormat) -> Bool {
-        switch mode {
-        case .slowMotion:
-            return format.maximumFrameRate >= max(settings.frameRate, 120)
-        case .cinematic:
-            return format.supportsCinematicVideo
-                && format.minimumFrameRate <= settings.frameRate
-                && format.maximumFrameRate >= settings.frameRate
-        case .spatialVideo:
-            return format.supportsSpatialVideo
-        default:
-            return format.minimumFrameRate <= settings.frameRate
-                && format.maximumFrameRate >= settings.frameRate
+        case .ultraWide: "0.5x Ultra Wide"
+        case .wide: "1x Standard"
+        case .telephoto: "3x Telephoto"
         }
     }
 
@@ -3359,7 +2642,7 @@ struct CameraControlsView: View {
             }
             .accessibilityIdentifier("shotguide.camera.grid.off")
 
-            Text("오버레이")
+            Text("Overlay")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -3380,10 +2663,10 @@ struct CameraControlsView: View {
                             isGridSelectionPopoverPresented = false
                             onOverlayGridPhotoRemoved(slot)
                         } label: {
-                            Label("\(slot.title) 앨범 사진 체크 해제", systemImage: "checkmark.square.fill")
+                            Label("Uncheck \(slot.title) album photo", systemImage: "checkmark.square.fill")
                         }
                         .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
-                        .accessibilityValue("가져옴 · 50% 표시")
+                        .accessibilityValue("Imported · 50% opacity")
                     } else {
                         PhotosPicker(
                             selection: Binding<PhotosPickerItem?>(
@@ -3398,10 +2681,10 @@ struct CameraControlsView: View {
                             preferredItemEncoding: .current,
                             photoLibrary: .shared()
                         ) {
-                            Label("\(slot.title) 앨범 사진 선택", systemImage: "photo.on.rectangle")
+                            Label("Choose \(slot.title) album photo", systemImage: "photo.on.rectangle")
                         }
                         .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
-                        .accessibilityValue("없음")
+                        .accessibilityValue("None")
                     }
                 }
                 .padding(.vertical, 2)
@@ -3410,14 +2693,14 @@ struct CameraControlsView: View {
             Button {
                 clearOverlayGridSelection()
             } label: {
-                Label("오버레이 끄기", systemImage: settings.overlayGridSlot == nil
+                Label("Turn overlay off", systemImage: settings.overlayGridSlot == nil
                     ? "checkmark.square.fill" : "square")
             }
             .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
 
             Divider()
 
-            Text("기본 격자")
+            Text("Built-in grid")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -3425,7 +2708,7 @@ struct CameraControlsView: View {
             Button {
                 setGridPreset(.off)
             } label: {
-                Label("기본 격자 끄기", systemImage: isBuiltInGridSelectionEmpty
+                Label("Turn built-in grid off", systemImage: isBuiltInGridSelectionEmpty
                     ? "checkmark.square.fill" : "square")
             }
             .accessibilityIdentifier("shotguide.camera.grid.preset.off")
@@ -3490,8 +2773,8 @@ struct CameraControlsView: View {
     }
 
     private func overlayGridSlotAccessibilityValue(_ slot: CameraOverlayGridSlot) -> String {
-        let shape = configuredOverlayGridSlots.contains(slot) ? "도형 저장됨" : "도형 비어 있음"
-        let photo = configuredOverlayPhotoSlots.contains(slot) ? "앨범 사진 체크됨" : "앨범 사진 없음"
+        let shape = configuredOverlayGridSlots.contains(slot) ? "Shape saved" : "Shape empty"
+        let photo = configuredOverlayPhotoSlots.contains(slot) ? "Album photo selected" : "No album photo"
         return "\(shape), \(photo)"
     }
 
@@ -3516,9 +2799,9 @@ struct CameraControlsView: View {
 
     private var nByNGridTitle: String {
         if let dimension = settings.resolvedNByNGridDimension {
-            return "N×N 격자 (\(dimension)×\(dimension))"
+            return "N×N grid (\(dimension)×\(dimension))"
         }
-        return "N×N 격자"
+        return "N×N grid"
     }
 
     private func setGridDimension(_ dimension: Int) {

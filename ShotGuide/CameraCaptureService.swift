@@ -66,6 +66,7 @@ actor CameraCaptureService {
     private var videoRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
+    private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var sensorOrientationSnapshot: SensorUprightSnapshot?
@@ -1388,13 +1389,14 @@ actor CameraCaptureService {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
         if requested.mode == .timeLapse {
+            try prepareTimeLapseVideoDataOutput()
             let recorder = TimeLapseRecordingCoordinator(
                 outputURL: url,
                 playbackFrameRate: 30,
                 captureIntervalSeconds: requested.timeLapseIntervalSeconds,
                 videoCodec: requested.videoCodec.avCodec,
                 hdrEnabled: requested.hdrEnabled,
-                rotationAngle: videoRotationAngle,
+                rotationAngle: effectiveCaptureRotationAngle(),
                 metadata: metadataSnapshot.quickTimeMetadataItems
             )
             timeLapseRecorder = recorder
@@ -2098,12 +2100,14 @@ actor CameraCaptureService {
     func setVideoRotationAngle(
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
-        usesHorizonLevelRotation: Bool = true
+        usesHorizonLevelRotation: Bool = true,
+        sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     ) {
         guard angle.isFinite, timeLapseRecorder == nil else { return }
         videoRotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        self.sensorRotationOverrides = sensorRotationOverrides
         orientationEpoch &+= 1
         refreshSensorOrientationSnapshot()
         configureVideoConnections(
@@ -2485,9 +2489,8 @@ actor CameraCaptureService {
     private func configureDepthDataConnection(mirrorFrontCamera: Bool) {
         guard let connection = depthDataOutput.connection(with: .depthData) else { return }
         let rotationAngle = CGFloat(
-            sensorOrientationSnapshot.map {
-                usesHorizonLevelRotation ? $0.previewAngle : Double(videoRotationAngle)
-            } ?? Double(videoRotationAngle)
+            sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+                ?? Double(videoRotationAngle)
         )
         if connection.isVideoRotationAngleSupported(rotationAngle) {
             connection.videoRotationAngle = rotationAngle
@@ -3549,9 +3552,8 @@ actor CameraCaptureService {
             let rotationAngle: CGFloat
             if output === videoDataOutput {
                 rotationAngle = CGFloat(
-                    sensorOrientationSnapshot.map {
-                        usesHorizonLevelRotation ? $0.previewAngle : Double(videoRotationAngle)
-                    } ?? Double(videoRotationAngle)
+                    sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+                        ?? Double(videoRotationAngle)
                 )
             } else {
                 rotationAngle = CGFloat(
@@ -3597,20 +3599,95 @@ actor CameraCaptureService {
     private func orientationResolution(
         for sensor: SensorUprightSnapshot
     ) -> CameraOrientationResolution {
-        CameraOrientationResolution(
+        let override = sensorRotationOverrides[sensorRole]
+        return CameraOrientationResolution(
             sensor: sensor,
             canvas: .followDevice,
             mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             physicalOrientation: physicalOrientation,
-            previewRotationDegrees: usesHorizonLevelRotation
+            previewRotationDegrees: override ?? (usesHorizonLevelRotation
                 && CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: currentSettings.mode)
                 ? sensor.previewAngle
-                : Double(videoRotationAngle),
-            captureRotationDegrees: usesHorizonLevelRotation
+                : Double(videoRotationAngle)),
+            captureRotationDegrees: override ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
-                : Double(videoRotationAngle),
+                : Double(videoRotationAngle)),
             orientationEpoch: orientationEpoch
         )
+    }
+
+    private var sensorRole: MultiCameraRole {
+        guard currentSettings.position == .back else { return .front }
+        guard let deviceType = currentVideoInput?.device.deviceType else { return .backWide }
+        switch deviceType {
+        case .builtInUltraWideCamera: return .backUltraWide
+        case .builtInTelephotoCamera: return .backTelephoto
+        default: return .backWide
+        }
+    }
+
+    private func previewRotationAngle(for sensor: SensorUprightSnapshot) -> Double {
+        sensorRotationOverrides[sensorRole]
+            ?? (usesHorizonLevelRotation ? sensor.previewAngle : Double(videoRotationAngle))
+    }
+
+    private func prepareTimeLapseVideoDataOutput() throws {
+        guard let device = currentVideoInput?.device else {
+            throw CaptureError.notConfigured
+        }
+        let mirrorFrontCamera = currentSettings.position == .front
+            && currentSettings.mirrorFrontCamera
+        let previewAngle = CGFloat(
+            sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+                ?? Double(videoRotationAngle)
+        )
+        let wasAttached = session.outputs.contains { $0 === videoDataOutput }
+        session.beginConfiguration()
+        var didAttach = false
+        defer { session.commitConfiguration() }
+        if !wasAttached {
+            guard session.canAddOutput(videoDataOutput) else {
+                throw CaptureError.captureFailed("타임랩스 센서 프레임 출력 연결을 구성할 수 없습니다.")
+            }
+            session.addOutput(videoDataOutput)
+            didAttach = true
+        }
+        guard let connection = videoDataOutput.connection(with: .video) else {
+            if didAttach { session.removeOutput(videoDataOutput) }
+            throw CaptureError.captureFailed("타임랩스 센서 프레임 연결을 확인할 수 없습니다.")
+        }
+        guard connection.isVideoRotationAngleSupported(previewAngle) else {
+            if didAttach { session.removeOutput(videoDataOutput) }
+            throw CaptureError.unsupported("타임랩스 센서 회전 \(previewAngle)°")
+        }
+        if mirrorFrontCamera && !connection.isVideoMirroringSupported {
+            if didAttach { session.removeOutput(videoDataOutput) }
+            throw CaptureError.unsupported("타임랩스 전면 미러링")
+        }
+        configureVideoConnections(
+            mirrorFrontCamera: mirrorFrontCamera,
+            stabilization: currentSettings.stabilization
+        )
+        configureVideoDataOutputBufferPolicy(for: device, previewSized: false)
+    }
+
+    private func effectiveCaptureRotationAngle() -> CGFloat {
+        let capture = sensorOrientationSnapshot.map {
+            orientationResolution(for: $0).captureRotationDegrees
+        } ?? sensorRotationOverrides[sensorRole] ?? Double(videoRotationAngle)
+        let connection = videoDataOutput.connection(with: .video)
+        return Self.timeLapseResidualRotation(
+            capture: capture,
+            applied: Double(connection?.videoRotationAngle ?? 0),
+            mirrored: connection?.isVideoMirrored ?? false
+        )
+    }
+
+    nonisolated static func timeLapseResidualRotation(capture: Double, applied: Double, mirrored: Bool) -> CGFloat {
+        CGFloat(CameraSourceToDisplayTransform(
+            rotationDegrees: mirrored ? applied - capture : capture - applied,
+            mirrorsHorizontally: false
+        ).rotationDegrees)
     }
 
     private func configureVideoDataOutputBufferPolicy(

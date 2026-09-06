@@ -461,7 +461,7 @@ struct CameraAudioWaveformOverlay: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("오디오 웨이브폼")
+            Text("Audio waveform")
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.white.opacity(0.82))
                 .padding(.horizontal, 2)
@@ -475,7 +475,7 @@ struct CameraAudioWaveformOverlay: View {
                         ProgressView()
                             .tint(.white)
                     }
-                    Text(readiness == .routePrepared ? "마이크 준비 완료 · 신호 대기" : "마이크 준비 중")
+                    Text(readiness == .routePrepared ? "Microphone ready · waiting for signal" : "Preparing microphone")
                         .font(.caption.weight(.semibold))
                     Spacer(minLength: 0)
                 }
@@ -898,7 +898,7 @@ private struct AdjustableAudioWaveformCard: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(routeAccessibilityIdentifier)
-            .accessibilityHint("편집 모드에서 드래그로 이동하고 두 손가락으로 크기를 조절합니다.")
+            .accessibilityHint("In edit mode, drag to move and use two fingers to resize.")
             .allowsHitTesting(isEditing)
             .onAppear { lastOrientation = orientation }
             .onChange(of: orientation) { oldOrientation, newOrientation in
@@ -1004,7 +1004,7 @@ struct AudioWaveformCard: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(snapshot.label), 현재 \(Int(snapshot.rmsDecibels.rounded())) 데시벨, 최대 \(Int(snapshot.peakDecibels.rounded())) 데시벨"
+            "\(snapshot.label), current \(Int(snapshot.rmsDecibels.rounded())) dB, peak \(Int(snapshot.peakDecibels.rounded())) dB"
         )
         .accessibilityValue(
             "\(snapshot.isClipping ? "clipping" : "live") samples=\(snapshot.samples.count) update \(snapshot.updateSequence)"
@@ -1063,7 +1063,7 @@ struct AudioWaveformCard: View {
 
     private var levelText: String {
         if snapshot.isClipping { return "CLIP" }
-        if snapshot.rmsDecibels <= -75 { return "무음" }
+        if snapshot.rmsDecibels <= -75 { return "Silence" }
         return "\(Int(snapshot.rmsDecibels.rounded())) dB"
     }
 
@@ -3414,8 +3414,8 @@ enum DualAspectSourcePolicy: String, CaseIterable, Codable, Hashable, Sendable {
 
     private var fallbackLabel: String {
         switch self {
-        case .sharedSensorCrop: "공통 센서 crop"
-        case .independentSensors: "독립 센서"
+        case .sharedSensorCrop: "Shared sensor crop"
+        case .independentSensors: "Independent sensors"
         }
     }
 
@@ -3839,7 +3839,7 @@ struct DualAspectPreviewLayout: Equatable {
 
         let available = bounds.insetBy(dx: spacing, dy: spacing)
         if let sourceSize, sourceSize.width > 0, sourceSize.height > 0 {
-            let scale = max(available.width / sourceSize.width, available.height / sourceSize.height)
+            let scale = min(available.width / sourceSize.width, available.height / sourceSize.height)
             let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
             let source = CGRect(x: available.midX - size.width / 2,
                                 y: available.midY - size.height / 2,
@@ -3896,6 +3896,7 @@ struct DualAspectPreview: UIViewRepresentable {
     let configuration: DualAspectPreviewConfiguration
     let isInteractionEnabled: Bool
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
+    let onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
 
     init(
         sensorDriver: CameraSensorDriver,
@@ -3909,7 +3910,8 @@ struct DualAspectPreview: UIViewRepresentable {
         rotationAngle: CGFloat = 90,
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool = true,
-        onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
+        onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void,
+        onLayoutChanged: ((DualAspectPreviewLayout) -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
         self.secondarySensorDriver = secondarySensorDriver
@@ -3924,6 +3926,7 @@ struct DualAspectPreview: UIViewRepresentable {
         self.configuration = configuration
         self.isInteractionEnabled = isInteractionEnabled
         self.onConfigurationChanged = onConfigurationChanged
+        self.onLayoutChanged = onLayoutChanged
     }
 
     init(
@@ -3950,6 +3953,7 @@ struct DualAspectPreview: UIViewRepresentable {
     func makeUIView(context: Context) -> DualAspectPreviewView {
         let view = DualAspectPreviewView(frame: .zero)
         view.onConfigurationChanged = onConfigurationChanged
+        view.onLayoutChanged = onLayoutChanged
         view.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
@@ -3967,6 +3971,7 @@ struct DualAspectPreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: DualAspectPreviewView, context: Context) {
         uiView.onConfigurationChanged = onConfigurationChanged
+        uiView.onLayoutChanged = onLayoutChanged
         uiView.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
@@ -4004,6 +4009,7 @@ final class DualAspectPreviewView: UIView {
     private var sharedSourceSize: CGSize?
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
+    var onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
 
     override init(frame: CGRect) {
         let renderer = DualAspectMetalRenderer()
@@ -4235,6 +4241,11 @@ final class DualAspectPreviewView: UIView {
         horizontalFrameGuide.isHidden = !usesSharedSensor
         verticalPane.setNeedsLayout()
         horizontalPane.setNeedsLayout()
+        onLayoutChanged?(DualAspectPreviewLayout(
+            verticalFrame: usesSharedSensor ? layout.verticalFrame : verticalPane.frame,
+            horizontalFrame: horizontalPane.frame,
+            sourceFrame: layout.sourceFrame
+        ))
     }
 
     private final class CropDimmingView: UIView {
@@ -4439,7 +4450,7 @@ final class DualAspectPreviewView: UIView {
         }
         var cropCenter = DualAspectCropCenter.center {
             didSet {
-                accessibilityValue = "중심 가로 \(Int(cropCenter.x * 100))%, 세로 \(Int(cropCenter.y * 100))%"
+                accessibilityValue = "Center horizontal \(Int(cropCenter.x * 100))%, vertical \(Int(cropCenter.y * 100))%"
                 metalView.setNeedsDisplay()
             }
         }
@@ -4501,7 +4512,7 @@ final class DualAspectPreviewView: UIView {
             titleLayer.contentsScale = traitCollection.displayScale
             layer.addSublayer(titleLayer)
             isAccessibilityElement = true
-            accessibilityLabel = "\(title) 촬영 결과 미리보기"
+            accessibilityLabel = "\(title) capture result preview"
             panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             addGestureRecognizer(panGestureRecognizer)
         }
@@ -4899,6 +4910,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let onActivePaneChanged: ((MultiCamPreviewPane) -> Void)?
     let onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)?
     let onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
+    let onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
 
     init(
         session: AVCaptureMultiCamSession,
@@ -4917,7 +4929,8 @@ struct MultiCamPreview: UIViewRepresentable {
         lutIntensity: Double = 1,
         onActivePaneChanged: ((MultiCamPreviewPane) -> Void)? = nil,
         onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)? = nil,
-        onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil
+        onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil,
+        onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
     ) {
         self.session = session
         self.previewService = previewService
@@ -4936,6 +4949,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.onActivePaneChanged = onActivePaneChanged
         self.onConfigurationChanged = onConfigurationChanged
         self.onFocusRequested = onFocusRequested
+        self.onPaneFramesChanged = onPaneFramesChanged
     }
 
     func makeUIView(context: Context) -> MultiCamPreviewView {
@@ -4943,6 +4957,7 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onActivePaneChanged = onActivePaneChanged
         view.onConfigurationChanged = onConfigurationChanged
         view.onFocusRequested = onFocusRequested
+        view.onPaneFramesChanged = onPaneFramesChanged
         view.configure(
             session: session,
             graphGeneration: graphGeneration,
@@ -4965,6 +4980,7 @@ struct MultiCamPreview: UIViewRepresentable {
         uiView.onActivePaneChanged = onActivePaneChanged
         uiView.onConfigurationChanged = onConfigurationChanged
         uiView.onFocusRequested = onFocusRequested
+        uiView.onPaneFramesChanged = onPaneFramesChanged
         uiView.configure(
             session: session,
             graphGeneration: graphGeneration,
@@ -5008,6 +5024,7 @@ final class MultiCamPreviewView: UIView {
     var onActivePaneChanged: ((MultiCamPreviewPane) -> Void)?
     var onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)?
     var onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
+    var onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
     private var focusPoints: [MultiCamPreviewPane: CGPoint] = [:]
     private var pipPanStartRect: MultiCamPreviewNormalizedRect?
     private var pipPinchStartRect: MultiCamPreviewNormalizedRect?
@@ -5225,10 +5242,11 @@ final class MultiCamPreviewView: UIView {
         backLayerView.setFocusPoint(focusPoints[.back])
         frontLayerView.isAccessibilityElement = true
         backLayerView.isAccessibilityElement = true
-        frontLayerView.accessibilityLabel = "전면 카메라 미리보기"
-        backLayerView.accessibilityLabel = "후면 카메라 미리보기"
-        frontLayerView.accessibilityValue = activePane == .front ? "메인" : "보조"
-        backLayerView.accessibilityValue = activePane == .back ? "메인" : "보조"
+        frontLayerView.accessibilityLabel = "Front camera preview"
+        backLayerView.accessibilityLabel = "Back camera preview"
+        frontLayerView.accessibilityValue = activePane == .front ? "Main" : "Secondary"
+        backLayerView.accessibilityValue = activePane == .back ? "Main" : "Secondary"
+        onPaneFramesChanged?(frames)
     }
 
     private lazy var frontLayerView = PreviewLayerContainer(layer: frontLayer)
@@ -5535,10 +5553,10 @@ final class MultiCamPreviewView: UIView {
     ) {
         guard let connection = layer.connection else { return }
         let driver = position == .front ? frontSensorDriver : backSensorDriver
-        let resolvedAngle = usesHorizonLevelRotation
-            ? rotationCoordinators[position]?.videoRotationAngleForHorizonLevelPreview
-                ?? CGFloat(driver?.orientationResolutionSnapshot?.previewRotationDegrees ?? Double(rotationAngle))
-            : rotationAngle
+        let resolvedAngle = driver?.orientationResolutionSnapshot.map { CGFloat($0.previewRotationDegrees) }
+            ?? (usesHorizonLevelRotation
+                ? rotationCoordinators[position]?.videoRotationAngleForHorizonLevelPreview ?? rotationAngle
+                : rotationAngle)
         if connection.isVideoRotationAngleSupported(resolvedAngle) {
             connection.videoRotationAngle = resolvedAngle
         }

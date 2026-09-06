@@ -506,3 +506,19 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - `iphone-transition-90620-r1.xcresult`: iPhone 14 Pro용 build·codesign·XCTest Runner 실행 후 automation mode 활성화가 timeout됐다. xcresult는 runner error **0 passed / 1 failed / 0 skipped**, xcodebuild exit 65이며 선택한 `testModeTransitionSupersedesLifecycleRestartOnRealDevice` 본문은 0건 실행이다. `XCURE90501` 및 `XCTSWP9071`은 완료 처리하지 않는다.
 - 최종 main 커밋의 build 90620 서명·설치·readback·실행 근거는 `build/validation/CAM906B001/device-90620/`에 보존한다. 각 결과 파일과 `source-commit.txt`가 일치할 때만 설치 완료 근거로 사용한다.
 - build 90620 1차 확인: clean-source `00c3065`, `BUILD SUCCEEDED`, strict codesign exit 0, iPhone 14 Pro 설치 성공, 개발 빌드 `ShotGuide 1.0.0 (90620)` readback, foreground launch 및 PID 2678 process readback을 확인했다. 최종 문서 커밋도 같은 번호로 다시 빌드·설치해 `device-90620/source-commit.txt`와 원격 main을 일치시킨다.
+
+
+## CAMSHIP971 / SENMENU971 / SENUPR0971 / VIEWMAX971 / COLMATCH71 / UIENGL0971 — 2026-09-07
+
+- 인터뷰 확정: 선택 비율과 저장 구도를 보존하는 최대 내접 미리보기, 사진 FPS 숨김, 센서 Rotation Auto/0/90/180/270을 미리보기와 저장 사진·영상에 함께 적용. 세로 기준은 사용자가 알려준 파란 물체 위·노란 물체 아래이며 실제 기기 관찰 검증과 구분한다.
+- 구현: 센서 타일별 Resolution/FPS/Rotation 메뉴, HD 이하 … 펼치기, 기존 공용·설정 중복 선택 제거, 센서별 회전 및 MultiPhoto 해상도 저장. 전면 Dual Aspect role 매핑과 Time-lapse 이미 회전된 입력의 writer 잔여 회전을 보정했다. 메뉴는 실제 pane 위치를 따르고 전체 미리보기 구도를 추가 크롭하지 않는다.
+- 색상/복구: MultiPhoto texture 입력의 실제 색공간을 사용하고 출력 P3 경로를 맞췄다. 녹화 시작 당시 Photos 저장 의도를 보존하고 지연 Dual Aspect 저장 저널 및 중단 종료 후 preview 복구를 연결했다. 카메라 권한 거부에서 Open Settings 진입을 제공한다.
+- `build/validation/CAMSHIP971/models-r3.xcresult`: XCTest **141 실행 / 141 성공 / 0 실패 / 0 건너뜀**, xcodebuild exit **0**. 기존 LUT SDR/HLG/PQ 동일 프레임, 비대칭 방향, MOV 검정/흰 영상, 새 Time-lapse 회전·미러 조합 및 모델 회귀 포함.
+- 초기 빌드 r1~r4/models-r1에서 Swift 타입/반환 오류를 수정했다. r3 공용 DerivedData 삭제와 겹친 I/O 오류는 다른 작업과 조율해 repo 내부 `build/validation/CAMSHIP971/DerivedData`로 분리했다. models-r2의 139/140 결과는 구도 최대화 요구 이전 aspect-fill 기대를 aspect-fit으로 갱신 후 models-r3에서 해소했다.
+- UI-r1은 경고창 영어화 전 테스트 helper와 Simulator host resource warning 영향으로 중단(exit 73). 최종 xcresult 5건/1 성공/4 실패이며 완주 결과로 사용하지 않는다. Simulator UI 데모는 실제 하드웨어 리소스 판정을 하지 않도록 `.unavailable`을 사용하며 실제 iPhone 보호 로직은 유지한다.
+- 실기기 보류: 모든 모드/센서 × 세로·양쪽 가로 × LUT 세 종류의 실제 파랑/노랑 방향과 저장 색상·구도, 센서 교환 후 물리 초점, 동일 온도 5회 성능, 600초 오디오/동기/Photos, ProRAW/Creator/Dual Aspect 잔여 항목은 실제 성공 근거 전까지 temp.md에 남긴다. iPad DUSET90501·XCURE90501 보존, TestFlight 제외.
+
+- UI 회귀: ui-r4는 9 실행/6 성공/3 실패(exit 65), ui-r5는 3 실행/2 성공/1 실패(exit 65)였다. 센서 교환 후 레이아웃 갱신 대기, 실제 좌표 터치 검증, Dual Aspect 메뉴를 waveform/하단 컨트롤 위에 배치해 원인을 수정했다. ui-r6은 Dual Aspect 양쪽 메뉴 및 Rotation 실제 터치 **1 실행/1 성공/0 실패/0 건너뜀, exit 0**. 이전 실패 근거도 보존한다.
+- `iphone-r1.xcresult`: iPhone 14 Pro 서명 빌드 후 Xcode preflight가 `Unlock ... iPhone to Continue`로 대기했다. 공유 잠금을 해제해 Simulator 검사를 계속하기 위해 중단했으며 exit **73**, xcresult runner **0 성공/1 실패/0 건너뜀**, 테스트 본문 **0건**이다. 잠금 해제 전 실기기 XCTest 성공으로 판정하지 않는다.
+- 최종 Simulator 회귀: `ui-r7.xcresult`는 센서 메뉴·HD 이하 펼치기·센서별 Rotation·MultiPhoto 교환·Dual Aspect 양쪽 메뉴·최하단 컨트롤·오버레이 편집·모드 전환·출력 비율을 **9 실행/9 성공/0 실패/0 건너뜀**, xcodebuild exit **0**으로 확인했다.
+- 최종 모델·처리 회귀: Time-lapse가 실제 video-data 연결의 회전·미러 값을 읽은 뒤 writer 잔여 회전을 계산하도록 순서를 수정했다. 중단된 일반 영상도 안정 복사본과 Photos 저장 journal로 재시도한다. `models-r4.xcresult`는 **141 실행/141 성공/0 실패/0 건너뜀**, xcodebuild exit **0**이다.

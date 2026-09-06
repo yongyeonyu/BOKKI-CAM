@@ -33,6 +33,46 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testSENUPR0971SensorRotationUsesPortraitAsZeroAndPersistsIndependently() throws {
+        XCTAssertNil(CameraSensorRotation.automatic.videoRotationAngle)
+        XCTAssertEqual(CameraSensorRotation.zero.videoRotationAngle, 90)
+        XCTAssertEqual(CameraSensorRotation.ninety.videoRotationAngle, 180)
+        XCTAssertEqual(CameraSensorRotation.oneEighty.videoRotationAngle, 270)
+        XCTAssertEqual(CameraSensorRotation.twoSeventy.videoRotationAngle, 0)
+        let selections: [String: CameraSensorRotation] = [
+            MultiCameraRole.backWide.rawValue: .zero,
+            MultiCameraRole.front.rawValue: .twoSeventy
+        ]
+        let restored = try JSONDecoder().decode(
+            [String: CameraSensorRotation].self,
+            from: JSONEncoder().encode(selections)
+        )
+        XCTAssertEqual(restored[MultiCameraRole.backWide.rawValue], .zero)
+        XCTAssertEqual(restored[MultiCameraRole.front.rawValue], .twoSeventy)
+        XCTAssertNil(restored[MultiCameraRole.backTelephoto.rawValue])
+    }
+
+    func testSENUPR0971TimeLapseRemovesAlreadyAppliedRotation() {
+        let point = CGPoint(x: 0.17, y: 0.73)
+        for mirrored in [false, true] {
+            for capture in [0.0, 90, 180, 270] {
+                for applied in [0.0, 90, 180, 270] {
+                    let residual = CameraCaptureService.timeLapseResidualRotation(
+                        capture: capture, applied: applied, mirrored: mirrored
+                    )
+                    let writer = CameraSourceToDisplayTransform(rotationDegrees: Double(residual), mirrorsHorizontally: false)
+                    let buffer = CameraSourceToDisplayTransform(rotationDegrees: applied, mirrorsHorizontally: mirrored)
+                    let target = CameraSourceToDisplayTransform(rotationDegrees: capture, mirrorsHorizontally: mirrored)
+                    let actual = buffer.sourcePoint(fromDisplayPoint: writer.sourcePoint(fromDisplayPoint: point))
+                    let expected = target.sourcePoint(fromDisplayPoint: point)
+                    XCTAssertEqual(actual.x, expected.x, accuracy: 0.0001)
+                    XCTAssertEqual(actual.y, expected.y, accuracy: 0.0001)
+                    if capture == applied { XCTAssertEqual(residual, 0) }
+                }
+            }
+        }
+    }
+
     func testLUTPreviewHDRRequestsTenBitOnlyWhenSupported() {
         let eight = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let ten = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
@@ -146,8 +186,9 @@ final class CameraFeatureModelsTests: XCTestCase {
             verticalCenter: CGPoint(x: 0, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 0.5)
         )
         let source = try XCTUnwrap(first.sourceFrame)
-        XCTAssertGreaterThanOrEqual(source.width, bounds.width - 4)
-        XCTAssertGreaterThanOrEqual(source.height, bounds.height - 4)
+        XCTAssertEqual(source.width, bounds.width - 4, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(source.height, bounds.height - 4)
+        XCTAssertTrue(bounds.contains(source))
         XCTAssertEqual(source.width / source.height, 0.75, accuracy: 0.001)
         XCTAssertEqual(first.verticalFrame.minX, source.minX, accuracy: 0.01)
         XCTAssertEqual(first.verticalFrame.height, source.height, accuracy: 0.01)
@@ -2422,6 +2463,8 @@ final class CameraFeatureModelsTests: XCTestCase {
             sourceSize: CGSize(width: 3, height: 4)
         )
         let sourceFrame = try! XCTUnwrap(liveSource.sourceFrame)
+        XCTAssertTrue(bounds.contains(sourceFrame), "The full sensor image must remain visible.")
+        XCTAssertEqual(sourceFrame.width / sourceFrame.height, 3.0 / 4.0, accuracy: 0.01)
         XCTAssertEqual(liveSource.verticalFrame.minY, sourceFrame.minY, accuracy: 1)
         XCTAssertEqual(liveSource.verticalFrame.maxY, sourceFrame.maxY, accuracy: 1)
         XCTAssertEqual(liveSource.horizontalFrame.midY, sourceFrame.midY, accuracy: 1)

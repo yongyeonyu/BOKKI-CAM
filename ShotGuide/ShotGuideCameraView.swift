@@ -56,6 +56,8 @@ struct GuideEditorView: View {
     @State private var uiScreenInstanceID = UUID()
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
     @State private var portraitControlsCanvasSize: CGSize?
+    @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
+    @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -212,8 +214,8 @@ struct GuideEditorView: View {
             } message: {
                 Text(camera.lastError ?? "")
             }
-            .alert("기기 상태 경고", isPresented: thermalWarningPresented) {
-                Button("확인", role: .cancel) { camera.dismissThermalWarning() }
+            .alert("Device Status Warning", isPresented: thermalWarningPresented) {
+                Button("OK", role: .cancel) { camera.dismissThermalWarning() }
             } message: {
                 Text(camera.thermalWarningMessage ?? "")
             }
@@ -238,6 +240,10 @@ struct GuideEditorView: View {
                 safeBottom: proxy.safeAreaInsets.bottom,
                 keyboardHeight: keyboardHeight
             )
+            let sensorMenuMaximumY = min(
+                proxy.size.height,
+                cameraLayout.bottomControlsTop + CameraUIControlMetrics.bottomControlsVerticalOffset - 4
+            )
             let isCreatorPromptEditing = camera.settings.mode == .creator
                 && creatorPromptEditing
             ZStack {
@@ -253,18 +259,6 @@ struct GuideEditorView: View {
 
                 Group {
                     if camera.activeCaptureGraph == .multiPhoto {
-                        let previewTop = max(
-                            0,
-                            CameraUIControlMetrics.topBarHeight
-                                - CameraUIControlMetrics.topBarOuterMargin * 2
-                        )
-                        let previewBottom = cameraLayout.bottomControlsTop
-                            + CameraUIControlMetrics.bottomControlsHeight
-                            - CameraUIControlMetrics.photoShutterOuterDiameter
-                        let previewHeight = max(
-                            1,
-                            previewBottom - previewTop
-                        )
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             roles: camera.multiPhotoRoles,
@@ -286,18 +280,17 @@ struct GuideEditorView: View {
                             onToggleSelection: camera.toggleMultiPhotoRole,
                             onFocus: camera.focusMultiPhotoRole,
                             onToggleFocusExposureLock: camera.toggleMultiPhotoFocusExposureLock,
-                            onPreviewError: camera.reportMultiPhotoPreviewError
+                            onPreviewError: camera.reportMultiPhotoPreviewError,
+                            sensorMenus: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map {
+                                ($0, AnyView(sensorMenu(for: $0)))
+                            })
                         )
-                        .frame(width: proxy.size.width, height: previewHeight)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                         .position(
                             x: proxy.size.width / 2,
-                            y: previewTop + previewHeight / 2
+                            y: proxy.size.height / 2
                         )
                     } else if camera.activeCaptureGraph == .dualAspect {
-                        let previewHeight = max(
-                            1,
-                            cameraLayout.bottomControlsTop - cameraLayout.previewTop
-                        )
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
@@ -309,14 +302,19 @@ struct GuideEditorView: View {
                             rotationAngle: camera.videoRotationAngle,
                             configuration: camera.dualAspectPreviewConfiguration,
                             isInteractionEnabled: !camera.isRecording && !camera.isBusy,
-                            onConfigurationChanged: camera.updateDualAspectPreviewConfiguration
-                        )
-                        .frame(width: proxy.size.width, height: previewHeight)
-                        .position(
-                            x: proxy.size.width / 2,
-                            y: cameraLayout.previewTop + previewHeight / 2
+                            onConfigurationChanged: camera.updateDualAspectPreviewConfiguration,
+                            onLayoutChanged: { layout in
+                                DispatchQueue.main.async {
+                                    if dualAspectMenuLayout != layout { dualAspectMenuLayout = layout }
+                                }
+                            }
                         )
                         .accessibilityIdentifier("shotguide.dualAspect.previewRegion")
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .position(
+                            x: proxy.size.width / 2,
+                            y: proxy.size.height / 2
+                        )
                     } else if camera.activeCaptureGraph == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
@@ -337,10 +335,26 @@ struct GuideEditorView: View {
                             onConfigurationChanged: camera.updateDualPreviewConfiguration,
                             onFocusRequested: { pane, point in
                                 camera.focusAndExpose(at: point, pane: pane)
+                            },
+                            onPaneFramesChanged: { frames in
+                                DispatchQueue.main.async {
+                                    if dualMenuFrames != frames { dualMenuFrames = frames }
+                                }
                             }
                         )
+                        .overlay {
+                            ZStack {
+                                ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
+                                    if let frame = dualMenuFrames[pane] {
+                                        SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
+                                            menu: AnyView(sensorMenu(for: pane == .front ? .front : camera.dualBackSensorRole)),
+                                            maximumY: sensorMenuMaximumY)
+                                    }
+                                }
+                            }
+                        }
                     } else if camera.activeCaptureGraph == .single {
-                        singleCameraPreview
+                        singleCameraPreview(maximumMenuY: sensorMenuMaximumY)
                     } else {
                         Color.black
                     }
@@ -510,7 +524,7 @@ struct GuideEditorView: View {
                                         .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                                         .frame(width: width)
                                         .overlay(alignment: .topLeading) {
-                                            Label("HUD 조정", systemImage: "hand.draw")
+                                            Label("Edit HUD", systemImage: "hand.draw")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(.black)
                                                 .padding(.horizontal, 7)
@@ -525,7 +539,7 @@ struct GuideEditorView: View {
                             .contentShape(Rectangle())
                             .onTapGesture(count: 2) { isRideHUDEditing = true }
                             .onTapGesture { }
-                            .accessibilityHint(isRideHUDEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "더블탭하면 HUD를 조정합니다.")
+                            .accessibilityHint(isRideHUDEditing ? "Drag to move. Pinch to resize." : "Double-tap to edit the HUD.")
                             .position(rideHUDCenter(in: hudProxy.size, width: width))
                         }
                     }
@@ -578,6 +592,25 @@ struct GuideEditorView: View {
                     )
                 }
 
+                if camera.activeCaptureGraph == .dualAspect,
+                   !isCreatorPromptEditing,
+                   let layout = dualAspectMenuLayout {
+                    let horizontalCenter = SensorPreviewMenuLayout.center(in: layout.horizontalFrame, maximumY: sensorMenuMaximumY)
+                    let verticalCenter = SensorPreviewMenuLayout.center(in: layout.verticalFrame, maximumY: sensorMenuMaximumY)
+                    let menusOverlap = abs(horizontalCenter.x - verticalCenter.x) < 48
+                        && abs(horizontalCenter.y - verticalCenter.y) < 48
+                    ZStack {
+                        SensorPreviewFrameMenuOverlay(frame: layout.verticalFrame,
+                            menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .vertical), pane: .vertical)),
+                            maximumY: menusOverlap ? horizontalCenter.y - 26 : sensorMenuMaximumY)
+                        SensorPreviewFrameMenuOverlay(frame: layout.horizontalFrame,
+                            menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .horizontal), pane: .horizontal)),
+                            maximumY: sensorMenuMaximumY)
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                }
+
                 if let editingOverlayGridSlot {
                     OverlayGridEditorView(
                         slot: editingOverlayGridSlot,
@@ -605,7 +638,7 @@ struct GuideEditorView: View {
                         .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.state.\(slot.rawValue)")
                         .accessibilityValue(
                             overlayGridPhotoLibrary.configuredSlots.contains(slot)
-                                ? "가져옴 · 50% 표시" : "없음"
+                                ? "Imported · 50% Opacity" : "None"
                         )
                 }
 
@@ -732,6 +765,9 @@ struct GuideEditorView: View {
                     .zIndex(10)
                 }
             }
+            .coordinateSpace(name: SensorPreviewMenuLayout.coordinateSpace)
+            .environment(\.sensorPreviewMenuMaximumY, sensorMenuMaximumY)
+            .environment(\.sensorPreviewMenuMinimumY, cameraLayout.previewTop + 4)
             .onAppear {
                 if portraitControlsCanvasSize == nil {
                     portraitControlsCanvasSize = portraitLayout
@@ -749,12 +785,13 @@ struct GuideEditorView: View {
         }
     }
 
-    private var singleCameraPreview: some View {
+    private func singleCameraPreview(maximumMenuY: CGFloat) -> some View {
         GeometryReader { proxy in
             let bounds = CGRect(origin: .zero, size: proxy.size)
-            let viewport = camera.settings.mode.isPhotoMode
-                ? AVMakeRect(aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1), insideRect: bounds)
-                : bounds
+            let viewport = AVMakeRect(
+                aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1),
+                insideRect: bounds
+            )
             Group {
                 if let lut = camera.activePreviewLUT {
                     LUTCameraPreview(
@@ -762,8 +799,8 @@ struct GuideEditorView: View {
                         item: lut,
                         intensity: camera.lutIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
-                        rotationAngle: camera.videoRotationAngle,
-                        usesHorizonLevelRotation: camera.orientationLock
+                        rotationAngle: singleSensorPreviewRotation,
+                        usesHorizonLevelRotation: camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         mirrored: false,
                         backgroundOnly: camera.settings.mode == .cinematic
@@ -777,14 +814,16 @@ struct GuideEditorView: View {
                         session: camera.previewSession,
                         connectionGeneration: camera.singlePreviewGeneration,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
-                        rotationAngle: camera.videoRotationAngle,
-                        usesHorizonLevelRotation: camera.orientationLock
+                        rotationAngle: singleSensorPreviewRotation,
+                        usesHorizonLevelRotation: camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         coordinateConverter: camera.previewCoordinateConverter
                     )
                 }
             }
             .frame(width: viewport.width, height: viewport.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.camera.single.viewport")
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture { location in
@@ -804,8 +843,149 @@ struct GuideEditorView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                SensorPreviewFrameMenuOverlay(
+                    frame: CGRect(origin: .zero, size: viewport.size),
+                    menu: AnyView(sensorMenu(for: singleSensorRole)),
+                    maximumY: maximumMenuY - viewport.minY
+                )
+            }
             .position(x: viewport.midX, y: viewport.midY)
         }
+    }
+
+    private var singleSensorRole: MultiCameraRole {
+        camera.activeSensorRole
+    }
+
+    private func dualMenuFrame(_ frame: CGRect, pane: MultiCamPreviewPane) -> CGRect {
+        let configuration = camera.dualPreviewConfiguration
+        if configuration.mode == .pictureInPicture && configuration.mainPane != pane { return frame }
+        let resolution = pane == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution
+        let role: MultiCameraRole = pane == .front ? .front : camera.dualBackSensorRole
+        let driver = pane == .front ? camera.dualFrontSensorDriver : camera.dualBackSensorDriver
+        let angle = driver.orientationResolutionSnapshot?.previewRotationDegrees
+            ?? Double(camera.previewRotationAngle(for: role))
+        let portrait = Int(angle.rounded()) % 180 != 0
+        let applied = camera.appliedDualVideoConfiguration
+        let width = pane == .front ? applied?.frontWidth : applied?.backWidth
+        let height = pane == .front ? applied?.frontHeight : applied?.backHeight
+        let ratio = if let width, let height, width > 0, height > 0 {
+            CGFloat(width) / CGFloat(height)
+        } else {
+            resolution.isAutomatic ? 16.0 / 9.0 : CGFloat(resolution.width) / CGFloat(resolution.height)
+        }
+        return AVMakeRect(aspectRatio: CGSize(width: portrait ? min(ratio, 1 / ratio) : max(ratio, 1 / ratio), height: 1), insideRect: frame)
+    }
+
+    private var singleSensorPreviewRotation: CGFloat {
+        camera.previewRotationAngle(for: singleSensorRole)
+    }
+
+    private func sensorVideoOptions(for role: MultiCameraRole, pane: DualAspectPreviewPane?) -> [DualCaptureVideoOption] {
+        if let pane { return camera.dualAspectVideoOptions(for: pane) }
+        if camera.settings.mode.usesMultiCamSession {
+            return role == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions
+        }
+        let settings = camera.settings
+        let deviceID = settings.lensID ?? camera.capability.activeVideoDeviceID
+        let rates: [Double] = switch settings.mode {
+        case .slowMotion: [120, 240]
+        case .spatialVideo, .timeLapse: [30]
+        case .cinematic: [24, 25, 30, 60]
+        default: [24, 25, 30, 48, 50, 60, 120, 240]
+        }
+        return Array(Set(camera.capability.formats.filter {
+            $0.position == settings.position && (deviceID == nil || $0.deviceID == deviceID)
+                && (settings.mode != .cinematic || $0.supportsCinematicVideo)
+                && (settings.mode != .spatialVideo || $0.supportsSpatialVideo)
+        }.flatMap { format in
+            rates.filter { format.minimumFrameRate <= $0 && $0 <= format.maximumFrameRate }.map {
+                DualCaptureVideoOption(
+                    resolution: CaptureVideoResolution(width: format.width, height: format.height),
+                    frameRate: $0,
+                    width: format.width,
+                    height: format.height
+                )
+            }
+        }))
+    }
+
+    private func sensorMenu(for role: MultiCameraRole, pane: DualAspectPreviewPane? = nil) -> some View {
+        let photo = camera.settings.mode.isPhotoMode
+        let multiPhoto = camera.settings.mode == .multiPhoto
+        let dual = camera.settings.mode.usesMultiCamSession
+        let portrait = Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
+        let options = sensorVideoOptions(for: role, pane: pane)
+        let videoResolution = pane.map { camera.dualAspectPreviewConfiguration.resolution(for: $0) }
+            ?? (dual ? (role == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution) : camera.settings.videoResolution)
+        let frameRate = pane.map { camera.dualAspectPreviewConfiguration.frameRate(for: $0) }
+            ?? (dual ? (role == .front ? camera.settings.dualFrontFrameRate : camera.settings.dualBackFrameRate) : camera.settings.frameRate)
+        let photoResolution = multiPhoto ? camera.multiPhotoResolution(for: role) : camera.settings.photoResolution
+        let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
+        let resolutions: [SensorPreviewMenuOption] = photo
+            ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait)) }
+            : CaptureVideoResolution.sortedUnique(options.map(\.resolution)).map {
+                .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait), group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard)
+            }
+        return SensorPreviewMenuView(
+            sensorID: pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue,
+            resolutionOptions: resolutions,
+            selectedResolutionID: photo ? photoResolution.rawValue : videoResolution.rawValue,
+            frameRateOptions: Array(Set(options.filter { videoResolution.isAutomatic || $0.resolution == videoResolution }.map(\.frameRate))).sorted().map {
+                .init(id: String($0), title: "\(Int($0)) FPS")
+            },
+            selectedFrameRateID: String(frameRate),
+            rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
+            selectedRotationID: camera.sensorRotation(for: role).rawValue,
+            showsFrameRate: !photo,
+            onResolutionSelected: { id in
+                if photo {
+                    guard let resolution = CapturePhotoResolution(rawValue: id) else { return }
+                    if multiPhoto { camera.setMultiPhotoResolution(resolution, for: role) }
+                    else {
+                        var updated = camera.settings
+                        updated.photoResolution = resolution
+                        camera.applySettings(updated)
+                    }
+                } else {
+                    guard let resolution = CaptureVideoResolution(rawValue: id) else { return }
+                    if let pane { camera.setDualAspectResolution(resolution, pane: pane) }
+                    else {
+                        var updated = camera.settings
+                        let rates = options.filter { $0.resolution == resolution }.map(\.frameRate)
+                        let selectedRate = rates.contains(frameRate) ? frameRate : (rates.max() ?? frameRate)
+                        if dual && role == .front {
+                            updated.dualFrontVideoResolution = resolution
+                            updated.dualFrontFrameRate = selectedRate
+                        } else if dual {
+                            updated.dualBackVideoResolution = resolution
+                            updated.dualBackFrameRate = selectedRate
+                        } else {
+                            updated.videoResolution = resolution
+                            updated.frameRate = selectedRate
+                        }
+                        camera.applySettings(updated)
+                    }
+                }
+            },
+            onFrameRateSelected: { id in
+                guard let rate = Double(id) else { return }
+                if let pane { camera.setDualAspectFrameRate(rate, pane: pane) }
+                else {
+                    var updated = camera.settings
+                    if dual && role == .front { updated.dualFrontFrameRate = rate }
+                    else if dual { updated.dualBackFrameRate = rate }
+                    else { updated.frameRate = rate }
+                    camera.applySettings(updated)
+                }
+            },
+            onRotationSelected: { id in
+                guard let rotation = CameraSensorRotation(rawValue: id) else { return }
+                camera.setSensorRotation(rotation, for: role)
+            }
+        )
+        .disabled(camera.isRecording || camera.isBusy || camera.isPanoramaCapturing)
     }
 
 
@@ -1129,7 +1309,9 @@ struct GuideEditorView: View {
     }
 
     private var activeSinglePreviewAspectRatio: CGFloat? {
-        let landscape = camera.cameraOrientationState.interfaceOrientation.isLandscape
+        let landscape = camera.activeCaptureGraph == .single
+            ? Int(singleSensorPreviewRotation.rounded()) % 180 == 0
+            : camera.cameraOrientationState.interfaceOrientation.isLandscape
         let sourceRatio: CGFloat
         if camera.settings.mode.isPhotoMode {
             sourceRatio = switch camera.settings.aspectRatio {
@@ -1323,7 +1505,7 @@ struct GuideEditorView: View {
     ) -> some View {
         if camera.settings.mode == .multiPhoto && !isCreatorPromptEditing {
             CameraTopLayoutMenu(
-                title: "미리보기 레이아웃",
+                title: "Preview Layout",
                 selected: camera.multiPhotoPreviewLayout,
                 options: MultiPhotoPreviewLayout.allCases,
                 optionTitle: { $0.localizedTitle },
@@ -1346,10 +1528,10 @@ struct GuideEditorView: View {
         if camera.settings.mode == .dualAspect,
            camera.dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .independentSensors {
             CameraTopLayoutMenu(
-                title: "듀얼 입력 순서",
+                title: "Input Order",
                 selected: camera.dualAspectPreviewConfiguration.verticalPaneFirst,
                 options: [true, false],
-                optionTitle: { $0 ? "세로 위 · 가로 아래" : "가로 위 · 세로 아래" },
+                optionTitle: { $0 ? "Portrait on Top" : "Landscape on Top" },
                 optionSymbol: { $0 ? "arrow.up" : "arrow.down" },
                 optionIdentifier: { $0 ? "verticalFirst" : "horizontalFirst" },
                 onSelect: setDualAspectPaneOrder,
@@ -1621,7 +1803,11 @@ struct GuideEditorView: View {
             cameraStatusView(
                 symbol: "camera.fill.badge.xmark",
                 title: cameraUIString("camera.access.state.denied"),
-                detail: cameraUIString("camera.access.detail.denied")
+                detail: cameraUIString("camera.access.detail.denied"),
+                onOpenSettings: {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
             )
         case .unavailable:
             cameraStatusView(
@@ -1639,7 +1825,8 @@ struct GuideEditorView: View {
         title: String,
         detail: String,
         onReturnToPhoto: (() -> Void)? = nil,
-        onRetry: (() -> Void)? = nil
+        onRetry: (() -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
     ) -> some View {
         VStack(spacing: 14) {
             Image(systemName: symbol)
@@ -1650,8 +1837,13 @@ struct GuideEditorView: View {
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.8))
-            if onReturnToPhoto != nil || onRetry != nil {
+            if onReturnToPhoto != nil || onRetry != nil || onOpenSettings != nil {
                 HStack(spacing: 10) {
+                    if let onOpenSettings {
+                        Button("Open Settings", action: onOpenSettings)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("shotguide.camera.access.openSettings")
+                    }
                     if let onReturnToPhoto {
                         Button(cameraUIString("camera.action.returnToPhoto"), action: onReturnToPhoto)
                             .buttonStyle(.borderedProminent)
@@ -1692,7 +1884,7 @@ private struct SensorRAWReviewView: View {
             Image(uiImage: review.image)
                 .resizable()
                 .scaledToFit()
-                .accessibilityLabel("Apple ProRAW DNG 리뷰")
+                .accessibilityLabel("Apple ProRAW DNG Review")
                 .accessibilityIdentifier("shotguide.sensorRAW.review.image")
         }
         .safeAreaInset(edge: .top) {
@@ -1700,7 +1892,7 @@ private struct SensorRAWReviewView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Apple ProRAW · DNG")
                         .font(.headline)
-                    Text("\(review.nativeWidth) × \(review.nativeHeight) · 원본 RAW 리뷰")
+                    Text("\(review.nativeWidth) × \(review.nativeHeight) · Original RAW Review")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1710,7 +1902,7 @@ private struct SensorRAWReviewView: View {
                         .font(.headline.weight(.semibold))
                         .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("RAW 리뷰 닫기")
+                .accessibilityLabel("Close RAW Review")
                 .accessibilityIdentifier("shotguide.sensorRAW.review.done")
             }
             .padding(.horizontal, 16)
@@ -2013,7 +2205,7 @@ private struct DualPreviewLayoutBar: View {
     var body: some View {
         HStack(spacing: 8) {
             CameraTopLayoutMenu(
-                title: "다중 입력 레이아웃",
+                title: "Camera Layout",
                 selected: selected,
                 options: MultiCamPreviewLayoutMode.allCases,
                 optionTitle: { (mode: MultiCamPreviewLayoutMode) in label(for: mode) },
@@ -2053,19 +2245,19 @@ private struct DualPreviewLayoutBar: View {
                 CameraBoundedScrollContent(maxHeight: 420) {
                     Button(action: toggleRideHUDAndDismiss) {
                         Label(
-                            rideHUDEnabled ? "GPS HUD 끄기" : "GPS HUD 켜기",
+                            rideHUDEnabled ? "Turn GPS HUD Off" : "Turn GPS HUD On",
                             systemImage: rideHUDEnabled ? "map.fill" : "map"
                         )
                     }
                     Button(action: toggleRideHUDEditingAndDismiss) {
                         Label(
-                            isRideHUDEditing ? "HUD 조정 완료" : "HUD 조정",
+                            isRideHUDEditing ? "Done Editing HUD" : "Edit HUD",
                             systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
                         )
                     }
                     .disabled(!rideHUDEnabled)
                     if rideHUDEnabled {
-                        Section("HUD 스타일") {
+                        Section("HUD Style") {
                             ForEach(RideHUDStyle.allCases, id: \.self) { style in
                                 Button {
                                     onSelectRideHUDStyle(style)
@@ -2078,20 +2270,20 @@ private struct DualPreviewLayoutBar: View {
                                             : symbol(for: style)
                                     )
                                 }
-                                .accessibilityValue(style == rideHUDStyle ? "선택됨" : "선택 안 됨")
+                                .accessibilityValue(style == rideHUDStyle ? "Selected" : "Not Selected")
                             }
                         }
                         Button(action: toggleRideHUDDerivedOutputAndDismiss) {
                             Label(
                                 rideHUDDerivedOutput == .synchronizedHUD
-                                    ? "원본 2개 + HUD 합성본"
-                                    : "원본 2개만 저장",
+                                    ? "Two Originals + HUD Video"
+                                    : "Save Two Originals",
                                 systemImage: rideHUDDerivedOutput == .synchronizedHUD
                                     ? "checkmark.circle.fill"
                                     : "circle"
                             )
                         }
-                        Section("투명도") {
+                        Section("Opacity") {
                             ForEach([0.45, 0.65, 0.8, 1.0], id: \.self) { opacity in
                                 Button {
                                     onSetRideHUDOpacity(opacity)
@@ -2118,8 +2310,8 @@ private struct DualPreviewLayoutBar: View {
             .accessibilityLabel("GPS HUD")
             .accessibilityValue(
                 rideHUDEnabled
-                    ? "켜짐, \(rideHUDStyle.title), \(rideHUDDerivedOutput == .synchronizedHUD ? "HUD 합성본 저장" : "원본만 저장")"
-                    : "꺼짐"
+                    ? "On, \(rideHUDStyle.title), \(rideHUDDerivedOutput == .synchronizedHUD ? "Save HUD Video" : "Save Originals Only")"
+                    : "Off"
             )
             .accessibilityIdentifier("shotguide.ride.hud.menu")
         }
@@ -2226,7 +2418,7 @@ private struct CreatorScriptTextView: UIViewRepresentable {
             let toolbar = UIToolbar()
             toolbar.sizeToFit()
             let dismiss = UIBarButtonItem(
-                title: "키보드 숨기기",
+                title: "Hide Keyboard",
                 style: .done,
                 target: self,
                 action: #selector(dismissKeyboard)
@@ -2314,7 +2506,7 @@ private struct CreatorTeleprompterOverlay: View {
                 Color.clear
                     .accessibilityElement()
                     .accessibilityIdentifier("shotguide.creator.editor.surface")
-                    .accessibilityLabel("Creator 편집창")
+                    .accessibilityLabel("Prompter Editor")
                     .allowsHitTesting(false)
             }
             if isRecording {
@@ -2442,10 +2634,10 @@ private struct CreatorTeleprompterSettingsView: View {
                     Slider(value: $speed, in: 12...100, step: 1)
                     LabeledContent(cameraUIString("camera.creator.backgroundOpacity"), value: "\(Int(opacity * 100))%")
                     Slider(value: $opacity, in: 0.35...1, step: 0.05)
-                    ColorPicker("글자색", selection: storedColorBinding(for: $textColor), supportsOpacity: false)
+                    ColorPicker("Text Color", selection: storedColorBinding(for: $textColor), supportsOpacity: false)
                         .accessibilityIdentifier("shotguide.creator.textColor")
                     ColorPicker(
-                        "배경색",
+                        "Background Color",
                         selection: storedColorBinding(for: $backgroundColor, fallback: .blue),
                         supportsOpacity: false
                     )
@@ -2487,24 +2679,24 @@ private struct CreatorTeleprompterSettingsView: View {
             Text(promptImportError ?? "")
         }
         .confirmationDialog(
-            "기존 대본 교체",
+            "Replace Script",
             isPresented: Binding(
                 get: { pendingImportedScript != nil },
                 set: { if !$0 { pendingImportedScript = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("교체", role: .destructive) {
+            Button("Replace", role: .destructive) {
                 if let pendingImportedScript {
                     script = pendingImportedScript
                 }
                 self.pendingImportedScript = nil
             }
-            Button("취소", role: .cancel) {
+            Button("Cancel", role: .cancel) {
                 pendingImportedScript = nil
             }
         } message: {
-            Text("\(pendingImportedFilename)의 내용으로 현재 대본을 교체할까요?")
+            Text("Replace the current script with \(pendingImportedFilename)?")
         }
     }
 
@@ -2558,8 +2750,8 @@ private struct CreatorTeleprompterSettingsView: View {
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge: return "프롬프트 파일은 1MiB 이하만 가져올 수 있습니다."
-            case .invalidEncoding: return "UTF-8 또는 UTF-16 텍스트 파일만 가져올 수 있습니다."
+            case .tooLarge: return "Choose a script file no larger than 1 MiB."
+            case .invalidEncoding: return "Choose a UTF-8 or UTF-16 text file."
             }
         }
     }
@@ -2577,12 +2769,12 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .select: "선택"
-        case .freehand: "자유선"
-        case .line: "직선"
-        case .bezier: "베지어"
-        case .rectangle: "사각형"
-        case .ellipse: "원형"
+        case .select: "Select"
+        case .freehand: "Draw"
+        case .line: "Line"
+        case .bezier: "Curve"
+        case .rectangle: "Rectangle"
+        case .ellipse: "Ellipse"
         }
     }
 
@@ -2650,8 +2842,8 @@ private struct OverlayGridEditorView: View {
                     .contentShape(Rectangle())
                     .gesture(drawingGesture(in: proxy.size))
                     .accessibilityElement()
-                    .accessibilityLabel("오버레이 그리기 영역")
-                    .accessibilityValue("경로 \(paths.count)개")
+                    .accessibilityLabel("Overlay Drawing Area")
+                    .accessibilityValue("\(paths.count) paths")
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.canvas")
 
                 CameraFramingOverlay(
@@ -2708,28 +2900,28 @@ private struct OverlayGridEditorView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.overlayGrid.editor")
         .alert(
-            "오버레이 저장 실패",
+            "Could Not Save Overlay",
             isPresented: Binding(
                 get: { errorMessage != nil },
                 set: { if !$0 { errorMessage = nil } }
             )
         ) {
-            Button("확인", role: .cancel) { errorMessage = nil }
+            Button("OK", role: .cancel) { errorMessage = nil }
         } message: {
-            Text(errorMessage ?? "알 수 없는 오류")
+            Text(errorMessage ?? "Unknown Error")
         }
     }
 
     private var editorTopBar: some View {
         HStack {
-            Button("취소", action: onCancel)
+            Button("Cancel", action: onCancel)
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.cancel")
             Spacer()
             Text(slot.title)
                 .font(.headline)
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.header")
             Spacer()
-            Button("저장", action: save)
+            Button("Save", action: save)
                 .foregroundStyle(.yellow)
                 .disabled(displayDocument.isEmpty)
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.save")
@@ -2853,7 +3045,7 @@ private struct OverlayGridEditorView: View {
     private var strokeControls: some View {
         HStack(spacing: 5) {
             ColorPicker(
-                "선 색상",
+                "Line Color",
                 selection: selectedPathColorBinding,
                 supportsOpacity: true
             )
@@ -2871,7 +3063,7 @@ private struct OverlayGridEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(selectedPathIndex == nil)
-            .accessibilityLabel("선 색상 빠른 선택")
+            .accessibilityLabel("Quick Line Colors")
             .accessibilityValue(activeStrokeColorName)
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPreset")
 
@@ -2886,7 +3078,7 @@ private struct OverlayGridEditorView: View {
             Text(String(format: "%.1f", activeLineWidth))
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .frame(width: 38)
-                .accessibilityLabel("선 굵기")
+                .accessibilityLabel("Line Width")
                 .accessibilityValue(String(format: "%.1f", activeLineWidth))
 
             Button(action: increaseSelectedPathWidth) {
@@ -2903,7 +3095,7 @@ private struct OverlayGridEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(selectedPathIndex == nil)
-            .accessibilityLabel("선 종류")
+            .accessibilityLabel("Line Style")
             .accessibilityValue(activeDashName)
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.dash")
 
@@ -2913,8 +3105,8 @@ private struct OverlayGridEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(!selectedPathCanClose)
-            .accessibilityLabel("경로 닫기")
-            .accessibilityValue(selectedPathIsClosed ? "닫힘" : "열림")
+            .accessibilityLabel("Close Path")
+            .accessibilityValue(selectedPathIsClosed ? "Closed" : "Open")
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.closed")
         }
         .foregroundStyle(.white)
@@ -2958,25 +3150,25 @@ private struct OverlayGridEditorView: View {
 
     private var quickStrokeColors: [(name: String, color: OverlayVectorColor)] {
         [
-            ("노랑", .pathYellow),
-            ("흰색", .white),
-            ("빨강", .red),
-            ("초록", .green),
-            ("청록", .cyan),
-            ("파랑", .blue)
+            ("Yellow", .pathYellow),
+            ("White", .white),
+            ("Red", .red),
+            ("Green", .green),
+            ("Cyan", .cyan),
+            ("Blue", .blue)
         ]
     }
 
     private var activeStrokeColorName: String {
-        quickStrokeColors.first(where: { $0.color == activeStrokeColor })?.name ?? "사용자 색상"
+        quickStrokeColors.first(where: { $0.color == activeStrokeColor })?.name ?? "Custom Color"
     }
 
     private var activeDashName: String {
         switch activeDashPattern {
-        case []: "실선"
-        case [8, 5]: "점선"
-        case [2, 4]: "도트"
-        default: "사용자 패턴"
+        case []: "Solid"
+        case [8, 5]: "Dashed"
+        case [2, 4]: "Dotted"
+        default: "Custom Pattern"
         }
     }
 
@@ -2992,7 +3184,7 @@ private struct OverlayGridEditorView: View {
 
     private var selectedPathStyleReadback: String {
         guard selectedPathIndex != nil else { return "none" }
-        return "\(activeStrokeColorName)|\(String(format: "%.1f", activeLineWidth))|\(activeDashName)|\(selectedPathIsClosed ? "닫힘" : "열림")"
+        return "\(activeStrokeColorName)|\(String(format: "%.1f", activeLineWidth))|\(activeDashName)|\(selectedPathIsClosed ? "Closed" : "Open")"
     }
 
     private var selectedPathFirstAnchorReadback: String {
@@ -3441,7 +3633,7 @@ private struct OverlayGridEditorView: View {
         let deltaY = end.y - start.y
         let length = hypot(deltaX, deltaY) * 100
         let angle = atan2(deltaY, deltaX) * 180 / .pi
-        return String(format: "길이 %.0f%% · 각도 %.0f°", length, angle)
+        return String(format: "Length %.0f%% · Angle %.0f°", length, angle)
     }
 
     private func normalized(_ point: CGPoint, in size: CGSize) -> OverlayNormalizedPoint {
@@ -3539,7 +3731,7 @@ private struct PanoramaGuideOverlay: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(.white.opacity(0.35), lineWidth: 1)
                         }
-                        .accessibilityLabel("실시간 파노라마 미리보기")
+                        .accessibilityLabel("Live Panorama Preview")
                 }
                 HStack(spacing: 10) {
                     Button(action: onToggleDirection) {
@@ -3620,20 +3812,15 @@ private struct DualAspectRecordingSettingsView: View {
                 if !camera.dualAspectLensOptions.isEmpty {
                     DualAspectLensPickerBar(
                         options: camera.dualAspectLensOptions,
-                        verticalVideoOptions: camera.dualAspectVideoOptions(for: .vertical),
-                        horizontalVideoOptions: camera.dualAspectVideoOptions(for: .horizontal),
                         configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
                         previewConfiguration: camera.dualAspectPreviewConfiguration,
                         onSelect: camera.setDualAspectLens,
                         onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
-                        onSelectResolution: camera.setDualAspectResolution,
-                        onSelectFrameRate: camera.setDualAspectFrameRate,
-                        onSetMirror: camera.setDualAspectMirror,
-                        onSetOrientation: camera.setDualAspectOrientation
+                        onSetMirror: camera.setDualAspectMirror
                     )
                     .disabled(camera.isRecording || camera.isBusy)
                 } else {
-                    Text("Dual Recording을 사용할 수 없습니다.")
+                    Text("Dual Recording Is Unavailable.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -3661,7 +3848,7 @@ private struct CameraAdvancedSettingsView: View {
                     Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
                     Toggle("Automatic Macro", isOn: settingBinding(\.autoMacroEnabled))
                         .disabled(!camera.capability.supportsAutoMacro)
-                    Toggle("위치 태그", isOn: settingBinding(\.locationTaggingEnabled))
+                    Toggle("Location Tags", isOn: settingBinding(\.locationTaggingEnabled))
                     Text(camera.locationTaggingStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -3831,18 +4018,12 @@ private struct CameraBoundedPopoverButton<Label: View, Content: View>: View {
 
 private struct DualAspectLensPickerBar: View {
     let options: [CameraLens]
-    let verticalVideoOptions: [DualCaptureVideoOption]
-    let horizontalVideoOptions: [DualCaptureVideoOption]
     let configuration: DualAspectLensConfiguration
     let previewConfiguration: DualAspectPreviewConfiguration
     let onSelect: (String, DualAspectPreviewPane) -> Void
     let onSelectSourcePolicy: (DualAspectSourcePolicy) -> Void
-    let onSelectResolution: (CaptureVideoResolution, DualAspectPreviewPane) -> Void
-    let onSelectFrameRate: (Double, DualAspectPreviewPane) -> Void
     let onSetMirror: (Bool, DualAspectPreviewPane) -> Void
-    let onSetOrientation: (CameraPhysicalOrientation, DualAspectPreviewPane) -> Void
 
-    @State private var expandedLowResolutionPanes: Set<DualAspectPreviewPane> = []
 
     var body: some View {
         VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
@@ -3850,7 +4031,7 @@ private struct DualAspectLensPickerBar: View {
                 menuLabel(
                     title: dualAspectUIString(
                         "camera.dualAspect.source",
-                        fallback: "소스"
+                        fallback: "Source"
                     ),
                     value: configuration.sourcePolicy.displayLabel
                 )
@@ -3868,21 +4049,19 @@ private struct DualAspectLensPickerBar: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .accessibilityLabel(dualAspectUIString("camera.dualAspect.source", fallback: "소스"))
+            .accessibilityLabel(dualAspectUIString("camera.dualAspect.source", fallback: "Source"))
             .accessibilityIdentifier("shotguide.dualAspect.sourcePolicy")
             .accessibilityValue(configuration.sourcePolicy.rawValue)
             HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 picker(
                     title: cameraUIString("camera.dualAspect.vertical"),
                     selectedID: configuration.verticalLensID,
-                    pane: .vertical,
-                    videoOptions: verticalVideoOptions
+                    pane: .vertical
                 )
                 picker(
                     title: cameraUIString("camera.dualAspect.horizontal"),
                     selectedID: configuration.horizontalLensID,
-                    pane: .horizontal,
-                    videoOptions: horizontalVideoOptions
+                    pane: .horizontal
                 )
             }
         }
@@ -3896,8 +4075,7 @@ private struct DualAspectLensPickerBar: View {
     private func picker(
         title: String,
         selectedID: String?,
-        pane: DualAspectPreviewPane,
-        videoOptions: [DualCaptureVideoOption]
+        pane: DualAspectPreviewPane
     ) -> some View {
         VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
             Menu {
@@ -3915,68 +4093,9 @@ private struct DualAspectLensPickerBar: View {
                         ?? cameraUIString("camera.value.select")
                 )
             }
-            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.lens", fallback: "렌즈"))")
+            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.lens", fallback: "Lens"))")
             .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).lens")
             .accessibilityValue(selectedID ?? "none")
-
-            CameraBoundedPopoverButton {
-                menuLabel(
-                    title: cameraUIString("camera.menu.resolution"),
-                    value: previewConfiguration.resolution(for: pane)
-                        .displayLabel(portrait: pane == .vertical)
-                )
-            } content: { close in
-                ForEach(
-                    CaptureVideoResolution.sortedUnique(videoOptions.map(\.resolution)).filter {
-                        !$0.isHDOrLower || expandedLowResolutionPanes.contains(pane)
-                    },
-                    id: \.self
-                ) { resolution in
-                    Button {
-                        onSelectResolution(resolution, pane)
-                        close()
-                    } label: {
-                        Text(resolution.displayLabel(portrait: pane == .vertical))
-                            .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight, alignment: .leading)
-                    }
-                    .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).resolution.option.\(resolution.rawValue)")
-                }
-                if videoOptions.contains(where: { $0.resolution.isHDOrLower }) {
-                    Button("…") {
-                        if expandedLowResolutionPanes.contains(pane) {
-                            expandedLowResolutionPanes.remove(pane)
-                        } else {
-                            expandedLowResolutionPanes.insert(pane)
-                        }
-                    }
-                    .accessibilityLabel("낮은 해상도 펼치기")
-                    .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).resolution.low")
-                }
-            }
-            .accessibilityLabel("\(title) \(cameraUIString("camera.menu.resolution"))")
-            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).resolution")
-            .accessibilityValue(previewConfiguration.resolution(for: pane).rawValue)
-
-            CameraBoundedPopoverButton {
-                menuLabel(
-                    title: cameraUIString("camera.menu.fps"),
-                    value: "\(Int(previewConfiguration.frameRate(for: pane)))"
-                )
-            } content: { close in
-                ForEach(frameRates(for: pane, options: videoOptions), id: \.self) { frameRate in
-                    Button {
-                        onSelectFrameRate(frameRate, pane)
-                        close()
-                    } label: {
-                        Text("\(Int(frameRate)) \(cameraUIString("camera.menu.fps"))")
-                            .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight, alignment: .leading)
-                    }
-                    .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).fps.option.\(Int(frameRate))")
-                }
-            }
-            .accessibilityLabel("\(title) \(cameraUIString("camera.menu.fps"))")
-            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).fps")
-            .accessibilityValue(String(Int(previewConfiguration.frameRate(for: pane))))
 
             Menu {
                 Button {
@@ -3986,11 +4105,11 @@ private struct DualAspectLensPickerBar: View {
                         previewConfiguration.mirror(for: pane)
                             ? dualAspectUIString(
                                 "camera.dualAspect.mirror.disable",
-                                fallback: "반전 끔"
+                                fallback: "Mirror Off"
                             )
                             : dualAspectUIString(
                                 "camera.dualAspect.mirror.enable",
-                                fallback: "반전 켬"
+                                fallback: "Mirror On"
                             ),
                         systemImage: previewConfiguration.mirror(for: pane) ? "checkmark" : "arrow.left.and.right"
                     )
@@ -3999,37 +4118,18 @@ private struct DualAspectLensPickerBar: View {
                 menuLabel(
                     title: dualAspectUIString(
                         "camera.dualAspect.mirror",
-                        fallback: "미러"
+                        fallback: "Mirror"
                     ),
                     value: previewConfiguration.mirror(for: pane)
-                        ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "켬")
+                        ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "On")
                         : cameraUIString("camera.value.off")
                 )
             }
-            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.mirror", fallback: "미러"))")
+            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.mirror", fallback: "Mirror"))")
             .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).mirror")
             .accessibilityValue(previewConfiguration.mirror(for: pane) ? "on" : "off")
 
-            Menu {
-                ForEach(CameraPhysicalOrientation.allCases, id: \.rawValue) { orientation in
-                    Button {
-                        onSetOrientation(orientation, pane)
-                    } label: {
-                        Label(
-                            orientationLabel(orientation),
-                            systemImage: orientation == previewConfiguration.orientation(for: pane) ? "checkmark" : "rotate.right"
-                        )
-                    }
-                }
-            } label: {
-                menuLabel(
-                    title: cameraUIString("camera.control.orientation"),
-                    value: orientationLabel(previewConfiguration.orientation(for: pane))
-                )
-            }
-            .accessibilityLabel("\(title) \(cameraUIString("camera.control.orientation"))")
-            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).orientation")
-            .accessibilityValue(previewConfiguration.orientation(for: pane).rawValue)
+
         }
     }
 
@@ -4048,32 +4148,6 @@ private struct DualAspectLensPickerBar: View {
             .white.opacity(0.16),
             in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
         )
-    }
-
-    private func frameRates(
-        for pane: DualAspectPreviewPane,
-        options: [DualCaptureVideoOption]
-    ) -> [Double] {
-        let resolution = previewConfiguration.resolution(for: pane)
-        return Array(Set(options.filter { $0.resolution == resolution }.map(\.frameRate))).sorted()
-    }
-
-    private func orientationLabel(_ orientation: CameraPhysicalOrientation) -> String {
-        switch orientation {
-        case .portrait: cameraUIString("camera.orientation.portrait")
-        case .portraitUpsideDown: dualAspectUIString(
-            "camera.dualAspect.orientation.portraitUpsideDown",
-            fallback: "세로 반전"
-        )
-        case .landscapeLeft: dualAspectUIString(
-            "camera.dualAspect.orientation.landscapeLeft",
-            fallback: "가로 왼쪽"
-        )
-        case .landscapeRight: dualAspectUIString(
-            "camera.dualAspect.orientation.landscapeRight",
-            fallback: "가로 오른쪽"
-        )
-        }
     }
 
     private func dualAspectUIString(_ key: String, fallback: String) -> String {
@@ -4124,7 +4198,7 @@ private struct RideSpeedometerHUD: View {
         .opacity(opacity)
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("shotguide.ride.hud")
-        .accessibilityLabel("속도계 HUD")
+        .accessibilityLabel("Speed HUD")
         .accessibilityValue("\(speedValue) \(measurementSystem.speedUnit), \(locationStatus)")
     }
 
@@ -4176,14 +4250,14 @@ private struct RideDashboardHUD: View {
                     .padding(.bottom, 30)
                     .simultaneousGesture(beginEditingGesture())
                     .simultaneousGesture(consumeEditingTapGesture())
-                    dashboardMetric("고도", value: altitudeValue, unit: measurementSystem.altitudeUnit)
-                    dashboardMetric("경사도", value: gradeValue, unit: "%")
+                    dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit)
+                    dashboardMetric("Grade", value: gradeValue, unit: "%")
                     dashboardMetric(
-                        "가속도",
+                        "Acceleration",
                         value: String(format: "%.2f", levelMonitor.userAccelerationG),
                         unit: "G"
                     )
-                    dashboardMetric("총 거리", value: distanceValue, unit: measurementSystem.distanceUnit)
+                    dashboardMetric("Total Distance", value: distanceValue, unit: measurementSystem.distanceUnit)
                     Spacer()
                 }
                 .frame(maxWidth: proxy.size.width * 0.42, alignment: .leading)
@@ -4194,11 +4268,11 @@ private struct RideDashboardHUD: View {
                 .allowsHitTesting(true)
 
                 VStack(alignment: .trailing, spacing: 88) {
-                    dashboardMetric("페이스", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", alignment: .trailing)
+                    dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", alignment: .trailing)
                     if let heartRate = telemetry?.heartRateBPM {
                         VStack(alignment: .trailing, spacing: 8) {
                             dashboardMetric(
-                                "심박수",
+                                "Heart Rate",
                                 value: String(format: "%.0f", heartRate),
                                 unit: "BPM",
                                 alignment: .trailing
@@ -4206,7 +4280,7 @@ private struct RideDashboardHUD: View {
                             Label("Apple Watch", systemImage: "applewatch")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.84))
-                            Text("연결됨")
+                            Text("Connected")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.84))
                         }
@@ -4239,7 +4313,7 @@ private struct RideDashboardHUD: View {
                     .simultaneousGesture(dashboardMapMagnificationGesture())
                     .allowsHitTesting(true)
                     .position(dashboardMapCenter(in: proxy.size, mapSize: mapSize))
-                    .accessibilityHint(isEditing ? "드래그로 이동하고 두 손가락으로 크기를 조절합니다." : "GPS HUD 메뉴에서 조정을 시작할 수 있습니다.")
+                    .accessibilityHint(isEditing ? "Drag to move. Pinch to resize." : "Open the GPS HUD menu to edit.")
             }
         }
         .foregroundStyle(.white)
@@ -4247,7 +4321,7 @@ private struct RideDashboardHUD: View {
         .opacity(opacity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.ride.hud")
-        .accessibilityLabel("대시보드 HUD")
+        .accessibilityLabel("Dashboard HUD")
         .accessibilityValue(locationStatus)
     }
 
@@ -4399,15 +4473,15 @@ private enum RideHUDLocationStatus {
     ) -> String {
         switch authorization {
         case .notDetermined:
-            return "GPS 권한 요청 대기"
+            return "Waiting for Location Permission"
         case .denied, .restricted:
-            return "GPS 권한 필요"
+            return "Location Permission Required"
         case .authorizedAlways, .authorizedWhenInUse:
-            guard let horizontalAccuracy else { return "GPS 대기" }
+            guard let horizontalAccuracy else { return "Waiting for GPS" }
             let accuracy = String(format: "%.0f", max(0, horizontalAccuracy))
-            return isFullAccuracy == true ? "GPS ±\(accuracy)m" : "근사 GPS ±\(accuracy)m"
+            return isFullAccuracy == true ? "GPS ±\(accuracy)m" : "Approximate GPS ±\(accuracy)m"
         @unknown default:
-            return "GPS 상태 확인 불가"
+            return "GPS Status Unavailable"
         }
     }
 }
@@ -4486,29 +4560,29 @@ private struct CameraResourceStatusPanel: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("현재 상태") {
-                    LabeledContent("상태", value: health.statusTitle)
-                    LabeledContent("열", value: health.thermalState)
-                    LabeledContent("메모리", value: health.memoryPressure)
-                    LabeledContent("적용 tier", value: health.tier)
-                    LabeledContent("프레임 drop", value: String(health.droppedFrameCount))
+                Section("Current Status") {
+                    LabeledContent("Status", value: health.statusTitle)
+                    LabeledContent("Thermal State", value: health.thermalState)
+                    LabeledContent("Memory", value: health.memoryPressure)
+                    LabeledContent("Quality Level", value: health.tier)
+                    LabeledContent("Dropped Frames", value: String(health.droppedFrameCount))
                     LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
                 }
 
-                Section("최근 5분") {
+                Section("Last 5 Minutes") {
                     CameraResourceHistoryGraph(samples: history)
                         .frame(height: 110)
-                        .accessibilityLabel("최근 5분 기기 상태 추세")
+                        .accessibilityLabel("Device Status Over the Last 5 Minutes")
                         .accessibilityValue(
-                            history.isEmpty ? "측정 대기" : "상태 샘플 (history.count)개"
+                            history.isEmpty ? "Waiting for Samples" : "\(history.count) status samples"
                         )
                 }
             }
-            .navigationTitle("기기 상태")
+            .navigationTitle("Device Status")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("닫기", action: onDismiss)
+                    Button("Close", action: onDismiss)
                         .accessibilityIdentifier("shotguide.resource.status.close")
                 }
             }
@@ -4599,22 +4673,22 @@ private struct CreatorCaptureSetHubView: View {
                         .listRowInsets(EdgeInsets())
                         .accessibilityIdentifier("shotguide.creator.result.preview")
                 }
-                Section("촬영 세트") {
-                    captureRow("PiP 합성본", url: result.fileURL, primary: true)
-                    captureRow("메인 원본", url: mainOriginalURL)
-                    captureRow("보조 원본", url: subOriginalURL)
-                    captureRow("최종 믹스 오디오", url: metadataURL("finalMixAudioURL"))
+                Section("Capture Set") {
+                    captureRow("Picture-in-Picture Video", url: result.fileURL, primary: true)
+                    captureRow("Main Original", url: mainOriginalURL)
+                    captureRow("Secondary Original", url: subOriginalURL)
+                    captureRow("Mixed Audio", url: metadataURL("finalMixAudioURL"))
                     if let identifiers = result.metadata["photoLibraryVideoIdentifiers"],
                        !identifiers.isEmpty {
-                        LabeledContent("사진 보관함", value: "\(identifiers.split(separator: ";").count)개 저장")
+                        LabeledContent("Photo Library", value: "\(identifiers.split(separator: ";").count) saved")
                     }
                 }
             }
-            .navigationTitle("Creator 결과")
+            .navigationTitle("Creator Results")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("완료", action: onDone)
+                    Button("Done", action: onDone)
                         .accessibilityIdentifier("shotguide.creator.result.done")
                 }
             }
@@ -4631,7 +4705,7 @@ private struct CreatorCaptureSetHubView: View {
                 Label(title, systemImage: primary ? "rectangle.inset.filled" : "film")
                 Spacer()
                 ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                    .accessibilityLabel("\(title) 공유")
+                    .accessibilityLabel("Share \(title)")
             }
         }
     }

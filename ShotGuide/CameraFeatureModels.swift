@@ -108,6 +108,44 @@ enum CameraLensPosition: String, CaseIterable, Sendable {
     case back
 }
 
+enum CameraSensorRotation: String, CaseIterable, Codable, Identifiable, Sendable {
+    case automatic = "auto"
+    case zero = "0"
+    case ninety = "90"
+    case oneEighty = "180"
+    case twoSeventy = "270"
+
+    var id: String { rawValue }
+
+    /// User-facing rotation relative to an upright portrait sensor. `nil`
+    /// keeps the RotationCoordinator result for the selected sensor.
+    var uprightRotationDegrees: Double? {
+        switch self {
+        case .automatic: nil
+        case .zero: 0
+        case .ninety: 90
+        case .oneEighty: 180
+        case .twoSeventy: 270
+        }
+    }
+
+    /// AVCapture uses 90° for the upright portrait output. Keep that raw
+    /// connection angle separate from the user-facing upright value.
+    var videoRotationAngle: Double? {
+        uprightRotationDegrees.map { ($0 + 90).truncatingRemainder(dividingBy: 360) }
+    }
+
+    var title: String {
+        switch self {
+        case .automatic: "Auto"
+        case .zero: "0°"
+        case .ninety: "90°"
+        case .oneEighty: "180°"
+        case .twoSeventy: "270°"
+        }
+    }
+}
+
 /// Controls whether the saved media follows the device or stays in a fixed
 /// capture orientation. The capture controller maps this value to the same
 /// rotation used by its preview connections.
@@ -733,8 +771,8 @@ enum MultiCamProcessingMode: String, Codable, CaseIterable, Hashable, Sendable {
 
     var accessibilityTitle: String {
         switch self {
-        case .hardwareOnly: "하드웨어 전용"
-        case .softwareAndHardware: "소프트웨어 + 하드웨어"
+        case .hardwareOnly: "Hardware only"
+        case .softwareAndHardware: "Software + hardware"
         }
     }
 }
@@ -1089,8 +1127,8 @@ enum RideHUDStyle: String, CaseIterable, Codable, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .speedometer: "속도계"
-        case .dashboard: "대시보드"
+        case .speedometer: "Speedometer"
+        case .dashboard: "Dashboard"
         }
     }
 }
@@ -1847,18 +1885,18 @@ enum CaptureError: Error, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .cameraRestricted: return "카메라가 관리 정책으로 제한되어 있습니다."
-        case .cameraDenied: return "카메라 권한이 허용되지 않았습니다."
-        case .cameraUnavailable: return "사용 가능한 카메라가 없습니다."
-        case .microphoneDenied: return "마이크 권한이 허용되지 않았습니다."
-        case .notConfigured: return "카메라 세션이 구성되지 않았습니다."
-        case .alreadyRecording: return "이미 동영상 녹화 중입니다."
-        case .notRecording: return "현재 동영상 녹화 중이 아닙니다."
-        case .unsupported(let feature): return "지원되지 않는 기능입니다: \(feature)"
-        case .configurationFailed(let message): return "카메라 구성에 실패했습니다: \(message)"
-        case .captureFailed(let message): return "촬영에 실패했습니다: \(message)"
-        case .saveFailed(let message): return "저장에 실패했습니다: \(message)"
-        case .cancelled: return "촬영이 취소되었습니다."
+        case .cameraRestricted: return "Camera access is restricted by device policy."
+        case .cameraDenied: return "Allow camera access in Settings to take photos and videos."
+        case .cameraUnavailable: return "No camera is available."
+        case .microphoneDenied: return "Allow microphone access in Settings to record audio."
+        case .notConfigured: return "The camera is not ready. Try again."
+        case .alreadyRecording: return "A recording is already in progress."
+        case .notRecording: return "No recording is in progress."
+        case .unsupported(let feature): return "This feature is unavailable: \(feature)"
+        case .configurationFailed(let message): return "Could not prepare the camera: \(message)"
+        case .captureFailed(let message): return "Capture failed: \(message)"
+        case .saveFailed(let message): return "Could not save: \(message)"
+        case .cancelled: return "Capture cancelled."
         }
     }
 }

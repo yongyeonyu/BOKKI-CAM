@@ -77,74 +77,193 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP9061-panorama-landscape")
     }
 
-    func testCAM906B001PhotoFormatAndLowResolutionDisclosure() throws {
-        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo"]
+    func testVIEWMAX971SinglePreviewPreservesOutputAspectRatio() throws {
+        try XCTSkipUnless(isSimulator, "Preview geometry uses the simulator demo.")
+        for (mode, ratio) in [("photo", 3.0 / 4.0), ("video", 9.0 / 16.0)] {
+            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode,
+                                   "-camera.sensor.rotation.backWide", "auto", "-camera.video.resolution", "1920x1080"]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            let viewport = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+            XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+            let frame = viewport.frame
+            let screen = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(frame.height, 0)
+            XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.01)
+            XCTAssertTrue(screen.insetBy(dx: -1, dy: -1).contains(frame))
+            XCTAssertTrue(abs(frame.width - screen.width) < 2 || abs(frame.height - screen.height) < 2)
+            keepScreenshot("VIEWMAX971-\(mode)-saved-aspect")
+            app.terminate()
+        }
+    }
+
+    func testSENMENU971PhotoHidesFPSAndRotationChangesPreviewAspect() throws {
+        try XCTSkipUnless(isSimulator, "Sensor menus use the simulator demo.")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo",
+                               "-camera.sensor.rotation.backWide", "auto",
+                               "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "shotguide.camera.modePicker").firstMatch.value as? String, "photo")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3:4")).firstMatch.exists)
-        keepScreenshot("CAM906B001-photo-format")
-        app.terminate()
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sensor.frame))
+        XCTAssertGreaterThanOrEqual(sensor.frame.width, 44)
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        let rotation = app.buttons["shotguide.sensorMenu.backWide.rotation"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        XCTAssertEqual(resolution.label, "Resolution")
+        XCTAssertFalse(app.buttons["shotguide.sensorMenu.backWide.fps"].exists)
+        rotation.tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation.90"].tap()
+        let viewport = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value ENDSWITH %@", "90°"), object: sensor
+        )], timeout: 5), .completed)
+        XCTAssertEqual(viewport.frame.width / viewport.frame.height, 4.0 / 3.0, accuracy: 0.01)
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation.auto"].tap()
+        keepScreenshot("SENMENU971-photo-sensor-settings")
+    }
+
+    func testSENMENU971VideoShowsFPSAndHDLowDisclosure() throws {
+        try XCTSkipUnless(isSimulator, "Sensor menus use the simulator demo.")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "video"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        app.buttons["shotguide.camera.videoFormatControl"].tap()
-        let low = app.buttons["shotguide.camera.videoFormat.resolution.low"]
-        XCTAssertTrue(low.waitForExistence(timeout: 5))
-        let hd = app.buttons["shotguide.camera.videoFormat.resolution.1280x720"]
-        XCTAssertFalse(hd.exists)
-        low.tap()
-        XCTAssertTrue(hd.waitForExistence(timeout: 5))
-        hd.tap()
-        XCTAssertFalse(hd.waitForExistence(timeout: 2))
-        keepScreenshot("CAM906B001-low-resolution-selected")
-    }
 
-    func testCAM906B001DualFormatRowsRemainIndependent() throws {
-        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestVideoFormatMenus", "-ShotGuideInitialMode", "dualCapture"]
-        launchAndAssertSurface()
-        dismissDeviceStatusAlertIfNeeded()
-        app.buttons["camera.dual.video.format.summary"].tap()
-        let front = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.videoFormat.front.resolution").firstMatch
-        let back = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.videoFormat.back.resolution").firstMatch
-        XCTAssertTrue(front.waitForExistence(timeout: 5))
-        XCTAssertTrue(back.exists)
-        XCTAssertTrue(front.isHittable && back.isHittable)
-        let previousBack = back.label
-        front.tap()
-        let low = app.buttons["shotguide.camera.videoFormat.front.resolution.low"]
-        XCTAssertTrue(low.waitForExistence(timeout: 5))
-        low.tap()
-        let hd = app.buttons["shotguide.camera.videoFormat.front.resolution.1280x720"]
-        XCTAssertTrue(hd.waitForExistence(timeout: 5))
-        hd.tap()
-        XCTAssertEqual(back.label, previousBack)
-        keepScreenshot("CAM906B001-dual-two-rows")
-    }
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
-    func testCAM906B001DualAspectResolutionDisclosureClosesOnSelection() throws {
-        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestVideoFormatMenus", "-ShotGuideInitialMode", "dualAspect"]
-        launchAndAssertSurface()
-        dismissDeviceStatusAlertIfNeeded()
-        app.buttons["shotguide.camera.settings"].tap()
-        let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
-        XCTAssertTrue(recordingSettings.waitForExistence(timeout: 5))
-        recordingSettings.tap()
-        let resolution = app.buttons["shotguide.dualAspect.vertical.resolution"]
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        let fps = app.buttons["shotguide.sensorMenu.backWide.fps"]
+        let rotation = app.buttons["shotguide.sensorMenu.backWide.rotation"]
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        XCTAssertTrue(fps.exists)
+        XCTAssertTrue(rotation.exists)
+
+        fps.tap()
+        let fpsOption = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.backWide.fps.")
+        ).firstMatch
+        XCTAssertTrue(fpsOption.waitForExistence(timeout: 5))
+        XCTAssertTrue(fpsOption.label.contains("FPS"))
+        fpsOption.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: sensor
+        )], timeout: 15), .completed)
+
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         resolution.tap()
-        let low = app.buttons.matching(identifier: "shotguide.dualAspect.vertical.resolution.low").firstMatch
+        let directHD = app.buttons["shotguide.sensorMenu.backWide.resolution.1280x720"]
+        let low = app.buttons["shotguide.sensorMenu.backWide.resolution.low"]
+        XCTAssertFalse(directHD.exists)
         XCTAssertTrue(low.waitForExistence(timeout: 5))
-        let hd = app.buttons.matching(identifier: "shotguide.dualAspect.vertical.resolution.option.1280x720").firstMatch
-        XCTAssertFalse(hd.exists)
         low.tap()
+        let hd = app.buttons["shotguide.sensorMenu.backWide.resolution.low.1280x720"]
         XCTAssertTrue(hd.waitForExistence(timeout: 5))
         hd.tap()
-        XCTAssertFalse(hd.waitForExistence(timeout: 2))
-        XCTAssertEqual(resolution.value as? String, "1280x720")
-        keepScreenshot("CAM906B001-dual-aspect-resolution")
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "1280"),
+            object: sensor
+        )], timeout: 10), .completed)
+        keepScreenshot("SENMENU971-video-fps-hd-disclosure")
+    }
+
+    func testSENMENU971DualSensorsKeepRotationIndependent() throws {
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+
+        let front = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 20))
+        let menus = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+        ).allElementsBoundByIndex
+        guard let back = menus.first(where: { $0.identifier != front.identifier }) else {
+            XCTFail("두 번째 센서 메뉴가 표시되지 않았습니다.")
+            return
+        }
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        for (sensor, resolution) in [(front, "1920x1080"), (back, "3840x2160")] {
+            sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            app.buttons["\(sensor.identifier).resolution"].tap()
+            let option = app.buttons["\(sensor.identifier).resolution.\(resolution)"]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "enabled == true"), object: sensor
+            )], timeout: 15), .completed)
+        }
+        XCTAssertTrue((front.value as? String ?? "").contains("1920"))
+        XCTAssertTrue((back.value as? String ?? "").contains("3840"))
+
+        front.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["shotguide.sensorMenu.front.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.front.rotation.90"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "90°"),
+            object: front
+        )], timeout: 10), .completed)
+
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["\(back.identifier).rotation"].tap()
+        app.buttons["\(back.identifier).rotation.180"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "180°"),
+            object: back
+        )], timeout: 10), .completed)
+        XCTAssertFalse((front.value as? String ?? "").contains("180°"))
+        keepScreenshot("SENMENU971-dual-independent-rotations")
+    }
+
+    func testSENMENU971DualAspectSensorsExposeMenus() throws {
+        app.launchArguments = [
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+
+        let vertical = app.buttons["shotguide.sensorMenu.dualAspect.vertical"]
+        let horizontal = app.buttons["shotguide.sensorMenu.dualAspect.horizontal"]
+        XCTAssertTrue(vertical.waitForExistence(timeout: 20))
+        XCTAssertTrue(horizontal.waitForExistence(timeout: 20))
+
+        vertical.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.vertical.resolution"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.vertical.fps"].exists)
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.vertical.rotation"].exists)
+        app.buttons["shotguide.sensorMenu.dualAspect.vertical.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.dualAspect.vertical.rotation.90"].tap()
+
+        horizontal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.horizontal.resolution"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.horizontal.fps"].exists)
+        app.buttons["shotguide.sensorMenu.dualAspect.horizontal.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.dualAspect.horizontal.rotation.90"].tap()
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "90°"),
+            object: vertical
+        )], timeout: 10), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "90°"),
+            object: horizontal
+        )], timeout: 10), .completed)
+        keepScreenshot("SENMENU971-dual-aspect-independent-menus")
     }
 
     func testCAM906B001MultiPhotoSensorPositionSwapPreservesSelection() throws {
@@ -163,6 +282,12 @@ final class ShotGuideUITests: XCTestCase {
         let destination = app.buttons.matching(identifier: "shotguide.multi-photo.position.destination.backUltraWide").firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5))
         destination.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                abs(wide.frame.midX - ultraFrame.midX) <= 2
+                    && abs(wide.frame.midY - ultraFrame.midY) <= 2
+            }, object: nil
+        )], timeout: 5), .completed)
         XCTAssertEqual(wide.frame.midX, ultraFrame.midX, accuracy: 2)
         XCTAssertEqual(wide.frame.midY, ultraFrame.midY, accuracy: 2)
         XCTAssertEqual(ultra.frame.midX, wideFrame.midX, accuracy: 2)
@@ -296,7 +421,8 @@ final class ShotGuideUITests: XCTestCase {
         let recent = app.buttons["shotguide.camera.recent"]
         let capture = app.buttons["shotguide.capture"]
         let flip = app.buttons["shotguide.camera.flip"]
-        for element in [controls, modePicker, recent, capture, flip] {
+        XCTAssertTrue(controls.waitForExistence(timeout: 10))
+        for element in [modePicker, recent, capture, flip] {
             XCTAssertTrue(element.waitForExistence(timeout: 10))
             XCTAssertTrue(element.isHittable)
         }
@@ -571,7 +697,7 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
-    func testDualFormatSummaryUsesCompactKoreanCameraLabelsOnSimulator() throws {
+    func testDualFormatSummaryUsesEnglishCameraLabelsOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "듀얼 포맷 라벨 UI 검증은 simulator demo에서 실행합니다.")
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
@@ -584,18 +710,20 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
-        let summary = app.buttons["camera.dual.video.format.summary"]
+        let summary = app.descendants(matching: .any)
+            .matching(identifier: "camera.dual.video.format.summary")
+            .firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 10))
-        XCTAssertTrue(summary.label.contains("전면:"))
-        XCTAssertTrue(summary.label.contains("후면:"))
-        XCTAssertFalse(summary.label.contains("전면 해상도"))
-        XCTAssertFalse(summary.label.contains("후면 해상도"))
+        XCTAssertTrue(summary.label.contains("Front:"))
+        XCTAssertTrue(summary.label.contains("Back:"))
+        XCTAssertFalse(summary.label.contains("전면"))
+        XCTAssertFalse(summary.label.contains("후면"))
         XCTAssertEqual(summary.frame.height, 38, accuracy: 1)
         keepScreenshot("CAM30LBL01-compact-dual-camera-labels")
     }
 
-    func testVideoFormatPickerScrollsToLastOptionAndPreservesSelectionOnSimulator() throws {
-        try XCTSkipUnless(isSimulator, "영상 포맷 목록 스크롤은 simulator demo에서 검증합니다.")
+    func testSensorMenuResolutionShowsLastOptionAndPreservesSelectionOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "영상 센서 메뉴는 simulator demo에서 검증합니다.")
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideCameraDemo",
@@ -606,33 +734,25 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
         allowSystemPermissionPromptsIfNeeded()
 
-        let formatControl = app.buttons["shotguide.camera.videoFormatControl"]
-        XCTAssertTrue(formatControl.waitForExistence(timeout: 10))
-        XCTAssertTrue(formatControl.isEnabled)
-        formatControl.tap()
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        sensor.tap()
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        resolution.tap()
 
-        let picker = app.scrollViews["shotguide.camera.videoFormat.options"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10))
-        picker.swipeUp()
-
-        let lastResolution = app.buttons[
-            "shotguide.camera.videoFormat.resolution.3840x2160"
-        ]
-        for _ in 0..<8 {
-            if lastResolution.exists && lastResolution.isHittable {
-                break
-            }
-            picker.swipeUp()
-        }
-        XCTAssertTrue(lastResolution.waitForExistence(timeout: 2))
+        let lastResolution = app.buttons["shotguide.sensorMenu.backWide.resolution.3840x2160"]
+        XCTAssertTrue(lastResolution.waitForExistence(timeout: 5))
         XCTAssertTrue(lastResolution.isHittable)
-        keepScreenshot("LSTSCR8291-video-format-last-option-visible")
+        keepScreenshot("LSTSCR8291-sensor-menu-last-option-visible")
         lastResolution.tap()
 
-        XCTAssertTrue(formatControl.waitForExistence(timeout: 10))
-        XCTAssertTrue(formatControl.label.contains("3840"), formatControl.label)
-        XCTAssertTrue(formatControl.label.contains("2160"), formatControl.label)
-        keepScreenshot("LSTSCR8291-video-format-last-option-selected")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "3840"),
+            object: sensor
+        )], timeout: 10), .completed)
+        XCTAssertTrue((sensor.value as? String ?? "").contains("2160"))
+        keepScreenshot("LSTSCR8291-sensor-menu-last-option-selected")
     }
 
     func testOverlayGridSlotEditorPersistsPreviewOnlyDocument() throws {
@@ -792,7 +912,7 @@ final class ShotGuideUITests: XCTestCase {
         widthIncrease.tap()
         dash.tap()
         closed.tap()
-        XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
         keepScreenshot("CAM30GRID1-overlay-grid-editor")
         save.tap()
 
@@ -821,7 +941,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(editor.waitForExistence(timeout: 10))
             XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
             XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
-            XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
+            XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
             app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
             return
         }
@@ -831,7 +951,7 @@ final class ShotGuideUITests: XCTestCase {
         slots[0].tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("", in: preview, timeout: 5), "편집 중 저장된 오버레이를 이중 표시하면 안 됩니다.")
         app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
         XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 5))
@@ -920,7 +1040,9 @@ final class ShotGuideUITests: XCTestCase {
             "video",
             "-ShotGuideUITestResetOverlayGrid",
             "-ShotGuideUITestOpenOverlayGridSlot",
-            "3"
+            "3",
+            "-AppleLanguages", "(ko)",
+            "-AppleLocale", "ko_KR"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -947,6 +1069,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(toolbar.waitForExistence(timeout: 10))
         XCTAssertTrue(rectangle.waitForExistence(timeout: 10))
         XCTAssertTrue(ellipse.waitForExistence(timeout: 10))
+        XCTAssertEqual(rectangle.label, "Rectangle")
+        XCTAssertEqual(ellipse.label, "Ellipse")
+        XCTAssertEqual(app.buttons["shotguide.camera.overlayGrid.save"].label, "Save")
 
         rectangle.tap()
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.32)).press(
@@ -956,7 +1081,7 @@ final class ShotGuideUITests: XCTestCase {
             thenHoldForDuration: 0
         )
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Yellow|1.5|Solid|Closed", in: styleReadback, timeout: 10))
 
         if !ellipse.isHittable { toolbar.swipeLeft() }
         XCTAssertTrue(ellipse.isHittable)
@@ -969,7 +1094,7 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Yellow|1.5|Solid|Closed", in: styleReadback, timeout: 10))
 
         let undo = app.buttons["shotguide.camera.overlayGrid.undo"]
         let redo = app.buttons["shotguide.camera.overlayGrid.redo"]
@@ -1002,7 +1127,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Yellow|1.5|Solid|Closed", in: styleReadback, timeout: 10))
 
         let select = app.buttons["shotguide.camera.overlayGrid.tool.select"]
         XCTAssertTrue(select.waitForExistence(timeout: 10))
@@ -1490,11 +1615,12 @@ final class ShotGuideUITests: XCTestCase {
         relaunch(mode: "dualCapture", step: "dual_capture_portrait")
         RunLoop.current.run(until: Date().addingTimeInterval(5))
         keepScreenshot("03 Dual capture portrait")
-        let format = app.buttons["camera.dual.video.format.summary"]
-        XCTAssertTrue(format.waitForExistence(timeout: 10))
-        format.tap()
+        let sensorMenu = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(sensorMenu.waitForExistence(timeout: 10))
+        sensorMenu.tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.front.resolution"].waitForExistence(timeout: 5))
         RunLoop.current.run(until: Date().addingTimeInterval(1))
-        keepScreenshot("04 Format picker")
+        keepScreenshot("04 Sensor menu")
 
         relaunch(
             mode: "multiPhoto",
@@ -1561,15 +1687,10 @@ final class ShotGuideUITests: XCTestCase {
                 referenceLensStrip = lensStrip.frame
             }
             if ["slowMotion", "timeLapse"].contains(mode) {
-                let ruler = app.descendants(matching: .any)
-                    .matching(identifier: "shotguide.camera.videoFormatRuler")
-                    .firstMatch
-                XCTAssertTrue(ruler.waitForExistence(timeout: 10), mode)
-                XCTAssertGreaterThanOrEqual(ruler.frame.width, 200, mode)
-                XCTAssertFalse(ruler.frame.intersects(controls[1].frame), mode)
-                XCTAssertFalse(ruler.frame.intersects(lensStrip.frame), mode)
-                XCTAssertGreaterThan(ruler.frame.minY, lensStrip.frame.maxY, mode)
-                XCTAssertLessThan(ruler.frame.maxY, controls[1].frame.minY, mode)
+                let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+                XCTAssertTrue(sensor.waitForExistence(timeout: 10), mode)
+                XCTAssertFalse(sensor.frame.intersects(controls[1].frame), mode)
+                XCTAssertFalse(sensor.frame.intersects(lensStrip.frame), mode)
             }
             keepScreenshot("BOTUI90608 \(mode) bottom controls")
         }
@@ -1749,8 +1870,8 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
     }
 
-    func testSlowMotionAndTimeLapseRulerDoNotMoveModeRailOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "해상도 ruler와 모드 rail 제스처 분리는 실제 iPhone에서 검증합니다.")
+    func testSlowMotionAndTimeLapseSensorMenusDoNotMoveModeRailOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "영상 센서 메뉴와 mode rail 분리는 실제 iPhone에서 검증합니다.")
 
         for modeID in ["slowMotion", "timeLapse"] {
             app?.terminate()
@@ -1766,24 +1887,17 @@ final class ShotGuideUITests: XCTestCase {
             let modePicker = app.descendants(matching: .any)
                 .matching(identifier: "shotguide.camera.modePicker")
                 .firstMatch
-            let ruler = app.descendants(matching: .any)
-                .matching(identifier: "shotguide.camera.videoFormatRuler")
-                .firstMatch
+            let sensor = app.buttons["shotguide.sensorMenu.backWide"]
             XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
-            XCTAssertTrue(ruler.waitForExistence(timeout: 20))
+            XCTAssertTrue(sensor.waitForExistence(timeout: 20))
             XCTAssertEqual(modePicker.value as? String, modeID)
-
-            let start = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
-            start.press(
-                forDuration: 0.05,
-                thenDragTo: start.withOffset(CGVector(dx: -80, dy: 0)),
-                withVelocity: .slow,
-                thenHoldForDuration: 0
-            )
+            let initialModePickerFrame = modePicker.frame
+            sensor.tap()
+            XCTAssertTrue(app.buttons["shotguide.sensorMenu.backWide.resolution"].waitForExistence(timeout: 5))
             XCTAssertEqual(
-                modePicker.value as? String,
-                modeID,
-                "\(modeID) 해상도 ruler 드래그가 모드 rail까지 이동시켰습니다."
+                modePicker.frame,
+                initialModePickerFrame,
+                "\(modeID) 센서 메뉴가 mode rail 위치를 변경했습니다."
             )
         }
     }
@@ -2516,33 +2630,37 @@ final class ShotGuideUITests: XCTestCase {
         ]
         launchAndAssertSurface()
 
-        let summary = app.buttons["camera.dual.video.format.summary"]
+        let summary = app.descendants(matching: .any)
+            .matching(identifier: "camera.dual.video.format.summary")
+            .firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 20))
         let summaryLabel = summary.label.lowercased()
-        XCTAssertTrue(summaryLabel.contains("전면") || summaryLabel.contains("front"))
-        XCTAssertTrue(summaryLabel.contains("후면") || summaryLabel.contains("back"))
+        XCTAssertTrue(summaryLabel.contains("front"))
+        XCTAssertTrue(summaryLabel.contains("back"))
 
-        summary.tap()
-        let frontMenu = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "front")
-        ).firstMatch
-        let localizedFrontMenu = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "전면")
-        ).firstMatch
-        let backMenu = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "back")
-        ).firstMatch
-        let localizedBackMenu = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "후면")
-        ).firstMatch
-        XCTAssertTrue(
-            frontMenu.waitForExistence(timeout: 5) || localizedFrontMenu.waitForExistence(timeout: 5),
-            "전면 side별 포맷 메뉴가 노출되지 않았습니다."
-        )
-        XCTAssertTrue(
-            backMenu.waitForExistence(timeout: 5) || localizedBackMenu.waitForExistence(timeout: 5),
-            "후면 side별 포맷 메뉴가 노출되지 않았습니다."
-        )
+        let frontMenu = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(frontMenu.waitForExistence(timeout: 20))
+        let sensorMenus = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+        ).allElementsBoundByIndex
+        guard let backMenu = sensorMenus.first(where: { $0.identifier != frontMenu.identifier }) else {
+            XCTFail("후면 센서 메뉴가 노출되지 않았습니다.")
+            return
+        }
+
+        frontMenu.tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.front.resolution"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.front.fps"].exists)
+        app.buttons["shotguide.sensorMenu.front.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.front.rotation.90"].tap()
+
+        backMenu.tap()
+        XCTAssertTrue(app.buttons["\(backMenu.identifier).resolution"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["\(backMenu.identifier).fps"].exists)
+        app.buttons["\(backMenu.identifier).rotation"].tap()
+        app.buttons["\(backMenu.identifier).rotation.180"].tap()
+        XCTAssertTrue((frontMenu.value as? String ?? "").contains("90°"))
+        XCTAssertTrue((backMenu.value as? String ?? "").contains("180°"))
     }
 
     func testDualRecordingKeepsWaveformsLiveThroughFileFinalization() throws {
@@ -2863,16 +2981,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(source.waitForExistence(timeout: 10))
 
         let accessibilityLabels = [
-            "shotguide.dualAspect.vertical.lens": "세로 렌즈",
-            "shotguide.dualAspect.vertical.resolution": "세로 해상도",
-            "shotguide.dualAspect.vertical.fps": "세로 FPS",
-            "shotguide.dualAspect.vertical.mirror": "세로 미러",
-            "shotguide.dualAspect.vertical.orientation": "세로 방향",
-            "shotguide.dualAspect.horizontal.lens": "가로 렌즈",
-            "shotguide.dualAspect.horizontal.resolution": "가로 해상도",
-            "shotguide.dualAspect.horizontal.fps": "가로 FPS",
-            "shotguide.dualAspect.horizontal.mirror": "가로 미러",
-            "shotguide.dualAspect.horizontal.orientation": "가로 방향"
+            "shotguide.dualAspect.vertical.lens": "Vertical Lens",
+            "shotguide.dualAspect.vertical.mirror": "Vertical Mirror",
+            "shotguide.dualAspect.horizontal.lens": "Horizontal Lens",
+            "shotguide.dualAspect.horizontal.mirror": "Horizontal Mirror"
         ]
         for (identifier, expectedLabel) in accessibilityLabels {
             let control = app.buttons[identifier]
@@ -3859,8 +3971,10 @@ final class ShotGuideUITests: XCTestCase {
     private func launchAndAssertSurface() {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        app.tap()
-        allowSystemPermissionPromptsIfNeeded()
+        if !isSimulator { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        if !isSimulator || !app.launchArguments.contains("-ShotGuideCameraDemo") {
+            allowSystemPermissionPromptsIfNeeded()
+        }
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
     }
 
@@ -4167,9 +4281,9 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     private func dismissDeviceStatusAlertIfNeeded() {
-        let alert = app.alerts["기기 상태 경고"]
+        let alert = app.alerts["Device Status Warning"]
         guard alert.waitForExistence(timeout: 2) else { return }
-        let button = alert.buttons["확인"]
+        let button = alert.buttons["OK"]
         guard button.exists else { return }
         let appFrame = app.frame
         let buttonFrame = button.frame

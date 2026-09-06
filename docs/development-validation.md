@@ -1,7 +1,16 @@
 # ShotGuide development validation
 
-Updated: 2026-09-05 KST
-Requests: `REVIEW8271`, `MCOPT82901`, `SENMAX9041`, `REL29NEXT1`, `TFREL90301`, `TFREL90410`, `TFREL90411`, `TFREL90412`, `ALB9041A14`, `DOCSHA9041`, `CAMUI90301`, `UIAUD90301`, `IPADCAP904`, `IPADUI9041`, `GRDPH9042X`, `BTNFIX8311`, `CAMERR9041`, `TST904M001`, `MUL831ORI1`, `LSTSCR8291`, `SIM904X003`, `SIM904X012`, `SIM904X016`, `MIC904X014`, `CRETXT8271`, `CRE904X003`, `CRE904X004`, `CRE904X006`, `CRE904X007`, `CRE904X008`, `PKG904X001`, `DALUT90401`, `SIMUI90426`, `PIPAUD9041`, `FINREV9041`, `CAMRV90401`, `CAMRV90402`, `CAMRV90403`, `CAMRV90404`, `CAMRV90405`, `CAMRV90406`, `CAMUI90407`, `CAMBLD9048`, `CAMUI9042`, `FIN9041R21`, `ALB827A002`, `DRVST90401`, `DUSET90501`, `XCURE90501`, `TFREL90513`, `TFREL90514`, `HAND905A01`
+Updated: 2026-09-07 KST
+Requests: `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF01`, `DUSET90501`, `XCURE90501`
+
+## Current integration snapshot — REL907TF01
+
+- The only extra local branch, `codex/91`, is an ancestor of `main`; it has no unmerged commit. All three Luna parallel-chat results are present in the shared main worktree.
+- Per-sensor Resolution, video-only FPS, and Auto/0/90/180/270 Rotation menus now sit at the bottom-right of each actual preview. The common duplicate controls were removed, and photo/video output connections use the same selected sensor rotation as preview.
+- Preview panes maximize the selected output aspect without extra crop. MultiPhoto preserves role-aware sensor exchange, focus and selected format. Preview/output color-space handling and recording interruption recovery use the saved-output path as the contract.
+- `models-r4.xcresult`: 141 passed, 0 failed, 0 skipped, exit 0. `ui-r7.xcresult`: 9 passed, 0 failed, 0 skipped, exit 0.
+- iPhone XCTest `iphone-r1.xcresult` stopped at device preflight because the iPhone 14 Pro was locked: 0 passed, 1 runner failure, 0 skipped, test body 0, exit 73. This does not establish physical orientation, color, focus, 600-second recording, or TestFlight-client installation.
+- The TestFlight release, `ShotGuide Internal` association, browser tester readback, and iPhone client installation are performed only after the validated source is committed and pushed. Their final evidence is appended to `test.md` and this snapshot after live readback.
 
 ## Canonical handoff snapshot — HAND905A01
 

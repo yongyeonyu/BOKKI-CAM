@@ -282,9 +282,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewResourceThrottled = false
     private var previewRequestedPhotoDimensions: MultiPhotoDimensions?
     private var previewMaximumPhotoPixelCount: Int?
+    private var requestedPhotoDimensionsByRole: [MultiCameraRole: MultiPhotoDimensions] = [:]
+    private var maximumPhotoPixelCountsByRole: [MultiCameraRole: Int] = [:]
     private var videoRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
+    private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var sensorOrientationSnapshots: [MultiCameraRole: SensorUprightSnapshot] = [:]
@@ -307,6 +310,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var focusLatencySamplesMilliseconds: [MultiCameraRole: [Double]] = [:]
     private var requestedLockedRole: MultiCameraRole?
     private let previewImageContext = CIContext(options: [.cacheIntermediates: false])
+    private let previewColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+        ?? CGColorSpaceCreateDeviceRGB()
 
     public var eventHandler: (@Sendable (String, [String: String]) -> Void)? {
         get {
@@ -406,6 +411,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             return ids
         }
         return MultiCameraCapability(devices: physicalDevices, supportedSimultaneousDeviceSets: supportedSets)
+    }
+
+    public func supportedPhotoDimensions(for role: MultiCameraRole) -> [MultiPhotoDimensions] {
+        var dimensions: [MultiPhotoDimensions] = []
+        for device in makeDiscoverySession().devices where self.role(for: device) == role {
+            for dimension in device.activeFormat.supportedMaxPhotoDimensions
+                where dimension.width > 0 && dimension.height > 0 {
+                dimensions.append(MultiPhotoDimensions(
+                    width: Int(dimension.width),
+                    height: Int(dimension.height)
+                ))
+            }
+        }
+        return Array(Set(dimensions)).sorted {
+            if $0.pixelCount != $1.pixelCount { return $0.pixelCount < $1.pixelCount }
+            if $0.width != $1.width { return $0.width < $1.width }
+            return $0.height < $1.height
+        }
     }
 
     /// Builds a calibration snapshot from public AVFoundation format/FOV data.
@@ -662,13 +685,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     public func setVideoRotationAngle(
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
-        usesHorizonLevelRotation: Bool = true
+        usesHorizonLevelRotation: Bool = true,
+        sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     ) async {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.videoRotationAngle = angle
                 self.physicalOrientation = physicalOrientation
                 self.usesHorizonLevelRotation = usesHorizonLevelRotation
+                self.sensorRotationOverrides = sensorRotationOverrides
                 self.orientationEpoch &+= 1
                 for configured in self.configuredPreviewInputs {
                     let layer = self.previewLayers[configured.role]?.layer
@@ -718,6 +743,27 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         value: { self.previewRotationResidualAngle(for: $0) }
                     )
                 ])
+                continuation.resume()
+            }
+        }
+    }
+
+    public func setPhotoResolutionOverrides(
+        _ requestedDimensions: [MultiCameraRole: MultiPhotoDimensions],
+        maximumPhotoPixelCounts: [MultiCameraRole: Int]
+    ) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let supportedByRole = Dictionary(uniqueKeysWithValues: MultiCameraRole.allCases.map { role in
+                    (role, Set(self.supportedPhotoDimensions(for: role)))
+                })
+                self.requestedPhotoDimensionsByRole = requestedDimensions.filter { role, dimensions in
+                    guard let supported = supportedByRole[role], !supported.isEmpty else { return false }
+                    return supported.contains(dimensions)
+                }
+                self.maximumPhotoPixelCountsByRole = maximumPhotoPixelCounts.filter { role, _ in
+                    self.requestedPhotoDimensionsByRole[role] != nil
+                }
                 continuation.resume()
             }
         }
@@ -1058,7 +1104,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         )
         guard let data = previewImageContext.jpegRepresentation(
             of: image,
-            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            colorSpace: previewColorSpace,
             options: [:]
         ) else { return }
         previewLastEncodedUptime[role] = now
@@ -1081,7 +1127,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             : image
         return previewImageContext.jpegRepresentation(
             of: preview,
-            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            colorSpace: previewColorSpace,
             options: [:]
         )
     }
@@ -1405,7 +1451,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             ($0.role, $0.appliedPhotoDimensions)
         })
         let adjustmentReasons: [MultiCameraRole: String] = Dictionary(uniqueKeysWithValues: capturedPhotos.compactMap { photo in
-            guard let requested = requestedPhotoDimensions else { return nil }
+            let requested = self.requestedPhotoDimensionsByRole[photo.role] ?? requestedPhotoDimensions
+            guard let requested else { return nil }
             let applied = photo.appliedPhotoDimensions
             guard applied != requested else { return nil }
             return (photo.role, "requested_dimensions_not_supported_by_sensor")
@@ -2342,7 +2389,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let isLandscape = physicalOrientation == .landscapeLeft
             || physicalOrientation == .landscapeRight
         let sensorAngle: CGFloat
-        if isLandscape {
+        if let override = sensorRotationOverrides[role] {
+            return CGFloat(override)
+        } else if isLandscape {
             // Landscape preview is a shared physical-device orientation across
             // all roles. A rotation coordinator can report a role-specific
             // angle here, so use the controller's last valid physical angle.
@@ -2400,6 +2449,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     private func captureRotationAngle(for role: MultiCameraRole) -> CGFloat {
+        if let override = sensorRotationOverrides[role] { return CGFloat(override) }
         guard usesHorizonLevelRotation else { return videoRotationAngle }
         return CGFloat(sensorOrientationSnapshots[role]?.captureAngle ?? Double(videoRotationAngle))
     }
@@ -3889,6 +3939,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         self.configureFastPhotoCapture(on: output)
                         if let dimensions = self.preferredPhotoDimensions(
                             for: device,
+                            role: role,
                             preferLowestCost: false,
                             requested: self.previewRequestedPhotoDimensions,
                             maximumPixelCount: maximumPhotoPixelCount
@@ -3956,6 +4007,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                           connection.isActive,
                           let expected = self.preferredPhotoDimensions(
                               for: configured.device,
+                              role: configured.role,
                               preferLowestCost: false,
                               requested: self.previewRequestedPhotoDimensions,
                               maximumPixelCount: maximumPhotoPixelCount
@@ -4406,6 +4458,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             for configured in configuredOutputs {
                 if let dimensions = preferredPhotoDimensions(
                     for: configured.device,
+                    role: configured.role,
                     preferLowestCost: true,
                     requested: previewRequestedPhotoDimensions,
                     maximumPixelCount: previewMaximumPhotoPixelCount
@@ -4457,6 +4510,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func preferredPhotoDimensions(
         for device: AVCaptureDevice,
+        role: MultiCameraRole? = nil,
         preferLowestCost: Bool,
         requested: MultiPhotoDimensions? = nil,
         maximumPixelCount: Int? = nil
@@ -4465,12 +4519,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
         }
         if preferLowestCost { return dimensions.first }
+        let requested = role.flatMap { requestedPhotoDimensionsByRole[$0] } ?? requested
         if let requested,
            let exact = dimensions.first(where: {
                Int($0.width) == requested.width && Int($0.height) == requested.height
            }) {
             return exact
         }
+        let maximumPixelCount = role.flatMap { maximumPhotoPixelCountsByRole[$0] } ?? maximumPixelCount
         guard let maximumPixelCount else { return dimensions.last }
         return dimensions.last(where: {
             Int64($0.width) * Int64($0.height) <= Int64(maximumPixelCount)
@@ -4484,6 +4540,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 try setSustainableFormat(on: configured.device, preferLowestCost: true)
                 if let dimensions = preferredPhotoDimensions(
                     for: configured.device,
+                    role: configured.role,
                     preferLowestCost: true,
                     requested: previewRequestedPhotoDimensions,
                     maximumPixelCount: maximumPhotoPixelCount

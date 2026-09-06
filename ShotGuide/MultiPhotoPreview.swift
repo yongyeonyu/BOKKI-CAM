@@ -29,6 +29,7 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
 /// JPEG thumbnails remain a final fallback and are never the normal swap path.
 struct MultiPhotoPreview: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.sensorPreviewMenuMinimumY) private var sensorPreviewMenuMinimumY
 
     let service: MultiPhotoCaptureService
     let roles: [MultiCameraRole]
@@ -51,6 +52,7 @@ struct MultiPhotoPreview: View {
     let onFocus: (MultiCameraRole, CGPoint) -> Void
     let onToggleFocusExposureLock: (MultiCameraRole, CGPoint) -> Void
     let onPreviewError: ((Error) -> Void)?
+    let sensorMenus: [MultiCameraRole: AnyView]
 
     @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
     @State private var previewInstanceID = UUID()
@@ -78,7 +80,8 @@ struct MultiPhotoPreview: View {
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
         onToggleFocusExposureLock: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
-        onPreviewError: ((Error) -> Void)? = nil
+        onPreviewError: ((Error) -> Void)? = nil,
+        sensorMenus: [MultiCameraRole: AnyView] = [:]
     ) {
         self.service = service
         self.roles = Self.orderedUnique(roles).filter {
@@ -105,18 +108,19 @@ struct MultiPhotoPreview: View {
         self.onFocus = onFocus
         self.onToggleFocusExposureLock = onToggleFocusExposureLock
         self.onPreviewError = onPreviewError
+        self.sensorMenus = sensorMenus
     }
 
     var body: some View {
         lifecyclePreview
-        .confirmationDialog("미리보기 위치", isPresented: Binding(
+        .confirmationDialog("Preview position", isPresented: Binding(
             get: { repositioningRole != nil },
             set: { if !$0 { repositioningRole = nil } }
         ), titleVisibility: .visible) {
             if let source = repositioningRole {
                 ForEach(Array(displayedRoles.enumerated()), id: \.element) { index, destination in
                     if destination != source {
-                        Button("\(index + 1)번 칸 · \(destination.zoomTitle) \(destination.displayName)") {
+                        Button("Slot \(index + 1) · \(destination.zoomTitle) \(destination.displayName)") {
                             var order = displayedRoles
                             if let sourceIndex = order.firstIndex(of: source) {
                                 order.swapAt(sourceIndex, index)
@@ -132,7 +136,7 @@ struct MultiPhotoPreview: View {
                     }
                 }
             }
-            Button("취소", role: .cancel) { repositioningRole = nil }
+            Button("Cancel", role: .cancel) { repositioningRole = nil }
         }
         .onChange(of: roles) { _, _ in
             roleOrder = displayedRoles
@@ -257,29 +261,29 @@ struct MultiPhotoPreview: View {
                     .stroke(.white.opacity(0.36), lineWidth: 1)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("멀티카메라 합성 미리보기")
+            .accessibilityLabel("Multi-camera composition preview")
             .accessibilityValue("\(compositionFOVTitle), \(compositionPreviewStateTitle)")
         }
     }
 
     private var compositionFOVTitle: String {
         switch compositionFOV {
-        case .ultraWide: "0.5x 합성"
-        case .wide: "1x 합성"
-        case .telephoto: "3x 합성"
+        case .ultraWide: "0.5x composition"
+        case .wide: "1x composition"
+        case .telephoto: "3x composition"
         }
     }
 
     private var compositionPreviewStateTitle: String {
         switch compositionPreviewState {
-        case "ready": "실시간 합성"
-        case "processing": "합성 갱신 중"
-        case "cached_or_rotating": "합성 대기: 카메라 전환 중"
-        case "stale_pts": "합성 대기: 시간 차이 초과"
-        case "generation_mismatch": "합성 대기: 세대 불일치"
-        case "throttled_thermal_or_memory": "합성 제한: 기기 보호"
-        case "composition_failed": "합성 실패: 원본 유지"
-        default: "합성 대기"
+        case "ready": "Live composition"
+        case "processing": "Updating composition"
+        case "cached_or_rotating": "Waiting: camera switching"
+        case "stale_pts": "Waiting: timestamp expired"
+        case "generation_mismatch": "Waiting: generation mismatch"
+        case "throttled_thermal_or_memory": "Limited: device protection"
+        case "composition_failed": "Composition failed: keeping original"
+        default: "Waiting for composition"
         }
     }
 
@@ -428,7 +432,13 @@ struct MultiPhotoPreview: View {
         let selectionFill = isSelected ? Color.yellow : Color.black.opacity(0.62)
         let selectionStroke = isSelected ? Color.yellow : Color.white.opacity(0.74)
 
-        ZStack(alignment: .topLeading) {
+        GeometryReader { tileProxy in
+            let tileFrame = tileProxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+            let topInset = sensorPreviewMenuMinimumY.map {
+                max(0, $0 - tileFrame.minY)
+            } ?? 0
+
+            ZStack(alignment: .topLeading) {
             MultiPhotoTextureView(
                 role: role,
                 coordinator: surfaces
@@ -494,8 +504,9 @@ struct MultiPhotoPreview: View {
             .padding(8)
             }
             .buttonStyle(.plain)
+            .offset(y: topInset)
             .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
-            .accessibilityLabel("\(role.zoomTitle) \(role.displayName) 위치 변경")
+            .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
 
             Button {
                 recordRoleInteraction("selection_toggle", role: role)
@@ -514,9 +525,10 @@ struct MultiPhotoPreview: View {
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(6)
+            .offset(y: topInset)
             .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
-            .accessibilityLabel("\(role.displayName) 촬영 선택")
-            .accessibilityValue(selectedRoles.contains(role) ? "선택됨" : "선택 안 됨")
+            .accessibilityLabel("Select \(role.displayName) for capture")
+            .accessibilityValue(selectedRoles.contains(role) ? "Selected" : "Not selected")
 
             if availability.showsStatus || appliedPhotoDimensions[role] != nil {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -532,37 +544,46 @@ struct MultiPhotoPreview: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(.black.opacity(0.62), in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .frame(
+                        maxWidth: .infinity,
+                        maxHeight: .infinity,
+                        alignment: sensorMenus[role] == nil ? .bottomTrailing : .bottomLeading
+                    )
                     .padding(8)
             }
+
+            if let sensorMenu = sensorMenus[role] {
+                SensorPreviewMenuOverlay(aspectRatio: sourceAspectRatio, menu: sensorMenu)
+            }
+            }
+            .background(Color(white: 0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        selectedRoles.contains(role) ? Color.yellow : Color.white.opacity(0.84),
+                        lineWidth: selectedRoles.contains(role) ? 3 : 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
+            .accessibilityLabel(role.displayName)
+            .accessibilityValue(tileAccessibilityValue(
+                for: role,
+                availability: availability,
+                sourceAspectRatio: sourceAspectRatio,
+                surfaceOrientation: surfaceOrientation
+            ))
+            .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
+            .accessibilityAction(named: "Focus") {
+                onFocus(role, CGPoint(x: 0.5, y: 0.5))
+            }
+            .accessibilityAction(named: "AE/AF LOCK") {
+                onToggleFocusExposureLock(role, CGPoint(x: 0.5, y: 0.5))
+            }
+            .animation(.easeOut(duration: 0.12), value: availability)
         }
-        .background(Color(white: 0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(
-                    selectedRoles.contains(role) ? Color.yellow : Color.white.opacity(0.84),
-                    lineWidth: selectedRoles.contains(role) ? 3 : 1
-                )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
-        .accessibilityLabel(role.displayName)
-        .accessibilityValue(tileAccessibilityValue(
-            for: role,
-            availability: availability,
-            sourceAspectRatio: sourceAspectRatio,
-            surfaceOrientation: surfaceOrientation
-        ))
-        .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
-        .accessibilityAction(named: "초점") {
-            onFocus(role, CGPoint(x: 0.5, y: 0.5))
-        }
-        .accessibilityAction(named: "AE/AF LOCK") {
-            onToggleFocusExposureLock(role, CGPoint(x: 0.5, y: 0.5))
-        }
-        .animation(.easeOut(duration: 0.12), value: availability)
     }
 
     private func tileAccessibilityValue(
@@ -571,7 +592,7 @@ struct MultiPhotoPreview: View {
         sourceAspectRatio: CGFloat?,
         surfaceOrientation: CameraOrientationResolution?
     ) -> String {
-        var value = "\(availability.localizedValue), \(selectedRoles.contains(role) ? "선택됨" : "선택 안 됨")"
+        var value = "\(availability.localizedValue), \(selectedRoles.contains(role) ? "Selected" : "Not selected")"
         if let dimensions = appliedPhotoDimensions[role] {
             value += ", \(dimensions.width) × \(dimensions.height)"
         }
@@ -759,6 +780,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         let pixelBuffer: CVPixelBuffer
         let metalTexture: CVMetalTexture
         let texture: MTLTexture
+        let sourceColorSpace: CGColorSpace
         let identity: MultiPhotoPreviewFrameIdentity
         let receivedUptimeNanoseconds: UInt64
         let orientationResolution: CameraOrientationResolution
@@ -774,6 +796,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             self.pixelBuffer = pixelBuffer
             self.metalTexture = metalTexture
             self.texture = texture
+            self.sourceColorSpace = CIImage(cvPixelBuffer: pixelBuffer).colorSpace ?? CGColorSpaceCreateDeviceRGB()
             self.identity = identity
             self.receivedUptimeNanoseconds = receivedUptimeNanoseconds
             self.orientationResolution = orientationResolution
@@ -1320,7 +1343,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
               view.drawableSize.height > 0,
               let textureImage = CIImage(
                   mtlTexture: frame.texture,
-                  options: [.colorSpace: colorSpace]
+                  options: [.colorSpace: frame.sourceColorSpace]
               ) else {
             stateLock.withLock {
                 guard let role = views[ObjectIdentifier(view)]?.role else { return }
@@ -1555,7 +1578,7 @@ private struct MultiPhotoFocusReticleOverlay: View {
                     }
                 }
                 if state.phase == .tooClose {
-                    Text("너무 가까움")
+                    Text("Too close")
                         .font(.caption2.bold())
                         .foregroundStyle(.yellow)
                         .padding(.horizontal, 5)
@@ -1603,7 +1626,7 @@ private extension MultiCameraRole {
         case .backUltraWide: "0.5×"
         case .backWide: "1×"
         case .backTelephoto: "3×"
-        case .front: "전면"
+        case .front: "Front"
         }
     }
 
