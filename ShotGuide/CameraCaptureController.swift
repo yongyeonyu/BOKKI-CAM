@@ -1233,7 +1233,7 @@ final class CameraCaptureController: ObservableObject {
         dualAspectPreviewConfiguration = Self.loadDualAspectPreviewConfiguration()
         if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
-            multiPhotoPreviewLayout = layout
+            multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
         }
         let storedRoles = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.selectedRoles")?
             .compactMap(MultiCameraRole.init(rawValue:)) ?? []
@@ -2243,7 +2243,7 @@ final class CameraCaptureController: ObservableObject {
 
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
         guard !isBusy else { return }
-        multiPhotoPreviewLayout = layout
+        multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
     }
 
     func setMultiPhotoCompositionFOV(_ fov: MultiPhotoCompositionFOV) {
@@ -3192,7 +3192,7 @@ final class CameraCaptureController: ObservableObject {
 
                 captureTask = nil
                 let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
-                let outputStoragePolicy = settings.outputStoragePolicy
+                let outputStoragePolicy = CaptureOutputStoragePolicy.processedOnly
                 multiPhotoProcessingTask = Task { [weak self] in
                     await self?.finishMultiPhotoProcessing(
                         staged,
@@ -3349,7 +3349,7 @@ final class CameraCaptureController: ObservableObject {
                     existingIdentifiers: existingPhotoLibraryIdentifiers,
                     existingFailures: existingPhotoLibraryFailures,
                     checkpointDirectory: stagingDirectory,
-                    outputStoragePolicy: outputStoragePolicy,
+                    outputStoragePolicy: .processedOnly,
                     compositionRequested: compositionRequest != nil,
                     metadataSnapshot: metadataSnapshot
                 ) { [weak self] completed, total in
@@ -6920,6 +6920,7 @@ final class CameraCaptureController: ObservableObject {
             guard let data = result.dataByCompositionAssetID[asset.id] else { return nil }
             return (asset.id, data, asset.referenceRole, "processed", asset.targetFOV.rawValue)
         }
+        let requiresLUT = result.manifest.lutConfiguration.identifier != nil
         let derivativeByOriginalID = Dictionary(
             grouping: result.manifest.derivedAssets,
             by: \.originalAssetID
@@ -6942,23 +6943,24 @@ final class CameraCaptureController: ObservableObject {
                     "processed",
                     nil
                 ))
-            } else if !compositionRequested, let originalData = result.dataByAssetID[asset.id] {
+            } else if !requiresLUT, !compositionRequested, let originalData = result.dataByAssetID[asset.id] {
                 outputs.append((asset.id, originalData, asset.role, "processed", nil))
-            } else if compositionRequested, compositionItem == nil,
+            } else if !requiresLUT, compositionRequested, compositionItem == nil,
                       let originalData = result.dataByAssetID[asset.id] {
                 outputs.append((asset.id, originalData, asset.role, "processed_fallback", nil))
-            }
-            if outputStoragePolicy == .originalAndProcessed,
-               (derivative != nil || compositionItem != nil),
-               !outputs.contains(where: { $0.assetID == asset.id }),
-               let originalData = result.dataByAssetID[asset.id] {
-                outputs.append((asset.id, originalData, asset.role, "original", nil))
             }
             return outputs
         }
         let expectedIDs = items.map(\.assetID)
-        let presentIDs = Set(items.map(\.assetID))
-        let missingAssetIDs = expectedIDs.filter { !presentIDs.contains($0) }
+        let missingAssetIDs = result.take.assets.compactMap { asset -> String? in
+            if requiresLUT {
+                guard let derivative = derivativeByOriginalID[asset.id],
+                      result.dataByDerivedAssetID[derivative.id] != nil else { return asset.id }
+            } else if result.dataByAssetID[asset.id] == nil {
+                return asset.id
+            }
+            return nil
+        }
         guard missingAssetIDs.isEmpty else {
             return MultiPhotoLibrarySaveSummary(
                 identifiers: [:],

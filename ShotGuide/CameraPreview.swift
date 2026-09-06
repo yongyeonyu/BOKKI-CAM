@@ -1207,6 +1207,7 @@ final class CameraSensorDriver: NSObject,
     private var latestDepthFrame: DepthFrame?
     private var lastDepthNormalizationUptime: TimeInterval = 0
     private var orientationResolution: CameraOrientationResolution?
+    private var previewOrientationTarget: CameraOrientationResolution?
     private var recentBuffers: [CVPixelBuffer] = []
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
     private var frameSequence: UInt64 = 0
@@ -1228,6 +1229,28 @@ final class CameraSensorDriver: NSObject,
     func setOrientationResolution(_ resolution: CameraOrientationResolution?) {
         lock.lock()
         orientationResolution = resolution
+        lock.unlock()
+    }
+
+    static func resolvePreviewOrientation(
+        _ target: CameraOrientationResolution,
+        appliedRotation: Double,
+        appliedMirroring: Bool
+    ) -> CameraOrientationResolution {
+        CameraOrientationResolution(
+            sensor: target.sensor, canvas: target.canvas,
+            mirror: target.mirror != appliedMirroring,
+            physicalOrientation: target.physicalOrientation,
+            previewRotationDegrees: (target.previewRotationDegrees - appliedRotation)
+                * (appliedMirroring ? -1 : 1),
+            captureRotationDegrees: target.captureRotationDegrees,
+            orientationEpoch: target.orientationEpoch
+        )
+    }
+
+    func setPreviewOrientationTarget(_ resolution: CameraOrientationResolution) {
+        lock.lock()
+        previewOrientationTarget = resolution
         lock.unlock()
     }
 
@@ -1334,7 +1357,9 @@ final class CameraSensorDriver: NSObject,
             return
         }
         let deliveryGeneration = frameDeliveryGeneration
+        let target = previewOrientationTarget
         lock.unlock()
+        let appliedRotation = Double(connection.videoRotationAngle)
         guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let sourceWidth = CVPixelBufferGetWidth(sourceBuffer)
         let sourceHeight = CVPixelBufferGetHeight(sourceBuffer)
@@ -1365,6 +1390,24 @@ final class CameraSensorDriver: NSObject,
         guard frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
             lock.unlock()
             return
+        }
+        guard target?.orientationEpoch == previewOrientationTarget?.orientationEpoch else {
+            lock.unlock()
+            return
+        }
+        if let target {
+            let resolution = Self.resolvePreviewOrientation(
+                target, appliedRotation: appliedRotation, appliedMirroring: connection.isVideoMirrored
+            )
+            if orientationResolution != resolution {
+                CameraDiagnostics.shared.record("preview_orientation_resolved", fields: [
+                    "target": String(target.previewRotationDegrees),
+                    "buffer_applied": String(appliedRotation),
+                    "renderer_remaining": String(resolution.previewRotationDegrees),
+                    "epoch": String(resolution.orientationEpoch)
+                ])
+            }
+            orientationResolution = resolution
         }
         latestBuffer = pixelBuffer
         latestPresentationTimestamp = timestamp
@@ -1928,6 +1971,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
     private var latestImage: CIImage?
+    private var latestOrientation: CameraOrientationResolution?
     private var item: CameraLUTItem?
     private var preparedCubeData: CameraPreparedLUTCube?
     private var intensity: Double = 1
@@ -2130,6 +2174,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         acceptedFrameCount += 1
+        let frameOrientation = sensorDriver?.orientationResolutionSnapshot
+        if latestOrientation?.orientationEpoch != frameOrientation?.orientationEpoch {
+            segmentationGeneration &+= 1
+            latestBackgroundMask = nil
+            segmentationInFlight = false
+        }
+        latestOrientation = frameOrientation
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         let shouldSegment = backgroundOnly
             && acceptedFrameCount % cadence.segmentationSampleStride == 1
@@ -2140,11 +2191,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 matching: timestamp
               )?.pixelBuffer
             : nil
-        let segmentationRotation = usesHorizonLevelRotation
-            ? sensorDriver?.orientationResolutionSnapshot
-                .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
-            : rotationAngle
-        let segmentationMirrored = mirrored
+        let segmentationRotation = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? 0
+        let segmentationMirrored = latestOrientation?.mirror ?? mirrored
         let segmentationGeneration = self.segmentationGeneration
         if shouldSegment { segmentationInFlight = true }
         if renderInFlight {
@@ -2209,11 +2257,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let item = item
         let preparedCubeData = preparedCubeData
         let intensity = intensity
-        let rotationAngle = usesHorizonLevelRotation
-            ? sensorDriver?.orientationResolutionSnapshot
-                .map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
-            : rotationAngle
-        let mirrored = mirrored
+        let rotationAngle = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? 0
+        let mirrored = latestOrientation?.mirror ?? mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
         let backgroundMask = latestBackgroundMask
@@ -2230,7 +2275,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             finishRender(commandBuffer: nil)
             return
         }
-        let oriented = orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
+        let oriented = Self.orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
         let filtered: CIImage
         if let item,
            let lutImage = CameraLUTRenderer.filteredImage(
@@ -2292,13 +2337,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard let source else { return }
         segmentationQueue.async { [weak self] in
             guard let self else { return }
-            let oriented = self.orientedImage(
+            let oriented = Self.orientedImage(
                 source,
                 rotationAngle: rotationAngle,
                 mirrored: mirrored
             )
             let depthMask = normalizedDepth.flatMap {
-                let orientedDepth = self.orientedImage(
+                let orientedDepth = Self.orientedImage(
                     CIImage(cvPixelBuffer: $0),
                     rotationAngle: rotationAngle,
                     mirrored: mirrored
@@ -2339,7 +2384,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
     }
 
-    private func orientedImage(
+    static func orientedImage(
         _ image: CIImage,
         rotationAngle: CGFloat,
         mirrored: Bool
@@ -3433,6 +3478,7 @@ struct DualAspectCommonEpochManifest: Codable, Equatable, Sendable {
 }
 
 struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
+    var verticalPaneFirst = true
     var verticalCenter: DualAspectCropCenter = .center
     var horizontalCenter: DualAspectCropCenter = .center
     var lensConfiguration = DualAspectLensConfiguration()
@@ -3446,11 +3492,11 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var horizontalOrientation = CameraPhysicalOrientation.portraitUpsideDown
 
     var appliedHorizontalCenter: DualAspectCropCenter {
-        guard lensConfiguration.sourcePolicy == .sharedSensorCrop else { return horizontalCenter }
-        return DualAspectCropCenter(x: horizontalCenter.x, y: 0.5)
+        horizontalCenter.clamped()
     }
 
     private enum CodingKeys: String, CodingKey {
+        case verticalPaneFirst
         case verticalCenter
         case horizontalCenter
         case lensConfiguration
@@ -3465,6 +3511,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     }
 
     init(
+        verticalPaneFirst: Bool = true,
         verticalCenter: DualAspectCropCenter = .center,
         horizontalCenter: DualAspectCropCenter = .center,
         lensConfiguration: DualAspectLensConfiguration = .init(),
@@ -3477,6 +3524,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
         horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown
     ) {
+        self.verticalPaneFirst = verticalPaneFirst
         self.verticalCenter = verticalCenter
         self.horizontalCenter = horizontalCenter
         self.lensConfiguration = lensConfiguration
@@ -3492,6 +3540,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        verticalPaneFirst = try container.decodeIfPresent(Bool.self, forKey: .verticalPaneFirst) ?? true
         verticalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .verticalCenter) ?? .center
         horizontalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .horizontalCenter) ?? .center
         lensConfiguration = try container.decodeIfPresent(DualAspectLensConfiguration.self, forKey: .lensConfiguration) ?? .init()
@@ -3559,23 +3608,6 @@ struct DualAspectPreviewLayout: Equatable {
             return Self(verticalFrame: bounds, horizontalFrame: bounds)
         }
         guard sharedSensor else {
-            if bounds.width >= bounds.height {
-                let width = (bounds.width - spacing) / 2
-                return Self(
-                    verticalFrame: CGRect(
-                        x: bounds.minX,
-                        y: bounds.minY,
-                        width: width,
-                        height: bounds.height
-                    ),
-                    horizontalFrame: CGRect(
-                        x: bounds.minX + width + spacing,
-                        y: bounds.minY,
-                        width: width,
-                        height: bounds.height
-                    )
-                )
-            }
             let height = (bounds.height - spacing) / 2
             return Self(
                 verticalFrame: CGRect(
@@ -3595,8 +3627,10 @@ struct DualAspectPreviewLayout: Equatable {
 
         let available = bounds.insetBy(dx: spacing, dy: spacing)
         if let sourceSize, sourceSize.width > 0, sourceSize.height > 0 {
-            let size = aspectFitSize(ratio: sourceSize.width / sourceSize.height, in: available.size)
-            let source = CGRect(x: available.midX - size.width / 2, y: available.minY,
+            let scale = max(available.width / sourceSize.width, available.height / sourceSize.height)
+            let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+            let source = CGRect(x: available.midX - size.width / 2,
+                                y: available.midY - size.height / 2,
                                 width: size.width, height: size.height)
             func guide(ratio: CGFloat, center: CGPoint) -> CGRect {
                 let crop = aspectFitSize(ratio: ratio, in: source.size)
@@ -3766,6 +3800,7 @@ final class DualAspectPreviewView: UIView {
         horizontalPane = AspectPreviewPane(title: "16:9", ratio: 16.0 / 9.0, renderer: renderer)
         super.init(frame: frame)
         backgroundColor = .black
+        clipsToBounds = true
         verticalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.vertical"
         horizontalPane.accessibilityIdentifier = "shotguide.dualAspect.preview.horizontal"
         addSubview(verticalPane)
@@ -3966,13 +4001,17 @@ final class DualAspectPreviewView: UIView {
         )
         verticalPane.frame = usesSharedSensor ? (layout.sourceFrame ?? bounds) : layout.verticalFrame
         horizontalPane.frame = layout.horizontalFrame
+        if !usesSharedSensor, !configuration.verticalPaneFirst {
+            verticalPane.frame = layout.horizontalFrame
+            horizontalPane.frame = layout.verticalFrame
+        }
         verticalPane.cropGuideTravel = layout.sourceFrame.map {
             CGSize(width: max(0, $0.width - layout.verticalFrame.width),
                    height: max(0, $0.height - layout.verticalFrame.height))
         }
         horizontalPane.cropGuideTravel = layout.sourceFrame.map {
             CGSize(width: max(0, $0.width - layout.horizontalFrame.width),
-                   height: usesSharedSensor ? 0 : max(0, $0.height - layout.horizontalFrame.height))
+                   height: max(0, $0.height - layout.horizontalFrame.height))
         }
         sharedDimmingView.frame = bounds
         sharedDimmingView.highlightedFrame = layout.horizontalFrame
@@ -4180,13 +4219,17 @@ final class DualAspectPreviewView: UIView {
         var gridLayers: [CameraGridLayer] = [] {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty
+                if gridLayer.isHidden { gridLayer.path = nil }
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
         var overlayDocument: OverlayVectorDocument? {
             didSet {
                 overlayLayer.isHidden = overlayDocument?.isEmpty != false
+                if overlayLayer.isHidden { overlayLayer.path = nil }
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
         var overlayPhoto: CGImage? {
@@ -5334,19 +5377,25 @@ final class MultiCamPreviewView: UIView {
         var gridPreset = CameraGridPreset.off {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
+                if gridLayer.isHidden { gridLayer.path = nil }
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
         var gridLayers: [CameraGridLayer] = [] {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
+                if gridLayer.isHidden { gridLayer.path = nil }
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
         var overlayDocument: OverlayVectorDocument? {
             didSet {
                 overlayLayer.isHidden = overlayDocument?.isEmpty != false
+                if overlayLayer.isHidden { overlayLayer.path = nil }
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
         var overlayPhoto: CGImage? {

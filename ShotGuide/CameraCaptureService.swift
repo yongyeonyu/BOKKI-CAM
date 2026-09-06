@@ -607,7 +607,7 @@ actor CameraCaptureService {
         videoFrameQueue = queue
         if let driver = sink as? CameraSensorDriver,
            let sensorOrientationSnapshot {
-            driver.setOrientationResolution(orientationResolution(
+            driver.setPreviewOrientationTarget(orientationResolution(
                 for: sensorOrientationSnapshot
             ))
         }
@@ -2483,7 +2483,7 @@ actor CameraCaptureService {
         guard let connection = depthDataOutput.connection(with: .depthData) else { return }
         let rotationAngle = CGFloat(
             sensorOrientationSnapshot.map {
-                orientationResolution(for: $0).previewRotationDegrees
+                usesHorizonLevelRotation ? $0.previewAngle : Double(videoRotationAngle)
             } ?? Double(videoRotationAngle)
         )
         if connection.isVideoRotationAngleSupported(rotationAngle) {
@@ -2797,6 +2797,10 @@ actor CameraCaptureService {
             let requestedFrameRate = max(120, settings.frameRate)
             let candidates = device.formats.compactMap { format -> (AVCaptureDevice.Format, Double, Int64)? in
                 let ranges = format.videoSupportedFrameRateRanges
+                if settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) {
+                    let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    guard size.width == 4_032, size.height == 3_024 else { return nil }
+                }
                 guard !ranges.isEmpty else { return nil }
                 let exact = ranges.first {
                     $0.minFrameRate <= requestedFrameRate && $0.maxFrameRate >= requestedFrameRate
@@ -2832,6 +2836,16 @@ actor CameraCaptureService {
         if settings.mode == .cinematic || settings.mode == .spatialVideo || settings.mode == .slowMotion,
            preferredFormat == nil {
             throw CaptureError.unsupported(settings.mode.rawValue)
+        }
+
+        if settings.mode.requiresVideoRecording,
+           settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) {
+            guard let preferredFormat else { throw CaptureError.unsupported("4032×3024") }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
+            guard dimensions.width == 4_032, dimensions.height == 3_024,
+                  preferredFormat.videoSupportedFrameRateRanges.contains(where: {
+                      $0.minFrameRate <= settings.frameRate && $0.maxFrameRate >= settings.frameRate
+                  }) else { throw CaptureError.unsupported("4032×3024 · \(settings.frameRate) FPS") }
         }
 
         if input.isCinematicVideoCaptureEnabled, settings.mode != .cinematic {
@@ -3051,7 +3065,13 @@ actor CameraCaptureService {
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let candidates = device.formats.filter { format in
-            nearestSupportedFrameRate(for: format, requested: settings.frameRate) != nil
+            guard nearestSupportedFrameRate(for: format, requested: settings.frameRate) != nil else { return false }
+            guard settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) else { return true }
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return size.width == 4_032 && size.height == 3_024
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= settings.frameRate && $0.maxFrameRate >= settings.frameRate
+                }
         }
         return candidates.min { lhs, rhs in
             let lhsResolutionScore = videoFormatScore(lhs, target: target, wantsHDR: settings.hdrEnabled)
@@ -3100,9 +3120,13 @@ actor CameraCaptureService {
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let requestedFrameRate = settings.frameRate > 0 ? settings.frameRate : 30
-        let candidates = device.formats.filter {
-            $0.isCinematicVideoCaptureSupported
-                && $0.videoFrameRateRangeForCinematicVideo != nil
+        let candidates = device.formats.filter { format in
+            guard format.isCinematicVideoCaptureSupported,
+                  let range = format.videoFrameRateRangeForCinematicVideo else { return false }
+            guard settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) else { return true }
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return size.width == 4_032 && size.height == 3_024
+                && range.minFrameRate <= requestedFrameRate && range.maxFrameRate >= requestedFrameRate
         }
         return candidates.min {
             let lhsRange = $0.videoFrameRateRangeForCinematicVideo!
@@ -3523,7 +3547,7 @@ actor CameraCaptureService {
             if output === videoDataOutput {
                 rotationAngle = CGFloat(
                     sensorOrientationSnapshot.map {
-                        orientationResolution(for: $0).previewRotationDegrees
+                        usesHorizonLevelRotation ? $0.previewAngle : Double(videoRotationAngle)
                     } ?? Double(videoRotationAngle)
                 )
             } else {
@@ -3564,7 +3588,7 @@ actor CameraCaptureService {
 
     private func publishSensorOrientationResolution(_ sensor: SensorUprightSnapshot) {
         guard let driver = videoFrameSink as? CameraSensorDriver else { return }
-        driver.setOrientationResolution(orientationResolution(for: sensor))
+        driver.setPreviewOrientationTarget(orientationResolution(for: sensor))
     }
 
     private func orientationResolution(
@@ -3576,6 +3600,7 @@ actor CameraCaptureService {
             mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             physicalOrientation: physicalOrientation,
             previewRotationDegrees: usesHorizonLevelRotation
+                && CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: currentSettings.mode)
                 ? sensor.previewAngle
                 : Double(videoRotationAngle),
             captureRotationDegrees: usesHorizonLevelRotation

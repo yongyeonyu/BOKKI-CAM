@@ -35,6 +35,9 @@ final class CameraFeatureModelsTests: XCTestCase {
             verticalCenter: CGPoint(x: 0, y: 0.5), horizontalCenter: CGPoint(x: 0.5, y: 0.5)
         )
         let source = try XCTUnwrap(first.sourceFrame)
+        XCTAssertGreaterThanOrEqual(source.width, bounds.width - 4)
+        XCTAssertGreaterThanOrEqual(source.height, bounds.height - 4)
+        XCTAssertEqual(source.width / source.height, 0.75, accuracy: 0.001)
         XCTAssertEqual(first.verticalFrame.minX, source.minX, accuracy: 0.01)
         XCTAssertEqual(first.verticalFrame.height, source.height, accuracy: 0.01)
         XCTAssertEqual(first.horizontalFrame.midY, source.midY, accuracy: 0.01)
@@ -2044,7 +2047,9 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraOrientationLock.allCases.count, 3)
         XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .video))
         XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .cinematic))
-        XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .slowMotion))
+        for mode: CameraMode in [.slowMotion, .timeLapse, .multiPhoto, .pano] {
+            XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: mode))
+        }
         XCTAssertFalse(CameraOrientationLock.portrait.usesHorizonLevelPreviewRotation(for: .slowMotion))
         XCTAssertFalse(CameraOrientationLock.landscape.usesHorizonLevelPreviewRotation(for: .slowMotion))
         XCTAssertTrue(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .photo))
@@ -2154,6 +2159,12 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {
         let data = Data(#"{"verticalCenter":{"x":0.2,"y":0.3},"horizontalCenter":{"x":0.7,"y":0.8}}"#.utf8)
         let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
+        XCTAssertTrue(decoded.verticalPaneFirst)
+        XCTAssertEqual(decoded.appliedHorizontalCenter.y, 0.8)
+        var swapped = decoded
+        swapped.verticalPaneFirst = false
+        XCTAssertEqual(try JSONDecoder().decode(DualAspectPreviewConfiguration.self,
+            from: JSONEncoder().encode(swapped)), swapped)
         XCTAssertEqual(decoded.verticalCenter.x, 0.2)
         XCTAssertNil(decoded.lensConfiguration.verticalLensID)
         XCTAssertNil(decoded.lensConfiguration.horizontalLensID)
@@ -2278,7 +2289,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         var shared = configuration
         shared.horizontalCenter = DualAspectCropCenter(x: 0.2, y: 0.8)
-        XCTAssertEqual(shared.appliedHorizontalCenter, DualAspectCropCenter(x: 0.2, y: 0.5))
+        XCTAssertEqual(shared.appliedHorizontalCenter, DualAspectCropCenter(x: 0.2, y: 0.8))
         shared.lensConfiguration.sourcePolicy = .independentSensors
         XCTAssertEqual(shared.appliedHorizontalCenter, shared.horizontalCenter)
     }
@@ -2306,6 +2317,9 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         let independent = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false)
         XCTAssertFalse(independent.verticalFrame.intersects(independent.horizontalFrame))
+        let wide = DualAspectPreviewLayout.resolve(in: CGRect(x: 0, y: 0, width: 800, height: 300), sharedSensor: false)
+        XCTAssertLessThan(wide.verticalFrame.maxY, wide.horizontalFrame.minY)
+        XCTAssertEqual(wide.verticalFrame.width, 800)
     }
 
     func testDualAspectConfigurationPersistsEachPaneFormatIndependently() throws {

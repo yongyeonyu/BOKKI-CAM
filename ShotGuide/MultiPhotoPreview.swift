@@ -3,19 +3,25 @@ import CameraCore
 import CameraUI
 import CoreImage
 import DualCameraEngine
+import LUTKit
 import MetalKit
 import QuartzCore
 import SwiftUI
 import UIKit
 
 /// The supported arrangements for a multi-photo camera surface.
-enum MultiPhotoPreviewLayout: String, CaseIterable, Sendable {
+enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
     case grid2x2
     case rearThree
+    // Kept for decoding existing preferences. New selections use rearThree.
     case heroPlusThree
     case verticalFilmstrip
     case horizontalFilmstrip
     case carousel
+
+    static var allCases: [MultiPhotoPreviewLayout] {
+        [.grid2x2, .rearThree, .verticalFilmstrip, .horizontalFilmstrip, .carousel]
+    }
 }
 
 /// A preview-only multi-camera surface. Each role keeps its last complete GPU
@@ -39,6 +45,8 @@ struct MultiPhotoPreview: View {
     let overlayDocument: OverlayVectorDocument?
     let overlayPhoto: CGImage?
     let videoRotationAngle: CGFloat
+    let lutItem: CameraLUTItem?
+    let lutIntensity: Double
     let onToggleSelection: (MultiCameraRole) -> Void
     let onFocus: (MultiCameraRole, CGPoint) -> Void
     let onToggleFocusExposureLock: (MultiCameraRole, CGPoint) -> Void
@@ -63,6 +71,8 @@ struct MultiPhotoPreview: View {
         overlayDocument: OverlayVectorDocument? = nil,
         overlayPhoto: CGImage? = nil,
         videoRotationAngle: CGFloat = 90,
+        lutItem: CameraLUTItem? = nil,
+        lutIntensity: Double = 0,
         onToggleSelection: @escaping (MultiCameraRole) -> Void = { _ in },
         onFocus: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
         onToggleFocusExposureLock: @escaping (MultiCameraRole, CGPoint) -> Void = { _, _ in },
@@ -87,6 +97,8 @@ struct MultiPhotoPreview: View {
         self.overlayDocument = overlayDocument
         self.overlayPhoto = overlayPhoto
         self.videoRotationAngle = videoRotationAngle
+        self.lutItem = lutItem
+        self.lutIntensity = lutIntensity
         self.onToggleSelection = onToggleSelection
         self.onFocus = onFocus
         self.onToggleFocusExposureLock = onToggleFocusExposureLock
@@ -106,6 +118,12 @@ struct MultiPhotoPreview: View {
                 "old_rotation": String(format: "%.1f", oldAngle),
                 "new_rotation": String(format: "%.1f", newAngle)
             ])
+        }
+        .onChange(of: lutItem) { _, newItem in
+            surfaces.setLUT(item: newItem, intensity: lutIntensity)
+        }
+        .onChange(of: lutIntensity) { _, newIntensity in
+            surfaces.setLUT(item: lutItem, intensity: newIntensity)
         }
         .onChange(of: selectedRoles) { oldRoles, newRoles in
             recordPreviewEvent("multi_photo_ui_selection_changed", fields: [
@@ -133,7 +151,7 @@ struct MultiPhotoPreview: View {
             case .rearThree:
                 rearThree
             case .heroPlusThree:
-                heroPlusThree
+                rearThree
             case .verticalFilmstrip:
                 verticalFilmstrip
             case .horizontalFilmstrip:
@@ -150,7 +168,7 @@ struct MultiPhotoPreview: View {
         .onAppear {
             previewInstanceID = UUID()
             recordPreviewEvent("multi_photo_ui_preview_appeared")
-            surfaces.connect(to: service)
+            surfaces.connect(to: service, lutItem: lutItem, intensity: lutIntensity)
             surfaces.setDisplayActive(scenePhase == .active)
         }
         .onDisappear {
@@ -300,30 +318,6 @@ struct MultiPhotoPreview: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(.white.opacity(0.08), lineWidth: 1)
         }
-    }
-
-    private var heroPlusThree: some View {
-        GeometryReader { proxy in
-            let spacing: CGFloat = 2
-            let heroHeight = max(1, proxy.size.height * 0.58)
-            VStack(spacing: spacing) {
-                if let hero = displayedRoles.first {
-                    tile(for: hero)
-                        .frame(maxWidth: .infinity, maxHeight: heroHeight)
-                }
-                if displayedRoles.count > 1 {
-                    HStack(spacing: spacing) {
-                        ForEach(Array(displayedRoles.dropFirst()), id: \.self) { role in
-                            tile(for: role)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(2)
     }
 
     private var verticalFilmstrip: some View {
@@ -753,11 +747,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         var back: SurfaceFrame?
         var swapGate = MultiPhotoPreviewFrameSwapGate()
         var latestSourceGeneration: UInt64?
+        var latestOrientationEpoch: UInt64?
         var inputFrameCount = 0
         var swappedFrameCount = 0
         var repeatedFrameCount = 0
         var regressedPTSCount = 0
         var previousGenerationCount = 0
+        var previousOrientationEpochCount = 0
         var emptyTextureCount = 0
         var blackFrameCount = 0
         var needsDraw = false
@@ -777,7 +773,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     @Published private(set) var sourceAspectRatios: [MultiCameraRole: CGFloat] = [:]
     @Published private(set) var orientationResolutions: [MultiCameraRole: CameraOrientationResolution] = [:]
     @Published private(set) var reliabilityValue =
-        "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;empty=0;black=0;missed=0;renderFailures=0"
+        "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;oldepoch=0;empty=0;black=0;missed=0;renderFailures=0"
 
     private let stateLock = NSLock()
     private let device: MTLDevice?
@@ -802,10 +798,14 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     private var cumulativeRepeatedFrameCount = 0
     private var cumulativeRegressedPTSCount = 0
     private var cumulativePreviousGenerationCount = 0
+    private var cumulativePreviousOrientationEpochCount = 0
     private var cumulativeEmptyTextureCount = 0
     private var cumulativeBlackFrameCount = 0
     private var cumulativeMissedDisplayDeadlineCount = 0
     private var cumulativeRenderFailureCount = 0
+    private var lutItem: CameraLUTItem?
+    private var lutIntensity = 0.0
+    private var preparedLUTCubeData: CameraPreparedLUTCube?
 
     override init() {
         let device = MTLCreateSystemDefaultDevice()
@@ -822,10 +822,15 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         super.init()
     }
 
-    func connect(to service: MultiPhotoCaptureService) {
+    func connect(
+        to service: MultiPhotoCaptureService,
+        lutItem: CameraLUTItem?,
+        intensity: Double
+    ) {
         guard self.service !== service else { return }
         disconnect(from: self.service)
         self.service = service
+        setLUT(item: lutItem, intensity: intensity)
         guard device != nil, textureCache != nil else {
             CameraDiagnostics.shared.record("multi_photo_gpu_surface_unavailable")
             return
@@ -843,6 +848,30 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         displayLink = link
     }
 
+    func setLUT(item: CameraLUTItem?, intensity: Double) {
+        let clampedIntensity = min(max(intensity, 0), 1)
+        let changed = stateLock.withLock {
+            lutItem?.id != item?.id || lutIntensity != clampedIntensity
+        }
+        guard changed else { return }
+        let prepared = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
+        CameraDiagnostics.shared.record("multi_photo_lut_preview_changed", fields: [
+            "lut": item?.id ?? "none",
+            "intensity": String(format: "%.3f", clampedIntensity),
+            "redraw_retained_frames": "true"
+        ])
+        stateLock.withLock {
+            lutItem = item
+            lutIntensity = clampedIntensity
+            preparedLUTCubeData = prepared
+            for role in MultiCameraRole.allCases {
+                guard var slot = slots[role], slot.front != nil else { continue }
+                slot.needsDraw = true
+                slots[role] = slot
+            }
+        }
+    }
+
     func disconnect(from service: MultiPhotoCaptureService?) {
         guard self.service != nil else { return }
         if service === self.service {
@@ -854,6 +883,9 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         stateLock.lock()
         slots.removeAll(keepingCapacity: false)
         views.removeAll(keepingCapacity: false)
+        lutItem = nil
+        lutIntensity = 0
+        preparedLUTCubeData = nil
         stateLock.unlock()
         availableRoles.removeAll(keepingCapacity: false)
         sourceAspectRatios.removeAll(keepingCapacity: false)
@@ -869,12 +901,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         cumulativeRepeatedFrameCount = 0
         cumulativeRegressedPTSCount = 0
         cumulativePreviousGenerationCount = 0
+        cumulativePreviousOrientationEpochCount = 0
         cumulativeEmptyTextureCount = 0
         cumulativeBlackFrameCount = 0
         cumulativeMissedDisplayDeadlineCount = 0
         cumulativeRenderFailureCount = 0
         reliabilityValue =
-            "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;empty=0;black=0;missed=0;renderFailures=0"
+            "windows=0;swaps=0;repeat=0;regress=0;oldgen=0;oldepoch=0;empty=0;black=0;missed=0;renderFailures=0"
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
@@ -989,9 +1022,20 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 slots[role] = slot
                 return
             }
+            let candidateOrientationEpoch = candidate.orientationResolution.orientationEpoch
+            if let latestOrientationEpoch = slot.latestOrientationEpoch,
+               candidateOrientationEpoch < latestOrientationEpoch {
+                slot.previousOrientationEpochCount += 1
+                slots[role] = slot
+                return
+            }
             if slot.latestSourceGeneration != candidate.identity.generation {
                 slot.latestSourceGeneration = candidate.identity.generation
                 slot.swapGate = MultiPhotoPreviewFrameSwapGate()
+                slot.back = nil
+            }
+            if slot.latestOrientationEpoch != candidateOrientationEpoch {
+                slot.latestOrientationEpoch = candidateOrientationEpoch
                 slot.back = nil
             }
             slot.inputFrameCount += 1
@@ -1105,6 +1149,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                     "repeat=\(slot.repeatedFrameCount)",
                     "regress=\(slot.regressedPTSCount)",
                     "oldgen=\(slot.previousGenerationCount)",
+                    "oldepoch=\(slot.previousOrientationEpochCount)",
                     "empty=\(slot.emptyTextureCount)",
                     "black=\(slot.blackFrameCount)",
                     String(format: "age=%.1f", cacheAge)
@@ -1123,6 +1168,9 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             cumulativePreviousGenerationCount += MultiCameraRole.allCases.reduce(0) {
                 $0 + (slots[$1]?.previousGenerationCount ?? 0)
             }
+            cumulativePreviousOrientationEpochCount += MultiCameraRole.allCases.reduce(0) {
+                $0 + (slots[$1]?.previousOrientationEpochCount ?? 0)
+            }
             cumulativeEmptyTextureCount += MultiCameraRole.allCases.reduce(0) {
                 $0 + (slots[$1]?.emptyTextureCount ?? 0)
             }
@@ -1137,6 +1185,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 "repeat=\(cumulativeRepeatedFrameCount)",
                 "regress=\(cumulativeRegressedPTSCount)",
                 "oldgen=\(cumulativePreviousGenerationCount)",
+                "oldepoch=\(cumulativePreviousOrientationEpochCount)",
                 "empty=\(cumulativeEmptyTextureCount)",
                 "black=\(cumulativeBlackFrameCount)",
                 "missed=\(cumulativeMissedDisplayDeadlineCount)",
@@ -1159,6 +1208,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 slot.repeatedFrameCount = 0
                 slot.regressedPTSCount = 0
                 slot.previousGenerationCount = 0
+                slot.previousOrientationEpochCount = 0
                 slot.emptyTextureCount = 0
                 slot.blackFrameCount = 0
                 slots[role] = slot
@@ -1216,11 +1266,13 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     }
 
     func draw(in view: MTKView) {
-        let frame: SurfaceFrame? = stateLock.withLock {
+        let renderState: (SurfaceFrame, CameraLUTItem?, CameraPreparedLUTCube?, Double)? = stateLock.withLock {
             guard let role = views[ObjectIdentifier(view)]?.role else { return nil }
-            return slots[role]?.front
+            guard let frame = slots[role]?.front else { return nil }
+            return (frame, lutItem, preparedLUTCubeData, lutIntensity)
         }
-        guard let frame else { return }
+        guard let renderState else { return }
+        let frame = renderState.0
         guard let imageContext,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -1243,10 +1295,20 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         // Frame delivery stays in each sensor's native orientation. Metal
         // texture coordinates are reconciled first, then the immutable
         // role-specific display transform is applied once.
-        let source = Self.orientedImage(
+        let oriented = Self.orientedImage(
             textureImage.oriented(.downMirrored),
             transform: frame.orientationResolution.previewTransform
         )
+        let source = renderState.1.flatMap { item in
+            guard !item.isIdentity, renderState.3 > 0 else { return oriented }
+            return CameraLUTRenderer.filteredImage(
+                oriented,
+                item: item,
+                intensity: renderState.3,
+                colorSpace: colorSpace,
+                preparedCubeData: renderState.2
+            ) ?? oriented
+        } ?? oriented
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let normalized = source.transformed(by: CGAffineTransform(
             translationX: -source.extent.minX,
@@ -1489,7 +1551,7 @@ private extension MultiCameraRole {
     }
 }
 
-private extension MultiPhotoPreviewLayout {
+extension MultiPhotoPreviewLayout {
     var symbol: String {
         switch self {
         case .grid2x2: "square.grid.2x2"

@@ -707,7 +707,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     "roles": self.sensorOrientationSnapshots.keys
                         .map(\.rawValue)
                         .sorted()
-                        .joined(separator: ",")
+                        .joined(separator: ","),
+                    "preview_target_by_role": self.orientationReadback(
+                        value: { Double(self.previewRotationAngle(for: $0)) }
+                    ),
+                    "preview_buffer_applied_by_role": self.orientationReadback(
+                        value: { self.previewDataOutputRotationAngle(for: $0) }
+                    ),
+                    "preview_residual_by_role": self.orientationReadback(
+                        value: { self.previewRotationResidualAngle(for: $0) }
+                    )
                 ])
                 continuation.resume()
             }
@@ -2330,14 +2339,48 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     private func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
-        let sensorAngle = usesHorizonLevelRotation
-            ? CGFloat(sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle))
-            : videoRotationAngle
+        let isLandscape = physicalOrientation == .landscapeLeft
+            || physicalOrientation == .landscapeRight
+        let sensorAngle: CGFloat
+        if isLandscape {
+            // Landscape preview is a shared physical-device orientation across
+            // all roles. A rotation coordinator can report a role-specific
+            // angle here, so use the controller's last valid physical angle.
+            sensorAngle = videoRotationAngle
+        } else if usesHorizonLevelRotation {
+            sensorAngle = CGFloat(
+                sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle)
+            )
+        } else {
+            sensorAngle = videoRotationAngle
+        }
         return Self.previewRotationAngle(
             sensorAngle: sensorAngle,
             physicalOrientation: physicalOrientation,
             mirrored: role == .front
         )
+    }
+
+    private func previewDataOutputRotationAngle(for role: MultiCameraRole) -> Double {
+        previewDataOutputs[role]?
+            .connection(with: .video)
+            .map { Double($0.videoRotationAngle) } ?? 0
+    }
+
+    private func previewRotationResidualAngle(for role: MultiCameraRole) -> Double {
+        Self.rotationDifference(
+            target: Double(previewRotationAngle(for: role)),
+            applied: previewDataOutputRotationAngle(for: role)
+        )
+    }
+
+    private func orientationReadback(
+        value: (MultiCameraRole) -> Double
+    ) -> String {
+        sensorOrientationSnapshots.keys
+            .sorted { $0.rawValue < $1.rawValue }
+            .map { "\($0.rawValue)=\(String(format: "%.1f", value($0)))" }
+            .joined(separator: ",")
     }
 
     static func previewRotationAngle(
@@ -2363,6 +2406,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func orientationResolution(for role: MultiCameraRole) -> CameraOrientationResolution {
         let position: CameraPosition = role == .front ? .front : .back
+        let previewTargetRotationDegrees = previewRotationAngle(for: role)
+        let appliedPreviewRotationDegrees = previewDataOutputs[role]?
+            .connection(with: .video)
+            .map { Double($0.videoRotationAngle) } ?? 0
         let appliedCaptureRotationDegrees = configuredOutputs
             .first(where: { $0.role == role })?
             .output
@@ -2384,11 +2431,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             canvas: .followDevice,
             mirror: sensor.supportsMirroring && sensor.mirrorsByDefault,
             physicalOrientation: physicalOrientation,
-            previewRotationDegrees: Double(previewRotationAngle(for: role)),
+            // Video-data buffers can already carry an AVFoundation rotation.
+            // The preview renderer receives only the remaining source-to-screen
+            // rotation, so a frame is never rotated twice.
+            previewRotationDegrees: Self.rotationDifference(
+                target: Double(previewTargetRotationDegrees),
+                applied: appliedPreviewRotationDegrees
+            ),
             captureRotationDegrees: appliedCaptureRotationDegrees
                 ?? Double(captureRotationAngle(for: role)),
             orientationEpoch: orientationEpoch
         )
+    }
+
+    private static func rotationDifference(target: Double, applied: Double) -> Double {
+        CameraSourceToDisplayTransform(
+            rotationDegrees: target - applied,
+            mirrorsHorizontally: false
+        ).rotationDegrees
     }
 
     private func appliedPreviewFrameDurationNanosecondsOnQueue(

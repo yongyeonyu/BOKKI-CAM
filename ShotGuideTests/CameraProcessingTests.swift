@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import CameraCore
 import CoreVideo
 import CameraQualityCore
 import ImageIO
@@ -11,6 +12,58 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    @MainActor
+    func testLUTPreviewResidualRotationKeepsAsymmetricCorners() async throws {
+        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 4, height: 3))
+        let green = CIImage(color: CIColor(red: 0, green: 1, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 2, height: 1))
+        let blue = CIImage(color: CIColor(red: 0, green: 0, blue: 1))
+            .cropped(to: CGRect(x: 3, y: 2, width: 1, height: 1))
+        let frame = blue.composited(over: green.composited(over: source))
+        let library = try await CameraLUTLibrary().load()
+        let builtIn = try XCTUnwrap(library.first { !$0.isIdentity && !$0.isUserImported })
+        let imported = CameraLUTItem(cube: try CubeLUTParser().parse(
+            "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1",
+            identifier: "user-orientation-fixture"
+        ))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for mirrored in [false, true] {
+            for target in [0.0, 90.0, 180.0, 270.0] {
+                let sensor = SensorUprightSnapshot(position: .back, deviceType: "fixture",
+                    previewAngle: target, captureAngle: 270, orientationEpoch: 7)
+                let resolution = CameraOrientationResolution(sensor: sensor, canvas: .followDevice,
+                    mirror: mirrored, previewRotationDegrees: target, captureRotationDegrees: 270)
+                for applied in [0.0, 90.0, 180.0, 270.0] {
+                    let remaining = CameraSensorDriver.resolvePreviewOrientation(resolution,
+                        appliedRotation: applied, appliedMirroring: mirrored)
+                    XCTAssertEqual(remaining.captureRotationDegrees, 270)
+                    XCTAssertEqual(remaining.orientationEpoch, 7)
+                    let buffer = LUTCameraPreviewView.orientedImage(frame, rotationAngle: applied, mirrored: mirrored)
+                    let rendered = LUTCameraPreviewView.orientedImage(buffer,
+                        rotationAngle: remaining.previewRotationDegrees, mirrored: false)
+                    let expected = LUTCameraPreviewView.orientedImage(frame, rotationAngle: target, mirrored: mirrored)
+                    for item: CameraLUTItem? in [nil, builtIn, imported] {
+                        func filtered(_ image: CIImage) -> CIImage {
+                            guard let item else { return image }
+                            return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1,
+                                colorSpace: colorSpace, preparedCubeData: CameraLUTRenderer.prepareCubeData(for: item)) ?? image
+                        }
+                        let actual = filtered(rendered)
+                        let reference = filtered(expected)
+                        XCTAssertEqual(actual.extent.width, reference.extent.width, accuracy: 0.001)
+                        XCTAssertEqual(actual.extent.height, reference.extent.height, accuracy: 0.001)
+                        for point in [CGPoint(x: 0, y: 0), CGPoint(x: reference.extent.width - 1, y: 0),
+                                      CGPoint(x: 0, y: reference.extent.height - 1),
+                                      CGPoint(x: reference.extent.width - 1, y: reference.extent.height - 1)] {
+                            XCTAssertEqual(try pixel(from: actual, at: point), try pixel(from: reference, at: point))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testSensorRAWReviewRequiresAppleProRAWDNGResult() {
         XCTAssertTrue(SensorRAWReviewRenderer.shouldRender(
             codec: .raw,

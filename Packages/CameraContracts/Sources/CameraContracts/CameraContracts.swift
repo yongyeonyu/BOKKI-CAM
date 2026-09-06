@@ -214,6 +214,7 @@ public struct CameraOrientationResolution: Codable, Equatable, Sendable {
     public let canvas: CameraModeOutputCanvas
     public let mirror: Bool
     public let physicalOrientation: CameraPhysicalOrientation
+    /// Rotation still required from the delivered preview pixels to the display.
     public let previewRotationDegrees: Double
     public let captureRotationDegrees: Double
     public let orientationEpoch: UInt64
