@@ -350,17 +350,6 @@ private struct RacingHUDRadar: View {
 
     var body: some View {
         Canvas { context, size in
-            context.fill(
-                Path(CGRect(origin: .zero, size: size)),
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color(red: 0.02, green: 0.08, blue: 0.10),
-                        Color.black.opacity(0.72)
-                    ]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: size.width, y: size.height)
-                )
-            )
             let points = projectedPoints(in: size)
             guard points.count >= 2 else { return }
             var path = Path()

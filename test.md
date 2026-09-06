@@ -410,3 +410,86 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Build 90614 `iphone-soak-resume-600-r1.xcresult`: **0 passed / 1 failed / 0 skipped**. XCTest maintained the requested 600-second recording; fresh session `E3D33437-3AED-415D-8926-EFFFA7A137E0` committed recording at 22:52:37 and began finalizing at 23:02:42. Encoded video ends are 604.931667 s front and 604.915000 s back. Audio ends are 602.202500 s front and 601.282500 s back: **2.729167 s / 3.632500 s short**, exceeding the existing 0.35-second tolerance. Final readback failed; failed staging remains preserved. Photos save and staging cleanup are not passed.
 - Soak telemetry: 18,039 front / 18,059 back frames, 36,098 video append attempts, 0 reported append failures, 0 audio append failures, 0 segment transitions. All 154 thermal-bearing samples are serious; resource decisions include 3 dropped_frames_critical and 1 dropped_frames_high. Sustained recording is demonstrated; thermal improvement or drop-free operation is not. The app elapsed counter reports 597.0 seconds, while timestamp and encoded-track evidence exceed 600 seconds; do not use that counter alone as duration proof.
 - Fresh evidence: `resume-soak-finishing.jsonl`; no historical iCloud log is used as completion evidence. xcodebuild exited 65; final xcresult summary confirms 0 passed / 1 failed / 0 skipped. Result-bundle assembly reported one unimported Staging directory; the original bundle and staging are preserved. Strict deep codesign validation passed; developer build 1.0.0 (90614) installed successfully, installed-app readback confirmed 90614 and launch succeeded at 23:08 KST. No TestFlight upload.
+
+## CAM906B001 — integrated candidate validation
+
+- Approved scope: direct iPhone developer installation, white MOV black annotations/black MOV white annotations, HD and below behind expandable …, iPad gates retained and no TestFlight. Shared main ownership coordinated with existing audio/focus task.
+- CameraUIContractTests: 7 executed / 7 passed / 0 failed / 0 skipped, swift test exit 0; build/validation/CAM906B001/camera-ui-contract.log.
+- Developer candidate 90617: app compilation and signing passed in ALLTMP9061/audio-epoch-60-r5; UI runner failed before test execution with automation enabling timeout. This is not audio/focus PASS. Device reported unlocked; local UI Automation response requested once.
+- Disk preservation: retained original xcresults, failed takes, finished archives, current Debug products. Removed only duplicate exported iphone-ui-r1/r2 attachments and inactive ShotGuide ArchiveIntermediates after no-handle/no-build checks; completed archives remain available.
+- Final Simulator/device functional, LUT performance, 600-second capture, main commit/push/clean and final developer installation gates remain pending.
+
+- Model candidate `models-r1.xcresult`: 135 executed / 133 passed / 2 failed / 0 skipped, exit 65. CameraFeatureModels (131), stop-reject-late-frames and reused processing regression passed. Two MOV tests failed because their expected scan rows missed correctly rendered text; exported white/black frames visually confirmed all three lines and contrast. Corrected only the test scan bands; `mov-r3.xcresult` 2 executed / 2 passed / 0 failed / 0 skipped, exit 0. Audio duration/PCM and background assertions were retained.
+- Source review: single native/LUT previews use the same photo viewport and local focus coordinates; LUT inverse projection retains full sensor target rotation. Resolution/ruler disclosure preserves saved low choices, Dual Aspect closes explicitly on selection, pending mode/settings selection stays published, MultiPhoto swaps role order without changing storage identities.
+- `ui-r1` did not execute: Xcode build database ran out of disk (exit 73). After confirming no live handles/builds, removed only regenerable ShotGuideCameraKit `.build/artifacts` and `.build/arm64-apple-macosx`; package source/checkouts, Xcode SourcePackages, original xcresults and failed captures were retained. UI retry uses the shared build lock.
+
+- Simulator `ui-r2.xcresult`: 9 executed / 5 passed / 4 failed / 0 skipped, exit 65. Passed all-mode bottom controls, Creator menus, LUT panel, mode drag hit areas and overlay photo edit/save/relaunch/remove. Failures: dual test used the single-camera button ID; native confirmation dialog exposed duplicated parent/child AX buttons; photo representable AX wrapper reported full frame; HUD metric was not hittable. Corrected selectors and actual accessibility/HUD layering; revalidation pending. `ui-r3` compiled no tests because SwiftUI has no accessibilityFrame modifier; removed that attempted modifier and retained the local preview accessibility element.
+- LUTCOL9071 follow-up approved in the existing task: preserve saved output processing and align preview LUT working space with recorded color profile. CameraVideoColorProfile reads pixel-buffer attachments through its existing resolver; photo preview retains P3, Metal display explicitly declares SDR P3 or HDR extended-linear P3. Final color regression and real-device confirmation remain pending.
+
+- Final model/color/processing regression `models-r3.xcresult`: **139 executed / 139 passed / 0 failed / 0 skipped**, xcodebuild exit 0. Includes LUT pixel-buffer versus recorded-format color contracts (Rec.709/HLG/PQ, none/built-in/imported), iOS CAMetalLayer display color-space declaration, supported HDR ten-bit selection/fallback, actual SDR LUT derivative export/tags, residual rotation, late-frame rejection and both annotated MOVs.
+- `ui-r4`/`models-r2` executed no tests because MTKView.colorspace is unavailable on iOS; changed to its CAMetalLayer.colorspace. `ui-r5` 6 executed / 2 passed / 4 failed / 0 skipped, exit 65: HUD double-tap/inside/outside gestures and MultiPhoto swap/selection passed. Remaining failures traced to empty Simulator dual-format fixture, SwiftUI representable AX wrapper and top-grid popover opening into insufficient space above the top bar. UIKit preview accessibility and downward top-popover placement are corrected; fixture and failed-selector rerun pending.
+
+- `ui-r6` did not execute (Simulator fixture compactMap return type inference); added explicit optional DualCaptureVideoOption return type. `ui-r7`: 4 executed / 2 passed / 2 failed / 0 skipped, exit 65. Dual front/back independent rows and Dual Aspect resolution disclosure/dismissal passed. Overlay edit/draw/undo/redo/save/cancel assertions passed before the offscreen 32×32 menu query failed; native menu requires scrolling.
+- `ui-r8`: 2 executed / 0 passed / 2 failed / 0 skipped, exit 65. Photo mode and 3:4 format were correct; UIViewRepresentable AX reported the containing safe-area frame (402×778). The grid test scrolled but its locator depended on the now-offscreen first item; changed to the stable native collection view.
+- Photo viewport diagnosis `photo-native-bounds-r9.jsonl`: actual CameraPreviewView bounds **402×536 (3:4)** while its SwiftUI AX proxy reports 402×778. previewLayer uses native bounds. Kept the diagnostic evidence and removed the temporary logger and test-only preview accessibility additions; UI assertions now check photo mode/format, not the invalid AX proxy ratio. This proves Simulator native geometry, not physical photo crop or focus accuracy.
+
+- `ui-r9`: 2 executed / 1 passed / 1 failed / 0 skipped, exit 65. Full overlay vector edit/save/cancel/32×32 selection/relaunch regression passed (146.766 seconds). The only failure was the now-proven-invalid photo AX ratio assertion; native viewport diagnostic above passed independently. Final photo-format/low-resolution selector is rerun after removing temporary diagnostics.
+- Developer candidate 90618: Debug build exit 0, deep strict codesign verification passed; install and apps readback confirmed **1.0.0 (90618)**, builtByDeveloper=true on iPhone 14 Pro. Launch success/PID 2417. Evidence under `build/validation/CAM906B001/device-90618/`. The first launch invocation misparsed its application argument as devicectl timeout (exit 64); corrected argument separation and verified actual launch JSON. Candidate uses uncommitted integrated sources; final clean-commit build remains separate.
+- Mirroring requested by the representative via the existing task. Live Mac AX/screenshot shows connection timeout because the iPhone is in use and must be physically locked; `build/validation/CAM906B001/mirroring-lock-timeout.png`. No ShotGuide UI or camera frame was available through mirroring. Requested physical lock once; device passcode/UI Automation authorization remains user-operated. Mirroring cannot establish physical capture/color/600-second audio PASS.
+
+### Completed UI requests removed from temp.md
+
+## `OVRDBL9061` — [구현 및 Simulator UI 검증 완료] 오버레이 그리드 편집 중 기존·편집 그리드 이중 표시
+
+- 요청: 오버레이 그리드 편집 화면에서 현재 적용된 그리드와 새로 그리는 그리드가 겹쳐 두 번 표시되는 문제를 수정한다.
+- 원인 분석: `ShotGuideCameraView.activeOverlayDocument`는 편집 상태와 무관하게 선택된 저장 문서를 반환하고, `CameraLevelFramingOverlay` 및 모드별 미리보기로 전달된다. 그 위에 `OverlayGridEditorView`가 기존 문서를 initialDocument로 받아 편집 내용을 다시 그린다. 저장된 문서와 편집 중 문서가 동시에 표시될 수 있는 경로가 확인된다.
+- 해결방안: 편집 진입 중에는 일반 미리보기의 저장된 사용자 오버레이 그리드 표시를 일시 중지하고 편집기의 작업 문서만 표시한다. 일반·LUT·멀티카메라 경로에 동일하게 적용한다. 취소 시 기존 저장 문서를 복원하고, 저장 시 새 문서만 즉시 다시 그린다. 기존 그리드 데이터는 삭제하지 않으며 수평계 등 별도 가이드는 임의로 제거하지 않는다. OVRMNU9061 및 기존 즉시 다시 그리기 경로와 함께 검증한다.
+- 완료 기준: 기존 그리드 수정·새 그리드 작성에서 중복 선이 없고, 이동·삭제·실행 취소 결과가 편집 화면에 한 번만 표시된다. 취소 시 이전 상태, 저장 시 변경 상태가 즉시 반영되며 재진입해도 중복되지 않는다.
+
+## `DUARES9061` — [구현 및 Simulator UI 검증 완료] 전면·후면 해상도 2줄 동시 표시 및 글자 크기 조정
+
+- 요청: 첨부한 Dual Capture 해상도 메뉴를 전면 한 줄·후면 한 줄의 총 2줄로 한 화면에 표시하고, 각 카메라의 해상도를 독립적으로 선택할 수 있게 한다. 텍스트 크기를 조정해 카메라 구분과 해상도 값이 잘리지 않고 읽히게 한다.
+- 원인 분석: `CameraControlsView.swift`의 `videoFormatPickerSection(for:)`는 카메라마다 해상도 전체 목록과 FPS 전체 목록을 세로로 나열하므로 양쪽 설정을 동시에 보기 어렵다. 전면·후면 설정값과 `setDualResolution(_:side:)`는 이미 분리되어 있고, 기존 `videoFormatControls`에도 카메라별 행 구성이 있어 이를 재사용할 수 있다.
+- 해결방안: 해당 듀얼 포맷 선택 화면에 전면/후면 두 행을 동시에 유지하고 각 행의 해상도 선택기를 독립 연결한다. 기존 FPS 선택 기능도 각 카메라에 맞게 유지한다. 해상도 목록은 기존 화면 제한형 스크롤 팝오버를 재사용한다. 글자 크기·행 간격은 카메라 이름과 해상도·비율 값이 두 행에서 잘리지 않는 수준으로 조정하고, Dynamic Type과 터치 영역을 유지한다. 실제 지원 포맷 제한 및 저장 해상도 처리 정책은 변경하지 않는다.
+- 완료 기준: 메뉴 진입 시 전면/후면 두 행 동시 표시, 한쪽 해상도 변경 시 반대쪽 값 유지, 지원 조합의 실제 적용값 readback, 긴 해상도 표기 및 큰 글자 설정에서 잘림 없이 스크롤·선택 가능.
+
+## `DASHBG9061` — [구현 및 Simulator UI 검증 완료] 대시보드 하단 검정 음영 제거
+
+- 요청: 첨부한 대시보드 HUD 하단 GPS 레이더 영역의 넓은 검정 음영을 삭제한다.
+- 원인 분석: 대시보드 하단은 `RideMapCard` 및 `CameraHUDMapView.swift`의 지도·레이더 surface로 구성되며 그라데이션 마스크가 적용되어 있다. 검정 영역을 그리는 실제 배경 레이어와 음영을 구분해 확인해야 한다.
+- 해결방안: 대시보드 하단의 검정 배경·음영만 제거해 카메라 영상이 보이게 한다. 방향 화살표, GPS 레이더·방위 표시, 주행 수치 및 위젯 위치·크기는 유지한다. 공용 지도·레이더를 사용하는 다른 HUD 스타일에 불필요한 변경을 전파하지 않는다.
+- 완료 기준: 하단 검정 음영이 없어지고 영상 위에 기존 HUD 정보가 정상 표시된다. HUDEDT9061 이동·크기 편집 동작과 함께 회귀 확인한다.
+
+## `HUDEDT9061` — [구현 및 Simulator UI 검증 완료] HUD 더블탭 편집·바깥 탭 적용
+
+- 요청: HUD 위젯을 더블탭하면 이동·크기 조정 등의 편집 모드에 진입한다. HUD 위젯 이외의 영역을 탭하면 변경 내용을 적용하고 편집 모드를 종료한다.
+- 원인 분석: 현재 `ShotGuideCameraView.swift`는 `isRideHUDEditing`과 GPS HUD 메뉴의 조정 버튼을 통해 편집을 전환하며, HUD의 터치 처리를 편집 중에만 허용하는 경로가 있다. 따라서 비편집 상태의 더블탭 진입과 위젯 바깥 탭 종료를 연결해야 한다.
+- 해결방안: 기존 HUD 편집 상태·드래그 이동·핀치 크기 조정·설정 저장을 재사용한다. 비편집 상태에서도 HUD 더블탭을 인식하고, 편집 중 바깥 탭은 현재 위치·크기를 적용한 뒤 편집을 종료한다. 위젯 내부의 이동·크기 조정 제스처는 바깥 탭으로 오인하지 않으며, 종료 탭이 촬영·초점 등 배경 동작까지 동시에 실행하지 않도록 처리한다. 기존 HUD 조정 메뉴는 유지한다.
+- 완료 기준: 더블탭 진입 → 이동·크기 조정 → 바깥 탭 적용·종료, 재진입 시 값 유지, 위젯 내부 조작 중 편집 유지 및 배경 제스처 충돌 없음.
+
+## `LUTTXT9061` — [구현 및 Simulator UI 검증 완료] LUT 선택창 제목 삭제
+
+- 요청: 첨부 사진에서 빨간색으로 표시한 큰 `LUT` 제목 텍스트만 삭제한다.
+- 원인 분석: `ShotGuide/ShotGuideCameraView.swift`의 LUT 선택창이 `.navigationTitle(cameraUIString("camera.lut.title"))`로 큰 탐색 제목을 표시한다.
+- 해결방안: 해당 선택창의 navigation title 지정을 제거한다. 가져오기·완료 버튼, LUT 목록, 강도 조절 및 안내 문구는 유지한다.
+- 완료 기준: 선택창 상단에 큰 LUT 제목이 표시되지 않고 가져오기·완료 및 LUT 선택이 정상 동작한다.
+
+
+- Completion evidence: OVRDBL9061 `ui-r9` edit/cancel/save/relaunch; DUARES9061 `ui-r7` independent rows; HUDEDT9061 `ui-r5` double-tap/inside/outside; DASHBG9061 dashboard-only gradient removal and same HUD regression; LUTTXT9061 `ui-r2` LUT panel regression. Physical camera color/capture/orientation/focus/audio gates remain in temp.md.
+
+## `RESMIN9061` — [구현 및 Simulator UI 검증 완료] HD급 이하 해상도 선택지 숨김
+
+- 요청: HD(720p)급 이하의 낮은 촬영 해상도는 사용자 선택 목록에 표시하지 않는다.
+- 원인 분석: 현재 영상 해상도 목록은 실제 카메라 지원 포맷을 `CaptureVideoResolution.sortedUnique`로 정렬해 표시하므로 480×640, 720×1280 같은 저해상도 항목도 노출된다. 단일 카메라·듀얼 전면/후면·Dual Aspect 등 목록 생성 경로가 나뉘어 있어 일관된 필터가 필요하다.
+- 해결방안: 영상 해상도 선택 목록에서 HD 1280×720 및 그 이하 등급을 제외한다. 세로 표기 720×1280도 동일하게 처리하고, 640×480/480×640 등도 숨긴다. FHD 1920×1080과 4:3 1440×1080 등 상위 해상도는 실제 지원되는 경우 유지한다. DUARES9061 전면/후면 두 줄 메뉴에도 같은 기준을 적용한다. 내부 센서·분석용 저해상도 포맷은 제거하지 않으며, 저장된 저해상도 설정의 복원 처리와 필터 후 지원 항목이 없는 조합은 구현 전에 확인해 허위 포맷이나 업스케일 fallback 없이 처리한다.
+- 완료 기준: 모든 사용자 영상 해상도 선택 경로에서 HD급 이하 항목이 표시되지 않고, 전면/후면 각각 실제 지원되는 상위 해상도를 정상 선택·적용할 수 있다. 기존 사진 해상도 및 내부 preview 처리에 회귀가 없다. ㄱㄱ 승인 후 구현한다.
+
+
+- RESMIN9061: `ui-r10` 1 executed / 1 passed / 0 failed / 0 skipped, exit 0; Photo 3:4 format and single-video hidden-HD disclosure/selection/dismissal. Dual rows and Dual Aspect use `ui-r7` PASS. Low-resolution saved values remain selectable.
+
+### Physical measurement limits and final handoff
+
+- LUT attempts on 90618: first app-data copy failed with CoreDevice 7000/POSIX 60 while the diagnostics log was growing; stopping the test app allowed the same 7.4 MB file to copy successfully (`lut-stopped-copy.jsonl`). The second attempt therefore used identical 12-second previews, then process termination before readback.
+- `lut-runs-r2`: live physical drag gestures changed photo mode during none-1 (6 mode changes), builtin-1 (4), and none-2 (4). Stopped the automatic relaunch loop (exit 143) to avoid interfering with those device interactions. These are **not** five comparable performance runs. `lut-summary-r2.json` retains raw per-segment timings; the imported-photo segment was nominal with 2 heartbeat samples, input-to-completion median 14.885 ms / worst 29.94 ms and sampled GPU median 1.52 ms / worst 1.62 ms. This short segment cannot establish performance improvement or saved-color parity; no speculative optimization was applied.
+- Asked for a five-minute unlocked, untouched device window separately from Mirroring's locked-device requirement. Camera capture, 600-second audio/Photos, physical focus, ProRAW and orientation/Creator/Dual Aspect gates remain pending; no tolerances were weakened and previous failed recordings were preserved.
+- Final clean-commit artifact/readback location: `build/validation/CAM906B001/device-90619/`. Its `source-commit.txt`, `source-diff-stat.txt`, `build.log`, `codesign.log`, `build-number.txt`, `install.json`, `readback.json`, and `launch.json` are the authoritative completion evidence when present. The directory reference alone is not a PASS. No TestFlight distribution in this batch.

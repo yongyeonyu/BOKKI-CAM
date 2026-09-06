@@ -16,7 +16,7 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIControlMetrics.photoShutterOuterDiameter, 82)
         XCTAssertEqual(CameraUIControlMetrics.photoShutterInnerDiameter, 68)
         XCTAssertEqual(CameraUIControlMetrics.videoShutterDiameter, 78)
-        XCTAssertEqual(CameraUIControlMetrics.topBarHeight, 68)
+        XCTAssertEqual(CameraUIControlMetrics.topBarHeight, 60)
         XCTAssertEqual(CameraUIControlMetrics.topBarContentHorizontalPadding, 8)
         XCTAssertEqual(CameraUIControlMetrics.topBarOuterMargin, 8)
         XCTAssertEqual(CameraUIControlMetrics.bottomControlsHeight, 218)
@@ -26,9 +26,9 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIControlMetrics.sideControlVerticalOffset, -41)
         XCTAssertEqual(CameraUIControlMetrics.shutterVerticalOffset, -22)
         XCTAssertEqual(CameraUIControlMetrics.modePickerVerticalOffset, -53)
-        XCTAssertEqual(CameraUIControlMetrics.bottomControlsVerticalOffset, 36)
+        XCTAssertEqual(CameraUIControlMetrics.bottomControlsVerticalOffset, 22)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 900), 300)
-        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 372), 76)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 372), 84)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 280), 0)
         XCTAssertEqual(
             CameraUIControlMetrics.expandedPanelHeight(
@@ -45,9 +45,9 @@ final class CameraUIContractTests: XCTestCase {
             safeTop: 59,
             safeBottom: 34
         )
-        XCTAssertEqual(phone.contextBarTop, 133)
-        XCTAssertEqual(phone.previewTop, 185)
-        XCTAssertEqual(phone.multiCameraBarTop, 155)
+        XCTAssertEqual(phone.contextBarTop, 125)
+        XCTAssertEqual(phone.previewTop, 177)
+        XCTAssertEqual(phone.multiCameraBarTop, 147)
         XCTAssertLessThan(phone.previewTop, phone.bottomControlsTop)
 
         let compact = CameraUILayoutSnapshot(

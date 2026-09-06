@@ -1,13 +1,17 @@
 import AVFoundation
 import AudioToolbox
 import CoreGraphics
+import CoreImage
 import CoreLocation
 import ImageIO
+import MetalKit
+import LUTKit
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CaptureClock
 import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureSettings
+import struct CameraCore.CameraOrientationResolution
 import struct CameraCore.CameraSourceToDisplayTransform
 import struct CameraCore.AudioMixProfile
 import struct CameraCore.DualRecordingConfiguration
@@ -21,6 +25,7 @@ import struct CameraCore.MultiPhotoAsset
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
+import struct CameraCore.SensorUprightSnapshot
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import XCTest
@@ -28,6 +33,112 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testLUTPreviewHDRRequestsTenBitOnlyWhenSupported() {
+        let eight = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let ten = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight, ten], hdrEnabled: true), ten)
+        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight, ten], hdrEnabled: false), eight)
+        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight], hdrEnabled: true), eight)
+    }
+    @MainActor
+    func testLUTPreviewDeclaresItsDisplayColorSpace() throws {
+        let preview = LUTCameraPreviewView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let metalView = try XCTUnwrap(preview.subviews.compactMap { $0 as? MTKView }.first)
+        XCTAssertEqual((metalView.layer as? CAMetalLayer)?.colorspace?.name, CGColorSpace.displayP3)
+        XCTAssertEqual(metalView.colorPixelFormat, .bgra8Unorm_srgb)
+    }
+
+    @MainActor
+    func testLUTPreviewFrameColorMatchesRecordedFormat() async throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 4, 4,
+            kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
+        let pixels = try XCTUnwrap(buffer)
+        let library = try await CameraLUTLibrary().load()
+        let builtIn = try XCTUnwrap(library.first { !$0.isIdentity && !$0.isUserImported })
+        let imported = CameraLUTItem(cube: try CubeLUTParser().parse(
+            "LUT_3D_SIZE 2\n0.05 0 0\n0.9 0.1 0\n0.1 0.8 0\n1 0.9 0\n0 0.1 0.8\n0.9 0.2 0.9\n0.1 0.9 0.8\n1 1 0.9",
+            identifier: "user-color-fixture"
+        ))
+        let source = CIImage(color: CIColor(red: 0.72, green: 0.28, blue: 0.12))
+            .cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        let context = CIContext()
+        let displaySpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3))
+        for (primaries, transfer, matrix) in [
+            (AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrix_ITU_R_709_2),
+            (AVVideoColorPrimaries_ITU_R_2020, AVVideoTransferFunction_ITU_R_2100_HLG, AVVideoYCbCrMatrix_ITU_R_2020),
+            (AVVideoColorPrimaries_ITU_R_2020, AVVideoTransferFunction_SMPTE_ST_2084_PQ, AVVideoYCbCrMatrix_ITU_R_2020)
+        ] {
+            CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries as CFString, .shouldPropagate)
+            CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, transfer as CFString, .shouldPropagate)
+            CVBufferSetAttachment(pixels, kCVImageBufferYCbCrMatrixKey, matrix as CFString, .shouldPropagate)
+            var description: CMVideoFormatDescription?
+            XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pixels,
+                formatDescriptionOut: &description), noErr)
+            let preview = CameraVideoColorProfile.read(from: pixels)
+            let saved = CameraVideoColorProfile.read(from: try XCTUnwrap(description))
+            XCTAssertEqual(preview, saved)
+            for item: CameraLUTItem? in [nil, builtIn, imported] {
+                let previewImage: CIImage
+                let savedImage: CIImage
+                if let item {
+                    previewImage = try XCTUnwrap(CameraLUTRenderer.filteredImage(
+                        source, item: item, intensity: 0.75, colorContract: preview.colorContract))
+                    savedImage = try XCTUnwrap(CameraLUTRenderer.filteredImage(
+                        source, item: item, intensity: 0.75, colorContract: saved.colorContract))
+                } else {
+                    previewImage = source
+                    savedImage = source
+                }
+                var actual = [Float](repeating: 0, count: 4)
+                var expected = actual
+                context.render(previewImage, toBitmap: &actual, rowBytes: 16,
+                    bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: displaySpace)
+                context.render(savedImage, toBitmap: &expected, rowBytes: 16,
+                    bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: displaySpace)
+                for index in 0..<4 {
+                    XCTAssertEqual(actual[index], expected[index], accuracy: 0.0001)
+                }
+            }
+        }
+    }
+
+    func testLUTFocusUsesFullTargetRotationWhenPreviewBufferIsAlreadyRotated() {
+        let sensor = SensorUprightSnapshot(
+            position: .back,
+            deviceType: "wide",
+            previewAngle: 90,
+            captureAngle: 90,
+            orientationEpoch: 7
+        )
+        let target = CameraOrientationResolution(
+            sensor: sensor,
+            canvas: .followDevice,
+            mirror: false,
+            physicalOrientation: .portrait,
+            previewRotationDegrees: 90,
+            captureRotationDegrees: 90,
+            orientationEpoch: 7
+        )
+        let rendered = CameraSensorDriver.resolvePreviewOrientation(
+            target,
+            appliedRotation: 90,
+            appliedMirroring: false
+        )
+        XCTAssertEqual(rendered.previewRotationDegrees, 0, accuracy: 0.0001)
+
+        let mapped = CameraSensorDriver.deviceFocusPoint(
+            fromDisplayPoint: CGPoint(x: 0.2, y: 0.3),
+            renderedOrientation: rendered,
+            targetOrientation: target,
+            fallbackRotation: 0,
+            fallbackMirrored: false
+        )
+        XCTAssertEqual(mapped.x, 0.3, accuracy: 0.0001)
+        XCTAssertEqual(mapped.y, 0.8, accuracy: 0.0001)
+    }
+
     func testSharedDualAspectGuidesMapPortraitCenterAndCenterHorizontalCrop() throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
         let first = DualAspectPreviewLayout.resolve(

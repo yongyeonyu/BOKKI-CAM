@@ -2236,7 +2236,10 @@ actor CameraCaptureService {
             : .photo
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         videoDataOutput.alwaysDiscardsLateVideoFrames = true
-        let preferredPixelFormat = preferredVideoDataPixelFormat(for: settings)
+        let preferredPixelFormat = Self.preferredVideoDataPixelFormat(
+            available: videoDataOutput.availableVideoPixelFormatTypes,
+            hdrEnabled: settings.mode.requiresVideoRecording && settings.hdrEnabled
+        )
         // Configure once before activeFormat changes; resetting an attached
         // output afterward raises an AVFoundation exception on physical iPhone.
         videoDataOutput.videoSettings = [
@@ -3630,8 +3633,11 @@ actor CameraCaptureService {
         ])
     }
 
-    private func preferredVideoDataPixelFormat(for settings: ShotGuideCaptureSettings) -> OSType {
-        let available = Set(videoDataOutput.availableVideoPixelFormatTypes)
+    static func preferredVideoDataPixelFormat(available pixelFormats: [OSType], hdrEnabled: Bool) -> OSType {
+        let available = Set(pixelFormats)
+        if hdrEnabled, available.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
+            return kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        }
         if available.contains(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
             return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         }

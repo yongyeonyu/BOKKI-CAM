@@ -54,6 +54,8 @@ struct MultiPhotoPreview: View {
 
     @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
     @State private var previewInstanceID = UUID()
+    @State private var roleOrder: [MultiCameraRole] = []
+    @State private var repositioningRole: MultiCameraRole?
 
     init(
         service: MultiPhotoCaptureService,
@@ -107,6 +109,35 @@ struct MultiPhotoPreview: View {
 
     var body: some View {
         lifecyclePreview
+        .confirmationDialog("미리보기 위치", isPresented: Binding(
+            get: { repositioningRole != nil },
+            set: { if !$0 { repositioningRole = nil } }
+        ), titleVisibility: .visible) {
+            if let source = repositioningRole {
+                ForEach(Array(displayedRoles.enumerated()), id: \.element) { index, destination in
+                    if destination != source {
+                        Button("\(index + 1)번 칸 · \(destination.zoomTitle) \(destination.displayName)") {
+                            var order = displayedRoles
+                            if let sourceIndex = order.firstIndex(of: source) {
+                                order.swapAt(sourceIndex, index)
+                                roleOrder = order
+                                recordPreviewEvent("multi_photo_position_swapped", fields: [
+                                    "source_role": source.rawValue,
+                                    "destination_role": destination.rawValue
+                                ])
+                            }
+                            repositioningRole = nil
+                        }
+                        .accessibilityIdentifier("shotguide.multi-photo.position.destination.\(destination.rawValue)")
+                    }
+                }
+            }
+            Button("취소", role: .cancel) { repositioningRole = nil }
+        }
+        .onChange(of: roles) { _, _ in
+            roleOrder = displayedRoles
+            repositioningRole = nil
+        }
         .onChange(of: layout) { oldLayout, newLayout in
             recordPreviewEvent("multi_photo_ui_layout_changed", fields: [
                 "old_layout": oldLayout.rawValue,
@@ -253,7 +284,7 @@ struct MultiPhotoPreview: View {
     }
 
     private var displayedRoles: [MultiCameraRole] {
-        Array(roles.prefix(3))
+        Array(Self.orderedUnique(roleOrder + roles).filter(roles.contains).prefix(3))
     }
 
     private var grid2x2: some View {
@@ -445,6 +476,9 @@ struct MultiPhotoPreview: View {
                 .allowsHitTesting(false)
             }
 
+            Button {
+                repositioningRole = role
+            } label: {
             HStack(spacing: 5) {
                 Text(role.zoomTitle)
                     .font(.caption.weight(.bold).monospacedDigit())
@@ -458,6 +492,10 @@ struct MultiPhotoPreview: View {
             .padding(.vertical, 5)
             .background(.black.opacity(0.62), in: Capsule())
             .padding(8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
+            .accessibilityLabel("\(role.zoomTitle) \(role.displayName) 위치 변경")
 
             Button {
                 recordRoleInteraction("selection_toggle", role: role)
@@ -933,6 +971,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.delegate = self
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm_srgb
+        (view.layer as? CAMetalLayer)?.colorspace = colorSpace
         view.enableSetNeedsDisplay = false
         view.isPaused = true
         view.autoResizeDrawable = true
@@ -1413,12 +1452,15 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:))
         )
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
         let longPress = UILongPressGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleLongPress(_:))
         )
+        longPress.delegate = context.coordinator
+        longPress.cancelsTouchesInView = false
         longPress.minimumPressDuration = 0.45
-        tap.require(toFail: longPress)
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
         return view
@@ -1428,21 +1470,45 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
         context.coordinator.parent = self
     }
 
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: MultiPhotoInteractionView
+        private var longPressRecognized = false
 
         init(parent: MultiPhotoInteractionView) {
             self.parent = parent
         }
 
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            gestureRecognizer.view === otherGestureRecognizer.view
+                && ((gestureRecognizer is UITapGestureRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer)
+                    || (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UITapGestureRecognizer))
+        }
+
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            guard !longPressRecognized else { return }
             parent.onTap(normalizedPoint(gesture.location(in: view), in: view.bounds))
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began, let view = gesture.view else { return }
-            parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
+            switch gesture.state {
+            case .began:
+                longPressRecognized = true
+                guard let view = gesture.view else { return }
+                parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
+            case .ended, .cancelled, .failed:
+                // Keep the guard through this touch-up cycle so a long press
+                // cannot also dispatch a focus tap when recognizers run
+                // simultaneously.
+                DispatchQueue.main.async { [weak self] in
+                    self?.longPressRecognized = false
+                }
+            default:
+                break
+            }
         }
 
         private func normalizedPoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {

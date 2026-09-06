@@ -333,7 +333,7 @@ public enum CameraUIControlMetrics {
     public static let photoShutterOuterDiameter: CGFloat = 82
     public static let photoShutterInnerDiameter: CGFloat = 68
     public static let videoShutterDiameter: CGFloat = 78
-    public static let topBarHeight: CGFloat = 68
+    public static let topBarHeight: CGFloat = 60
     public static let topBarContentHorizontalPadding: CGFloat = 8
     public static let topBarOuterMargin: CGFloat = 8
     public static let bottomControlsHeight: CGFloat = 218
@@ -345,7 +345,7 @@ public enum CameraUIControlMetrics {
     public static let sideControlVerticalOffset: CGFloat = -41
     public static let shutterVerticalOffset: CGFloat = -22
     public static let modePickerVerticalOffset: CGFloat = -53
-    public static let bottomControlsVerticalOffset: CGFloat = 36
+    public static let bottomControlsVerticalOffset: CGFloat = 22
 
     public static func expandedPanelHeight(availableHeight: CGFloat) -> CGFloat {
         expandedPanelHeight(
@@ -403,9 +403,9 @@ public struct CameraUILayoutSnapshot: Equatable, Sendable {
     ) {
         let portrait = size.height >= size.width
         let resolvedBottom = max(safeBottom, keyboardHeight)
-        contextBarTop = safeTop + (portrait ? 74 : 32)
+        contextBarTop = safeTop + (portrait ? 66 : 32)
         previewTop = contextBarTop + (portrait ? 52 : 50)
-        multiCameraBarTop = safeTop + (portrait ? 96 : 32)
+        multiCameraBarTop = safeTop + (portrait ? 88 : 32)
         bottomControlsTop = max(
             previewTop,
             size.height - resolvedBottom - CameraUIControlMetrics.bottomControlsHeight

@@ -1189,10 +1189,8 @@ enum DualCaptureBitratePlanner {
     }
 }
 
-/// The recorder waits until each configured stream has produced a first sample
-/// and then trims every writer to the latest first PTS. That gives both movies
-/// and every route staging WAV the same media epoch without manufacturing
-/// timestamps or relying on private sensor APIs.
+/// Both movies and route WAVs start on the capture clock after their writers
+/// are ready, excluding initialization gaps without changing sample timestamps.
 final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private enum VideoAppendResult {
         case accepted
@@ -1217,6 +1215,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let backFrameRate: Double
     private let bitrateMultiplier: Double
     private let storageBudget: DualCaptureStorageBudget
+    private let synchronizationClock: CMClock?
     private let videoRotationAngle: CGFloat
     private let frontVideoRotationAngle: CGFloat
     private let backVideoRotationAngle: CGFloat
@@ -1246,9 +1245,13 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var frontCount = 0
     private var backCount = 0
     private var audioCounts: [String: Int] = [:]
+    private var audioInputEndByRoute: [String: Double] = [:]
+    private var audioInputGapSecondsByRoute: [String: Double] = [:]
+    private var audioInputGapCountByRoute: [String: Int] = [:]
     private var readinessBeganAt: Date?
     private var didStart = false
     private var didFinish = false
+    private var acceptsSamples = true
     private var startupError: Error?
     private let pendingVideoLimit = 1
     private let pendingAudioLimit = 24
@@ -1306,9 +1309,11 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         frontMetadataFields: [String: String] = [:],
         backMetadataFields: [String: String] = [:],
         recordingConfiguration: DualRecordingConfiguration? = nil,
-        storageBudget: DualCaptureStorageBudget? = nil
+        storageBudget: DualCaptureStorageBudget? = nil,
+        synchronizationClock: CMClock? = nil
     ) {
         self.frontURL = frontURL
+        self.synchronizationClock = synchronizationClock
         self.backURL = backURL
         self.audioRoutes = audioRoutes
         stemWriterLocks = Dictionary(uniqueKeysWithValues: audioRoutes.map {
@@ -1345,7 +1350,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
         lock.lock()
-        guard !didFinish, startupError == nil,
+        guard acceptsSamples, !didFinish, startupError == nil,
               let timestamp = sampleTimestamp(sampleBuffer) else {
             lock.unlock()
             return
@@ -1403,11 +1408,32 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         routeID: String
     ) -> DualCaptureAudioAppendResult {
         lock.lock()
-        guard !didFinish, startupError == nil,
+        guard acceptsSamples, !didFinish, startupError == nil,
               audioRoutes.contains(where: { $0.routeID == routeID }),
               let timestamp = sampleTimestamp(sampleBuffer) else {
             lock.unlock()
             return .ignored
+        }
+        let duration = CMSampleBufferGetDuration(sampleBuffer).seconds
+        if duration.isFinite, duration > 0 {
+            if let previousEnd = audioInputEndByRoute[routeID] {
+                let gap = timestamp.seconds - previousEnd
+                if gap > 0.002 {
+                    audioInputGapSecondsByRoute[routeID, default: 0] += gap
+                    audioInputGapCountByRoute[routeID, default: 0] += 1
+                    if audioInputGapCountByRoute[routeID, default: 0] <= 5 {
+                        CameraDiagnostics.shared.record("multicam_audio_input_gap", fields: [
+                            "route_id": routeID,
+                            "previous_end_seconds": String(previousEnd),
+                            "pts_seconds": String(timestamp.seconds),
+                            "gap_seconds": String(gap),
+                            "writer_started": String(didStart),
+                            "epoch_seconds": commonStart.map { String($0.seconds) } ?? "none"
+                        ])
+                    }
+                }
+            }
+            audioInputEndByRoute[routeID] = timestamp.seconds + duration
         }
         if audioFirstByRoute[routeID] == nil {
             audioFirstByRoute[routeID] = timestamp
@@ -1435,6 +1461,10 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             }
         }
         return result
+    }
+
+    func stopAcceptingSamples() {
+        lock.withLock { acceptsSamples = false }
     }
 
     func finish() async throws -> DualCaptureSyncManifest {
@@ -1512,6 +1542,9 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 frontWrittenFirst: frontWrittenFirst,
                 backWrittenFirst: backWrittenFirst,
                 audioCounts: audioCounts,
+                audioInputEndByRoute: audioInputEndByRoute,
+                audioInputGapSecondsByRoute: audioInputGapSecondsByRoute,
+                audioInputGapCountByRoute: audioInputGapCountByRoute,
                 audioWrittenFirstByRoute: audioWrittenFirstByRoute,
                 videoAppendFailureReasons: videoAppendFailureReasons,
                 videoAppendAttempts: videoAppendAttempts,
@@ -1589,6 +1622,15 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             "video_append_drain_ms": String(format: "%.3f", videoDrainMilliseconds),
             "video_append_failures": videoAppendFailures
         ])
+        for route in audioRoutes {
+            CameraDiagnostics.shared.record("multicam_audio_input_timeline", fields: [
+                "role": route.role.rawValue,
+                "last_end_seconds": String(statistics.audioInputEndByRoute[route.routeID] ?? 0),
+                "gap_seconds": String(statistics.audioInputGapSecondsByRoute[route.routeID] ?? 0),
+                "gap_count": String(statistics.audioInputGapCountByRoute[route.routeID] ?? 0),
+                "accepted_buffer_count": String(statistics.audioCounts[route.routeID] ?? 0)
+            ])
+        }
         let exportsPerRouteWAV = recordingConfiguration?.audio.savePerRouteWAV == true
         let audioStems = audioRoutes.compactMap { route -> DualCaptureAudioStem? in
             guard let first = statistics.audioWrittenFirstByRoute[route.routeID] else { return nil }
@@ -1840,7 +1882,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 stemInputs[route.routeID] = input
             }
 
-            let epoch = ([frontFirst, backFirst] + Array(audioFirstByRoute.values)).max() ?? max(frontFirst, backFirst)
+            let firstSampleEpoch = ([frontFirst, backFirst] + Array(audioFirstByRoute.values)).max() ?? max(frontFirst, backFirst)
             guard frontWriter.startWriting() else {
                 throw frontWriter.error ?? CaptureError.captureFailed("전면 영상 writer를 시작할 수 없습니다.")
             }
@@ -1852,6 +1894,15 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     throw writer.error ?? CaptureError.captureFailed("마이크 WAV writer를 시작할 수 없습니다.")
                 }
             }
+            // Writer initialization can block capture delivery. Start the media
+            // timeline only once every writer is ready, on the capture clock.
+            let writerReadyTime = synchronizationClock.map { CMClockGetTime($0) } ?? firstSampleEpoch
+            let epoch = writerReadyTime.isNumeric ? max(firstSampleEpoch, writerReadyTime) : firstSampleEpoch
+            CameraDiagnostics.shared.record("multicam_writer_ready_epoch", fields: [
+                "first_sample_epoch_seconds": String(firstSampleEpoch.seconds),
+                "epoch_seconds": String(epoch.seconds),
+                "initialization_seconds": String((epoch - firstSampleEpoch).seconds)
+            ])
             frontWriter.startSession(atSourceTime: epoch)
             backWriter.startSession(atSourceTime: epoch)
             stemWriters.values.forEach { $0.startSession(atSourceTime: epoch) }
@@ -1958,8 +2009,9 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     ) -> DualCaptureAudioAppendResult {
         var targetCount = 0
         var acceptedCount = 0
-        let frontStart = lock.withLock { frontSegmentStart }
-        let backStart = lock.withLock { backSegmentStart }
+        let (frontStart, backStart, audioStart) = lock.withLock {
+            (frontSegmentStart, backSegmentStart, commonStart)
+        }
         if routeID == frontAudioRouteID, let frontAudioInput {
             targetCount += 1
             if appendConcurrently(
@@ -1983,7 +2035,8 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendConcurrently(
                 sampleBuffer,
                 to: stemInput,
-                writerLock: writerLock
+                writerLock: writerLock,
+                minimumTimestamp: audioStart
             ) { acceptedCount += 1 }
         }
         guard targetCount > 0 else { return .ignored }
@@ -2039,7 +2092,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         writerLock.lock()
         var pressureTransition: DualCaptureStoragePressureTransition?
         lock.lock()
-        let canAppend = !didFinish && startupError == nil
+        let canAppend = acceptsSamples && !didFinish && startupError == nil
         let shouldRotate = canAppend && shouldRotateSegmentLocked(
             side: side,
             timestamp: sampleTimestamp(sampleBuffer)
@@ -2935,7 +2988,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return false
         }
         lock.lock()
-        let canAppend = !didFinish && startupError == nil
+        let canAppend = acceptsSamples && !didFinish && startupError == nil
         lock.unlock()
         guard canAppend else { return false }
         let accepted = input.isReadyForMoreMediaData && input.append(sampleBuffer)
@@ -4028,7 +4081,8 @@ actor MultiCamCaptureService {
             frontMetadataFields: publicCameraMetadataFields(for: frontInput?.device),
             backMetadataFields: publicCameraMetadataFields(for: backInput?.device),
             recordingConfiguration: recordingConfiguration,
-            storageBudget: currentStorageBudget()
+            storageBudget: currentStorageBudget(),
+            synchronizationClock: session.synchronizationClock
         )
         self.recorder = recorder
         frameTelemetry.reset()
@@ -4094,6 +4148,7 @@ actor MultiCamCaptureService {
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
+        recorder.stopAcceptingSamples()
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
         frontOutput.alwaysDiscardsLateVideoFrames = true
@@ -6171,7 +6226,8 @@ actor DualAspectLensCaptureService {
             metadataSnapshot: metadataSnapshot,
             frontMetadataFields: publicCameraMetadataFields(for: verticalInput?.device),
             backMetadataFields: publicCameraMetadataFields(for: horizontalInput?.device),
-            recordingConfiguration: recordingConfiguration
+            recordingConfiguration: recordingConfiguration,
+            synchronizationClock: session.synchronizationClock
         )
         recorder = coordinator
         recordingMetadataSnapshot = metadataSnapshot
@@ -6235,6 +6291,7 @@ actor DualAspectLensCaptureService {
     func stopRecording() async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
+        recorder.stopAcceptingSamples()
         self.recorder = nil
         let metadataSnapshot = recordingMetadataSnapshot
         recordingMetadataSnapshot = nil

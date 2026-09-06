@@ -2,6 +2,7 @@
 import AudioToolbox
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
+import enum CameraCore.MultiPhotoFocusPointMapper
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
 import CameraUI
@@ -1248,6 +1249,26 @@ final class CameraSensorDriver: NSObject,
         )
     }
 
+    /// Maps a rendered preview point to the capture device coordinate system.
+    /// The rendered orientation describes the remaining transform applied to
+    /// the delivered buffer; the target orientation is the full sensor-to-
+    /// display transform and is therefore the one used for focus mapping.
+    static func deviceFocusPoint(
+        fromDisplayPoint point: CGPoint,
+        renderedOrientation: CameraOrientationResolution?,
+        targetOrientation: CameraOrientationResolution?,
+        fallbackRotation: CGFloat,
+        fallbackMirrored: Bool
+    ) -> CGPoint {
+        let orientation = targetOrientation ?? renderedOrientation
+        return MultiPhotoFocusPointMapper.devicePoint(
+            fromDisplayPoint: point,
+            videoRotationDegrees: orientation?.previewRotationDegrees
+                ?? Double(fallbackRotation),
+            isMirrored: orientation?.mirror ?? fallbackMirrored
+        )
+    }
+
     func setPreviewOrientationTarget(_ resolution: CameraOrientationResolution) {
         lock.lock()
         previewOrientationTarget = resolution
@@ -1257,6 +1278,13 @@ final class CameraSensorDriver: NSObject,
     var orientationResolutionSnapshot: CameraOrientationResolution? {
         lock.lock()
         let resolution = orientationResolution
+        lock.unlock()
+        return resolution
+    }
+
+    var previewOrientationTargetSnapshot: CameraOrientationResolution? {
+        lock.lock()
+        let resolution = previewOrientationTarget
         lock.unlock()
         return resolution
     }
@@ -1736,6 +1764,7 @@ struct CameraPreview: UIViewRepresentable {
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
         )
+        view.setCoordinateConverter(coordinateConverter)
         coordinateConverter?.attach(view)
         return view
     }
@@ -1748,6 +1777,7 @@ struct CameraPreview: UIViewRepresentable {
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
         )
+        uiView.setCoordinateConverter(coordinateConverter)
         coordinateConverter?.attach(uiView)
     }
 
@@ -1759,9 +1789,24 @@ struct CameraPreview: UIViewRepresentable {
 @MainActor
 final class CameraPreviewCoordinateConverter {
     private weak var view: CameraPreviewView?
+    private weak var lutView: LUTCameraPreviewView?
 
     func attach(_ view: CameraPreviewView) {
         self.view = view
+        lutView = nil
+    }
+
+    func attach(_ view: LUTCameraPreviewView) {
+        lutView = view
+        self.view = nil
+    }
+
+    func detach(_ view: CameraPreviewView) {
+        if self.view === view { self.view = nil }
+    }
+
+    func detach(_ view: LUTCameraPreviewView) {
+        if lutView === view { lutView = nil }
     }
 
     func layerRect(fromMetadataRect rect: CGRect, fallbackSize: CGSize) -> CGRect {
@@ -1774,7 +1819,10 @@ final class CameraPreviewCoordinateConverter {
     }
 
     func captureDevicePoint(fromLayerPoint point: CGPoint) -> CGPoint? {
-        view?.captureDevicePoint(fromLayerPoint: point)
+        if let lutView {
+            return lutView.captureDevicePoint(fromLayerPoint: point)
+        }
+        return view?.captureDevicePoint(fromLayerPoint: point)
     }
 }
 
@@ -1792,6 +1840,7 @@ final class CameraPreviewView: UIView {
     private var rotationObservation: NSKeyValueObservation?
     private var rotationDeviceID: String?
     private var connectionGeneration = -1
+    private weak var coordinateConverter: CameraPreviewCoordinateConverter?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1825,6 +1874,10 @@ final class CameraPreviewView: UIView {
         updateConnection()
     }
 
+    func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
+        coordinateConverter = converter
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         previewLayer.frame = bounds
@@ -1840,6 +1893,8 @@ final class CameraPreviewView: UIView {
     }
 
     func disconnect() {
+        coordinateConverter?.detach(self)
+        coordinateConverter = nil
         invalidateRotationCoordinator()
         previewLayer.session = nil
     }
@@ -1895,32 +1950,38 @@ struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
     let item: CameraLUTItem
     let intensity: Double
+    let usesVideoColorProfile: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
     let mirrored: Bool
     let backgroundOnly: Bool
     let fillsBounds: Bool
+    let coordinateConverter: CameraPreviewCoordinateConverter?
     let onRendererFailure: (() -> Void)?
 
     init(
         sensorDriver: CameraSensorDriver,
         item: CameraLUTItem,
         intensity: Double,
+        usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool,
         backgroundOnly: Bool = false,
         fillsBounds: Bool = true,
+        coordinateConverter: CameraPreviewCoordinateConverter? = nil,
         onRendererFailure: (() -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
         self.item = item
         self.intensity = intensity
+        self.usesVideoColorProfile = usesVideoColorProfile
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
         self.fillsBounds = fillsBounds
+        self.coordinateConverter = coordinateConverter
         self.onRendererFailure = onRendererFailure
     }
 
@@ -1930,6 +1991,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             item: item,
             intensity: intensity,
+            usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
@@ -1937,6 +1999,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
+        view.setCoordinateConverter(coordinateConverter)
+        coordinateConverter?.attach(view)
         return view
     }
 
@@ -1945,6 +2009,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             sensorDriver: sensorDriver,
             item: item,
             intensity: intensity,
+            usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
@@ -1952,6 +2017,8 @@ struct LUTCameraPreview: UIViewRepresentable {
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
+        uiView.setCoordinateConverter(coordinateConverter)
+        coordinateConverter?.attach(uiView)
     }
 
     static func dismantleUIView(_ uiView: LUTCameraPreviewView, coordinator: ()) {
@@ -1960,6 +2027,12 @@ struct LUTCameraPreview: UIViewRepresentable {
 }
 
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
+    private var usesVideoColorProfile = true
+    private var latestColorProfile = CameraVideoColorProfile.resolve(
+        colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
+    )
+    private var displaysHDR = false
+    private let hdrColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     private let renderLock = NSLock()
     private let segmentationQueue = DispatchQueue(
         label: "com.taption.shotguide.cinematic-segmentation",
@@ -1989,6 +2062,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var redrawAfterFlight = false
     private var reportedFirstFrame = false
     private var onRendererFailure: (() -> Void)?
+    private weak var coordinateConverter: CameraPreviewCoordinateConverter?
     private var rendererFailureReported = false
     private var receivedFrameCount = 0
     private var acceptedFrameCount = 0
@@ -2003,6 +2077,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var lastInputUptime = ProcessInfo.processInfo.systemUptime
     private var nextEligibleInputUptime: TimeInterval?
     private var lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
+    private var latestImageUptime = ProcessInfo.processInfo.systemUptime
+    private var inFlightInputUptime: TimeInterval?
+    private var inFlightEncodeDurationMs: Double?
+    private var lastInputToCompletionDurationMs: Double?
+    private var lastGPUExecutionDurationMs: Double?
+    private var lastEncodeDurationMs: Double?
+    private var maximumInputToCompletionDurationMs = 0.0
     private var processingCadence = CameraPreviewProcessingCadence.resolve(
         thermalState: .nominal,
         lowPowerMode: false
@@ -2022,6 +2103,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         metalView.backgroundColor = .black
         metalView.framebufferOnly = false
         metalView.colorPixelFormat = .bgra8Unorm_srgb
+        (metalView.layer as? CAMetalLayer)?.colorspace = colorSpace
         metalView.enableSetNeedsDisplay = true
         metalView.isPaused = true
         metalView.autoResizeDrawable = true
@@ -2030,6 +2112,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
+        coordinateConverter = converter
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -2040,6 +2126,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         sensorDriver: CameraSensorDriver,
         item: CameraLUTItem?,
         intensity: Double,
+        usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat = 0,
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool = false,
@@ -2057,11 +2144,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
+        let colorProfileChanged = self.usesVideoColorProfile != usesVideoColorProfile
+        self.usesVideoColorProfile = usesVideoColorProfile
         let visualConfigurationChanged = itemChanged
             || transformChanged
             || scopeChanged
             || intensityChanged
             || fillChanged
+            || colorProfileChanged
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
@@ -2081,6 +2171,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if driverChanged {
             latestImage = nil
             acceptedFrameCount = 0
+            latestImageUptime = ProcessInfo.processInfo.systemUptime
             nextEligibleInputUptime = nil
         }
         self.fillsBounds = fillsBounds
@@ -2091,6 +2182,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             firstRenderFailureUptime = nil
             lastInputUptime = ProcessInfo.processInfo.systemUptime
             lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
+            lastInputToCompletionDurationMs = nil
+            lastGPUExecutionDurationMs = nil
+            lastEncodeDurationMs = nil
+            maximumInputToCompletionDurationMs = 0
         }
         renderLock.unlock()
         if visualConfigurationChanged {
@@ -2119,6 +2214,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     func disconnect() {
+        coordinateConverter?.detach(self)
+        coordinateConverter = nil
         watchdogTimer?.invalidate()
         watchdogTimer = nil
         removeLiveFrameHandler()
@@ -2147,6 +2244,70 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard let liveFrameHandlerID else { return }
         sensorDriver?.removeLiveFrameHandler(liveFrameHandlerID)
         self.liveFrameHandlerID = nil
+    }
+
+    func captureDevicePoint(fromLayerPoint point: CGPoint) -> CGPoint? {
+        renderLock.lock()
+        let source = latestImage
+        let orientation = latestOrientation
+        let driver = sensorDriver
+        let fallbackRotation = rotationAngle
+        let fallbackMirrored = mirrored
+        let fillsBounds = fillsBounds
+        let viewBounds = metalView.bounds
+        let drawableSize = metalView.drawableSize
+        renderLock.unlock()
+
+        guard let source,
+              viewBounds.width > 0,
+              viewBounds.height > 0 else { return nil }
+        let localPoint = metalView.convert(point, from: self)
+        guard viewBounds.contains(localPoint) else { return nil }
+
+        // Keep this inverse in lockstep with draw(in:): the LUT is applied
+        // after orientation, then the oriented image is scaled and centered
+        // into the drawable using aspect fill or aspect fit.
+        let rotation = orientation.map { CGFloat($0.previewRotationDegrees) } ?? fallbackRotation
+        let mirrored = orientation?.mirror ?? fallbackMirrored
+        let oriented = Self.orientedImage(
+            source,
+            rotationAngle: rotation,
+            mirrored: mirrored
+        )
+        let destinationSize = CGSize(
+            width: drawableSize.width > 0 ? drawableSize.width : viewBounds.width,
+            height: drawableSize.height > 0 ? drawableSize.height : viewBounds.height
+        )
+        let sourceExtent = oriented.extent
+        let scaleX = destinationSize.width / max(sourceExtent.width, 1)
+        let scaleY = destinationSize.height / max(sourceExtent.height, 1)
+        let scale = fillsBounds ? max(scaleX, scaleY) : min(scaleX, scaleY)
+        let scaledSize = CGSize(
+            width: sourceExtent.width * scale,
+            height: sourceExtent.height * scale
+        )
+        let imageRect = CGRect(
+            x: (destinationSize.width - scaledSize.width) / 2,
+            y: (destinationSize.height - scaledSize.height) / 2,
+            width: scaledSize.width,
+            height: scaledSize.height
+        )
+        let drawablePoint = CGPoint(
+            x: localPoint.x / viewBounds.width * destinationSize.width,
+            y: localPoint.y / viewBounds.height * destinationSize.height
+        )
+        guard fillsBounds || imageRect.contains(drawablePoint) else { return nil }
+        let displayPoint = CGPoint(
+            x: (drawablePoint.x - imageRect.minX) / max(imageRect.width, 1),
+            y: (drawablePoint.y - imageRect.minY) / max(imageRect.height, 1)
+        )
+        return CameraSensorDriver.deviceFocusPoint(
+            fromDisplayPoint: displayPoint,
+            renderedOrientation: orientation,
+            targetOrientation: driver?.previewOrientationTargetSnapshot,
+            fallbackRotation: fallbackRotation,
+            fallbackMirrored: fallbackMirrored
+        )
     }
 
     private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
@@ -2181,7 +2342,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             segmentationInFlight = false
         }
         latestOrientation = frameOrientation
+        latestColorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
         latestImage = CIImage(cvPixelBuffer: pixelBuffer)
+        latestImageUptime = now
         let shouldSegment = backgroundOnly
             && acceptedFrameCount % cadence.segmentationSampleStride == 1
             && !segmentationInFlight
@@ -2191,8 +2354,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 matching: timestamp
               )?.pixelBuffer
             : nil
-        let segmentationRotation = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? 0
-        let segmentationMirrored = latestOrientation?.mirror ?? mirrored
+        let segmentationRotation = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? self.rotationAngle
+        let segmentationMirrored = latestOrientation?.mirror ?? self.mirrored
         let segmentationGeneration = self.segmentationGeneration
         if shouldSegment { segmentationInFlight = true }
         if renderInFlight {
@@ -2257,12 +2420,22 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let item = item
         let preparedCubeData = preparedCubeData
         let intensity = intensity
-        let rotationAngle = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? 0
-        let mirrored = latestOrientation?.mirror ?? mirrored
+        let rotationAngle = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? self.rotationAngle
+        let mirrored = latestOrientation?.mirror ?? self.mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
         let backgroundMask = latestBackgroundMask
+        let sourceInputUptime = latestImageUptime
+        let colorContract = usesVideoColorProfile ? latestColorProfile.colorContract : .displayP3SDR
+        inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
+        let isHDR = colorContract.output.dynamicRange == .hdr
+        if displaysHDR != isHDR {
+            displaysHDR = isHDR
+            view.colorPixelFormat = isHDR ? .rgba16Float : .bgra8Unorm_srgb
+            (view.layer as? CAMetalLayer)?.colorspace = isHDR ? hdrColorSpace : colorSpace
+            (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = isHDR
+        }
         let drawable = view.currentDrawable
         let commandBuffer = commandQueue?.makeCommandBuffer()
         guard let source,
@@ -2282,7 +2455,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 oriented,
                 item: item,
                 intensity: intensity,
-                colorSpace: colorSpace,
+                colorContract: colorContract,
                 preparedCubeData: preparedCubeData
            ) {
             if backgroundOnly, let backgroundMask {
@@ -2309,13 +2482,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let letterboxed = translated.composited(
             over: CIImage(color: .black).cropped(to: destination)
         )
+        let encodeStartUptime = ProcessInfo.processInfo.systemUptime
         context.render(
             letterboxed,
             to: drawable.texture,
             commandBuffer: commandBuffer,
             bounds: destination,
-            colorSpace: colorSpace
+            colorSpace: isHDR ? hdrColorSpace : colorSpace
         )
+        let encodeDurationMs = (ProcessInfo.processInfo.systemUptime - encodeStartUptime) * 1_000
+        renderLock.lock()
+        inFlightEncodeDurationMs = encodeDurationMs
+        renderLock.unlock()
         commandBuffer.present(drawable)
         renderLock.lock()
         submittedFrameCount += 1
@@ -2415,15 +2593,32 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     private func finishRender(commandBuffer: MTLCommandBuffer?) {
         renderLock.lock()
+        let completionUptime = ProcessInfo.processInfo.systemUptime
         renderInFlight = false
         if let commandBuffer, commandBuffer.status == .completed {
             completedFrameCount += 1
-            lastRenderCompletionUptime = ProcessInfo.processInfo.systemUptime
+            lastRenderCompletionUptime = completionUptime
+            if let inputUptime = inFlightInputUptime {
+                let durationMs = max(0, completionUptime - inputUptime) * 1_000
+                lastInputToCompletionDurationMs = durationMs
+                maximumInputToCompletionDurationMs = max(
+                    maximumInputToCompletionDurationMs,
+                    durationMs
+                )
+            }
+            if commandBuffer.gpuEndTime > commandBuffer.gpuStartTime {
+                lastGPUExecutionDurationMs = (
+                    commandBuffer.gpuEndTime - commandBuffer.gpuStartTime
+                ) * 1_000
+            }
+            lastEncodeDurationMs = inFlightEncodeDurationMs
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
         } else if commandBuffer != nil {
             commandBufferErrorCount += 1
         }
+        inFlightInputUptime = nil
+        inFlightEncodeDurationMs = nil
         let shouldReportFirstFrame = !reportedFirstFrame && commandBuffer?.status == .completed
         if shouldReportFirstFrame { reportedFirstFrame = true }
         let shouldRedraw = redrawAfterFlight && latestImage != nil
@@ -2516,6 +2711,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         lastHeartbeatUptime = now
         let fields: [String: String] = [
+            "lut_color_basis": usesVideoColorProfile ? "recorded_video" : "display_p3_photo",
+            "source_color_primaries": latestColorProfile.colorPrimaries,
+            "source_transfer_function": latestColorProfile.transferFunction,
             "received_frames": String(receivedFrameCount),
             "accepted_frames": String(acceptedFrameCount),
             "submitted_frames": String(submittedFrameCount),
@@ -2531,7 +2729,21 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "processing_fps_cap": String(format: "%.0f", processingCadence.maximumFramesPerSecond),
             "analysis_stride": String(processingCadence.analysisSampleStride),
             "segmentation_stride": String(processingCadence.segmentationSampleStride),
-            "renderer_fallback_reported": String(rendererFailureReported)
+            "renderer_fallback_reported": String(rendererFailureReported),
+            "thermal_state": String(describing: ProcessInfo.processInfo.thermalState),
+            "last_input_to_completion_ms": lastInputToCompletionDurationMs.map {
+                String(format: "%.2f", $0)
+            } ?? "unknown",
+            "max_input_to_completion_ms": String(
+                format: "%.2f",
+                maximumInputToCompletionDurationMs
+            ),
+            "last_gpu_execution_ms": lastGPUExecutionDurationMs.map {
+                String(format: "%.2f", $0)
+            } ?? "unknown",
+            "last_encode_ms": lastEncodeDurationMs.map {
+                String(format: "%.2f", $0)
+            } ?? "unknown"
         ]
         renderLock.unlock()
         CameraDiagnostics.shared.record("lut_preview_heartbeat", fields: fields)
@@ -3922,6 +4134,7 @@ final class DualAspectPreviewView: UIView {
 
     private func display(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime, in pane: PreviewPane) {
         let image = CIImage(cvPixelBuffer: pixelBuffer)
+        let colorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
         let sensorRotationAngle: CGFloat = switch pane {
         case .vertical:
             CGFloat(
@@ -3954,9 +4167,9 @@ final class DualAspectPreviewView: UIView {
         }
         switch pane {
         case .vertical:
-            verticalPane.display(displayedImage, timestamp: timestamp)
+            verticalPane.display(displayedImage, timestamp: timestamp, colorProfile: colorProfile)
         case .horizontal:
-            horizontalPane.display(displayedImage, timestamp: timestamp)
+            horizontalPane.display(displayedImage, timestamp: timestamp, colorProfile: colorProfile)
         }
         guard !reportedFirstFrame else { return }
         reportedFirstFrame = true
@@ -4109,12 +4322,23 @@ final class DualAspectPreviewView: UIView {
 
         func render(
             _ source: CIImage,
+            colorProfile: CameraVideoColorProfile,
             lutItem: CameraLUTItem?,
             lutIntensity: Double,
             preparedLUTCube: CameraPreparedLUTCube?,
             cropCenter: DualAspectCropCenter,
             in view: MTKView
         ) -> Bool {
+            let isHDR = colorProfile.colorContract.output.dynamicRange == .hdr
+            let outputSpace = isHDR
+                ? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? colorSpace
+                : colorSpace
+            let pixelFormat: MTLPixelFormat = isHDR ? .rgba16Float : .bgra8Unorm_srgb
+            if view.colorPixelFormat != pixelFormat {
+                view.colorPixelFormat = pixelFormat
+            }
+            (view.layer as? CAMetalLayer)?.colorspace = outputSpace
+            (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = isHDR
             guard let context,
                   let commandQueue,
                   let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -4127,7 +4351,7 @@ final class DualAspectPreviewView: UIView {
                     source,
                     item: $0,
                     intensity: lutIntensity,
-                    colorSpace: colorSpace,
+                    colorContract: colorProfile.colorContract,
                     preparedCubeData: preparedLUTCube
                 )
             } ?? source
@@ -4162,7 +4386,7 @@ final class DualAspectPreviewView: UIView {
                 to: drawable.texture,
                 commandBuffer: commandBuffer,
                 bounds: destination,
-                colorSpace: colorSpace
+                colorSpace: outputSpace
             )
             commandBuffer.present(drawable)
             commandBuffer.commit()
@@ -4183,6 +4407,9 @@ final class DualAspectPreviewView: UIView {
         private let titleLayer = CATextLayer()
         private let ratio: CGFloat
         private var latestImage: CIImage?
+        private var latestColorProfile = CameraVideoColorProfile.resolve(
+            colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
+        )
         private var latestTimestamp = CMTime.invalid
         private var drawRequestPending = false
         private var didReportFirstRenderedFrame = false
@@ -4319,9 +4546,10 @@ final class DualAspectPreviewView: UIView {
             titleLayer.cornerRadius = 11
         }
 
-        func display(_ image: CIImage, timestamp: CMTime) {
+        func display(_ image: CIImage, timestamp: CMTime, colorProfile: CameraVideoColorProfile) {
             stateLock.lock()
             latestImage = image
+            latestColorProfile = colorProfile
             latestTimestamp = timestamp
             inputFrameCount += 1
             let shouldRequestDraw = !drawRequestPending
@@ -4360,6 +4588,7 @@ final class DualAspectPreviewView: UIView {
         func draw(in view: MTKView) {
             stateLock.lock()
             let image = latestImage
+            let colorProfile = latestColorProfile
             let timestamp = latestTimestamp
             let inputFrames = inputFrameCount
             drawRequestPending = false
@@ -4368,6 +4597,7 @@ final class DualAspectPreviewView: UIView {
             onSourceSizeChanged?(image.extent.size)
             guard renderer.render(
                       image,
+                      colorProfile: colorProfile,
                       lutItem: lutItem,
                       lutIntensity: lutIntensity,
                       preparedLUTCube: preparedLUTCube,

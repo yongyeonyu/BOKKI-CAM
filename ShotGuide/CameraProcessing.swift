@@ -5,6 +5,7 @@ import CameraOverlayKit
 import Cinematic
 #endif
 import CoreImage
+import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
@@ -1090,8 +1091,8 @@ enum AudioCompanionMovieReadbackValidator {
             throw CaptureError.captureFailed("오디오 동반 MOV의 pixel을 읽을 수 없습니다.")
         }
         let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
-        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
-        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let x = 16
+        let y = 16
         let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
         let channels = [bytes[offset], bytes[offset + 1], bytes[offset + 2]]
         switch background {
@@ -1116,6 +1117,7 @@ enum AudioCompanionMovieReadbackValidator {
 actor AudioCompanionMovieProcessor {
     func process(
         wavURL: URL,
+        displayLines: [String] = [],
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> UnusedAudioCompanionMovie {
         let outputURL = wavURL.deletingPathExtension()
@@ -1124,6 +1126,7 @@ actor AudioCompanionMovieProcessor {
             sourceURLs: [wavURL],
             outputURL: outputURL,
             backgroundGray: 0,
+            displayLines: displayLines,
             metadataSnapshot: metadataSnapshot,
             context: "미사용 마이크 동반 MOV"
         )
@@ -1138,7 +1141,8 @@ actor AudioCompanionMovieProcessor {
         sources: [DualCaptureAudioOutputSource],
         outputURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        controls: ClearSceneFusionControls = .default
+        controls: ClearSceneFusionControls = .default,
+        displayLines: [String] = []
     ) async throws -> URL {
         guard !sources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
@@ -1172,6 +1176,7 @@ actor AudioCompanionMovieProcessor {
             sourceURLs: [clearSceneURL],
             outputURL: outputURL,
             backgroundGray: 1,
+            displayLines: displayLines,
             metadataSnapshot: metadataSnapshot?.addingMediaFields([
                 "audioAlgorithm": "ClearSceneSelectiveFusion.v1",
                 "audioInputRouteCount": String(report.rawInputRouteCount),
@@ -1326,6 +1331,7 @@ actor AudioCompanionMovieProcessor {
         sourceURLs: [URL],
         outputURL: URL,
         backgroundGray: CGFloat,
+        displayLines: [String],
         metadataSnapshot: CaptureMetadataSnapshot?,
         context: String
     ) async throws {
@@ -1448,7 +1454,7 @@ actor AudioCompanionMovieProcessor {
             }
         }
 
-        let frame = try makeSolidFrame(gray: backgroundGray, context: context)
+        let frame = try makeSolidFrame(gray: backgroundGray, displayLines: displayLines, context: context)
         try await append(
             frame,
             to: adaptor,
@@ -1542,7 +1548,7 @@ actor AudioCompanionMovieProcessor {
         }
     }
 
-    private func makeSolidFrame(gray: CGFloat, context: String) throws -> CVPixelBuffer {
+    private func makeSolidFrame(gray: CGFloat, displayLines: [String], context: String) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -1572,6 +1578,26 @@ actor AudioCompanionMovieProcessor {
         }
         context.setFillColor(CGColor(gray: min(max(gray, 0), 1), alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 1_280, height: 720))
+        let font = CTFontCreateUIFontForLanguage(.system, 30, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, 30, nil)
+        for (index, text) in displayLines.prefix(3).enumerated() {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(
+                string: text,
+                attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String):
+                        CGColor(gray: gray < 0.5 ? 1 : 0, alpha: 1)
+                ]
+            ))
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let scale = min(1, 1_120 / max(width, 1))
+            context.saveGState()
+            context.translateBy(x: (1_280 - width * scale) / 2, y: 420 - CGFloat(index) * 70)
+            context.scaleBy(x: scale, y: scale)
+            context.textPosition = .zero
+            CTLineDraw(line, context)
+            context.restoreGState()
+        }
         return pixelBuffer
     }
 }
@@ -2530,6 +2556,14 @@ struct CameraVideoColorProfile: Equatable, Sendable {
     let colorPrimaries: String
     let transferFunction: String
     let yCbCrMatrix: String
+
+    static func read(from pixelBuffer: CVPixelBuffer) -> CameraVideoColorProfile {
+        resolve(
+            colorPrimaries: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String,
+            transferFunction: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String,
+            yCbCrMatrix: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        )
+    }
 
     static func resolve(
         colorPrimaries: String?,

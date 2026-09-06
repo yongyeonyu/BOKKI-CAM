@@ -12,6 +12,47 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testMultiCamStopRejectsLateFrames() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VALALL9061-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"),
+            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil,
+            stemURLs: [:], videoCodec: .h264, hdrEnabled: false,
+            frontFrameRate: 30, backFrameRate: 30, videoRotationAngle: 0
+        )
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        var description: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: pixels,
+            formatDescriptionOut: &description
+        ), noErr)
+        let format = try XCTUnwrap(description)
+        for index in [0, 1, 30] {
+            if index == 30 { coordinator.stopAcceptingSamples() }
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30),
+                decodeTimeStamp: .invalid
+            )
+            var sample: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pixels,
+                formatDescription: format, sampleTiming: &timing,
+                sampleBufferOut: &sample
+            ), noErr)
+            let buffer = try XCTUnwrap(sample)
+            coordinator.appendVideo(buffer, side: .front)
+            coordinator.appendVideo(buffer, side: .back)
+        }
+        let manifest = try await coordinator.finish()
+        XCTAssertEqual(manifest.frontFrameCount, 2)
+        XCTAssertEqual(manifest.backFrameCount, 2)
+    }
+
     @MainActor
     func testLUTPreviewResidualRotationKeepsAsymmetricCorners() async throws {
         let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
@@ -1283,6 +1324,7 @@ final class CameraProcessingTests: XCTestCase {
 
         let result = try await AudioCompanionMovieProcessor().process(
             wavURL: wavURL,
+            displayLines: ["back.mov", "front.mov", "Front Microphone"],
             metadataSnapshot: nil
         )
         let asset = AVURLAsset(url: result.movieURL)
@@ -1318,16 +1360,31 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertTrue(reader.startReading())
         let sample = try XCTUnwrap(videoOutput.copyNextSampleBuffer())
         let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        let rendered = try XCTUnwrap(CIContext().createCGImage(
+            CIImage(cvPixelBuffer: pixelBuffer),
+            from: CGRect(x: 0, y: 0, width: 1280, height: 720)
+        ))
+        let attachment = XCTAttachment(image: UIImage(cgImage: rendered))
+        attachment.name = "CAM906B001 MOV annotations"
+        attachment.lifetime = .keepAlways
+        add(attachment)
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
             .assumingMemoryBound(to: UInt8.self)
-        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
-        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let x = 16
+        let y = 16
         let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
         XCTAssertLessThan(base[offset], 8)
         XCTAssertLessThan(base[offset + 1], 8)
         XCTAssertLessThan(base[offset + 2], 8)
+        for row in [270..<310, 340..<380, 410..<450] {
+            XCTAssertTrue(row.contains { y in
+                (80..<1200).contains { x in
+                    base[y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4] > 200
+                }
+            }, "Each of the three annotation rows must contain white text")
+        }
     }
 
     func testFinalMixCompanionCombinesRoutesIntoWhiteLosslessMovie() async throws {
@@ -1354,7 +1411,8 @@ final class CameraProcessingTests: XCTestCase {
                     sourceURL: backWAV
                 )
             ],
-            outputURL: outputURL
+            outputURL: outputURL,
+            displayLines: ["back.mov", "front.mov", "이 녹음은 합성으로 생성되었습니다."]
         )
         XCTAssertEqual(renderedURL, outputURL)
         let asset = AVURLAsset(url: renderedURL)
@@ -1388,16 +1446,31 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertTrue(reader.startReading())
         let sample = try XCTUnwrap(videoOutput.copyNextSampleBuffer())
         let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        let rendered = try XCTUnwrap(CIContext().createCGImage(
+            CIImage(cvPixelBuffer: pixelBuffer),
+            from: CGRect(x: 0, y: 0, width: 1280, height: 720)
+        ))
+        let attachment = XCTAttachment(image: UIImage(cgImage: rendered))
+        attachment.name = "CAM906B001 MOV annotations"
+        attachment.lifetime = .keepAlways
+        add(attachment)
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
             .assumingMemoryBound(to: UInt8.self)
-        let x = CVPixelBufferGetWidth(pixelBuffer) / 2
-        let y = CVPixelBufferGetHeight(pixelBuffer) / 2
+        let x = 16
+        let y = 16
         let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
         XCTAssertGreaterThan(base[offset], 240)
         XCTAssertGreaterThan(base[offset + 1], 240)
         XCTAssertGreaterThan(base[offset + 2], 240)
+        for row in [270..<310, 340..<380, 410..<450] {
+            XCTAssertTrue(row.contains { y in
+                (80..<1200).contains { x in
+                    base[y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4] < 40
+                }
+            }, "Each of the three annotation rows must contain black text")
+        }
     }
 
     func testAUDMER0904FinalMixControlsAndRouteReadbackUseProductionPath() async throws {

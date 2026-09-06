@@ -881,7 +881,15 @@ final class CameraCaptureController: ObservableObject {
         case mode(CameraMode)
         case settings(ShotGuideCaptureSettings)
     }
-    private var deferredCameraControl: DeferredCameraControl?
+    @Published private var deferredCameraControl: DeferredCameraControl?
+
+    var selectedMode: CameraMode {
+        switch deferredCameraControl {
+        case .mode(let mode): mode
+        case .settings(let pending): pending.mode
+        case nil: settings.mode
+        }
+    }
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
     private var recordingOutputStoragePolicySnapshot: CaptureOutputStoragePolicy?
     private var recordingRideHUDStyleSnapshot: RideHUDStyle?
@@ -4197,8 +4205,55 @@ final class CameraCaptureController: ObservableObject {
                 let previewsMultiPhoto = ProcessInfo.processInfo.arguments.contains(
                     "-ShotGuideUITestMultiPhotoReliability"
                 )
+                let videoFormatMenuFixture = ProcessInfo.processInfo.arguments.contains(
+                    "-ShotGuideUITestVideoFormatMenus"
+                )
                 var demoCapability = Self.simulatorDemoCapability
                 demoCapability.supportsMultiPhoto = previewsMultiPhoto
+                if videoFormatMenuFixture {
+                    demoCapability.lenses = demoCapability.lenses.map { lens in
+                        guard lens.id == "demo-back" else { return lens }
+                        return CameraLens(
+                            id: lens.id,
+                            position: lens.position,
+                            kind: .wide,
+                            localizedName: lens.localizedName,
+                            minimumZoomFactor: lens.minimumZoomFactor,
+                            maximumZoomFactor: lens.maximumZoomFactor,
+                            supportsFlash: lens.supportsFlash,
+                            supportsTorch: lens.supportsTorch,
+                            supportsDepth: lens.supportsDepth,
+                            nativeZoomFactor: lens.nativeZoomFactor,
+                            isVirtualDevice: false,
+                            minimumFocusDistanceMillimeters: lens.minimumFocusDistanceMillimeters
+                        )
+                    }
+                    let videoOptions = demoCapability.formats.flatMap { format in
+                        [24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 120.0, 240.0].compactMap { frameRate -> DualCaptureVideoOption? in
+                            guard format.minimumFrameRate <= frameRate,
+                                  format.maximumFrameRate >= frameRate else { return nil }
+                            return DualCaptureVideoOption(
+                                resolution: CaptureVideoResolution(width: format.width, height: format.height),
+                                frameRate: frameRate,
+                                width: format.width,
+                                height: format.height
+                            )
+                        }
+                    }
+                    availableDualVideoOptions = videoOptions
+                    availableDualFrontVideoOptions = videoOptions
+                    availableDualBackVideoOptions = videoOptions
+                    if dualAspectPreviewConfiguration.lensConfiguration.verticalLensID != "demo-back"
+                        || dualAspectPreviewConfiguration.lensConfiguration.horizontalLensID != "demo-back" {
+                        dualAspectPreviewConfiguration = DualAspectPreviewConfiguration(
+                            lensConfiguration: DualAspectLensConfiguration(
+                                verticalLensID: "demo-back",
+                                horizontalLensID: "demo-back",
+                                sourcePolicy: .sharedSensorCrop
+                            )
+                        )
+                    }
+                }
                 capability = demoCapability
                 if !availableModes.contains(settings.mode) { settings.mode = .photo }
                 do {
@@ -6816,10 +6871,22 @@ final class CameraCaptureController: ObservableObject {
         if expectedUnusedRouteIDs != suppliedUnusedRouteIDs {
             failures["unusedSources"] = "expected_\(expectedUnusedRouteIDs.sorted().joined(separator: ","))_actual_\(suppliedUnusedRouteIDs.sorted().joined(separator: ","))"
         }
+        let fileLines = [
+            plan.baseManifest.backVideoURL.lastPathComponent,
+            plan.baseManifest.frontVideoURL.lastPathComponent
+        ]
         for source in plan.unusedRouteSources {
+            let position = plan.baseManifest.audioStems.first { $0.routeID == source.routeID }?.sourcePosition
+            let microphoneName: String = switch position {
+            case "front": "Front Microphone"
+            case "back": "Back Microphone"
+            case "bottom": "Bottom Microphone"
+            default: "Microphone (\(source.routeID))"
+            }
             do {
                 companions[source.routeID] = try await audioCompanionMovieProcessor.process(
                     wavURL: source.sourceURL,
+                    displayLines: fileLines + [microphoneName],
                     metadataSnapshot: metadataSnapshot?.addingMediaFields([
                         "outputRole": "unusedAudioCompanion",
                         "audioRouteID": source.routeID
@@ -6850,7 +6917,8 @@ final class CameraCaptureController: ObservableObject {
                         metadataSnapshot: metadataSnapshot?.addingMediaFields([
                             "outputRole": "finalMix",
                             "audioRouteIDs": finalMixSources.map(\.routeID).joined(separator: ",")
-                        ])
+                        ]),
+                        displayLines: fileLines + ["이 녹음은 합성으로 생성되었습니다."]
                     )
                 } catch {
                     failures["finalMix"] = String(describing: error)

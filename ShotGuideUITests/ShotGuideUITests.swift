@@ -77,6 +77,100 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP9061-panorama-landscape")
     }
 
+    func testCAM906B001PhotoFormatAndLowResolutionDisclosure() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "shotguide.camera.modePicker").firstMatch.value as? String, "photo")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3:4")).firstMatch.exists)
+        keepScreenshot("CAM906B001-photo-format")
+        app.terminate()
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "video"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["shotguide.camera.videoFormatControl"].tap()
+        let low = app.buttons["shotguide.camera.videoFormat.resolution.low"]
+        XCTAssertTrue(low.waitForExistence(timeout: 5))
+        let hd = app.buttons["shotguide.camera.videoFormat.resolution.1280x720"]
+        XCTAssertFalse(hd.exists)
+        low.tap()
+        XCTAssertTrue(hd.waitForExistence(timeout: 5))
+        hd.tap()
+        XCTAssertFalse(hd.waitForExistence(timeout: 2))
+        keepScreenshot("CAM906B001-low-resolution-selected")
+    }
+
+    func testCAM906B001DualFormatRowsRemainIndependent() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestVideoFormatMenus", "-ShotGuideInitialMode", "dualCapture"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["camera.dual.video.format.summary"].tap()
+        let front = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.videoFormat.front.resolution").firstMatch
+        let back = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.videoFormat.back.resolution").firstMatch
+        XCTAssertTrue(front.waitForExistence(timeout: 5))
+        XCTAssertTrue(back.exists)
+        XCTAssertTrue(front.isHittable && back.isHittable)
+        let previousBack = back.label
+        front.tap()
+        let low = app.buttons["shotguide.camera.videoFormat.front.resolution.low"]
+        XCTAssertTrue(low.waitForExistence(timeout: 5))
+        low.tap()
+        let hd = app.buttons["shotguide.camera.videoFormat.front.resolution.1280x720"]
+        XCTAssertTrue(hd.waitForExistence(timeout: 5))
+        hd.tap()
+        XCTAssertEqual(back.label, previousBack)
+        keepScreenshot("CAM906B001-dual-two-rows")
+    }
+
+    func testCAM906B001DualAspectResolutionDisclosureClosesOnSelection() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestVideoFormatMenus", "-ShotGuideInitialMode", "dualAspect"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["shotguide.camera.settings"].tap()
+        let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
+        XCTAssertTrue(recordingSettings.waitForExistence(timeout: 5))
+        recordingSettings.tap()
+        let resolution = app.buttons["shotguide.dualAspect.vertical.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        resolution.tap()
+        let low = app.buttons.matching(identifier: "shotguide.dualAspect.vertical.resolution.low").firstMatch
+        XCTAssertTrue(low.waitForExistence(timeout: 5))
+        let hd = app.buttons.matching(identifier: "shotguide.dualAspect.vertical.resolution.option.1280x720").firstMatch
+        XCTAssertFalse(hd.exists)
+        low.tap()
+        XCTAssertTrue(hd.waitForExistence(timeout: 5))
+        hd.tap()
+        XCTAssertFalse(hd.waitForExistence(timeout: 2))
+        XCTAssertEqual(resolution.value as? String, "1280x720")
+        keepScreenshot("CAM906B001-dual-aspect-resolution")
+    }
+
+    func testCAM906B001MultiPhotoSensorPositionSwapPreservesSelection() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestMultiPhotoReliability"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let wide = app.descendants(matching: .any).matching(identifier: "shotguide.multi-photo.tile.backWide").firstMatch
+        let ultra = app.descendants(matching: .any).matching(identifier: "shotguide.multi-photo.tile.backUltraWide").firstMatch
+        XCTAssertTrue(wide.waitForExistence(timeout: 15))
+        XCTAssertTrue(ultra.exists)
+        let wideFrame = wide.frame
+        let ultraFrame = ultra.frame
+        let selection = app.buttons["shotguide.multi-photo.selection.backWide"]
+        let selectedValue = selection.value as? String
+        app.buttons["shotguide.multi-photo.position.backWide"].tap()
+        let destination = app.buttons.matching(identifier: "shotguide.multi-photo.position.destination.backUltraWide").firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
+        destination.tap()
+        XCTAssertEqual(wide.frame.midX, ultraFrame.midX, accuracy: 2)
+        XCTAssertEqual(wide.frame.midY, ultraFrame.midY, accuracy: 2)
+        XCTAssertEqual(ultra.frame.midX, wideFrame.midX, accuracy: 2)
+        XCTAssertEqual(ultra.frame.midY, wideFrame.midY, accuracy: 2)
+        XCTAssertEqual(selection.value as? String, selectedValue)
+        keepScreenshot("CAM906B001-multi-photo-swap")
+    }
+
     func testSmokeLaunchShowsCameraSurface() throws {
         launchAndAssertSurface()
     }
@@ -103,6 +197,47 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)
             .matching(identifier: "shotguide.audio.waveform")
             .firstMatch.exists)
+
+        let altitude = app.staticTexts["고도"]
+        keepScreenshot("CAM906B001-HUD-before-editing")
+        XCTAssertTrue(altitude.isHittable)
+        altitude.doubleTap()
+
+        let finishEditing = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.finishEditing")
+            .firstMatch
+        XCTAssertTrue(finishEditing.waitForExistence(timeout: 5))
+
+        altitude.tap()
+        XCTAssertTrue(finishEditing.exists, "HUD 내부 단일탭이 편집을 종료하면 안 됩니다.")
+
+        let map = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.map")
+            .firstMatch
+        if map.waitForExistence(timeout: 2), map.isHittable {
+            map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(finishEditing.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
+            let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: map.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0
+            )
+            XCTAssertTrue(finishEditing.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
+        }
+
+        let settings = app.buttons["shotguide.camera.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let deadline = Date().addingTimeInterval(5)
+        while finishEditing.exists && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertFalse(finishEditing.exists, "HUD 바깥탭 후 편집 상태가 종료되어야 합니다.")
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.expandedPanel")
+            .firstMatch.exists, "편집 종료 탭이 설정 패널을 열면 안 됩니다.")
         keepScreenshot("HUD831DSH1-selected-dashboard")
     }
 
@@ -660,7 +795,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("흰색|2.0|점선|닫힘", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("", in: preview, timeout: 5), "편집 중 저장된 오버레이를 이중 표시하면 안 됩니다.")
         app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
+        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 5))
 
         grid.tap()
         XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
@@ -680,7 +817,14 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(nByN.waitForExistence(timeout: 10))
         nByN.tap()
         let dimension32 = app.buttons["shotguide.camera.grid.dimension.32"]
-        XCTAssertTrue(dimension32.waitForExistence(timeout: 10))
+        let dimensionMenu = app.collectionViews.firstMatch
+        XCTAssertTrue(dimensionMenu.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !dimension32.exists || !dimension32.isHittable {
+            dimensionMenu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+                .press(forDuration: 0.05, thenDragTo: dimensionMenu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)))
+        }
+        XCTAssertTrue(dimension32.waitForExistence(timeout: 5))
+        XCTAssertTrue(dimension32.isHittable)
         dimension32.tap()
         XCTAssertTrue(waitForAccessibilityValue("32×32 + 오버레이 그리드 1", in: grid, timeout: 10))
 
@@ -3450,7 +3594,6 @@ final class ShotGuideUITests: XCTestCase {
             String(Int(requestedDuration)),
             "-ShotGuideUITestSoakProfile",
             requestedProfile,
-            "-ShotGuideUITestPurgeCaptureStaging",
             "-ShotGuideUITestSkipPhotoSave"
         ]
         launchAndAssertSurface()
