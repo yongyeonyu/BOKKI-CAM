@@ -2044,6 +2044,9 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraOrientationLock.allCases.count, 3)
         XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .video))
         XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .cinematic))
+        XCTAssertFalse(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .slowMotion))
+        XCTAssertFalse(CameraOrientationLock.portrait.usesHorizonLevelPreviewRotation(for: .slowMotion))
+        XCTAssertFalse(CameraOrientationLock.landscape.usesHorizonLevelPreviewRotation(for: .slowMotion))
         XCTAssertTrue(CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: .photo))
         XCTAssertFalse(CameraOrientationLock.portrait.usesHorizonLevelPreviewRotation(for: .video))
     }

@@ -1,5 +1,12 @@
 # ShotGuide physical-device validation ledger
 
+## 2026-09-06 SLOORI9061 Slow Motion portrait preview
+
+- iCloud export `ShotGuideLogs-20260906-191533.jsonl`, build `90610`, session `E7A43D21-4873-4CCD-BB2F-F56A500AF356`: Slow Motion reconfiguration at `07:41:59Z` and `07:42:02Z` registers `preview_angle=0.0`, `capture_angle=90.0` (sequences 1140 and 1187). This supports the reported portrait/landscape mismatch; the export does not directly record Slow Motion on build `90611`.
+- The shared orientation policy previously excluded only Video and Cinematic from horizon-level preview rotation. Slow Motion now also uses the controller's interface-derived rotation for both native and LUT previews. Recording rotation and other modes are unchanged.
+- Focused Simulator orientation-policy and interface-angle regressions passed: **2 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/SLOORI9061.xcresult`. App compilation and `git diff --check` passed.
+- Physical iPhone portrait/landscape preview and recorded-output verification remain open. This fix has not been installed on the iPhone or included in TestFlight build `90611`.
+
 ## 2026-09-06 PRORAW9062 Apple ProRAW capture
 
 - Photo RAW now uses `isAppleProRAWSupported`, enables the ProRAW render pipeline before session start, and selects only an `isAppleProRAWPixelFormat` format. Bayer-only physical-lens and 1× zoom forcing were removed.

@@ -127,7 +127,7 @@ enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
     }
 
     func usesHorizonLevelPreviewRotation(for mode: CameraMode) -> Bool {
-        self == .automatic && mode != .video && mode != .cinematic
+        self == .automatic && mode != .video && mode != .cinematic && mode != .slowMotion
     }
 }
 
