@@ -388,3 +388,15 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Overlay 최종: `ui-r3.xcresult` 해당 selector PASS (91.869 s). Panorama selector는 물리 방향 readback이 portrait에 머물러 실패했고 `ui-pano-r4`에서도 동일; Creator selector와 비교 재현 중.
 - iPhone 개발 빌드: CURRENT_PROJECT_VERSION=90613, `device-build-90613.log` TEST BUILD SUCCEEDED, strict/deep codesign 검증 성공. 설치·실행·실기기 기능 판정과 구분한다.
 - 기존 90612 장기 thermal 시도는 photo→Creator→Dual Aspect 수동 조작 후 앱 background가 관측되어 동일 설정 10분 비교 근거로 사용하지 않는다. 최초 무선 로그 복사는 socket timeout, 재시도는 성공했다.
+
+- Simulator 방향 최종: 재부팅 후 `ui-orientation-r6.xcresult` executed 2/passed 2/failed 0/skipped 0, exit 0 (Creator 25.343 s, Panorama 22.218 s). 두 가로 방향 readback과 가이드/프롬프터 화면 내부 위치 확인. 앞선 r4/r5는 Simulator 방향 이벤트가 portrait에 정체된 실행으로 보존한다.
+- `main@63339bf` push 및 `HEAD...origin/main=0 0`, clean 확인 후 iPhone 14 Pro에 1.0.0 (90613) 설치·app-info readback·실행 완료. app source commits 762b729/00206cc, TestFlight 없음.
+- 후보 90613 photo 시작 동일 설정 5회: [1,1,1,1,1] s, 중앙값/최악 1/1 s. thermal nominal 5/5. baseline 90612는 serious 5/5이므로 온도 조건이 다르며 성능 개선이나 발열 개선의 증거로 단정하지 않는다. 원자료 `baseline-summary.json`, `candidate-summary.json`.
+- 실기기 `iphone-ui-r1.xcresult`: 2 passed/2 failed/0 skipped. 전체 11모드 timeLapse,slowMotion,cinematic,video,dualCapture,multiPhoto,dualAspect,creator,photo,portrait,pano의 순회·idle 복귀 PASS (78.541 s); MultiPhoto 셔터 복귀 PASS (24.377 s).
+- MultiPhoto 최신 세션 DD7B51DD-0A92-4BDE-AE61-E25E84523BF9, take 12C03366-B314-4D69-ABD7-BE5B95ED0904: shotguide-warm intensity=1 preview 변경 readback, 파생본 3개, Photos expected=3/saved=3/failures=0, storage=processedOnly. Pending 디렉터리 기기 readback 0 files로 성공 후 원본 staging 정리 확인. front는 해당 3후면 조합에 포함되지 않아 전면 검증으로 계산하지 않는다. derivative_error_count=1/strategy=unavailable도 기록되어 exact simultaneous/합성 성공으로 확대 해석하지 않는다.
+- 신규 방향 로그: 90613, 2026-09-06T13:21:06Z target=90/buffer_applied=90/renderer_remaining=0/epoch=2. MultiPhoto 13:21:47 이후 landscapeLeft에서 3후면 모두 target=0/applied=0/residual=0. 기존 iCloud 로그는 사용하지 않았다.
+- 실기기 UI 테스트 정정: DualAspect 실제 영상은 topbar와 겹치지 않으나 outer AX wrapper는 전체 frame을 보고했고, native source Menu는 같은 ID의 숨김(inf/0)·표시 버튼을 동시에 노출했다. screenshot 검증+표시 버튼 선택으로 테스트를 정정했다. LUT/soak은 일반설정이 열린 초기 fixture가 첫 탭을 소비해 목적과 무관한 ControlsExpanded 인자를 제거했다. 앱 production 동작은 변경하지 않았다. 재실행 결과는 아래에 추가한다.
+
+- 큐 완료 정리: MPLUT9061A(진단 및 GPU LUT/Photos 처리본 저장), MPMENU9061(heroPlusThree 메뉴 제외·rearThree 복원), OVRDEL9061(즉시 레이어 제거 및 재실행 보존), HUDMENU901(bounded popover 선택), RESSCR9061(해상도/FPS 스크롤), IPHINS9062(최신 개발 설치)는 temp.md에서 제거했다. 관련 코드·Simulator/실기기 증거는 위에 보존하며 전체 묶음의 잔여 검증은 VALALL9061에서 계속 추적한다.
+- `iphone-ui-r3.xcresult`: LUT 방향 selector PASS 45.220 s. Dual Aspect는 숨겨진 메뉴 항목의 hittability 조회에서 XCTest가 실패하여 frame 검사를 먼저 하도록 test-only 정정. `iphone-dual-ui-r4`와 `iphone-focus-matrix`는 iPhone destination unavailable로 테스트 본문 미실행.
+- `iphone-soak-600-r2.xcresult`: 1 executed/0 passed/1 failed, requested 600 s, recording 시작 및 30.4/60.7 s foreground heartbeat, 74.4 s에서 recording_stopped_before_deadline. 최종 첨부 E65263C0-065D-475B-ABBF-B78ED93E10A8.png는 앱 전환 화면, 70초 녹화 UI를 표시한다. 이후 CoreDevice unavailable. 발열 때문에 중단됐다고 판정하지 않으며 10분 PASS도 아니다. 재연결 후 해당 세션 최신 diagnostics 회수 필요.

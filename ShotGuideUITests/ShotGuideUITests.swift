@@ -29,8 +29,7 @@ final class ShotGuideUITests: XCTestCase {
         app = nil
     }
 
-    func testIntegratedCreatorMenusRemainSelectableOnSimulator() throws {
-        try XCTSkipUnless(isSimulator, "Simulator menu regression")
+    func testIntegratedCreatorMenusRemainSelectable() throws {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -1692,7 +1691,6 @@ final class ShotGuideUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
-            "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "photo",
             "-ShotGuideUITestSkipPhotoSave",
@@ -1732,14 +1730,14 @@ final class ShotGuideUITests: XCTestCase {
         let modePicker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker")
             .firstMatch
-        let expandedPanel = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.expandedPanel")
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions")
             .firstMatch
         let orientationReadback = app.staticTexts["shotguide.camera.orientationReadback"]
-        for element in [controls, capture, modePicker, expandedPanel, orientationReadback] {
+        for element in [controls, capture, modePicker, topActions, orientationReadback] {
             XCTAssertTrue(element.waitForExistence(timeout: 10))
         }
-        let referenceFrames = [controls.frame, capture.frame, modePicker.frame, expandedPanel.frame]
+        let referenceFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
 
         XCUIDevice.shared.orientation = .landscapeRight
         XCTAssertTrue(waitForAccessibilityValue(
@@ -1748,7 +1746,7 @@ final class ShotGuideUITests: XCTestCase {
             timeout: 10
         ))
         RunLoop.current.run(until: Date().addingTimeInterval(2))
-        let currentFrames = [controls.frame, capture.frame, modePicker.frame, expandedPanel.frame]
+        let currentFrames = [controls.frame, capture.frame, modePicker.frame, topActions.frame]
         for (current, reference) in zip(currentFrames, referenceFrames) {
             XCTAssertEqual(current.minX, reference.minX, accuracy: 1)
             XCTAssertEqual(current.minY, reference.minY, accuracy: 1)
@@ -2557,11 +2555,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(topActions.waitForExistence(timeout: 10))
         XCTAssertTrue(previews.allSatisfy { $0.waitForExistence(timeout: 20) })
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
-        let previewRegion = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.dualAspect.previewRegion").firstMatch
-        XCTAssertTrue(previewRegion.exists)
-        XCTAssertGreaterThanOrEqual(previewRegion.frame.minY, topActions.frame.maxY + 4)
-        XCTAssertLessThanOrEqual(previewRegion.frame.maxY, capture.frame.minY)
+        XCTAssertTrue(capture.isHittable)
+        XCTAssertTrue(app.buttons["shotguide.camera.settings"].isHittable)
+        // SwiftUI reports the representable's enclosing accessibility region.
+        // Verify source clipping in the screenshot and crop geometry model tests.
         XCTAssertFalse(app.buttons["shotguide.dualAspect.sourcePolicy"].exists)
         keepScreenshot("DUAUI90402 dual aspect aligned preview")
 
@@ -2603,17 +2600,21 @@ final class ShotGuideUITests: XCTestCase {
             }
             source.tap()
             let label = policy == "sharedSensorCrop" ? "공통 센서 크롭" : "독립 센서"
-            let target = app.buttons["shotguide.dualAspect.source.\(policy)"]
-            guard target.waitForExistence(timeout: 5) else {
+            let targets = app.buttons.matching(identifier: "shotguide.dualAspect.source.\(policy)")
+            guard targets.firstMatch.waitForExistence(timeout: 5) else {
                 XCTFail("세로·가로 소스 메뉴에 \(label)이 없습니다.")
                 return false
             }
             let window = app.windows.firstMatch
+            var target: XCUIElement?
             guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in
-                    !target.frame.isEmpty && window.frame.contains(target.frame)
-                }, object: target
-            )], timeout: 5) == .completed else {
+                    target = targets.allElementsBoundByIndex.first {
+                        !$0.frame.isEmpty && window.frame.contains($0.frame) && $0.isHittable
+                    }
+                    return target != nil
+                }, object: targets
+            )], timeout: 5) == .completed, let target else {
                 XCTFail("세로·가로 소스 메뉴의 \(label)이 화면 내부에 표시되지 않았습니다.")
                 return false
             }
@@ -3442,7 +3443,6 @@ final class ShotGuideUITests: XCTestCase {
         }
         app = XCUIApplication()
         app.launchArguments = [
-            "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "dualCapture",
             "-ShotGuideUITestSoak",
