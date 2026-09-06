@@ -3745,17 +3745,7 @@ private struct DualAspectLensPickerBar: View {
 
     var body: some View {
         VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
-            Menu {
-                ForEach(DualAspectSourcePolicy.allCases, id: \.rawValue) { policy in
-                    Button {
-                        onSelectSourcePolicy(policy)
-                    } label: {
-                        Label(policy.displayLabel, systemImage: policy == configuration.sourcePolicy ? "checkmark" : "camera.metering.center.weighted")
-                    }
-                    .accessibilityLabel(policy.displayLabel)
-                    .accessibilityIdentifier("shotguide.dualAspect.source.\(policy.rawValue)")
-                }
-            } label: {
+            CameraBoundedPopoverButton {
                 menuLabel(
                     title: dualAspectUIString(
                         "camera.dualAspect.source",
@@ -3763,6 +3753,17 @@ private struct DualAspectLensPickerBar: View {
                     ),
                     value: configuration.sourcePolicy.displayLabel
                 )
+            } content: {
+                ForEach(DualAspectSourcePolicy.allCases, id: \.rawValue) { policy in
+                    Button {
+                        onSelectSourcePolicy(policy)
+                    } label: {
+                        Label(policy.displayLabel, systemImage: policy == configuration.sourcePolicy ? "checkmark" : "camera.metering.center.weighted")
+                            .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight, alignment: .leading)
+                    }
+                    .accessibilityLabel(policy.displayLabel)
+                    .accessibilityIdentifier("shotguide.dualAspect.source.\(policy.rawValue)")
+                }
             }
             .frame(maxWidth: .infinity)
             .accessibilityLabel(dualAspectUIString("camera.dualAspect.source", fallback: "소스"))
