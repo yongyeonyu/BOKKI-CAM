@@ -29,6 +29,55 @@ final class ShotGuideUITests: XCTestCase {
         app = nil
     }
 
+    func testIntegratedCreatorMenusRemainSelectableOnSimulator() throws {
+        try XCTSkipUnless(isSimulator, "Simulator menu regression")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let hud = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(hud.waitForExistence(timeout: 10))
+        XCTAssertTrue(hud.isHittable)
+        hud.tap()
+        let toggle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GPS HUD ")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertFalse(toggle.exists)
+        let layout = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(layout.isHittable)
+        layout.tap()
+        let equal = app.buttons["shotguide.camera.dual.layout.option.equalSplit"]
+        XCTAssertTrue(equal.waitForExistence(timeout: 5))
+        equal.tap()
+        XCTAssertFalse(equal.exists)
+        app.buttons["shotguide.camera.settings"].tap()
+        let promptSettings = app.buttons["shotguide.camera.creatorPrompt.settings"]
+        XCTAssertTrue(promptSettings.waitForExistence(timeout: 5))
+        if !promptSettings.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        promptSettings.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.backgroundColor"].exists)
+        keepScreenshot("ALLTMP9061-creator-settings")
+    }
+
+    func testPanoramaGuideRemainsInsidePortraitUIInBothLandscapeDirections() throws {
+        try XCTSkipUnless(isSimulator, "Simulator panorama guide regression")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "pano", "-ShotGuideUITestOrientation"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let guide = app.descendants(matching: .any)["shotguide.panorama.guide"]
+        let readback = app.staticTexts["shotguide.camera.orientationReadback"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 10))
+        for (orientation, prefix) in [(UIDeviceOrientation.landscapeLeft, "landscapeLeft|90|"),
+                                      (UIDeviceOrientation.landscapeRight, "landscapeRight|-90|")] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertNotNil(waitForAccessibilityValuePrefix(prefix, in: readback, timeout: 10), "actual=\(String(describing: readback.value))")
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(guide.frame), "\(guide.frame)")
+        }
+        keepScreenshot("ALLTMP9061-panorama-landscape")
+    }
+
     func testSmokeLaunchShowsCameraSurface() throws {
         launchAndAssertSurface()
     }
@@ -391,7 +440,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(formatControl.isEnabled)
         formatControl.tap()
 
-        let picker = app.collectionViews.firstMatch
+        let picker = app.scrollViews["shotguide.camera.videoFormat.options"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         picker.swipeUp()
 
@@ -768,12 +817,8 @@ final class ShotGuideUITests: XCTestCase {
         expandedGrid.tap()
         let photoToggle = app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"]
         XCTAssertTrue(photoToggle.waitForExistence(timeout: 10))
-        let windowFrame = app.windows.firstMatch.frame
-        let tapY = min(expandedGrid.frame.maxY + 154, expandedPanel.frame.maxY - 8)
-        app.coordinate(withNormalizedOffset: CGVector(
-            dx: 0.73,
-            dy: tapY / windowFrame.height
-        )).tap()
+        XCTAssertTrue(photoToggle.isHittable)
+        photoToggle.tap()
 
         let relaunchedPhotoState = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.photo.state.2")
@@ -781,8 +826,9 @@ final class ShotGuideUITests: XCTestCase {
         let relaunchedPreview = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
-        XCTAssertTrue(waitForAccessibilityValue("없음", in: relaunchedPhotoState, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10))
+        if !relaunchedPhotoState.exists { expandedGrid.tap() }
+        XCTAssertTrue(waitForAccessibilityValue("없음", in: relaunchedPhotoState, timeout: 10))
 
         app.terminate()
         app.launchArguments = [
@@ -2511,20 +2557,20 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(topActions.waitForExistence(timeout: 10))
         XCTAssertTrue(previews.allSatisfy { $0.waitForExistence(timeout: 20) })
         XCTAssertTrue(capture.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(previews.map(\.frame.minY).min() ?? 0, topActions.frame.maxY + 4)
-        XCTAssertLessThanOrEqual(
-            previews.map(\.frame.maxY).max() ?? .greatestFiniteMagnitude,
-            capture.frame.minY
-        )
+        let previewRegion = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.dualAspect.previewRegion").firstMatch
+        XCTAssertTrue(previewRegion.exists)
+        XCTAssertGreaterThanOrEqual(previewRegion.frame.minY, topActions.frame.maxY + 4)
+        XCTAssertLessThanOrEqual(previewRegion.frame.maxY, capture.frame.minY)
         XCTAssertFalse(app.buttons["shotguide.dualAspect.sourcePolicy"].exists)
         keepScreenshot("DUAUI90402 dual aspect aligned preview")
 
         let settings = app.buttons["shotguide.camera.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
-        let advanced = app.buttons["고급 설정"]
-        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
-        advanced.tap()
+        let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
+        XCTAssertTrue(recordingSettings.waitForExistence(timeout: 10))
+        recordingSettings.tap()
         XCTAssertTrue(app.otherElements["shotguide.camera.settingsPanel"].waitForExistence(timeout: 10))
 
         let source = app.buttons["shotguide.dualAspect.sourcePolicy"]

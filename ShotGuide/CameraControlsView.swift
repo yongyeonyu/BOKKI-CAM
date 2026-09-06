@@ -133,6 +133,128 @@ enum CameraSettingsUIStyle {
     static let rowMinimumHeight: CGFloat = 44
     static let cornerRadius: CGFloat = 12
     static let rowFont: Font = .caption.weight(.semibold)
+    static let boundedPopoverMinimumHeight: CGFloat = 160
+    static let boundedPopoverMaximumHeight: CGFloat = 420
+}
+
+private struct CameraPopoverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+/// A menu body that stays inside the available camera surface and scrolls when
+/// a device exposes more choices than can fit in the popover.
+struct CameraBoundedScrollContent<Content: View>: View {
+    let maxHeight: CGFloat
+    let content: () -> Content
+
+    init(
+        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.maxHeight = maxHeight
+        self.content = content
+    }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 4) {
+                content()
+            }
+            .buttonStyle(CameraPopoverButtonStyle())
+            .padding(8)
+        }
+        .frame(maxHeight: maxHeight)
+    }
+}
+
+/// Shared top layout menu for multi-input preview surfaces.
+/// Callers provide the layout type and apply the resulting selection to their
+/// preview controller, keeping the capture settings model unchanged.
+struct CameraTopLayoutMenu<Layout: Hashable>: View {
+    let title: String
+    let selected: Layout
+    let options: [Layout]
+    let optionTitle: (Layout) -> String
+    let optionSymbol: (Layout) -> String
+    let optionIdentifier: (Layout) -> String
+    let onSelect: (Layout) -> Void
+    let accessibilityIdentifier: String
+    let maxHeight: CGFloat
+    @State private var isPresented = false
+
+    init(
+        title: String,
+        selected: Layout,
+        options: [Layout],
+        optionTitle: @escaping (Layout) -> String,
+        optionSymbol: @escaping (Layout) -> String,
+        optionIdentifier: @escaping (Layout) -> String = { String(describing: $0) },
+        onSelect: @escaping (Layout) -> Void,
+        accessibilityIdentifier: String,
+        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight
+    ) {
+        self.title = title
+        self.selected = selected
+        self.options = options
+        self.optionTitle = optionTitle
+        self.optionSymbol = optionSymbol
+        self.optionIdentifier = optionIdentifier
+        self.onSelect = onSelect
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.maxHeight = maxHeight
+    }
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Label(optionTitle(selected), systemImage: "rectangle.3.group")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .padding(.horizontal, 10)
+                .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+        }
+        .buttonStyle(.plain)
+        .popover(
+            isPresented: $isPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .bottom
+        ) {
+            CameraBoundedScrollContent(maxHeight: maxHeight) {
+                ForEach(options, id: \.self) { option in
+                    Button {
+                        onSelect(option)
+                        isPresented = false
+                    } label: {
+                        Label(
+                            optionTitle(option),
+                            systemImage: option == selected ? "checkmark" : optionSymbol(option)
+                        )
+                    }
+                    .accessibilityAddTraits(option == selected ? .isSelected : [])
+                    .accessibilityIdentifier(
+                        "\(accessibilityIdentifier).option.\(optionIdentifier(option))"
+                    )
+                }
+            }
+            .frame(minWidth: 220, maxWidth: 340)
+            .foregroundStyle(.white)
+            .background(
+                Color.black.opacity(0.92),
+                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+            )
+            .presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(optionTitle(selected))
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
 }
 
 private extension CaptureVideoResolution {
@@ -168,6 +290,7 @@ struct CameraControlsView: View {
     @State private var videoRulerDragOffset: CGFloat = 0
     @State private var videoRulerBaseIndex: Int?
     @State private var videoRulerDragging = false
+    @State private var isVideoFormatPickerPresented = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -203,6 +326,8 @@ struct CameraControlsView: View {
     let onDiagnostics: () -> Void
     let onLUT: () -> Void
     let onAdvancedSettings: () -> Void
+    let onDualRecordingSettings: () -> Void
+    let onCreatorSettings: () -> Void
     let onGuides: () -> Void
     let onEdit: () -> Void
     let onResourceStatus: () -> Void
@@ -216,6 +341,18 @@ struct CameraControlsView: View {
 
     private var visibleModes: [CameraMode] {
         availableModes.isEmpty ? [mode] : availableModes
+    }
+
+    private var boundedPopoverHeight: CGFloat {
+        let availableHeight = layoutSize?.height ?? 844
+        return min(
+            max(availableHeight * 0.52, CameraSettingsUIStyle.boundedPopoverMinimumHeight),
+            CameraSettingsUIStyle.boundedPopoverMaximumHeight
+        )
+    }
+
+    private var inlinePopoverHeight: CGFloat {
+        min(boundedPopoverHeight, 240)
     }
 
     init(
@@ -253,6 +390,8 @@ struct CameraControlsView: View {
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
         onAdvancedSettings: @escaping () -> Void = {},
+        onDualRecordingSettings: @escaping () -> Void = {},
+        onCreatorSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
         onResourceStatus: @escaping () -> Void = {},
@@ -298,6 +437,8 @@ struct CameraControlsView: View {
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
         self.onAdvancedSettings = onAdvancedSettings
+        self.onDualRecordingSettings = onDualRecordingSettings
+        self.onCreatorSettings = onCreatorSettings
         self.onGuides = onGuides
         self.onEdit = onEdit
         self.onResourceStatus = onResourceStatus
@@ -425,9 +566,7 @@ struct CameraControlsView: View {
     }
 
     private var dualVideoSummaryControl: some View {
-        Menu {
-            videoFormatPickerContent
-        } label: {
+        videoFormatPopoverButton {
             VStack(alignment: .leading, spacing: 1) {
                 Text(dualVideoSummaryLine(for: .front))
                 Text(dualVideoSummaryLine(for: .back))
@@ -499,6 +638,7 @@ struct CameraControlsView: View {
                     } label: {
                         Label(codec.rawValue.uppercased(), systemImage: settings.photoCodec == codec ? "checkmark" : "")
                     }
+                    .accessibilityIdentifier("shotguide.camera.photoFormat.codec.\(codec.rawValue)")
                 }
             }
             Section(cameraUIString("camera.menu.resolution")) {
@@ -509,6 +649,7 @@ struct CameraControlsView: View {
                     } label: {
                         Label(photoResolutionLabel(resolution), systemImage: settings.photoResolution == resolution ? "checkmark" : "")
                     }
+                    .accessibilityIdentifier("shotguide.camera.photoFormat.resolution.\(resolution.rawValue)")
                 }
             }
         } label: {
@@ -529,36 +670,51 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        Menu {
-            videoFormatPickerContent
-        } label: {
+        videoFormatPopoverButton {
             Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
-            .font(.system(size: 14, weight: .semibold).monospacedDigit())
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-            .allowsTightening(true)
-            .padding(.horizontal, 8)
-            .frame(width: topFormatControlWidth, height: 38)
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .allowsTightening(true)
+                .padding(.horizontal, 8)
+                .frame(width: topFormatControlWidth, height: 38)
         }
         .disabled(isRecording || (availableVideoResolutions.isEmpty && availableFrameRates.isEmpty))
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
     }
 
-    private var videoFormatPickerContent: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 4) {
-                if mode.usesMultiCamSession {
-                    videoFormatPickerSection(
-                        for: activeDualPane == .front ? .front : .back
-                    )
-                } else {
-                    singleVideoFormatPickerSection
-                }
-            }
-            .padding(12)
+    private func videoFormatPopoverButton<Label: View>(
+        @ViewBuilder label: @escaping () -> Label
+    ) -> some View {
+        Button {
+            isVideoFormatPickerPresented.toggle()
+        } label: {
+            label()
         }
-        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: 420)
+        .buttonStyle(.plain)
+        .popover(
+            isPresented: $isVideoFormatPickerPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .bottom
+        ) {
+            videoFormatPickerContent
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var videoFormatPickerContent: some View {
+        CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
+            if mode.usesMultiCamSession {
+                videoFormatPickerSection(
+                    for: activeDualPane == .front ? .front : .back
+                )
+            } else {
+                singleVideoFormatPickerSection
+            }
+        }
+        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+        .accessibilityIdentifier("shotguide.camera.videoFormat.options")
         .foregroundStyle(.white)
         .background(Color.black.opacity(0.94))
     }
@@ -633,14 +789,17 @@ struct CameraControlsView: View {
         selected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            action()
+            isVideoFormatPickerPresented = false
+        } label: {
             HStack {
                 Text(title)
                 Spacer()
                 if selected { Image(systemName: "checkmark") }
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -691,11 +850,7 @@ struct CameraControlsView: View {
             }
             return $0.frameRate < $1.frameRate
         }
-        if !unique.isEmpty { return unique }
-        return [CameraVideoRulerOption(
-            resolution: settings.videoResolution,
-            frameRate: settings.frameRate
-        )]
+        return unique
     }
 
     private var selectedVideoRulerIndex: Int {
@@ -1028,7 +1183,7 @@ struct CameraControlsView: View {
                     title: cameraUIString("camera.output.storagePolicy"),
                     value: outputStoragePolicyTitle
                 ) {
-                    ForEach(CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
+                    ForEach(mode == .multiPhoto ? [.processedOnly] : CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
                         Button(outputStoragePolicyTitle(policy)) {
                             settings.outputStoragePolicy = policy
                             notifySettingsChanged()
@@ -1036,6 +1191,24 @@ struct CameraControlsView: View {
                     }
                 }
                 .disabled(isRecording)
+                if mode == .dualAspect {
+                    actionButton(
+                        title: "Dual Recording",
+                        symbol: "rectangle.split.2x1",
+                        action: onDualRecordingSettings
+                    )
+                    .accessibilityIdentifier("shotguide.camera.dualRecording.settings")
+                    .disabled(isRecording)
+                }
+                if mode == .creator {
+                    actionButton(
+                        title: "Creator 프롬프터",
+                        symbol: "text.bubble",
+                        action: onCreatorSettings
+                    )
+                    .accessibilityIdentifier("shotguide.camera.creatorPrompt.settings")
+                    .disabled(isRecording)
+                }
                 if mode == .multiPhoto {
                     settingMenu(
                         title: "합성 화각",
@@ -1237,6 +1410,9 @@ struct CameraControlsView: View {
                                     setDualResolution(resolution, side: side)
                                 }
                                 .disabled(!supportsDualResolution(resolution, side: side))
+                                .accessibilityIdentifier(
+                                    "shotguide.camera.videoFormat.\(side.rawValue).resolution.\(resolution.rawValue)"
+                                )
                             }
                         }
                         settingMenu(
@@ -1249,6 +1425,9 @@ struct CameraControlsView: View {
                                 Button("\(Int(frameRate)) fps") {
                                     setDualFrameRate(frameRate, side: side)
                                 }
+                                .accessibilityIdentifier(
+                                    "shotguide.camera.videoFormat.\(side.rawValue).fps.\(Int(frameRate))"
+                                )
                             }
                         }
                     }
@@ -1262,6 +1441,9 @@ struct CameraControlsView: View {
                             Button(dualVideoOptionTitle(option)) {
                                 setSharedDualVideoOption(option)
                             }
+                            .accessibilityIdentifier(
+                                "shotguide.camera.videoFormat.shared.\(option.resolution.rawValue).\(Int(option.frameRate))"
+                            )
                         }
                     }
                 }
@@ -1273,6 +1455,9 @@ struct CameraControlsView: View {
                                 setVideoResolution(resolution)
                             }
                             .disabled(!supportsVideoResolution(resolution))
+                            .accessibilityIdentifier(
+                                "shotguide.camera.videoFormat.resolution.\(resolution.rawValue)"
+                            )
                         }
                     }
                     settingMenu(title: cameraUIString("camera.menu.fps"), value: currentVideoFrameRateTitle) {
@@ -1281,6 +1466,9 @@ struct CameraControlsView: View {
                                 settings.frameRate = frameRate
                                 notifySettingsChanged()
                             }
+                            .accessibilityIdentifier(
+                                "shotguide.camera.videoFormat.fps.\(Int(frameRate))"
+                            )
                         }
                     }
                 }
@@ -1463,7 +1651,7 @@ struct CameraControlsView: View {
                 Button(action: onEdit) {
                     Label("마이크 위젯 조정", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -2347,70 +2535,77 @@ struct CameraControlsView: View {
         value: String,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        DropdownSettingMenu(title: title, value: value, content: content)
+        DropdownSettingMenu(
+            title: title,
+            value: value,
+            maxHeight: inlinePopoverHeight,
+            content: content
+        )
     }
 
     private struct DropdownSettingMenu<Content: View>: View {
         let title: String
         let value: String
+        let maxHeight: CGFloat
         let content: () -> Content
         @State private var isPresented = false
 
         init(
             title: String,
             value: String,
+            maxHeight: CGFloat,
             @ViewBuilder content: @escaping () -> Content
         ) {
             self.title = title
             self.value = value
+            self.maxHeight = maxHeight
             self.content = content
         }
 
         var body: some View {
-            VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        isPresented.toggle()
-                    }
-                } label: {
-                    HStack(spacing: CameraSettingsUIStyle.rowSpacing) {
-                        Text(title)
-                            .foregroundStyle(.white.opacity(0.66))
-                        Spacer(minLength: 0)
-                        Text(value)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        Image(systemName: isPresented ? "chevron.up" : "chevron.down")
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-                    .font(CameraSettingsUIStyle.rowFont)
-                    .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
-                    .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
-                    .contentShape(Rectangle())
+            Button {
+                isPresented.toggle()
+            } label: {
+                HStack(spacing: CameraSettingsUIStyle.rowSpacing) {
+                    Text(title)
+                        .foregroundStyle(.white.opacity(0.66))
+                    Spacer(minLength: 0)
+                    Text(value)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Image(systemName: isPresented ? "chevron.up" : "chevron.down")
+                        .foregroundStyle(.white.opacity(0.72))
                 }
-                .buttonStyle(.plain)
-
-                if isPresented {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            content()
-                        }
-                        .padding(8)
-                        .font(CameraSettingsUIStyle.rowFont)
-                    }
-                    .frame(maxHeight: 240)
-                    .background(
-                        Color.black.opacity(0.72),
-                        in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-                    )
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                .font(CameraSettingsUIStyle.rowFont)
+                .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
+                .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .foregroundStyle(.white)
             .background(
                 .white.opacity(0.1),
                 in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
             )
+            .popover(
+                isPresented: $isPresented,
+                attachmentAnchor: .rect(.bounds),
+                arrowEdge: .bottom
+            ) {
+                CameraBoundedScrollContent(maxHeight: maxHeight) {
+                    content()
+                }
+                .font(CameraSettingsUIStyle.rowFont)
+                .frame(minWidth: 220, maxWidth: 340)
+                .background(
+                    Color.black.opacity(0.72),
+                    in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+                )
+                .simultaneousGesture(
+                    TapGesture().onEnded { isPresented = false }
+                )
+                .presentationCompactAdaptation(.popover)
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(title), \(value)")
         }
@@ -2704,7 +2899,7 @@ struct CameraControlsView: View {
     }
 
     private var outputStoragePolicyTitle: String {
-        outputStoragePolicyTitle(settings.outputStoragePolicy)
+        outputStoragePolicyTitle(mode == .multiPhoto ? .processedOnly : settings.outputStoragePolicy)
     }
 
     private func outputStoragePolicyTitle(_ policy: CaptureOutputStoragePolicy) -> String {
