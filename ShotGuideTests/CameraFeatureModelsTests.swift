@@ -4,9 +4,11 @@ import CoreGraphics
 import CoreLocation
 import ImageIO
 import enum CameraCore.CameraMode
+import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CaptureClock
 import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureSettings
+import struct CameraCore.CameraSourceToDisplayTransform
 import struct CameraCore.AudioMixProfile
 import struct CameraCore.DualRecordingConfiguration
 import enum CameraCore.CaptureOutputStoragePolicy
@@ -22,10 +24,11 @@ import struct CameraCore.OverlayVectorPath
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import XCTest
+@testable import DualCameraEngine
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
-    func testSharedDualAspectGuidesMapIndependentCropCentersIntoOneSource() throws {
+    func testSharedDualAspectGuidesMapPortraitCenterAndPinHorizontalCropToBottom() throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 600)
         let first = DualAspectPreviewLayout.resolve(
             in: bounds, sharedSensor: true, sourceSize: CGSize(width: 1200, height: 1600),
@@ -44,7 +47,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(second.sourceFrame, source)
         XCTAssertEqual(second.verticalFrame.maxX, source.maxX, accuracy: 0.01)
-        XCTAssertEqual(second.horizontalFrame.minY, source.minY, accuracy: 0.01)
+        XCTAssertEqual(second.horizontalFrame.maxY, source.maxY, accuracy: 0.01)
     }
 
     @MainActor
@@ -2064,6 +2067,61 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(state.isLocked)
     }
 
+    func testMultiPhotoPortraitPreviewRotationAppliesClockwiseCorrection() {
+        let orientations: [CameraPhysicalOrientation] = [
+            .portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight
+        ]
+        let angles: [CGFloat] = [0, 90, 180, 270]
+
+        for orientation in orientations {
+            for mirrored in [false, true] {
+                for sensorAngle in angles {
+                    let expected: CGFloat
+                    switch orientation {
+                    case .portrait, .portraitUpsideDown:
+                        expected = (sensorAngle + (mirrored ? -90 : 90) + 360)
+                            .truncatingRemainder(dividingBy: 360)
+                    case .landscapeLeft, .landscapeRight:
+                        expected = sensorAngle
+                    }
+                    XCTAssertEqual(
+                        MultiPhotoCaptureService.previewRotationAngle(
+                            sensorAngle: sensorAngle,
+                            physicalOrientation: orientation,
+                            mirrored: mirrored
+                        ),
+                        expected,
+                        accuracy: 0.001,
+                        "orientation=\(orientation), mirrored=\(mirrored), angle=\(sensorAngle)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testMultiPhotoFocusInversePreservesPointAcrossPortraitCorrection() {
+        let point = CGPoint(x: 0.2, y: 0.7)
+        let rotatedPoint = CGPoint(x: 1 - point.y, y: point.x)
+
+        for mirrored in [false, true] {
+            for sensorAngle in [0.0, 90.0, 180.0, 270.0] {
+                let correction = mirrored ? -90.0 : 90.0
+                let oldTransform = CameraSourceToDisplayTransform(
+                    rotationDegrees: sensorAngle,
+                    mirrorsHorizontally: mirrored
+                )
+                let newTransform = CameraSourceToDisplayTransform(
+                    rotationDegrees: sensorAngle + correction,
+                    mirrorsHorizontally: mirrored
+                )
+                let oldDevicePoint = oldTransform.sourcePoint(fromDisplayPoint: point)
+                let newDevicePoint = newTransform.sourcePoint(fromDisplayPoint: rotatedPoint)
+                XCTAssertEqual(newDevicePoint.x, oldDevicePoint.x, accuracy: 0.001)
+                XCTAssertEqual(newDevicePoint.y, oldDevicePoint.y, accuracy: 0.001)
+            }
+        }
+    }
+
     func testDualAspectPreviewConfigurationReadsLegacyCropOnlyPayload() throws {
         let data = Data(#"{"verticalCenter":{"x":0.2,"y":0.3},"horizontalCenter":{"x":0.7,"y":0.8}}"#.utf8)
         let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
@@ -2188,6 +2246,12 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONEncoder().encode(configuration)
         )
         XCTAssertEqual(decoded, configuration)
+
+        var shared = configuration
+        shared.horizontalCenter = DualAspectCropCenter(x: 0.2, y: 0.8)
+        XCTAssertEqual(shared.appliedHorizontalCenter, DualAspectCropCenter(x: 0.2, y: 0))
+        shared.lensConfiguration.sourcePolicy = .independentSensors
+        XCTAssertEqual(shared.appliedHorizontalCenter, shared.horizontalCenter)
     }
 
     func testDualAspectPreviewLayoutOverlaysSharedSensorAndSplitsIndependentSensors() {
@@ -2200,6 +2264,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(shared.horizontalFrame.maxY, bounds.maxY - 2, accuracy: 1)
         XCTAssertEqual(shared.horizontalFrame.width / shared.horizontalFrame.height, 16.0 / 9.0, accuracy: 0.01)
         XCTAssertTrue(shared.verticalFrame.intersects(shared.horizontalFrame))
+
+        let liveSource = DualAspectPreviewLayout.resolve(
+            in: bounds,
+            sharedSensor: true,
+            sourceSize: CGSize(width: 3, height: 4)
+        )
+        let sourceFrame = try! XCTUnwrap(liveSource.sourceFrame)
+        XCTAssertEqual(liveSource.verticalFrame.minY, sourceFrame.minY, accuracy: 1)
+        XCTAssertEqual(liveSource.verticalFrame.maxY, sourceFrame.maxY, accuracy: 1)
+        XCTAssertEqual(liveSource.horizontalFrame.maxY, sourceFrame.maxY, accuracy: 1)
 
         let independent = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false)
         XCTAssertFalse(independent.verticalFrame.intersects(independent.horizontalFrame))

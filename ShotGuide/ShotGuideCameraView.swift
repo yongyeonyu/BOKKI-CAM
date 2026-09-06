@@ -1621,7 +1621,7 @@ private struct CameraLUTPickerView: View {
                                         .font(.body.weight(.semibold))
                                     Text(
                                         sensorRAWAvailable
-                                            ? "Bayer RAW / Apple ProRAW (DNG)"
+                                            ? "Minimally processed Bayer RAW (DNG)"
                                             : "Available in Photo mode on supported cameras"
                                     )
                                     .font(.caption)
@@ -3431,6 +3431,8 @@ private struct DualAspectLensPickerBar: View {
                     } label: {
                         Label(policy.displayLabel, systemImage: policy == configuration.sourcePolicy ? "checkmark" : "camera.metering.center.weighted")
                     }
+                    .accessibilityLabel(policy.displayLabel)
+                    .accessibilityIdentifier("shotguide.dualAspect.source.\(policy.rawValue)")
                 }
             } label: {
                 menuLabel(

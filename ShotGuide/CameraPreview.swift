@@ -829,7 +829,7 @@ private struct AdjustableAudioWaveformCard: View {
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = orientation.isLandscape ? min(190, containerSize.width * 0.30) : 42
+        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.40) : 42
         let baseHeight = orientation.isLandscape ? 32 : min(96, containerSize.height * 0.14)
         let displayedScale = isEditing ? scale : 1
         let width = baseWidth * displayedScale
@@ -1028,7 +1028,7 @@ struct AudioWaveformCard: View {
                     color: waveformColor,
                     updateSequence: snapshot.updateSequence
                 )
-                .frame(minWidth: 62, maxWidth: .infinity, minHeight: 5, maxHeight: 5)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 5, maxHeight: 5)
             } else {
                 VerticalAudioLevelMeter(
                     samples: snapshot.samples,
@@ -3188,8 +3188,8 @@ struct DualAspectLensConfiguration: Equatable, Codable, Sendable {
     }
 
     /// A single physical lens is valid for both panes. In that case the
-    /// capture service fans out one full-resolution master frame and each
-    /// pane derives its own centre crop.
+    /// capture service fans out one full-resolution master frame. The portrait
+    /// crop spans the preview height and the landscape crop sits above controls.
     var hasLensSelection: Bool {
         verticalLensID != nil && horizontalLensID != nil
     }
@@ -3414,6 +3414,11 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var verticalOrientation = CameraPhysicalOrientation.landscapeRight
     var horizontalOrientation = CameraPhysicalOrientation.portraitUpsideDown
 
+    var appliedHorizontalCenter: DualAspectCropCenter {
+        guard lensConfiguration.sourcePolicy == .sharedSensorCrop else { return horizontalCenter }
+        return DualAspectCropCenter(x: horizontalCenter.x, y: 0)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case verticalCenter
         case horizontalCenter
@@ -3571,7 +3576,8 @@ struct DualAspectPreviewLayout: Equatable {
                 )
             }
             return Self(verticalFrame: guide(ratio: 9.0 / 16.0, center: verticalCenter),
-                        horizontalFrame: guide(ratio: 16.0 / 9.0, center: horizontalCenter),
+                        horizontalFrame: guide(ratio: 16.0 / 9.0,
+                                               center: CGPoint(x: horizontalCenter.x, y: 0)),
                         sourceFrame: source)
         }
         let verticalSize = aspectFitSize(ratio: 9.0 / 16.0, in: available.size)
@@ -3803,7 +3809,7 @@ final class DualAspectPreviewView: UIView {
         verticalPane.fillsAvailableBounds = usesSharedSensor
         horizontalPane.showsContent = !usesSharedSensor
         verticalPane.cropCenter = configuration.verticalCenter
-        horizontalPane.cropCenter = configuration.horizontalCenter
+        horizontalPane.cropCenter = configuration.appliedHorizontalCenter
         setNeedsLayout()
     }
 
@@ -3925,7 +3931,7 @@ final class DualAspectPreviewView: UIView {
         let layout = DualAspectPreviewLayout.resolve(
             in: bounds, sharedSensor: usesSharedSensor, sourceSize: sharedSourceSize,
             verticalCenter: CGPoint(x: configuration.verticalCenter.x, y: configuration.verticalCenter.y),
-            horizontalCenter: CGPoint(x: configuration.horizontalCenter.x, y: configuration.horizontalCenter.y)
+            horizontalCenter: configuration.appliedHorizontalCenter.point
         )
         verticalPane.frame = usesSharedSensor ? (layout.sourceFrame ?? bounds) : layout.verticalFrame
         horizontalPane.frame = layout.horizontalFrame
@@ -3935,7 +3941,7 @@ final class DualAspectPreviewView: UIView {
         }
         horizontalPane.cropGuideTravel = layout.sourceFrame.map {
             CGSize(width: max(0, $0.width - layout.horizontalFrame.width),
-                   height: max(0, $0.height - layout.horizontalFrame.height))
+                   height: usesSharedSensor ? 0 : max(0, $0.height - layout.horizontalFrame.height))
         }
         sharedDimmingView.frame = bounds
         sharedDimmingView.highlightedFrame = layout.horizontalFrame

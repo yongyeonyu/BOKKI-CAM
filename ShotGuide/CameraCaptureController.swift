@@ -1013,6 +1013,7 @@ final class CameraCaptureController: ObservableObject {
                 "dataBytes=\(result.data?.count ?? 0)",
                 "nativeOriginalBytes=\(result.photoPayload?.imageData.count ?? 0)",
                 "nativeOriginalSavedToPhotos=\(nativeOriginalSaved)",
+                "bayerRAW=\(result.metadata["bayerRAW"] ?? "false")",
                 "previewRestored=\(previewRestored)",
                 "errorCount=0"
             ].joined(separator: ";")
@@ -1400,7 +1401,17 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var sensorRAWCaptureAvailable: Bool {
-        settings.mode == .photo && capability.supportsRAW
+        settings.mode == .photo && (capability.supportsRAW || sensorRAWPhysicalLens != nil)
+    }
+
+    private var sensorRAWPhysicalLens: CameraLens? {
+        guard capability.lenses.first(where: { $0.id == capability.activeVideoDeviceID })?.isVirtualDevice == true else {
+            return nil
+        }
+        let lenses = availableLenses.filter {
+            !$0.isVirtualDevice && [.wide, .ultraWide, .telephoto].contains($0.kind)
+        }.sorted { $0.nativeZoomFactor < $1.nativeZoomFactor }
+        return lenses.last(where: { $0.nativeZoomFactor <= settings.zoomFactor * 1.05 }) ?? lenses.first
     }
 
     nonisolated static func requiresLUTPreviewFrames(
@@ -3993,12 +4004,18 @@ final class CameraCaptureController: ObservableObject {
         selectedLUTIdentifier = "identity"
         var updated = settings
         updated.photoCodec = .raw
+        if !capability.supportsRAW, let lens = sensorRAWPhysicalLens {
+            updated.lensID = lens.id
+            updated.zoomFactor = lens.nativeZoomFactor
+        } else if let lens = capability.lenses.first(where: { $0.id == capability.activeVideoDeviceID }) {
+            updated.zoomFactor = lens.nativeZoomFactor
+        }
         updated.livePhotoEnabled = false
         updated.aspectRatio = .fourByThree
         applySettings(updated)
         CameraDiagnostics.shared.record("sensor_raw_selected", fields: [
             "mode": settings.mode.rawValue,
-            "capture_format": "raw_dng",
+            "capture_format": "bayer_raw_dng",
             "creative_lut": "identity"
         ])
     }
@@ -4450,7 +4467,7 @@ final class CameraCaptureController: ObservableObject {
                             verticalFrameRate: previewConfiguration.verticalFrameRate,
                             horizontalFrameRate: previewConfiguration.horizontalFrameRate,
                             verticalCropCenter: previewConfiguration.verticalCenter.point,
-                            horizontalCropCenter: previewConfiguration.horizontalCenter.point,
+                            horizontalCropCenter: previewConfiguration.appliedHorizontalCenter.point,
                             rotationAngle: rotationAngle,
                             physicalOrientation: self.physicalDeviceOrientation,
                             sourcePolicy: previewConfiguration.lensConfiguration.sourcePolicy,
@@ -6325,7 +6342,7 @@ final class CameraCaptureController: ObservableObject {
                                 verticalResolution: captureConfiguration.verticalResolution,
                                 horizontalResolution: captureConfiguration.horizontalResolution,
                                 verticalCenter: captureConfiguration.verticalCenter.point,
-                                horizontalCenter: captureConfiguration.horizontalCenter.point,
+                                horizontalCenter: captureConfiguration.appliedHorizontalCenter.point,
                                 verticalMirrored: captureConfiguration.verticalMirror,
                                 horizontalMirrored: captureConfiguration.horizontalMirror,
                                 verticalOrientation: captureConfiguration.verticalOrientation,

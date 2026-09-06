@@ -255,8 +255,9 @@ actor CameraCaptureService {
             if lhs.width == rhs.width { return lhs.height < rhs.height }
             return lhs.width < rhs.width
         }
-        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
-            || photoOutput.isAppleProRAWSupported
+        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
+            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+        }
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
@@ -536,8 +537,9 @@ actor CameraCaptureService {
     private func refreshedActiveCapability() -> CaptureCapability {
         guard capability != .unavailable else { return capability }
         var result = capability
-        result.supportsRAW = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
-            || photoOutput.isAppleProRAWSupported
+        result.supportsRAW = photoOutput.availableRawPhotoPixelFormatTypes.contains {
+            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+        }
         if let activeDevice = currentVideoInput?.device {
             let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
             result.activeVideoDeviceID = activeDevice.uniqueID
@@ -1830,7 +1832,9 @@ actor CameraCaptureService {
         let operationGeneration = zoomOperationGeneration
         try Task.checkCancellation()
         try device.lockForConfiguration()
-        let applied = clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
+        let applied: CGFloat = currentSettings.mode.isPhotoMode && currentSettings.photoCodec == .raw
+            ? 1
+            : clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
         device.videoZoomFactor = applied
         device.unlockForConfiguration()
         let readback = await settledZoomReadback(
@@ -2275,9 +2279,6 @@ actor CameraCaptureService {
         ])
         configurePreviewDepthOutput(for: settings, device: device)
         if graph.photoOutput {
-            if photoOutput.isAppleProRAWSupported {
-                photoOutput.isAppleProRAWEnabled = settings.photoCodec == .raw
-            }
             if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
                 photoOutput.maxPhotoDimensions = dimensions
             }
@@ -2534,7 +2535,7 @@ actor CameraCaptureService {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
-        device.videoZoomFactor = clampedHardwareZoomFactor(
+        device.videoZoomFactor = settings.mode.isPhotoMode && settings.photoCodec == .raw ? 1 : clampedHardwareZoomFactor(
             forDisplayFactor: settings.zoomFactor,
             device: device,
             mode: settings.mode
@@ -3625,12 +3626,15 @@ actor CameraCaptureService {
         case .raw:
             guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
                 AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
-            }) ?? photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
-                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
             }) else {
-                throw CaptureError.unsupported("RAW / Apple ProRAW")
+                throw CaptureError.unsupported("Bayer Sensor RAW")
             }
             photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+            CameraDiagnostics.shared.record("sensor_raw_capture_configured", fields: [
+                "capture_format": "bayer_raw_dng",
+                "pixel_format": String(rawType),
+                "apple_proraw": "false"
+            ])
         case .heif:
             if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
                 photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
@@ -3657,7 +3661,7 @@ actor CameraCaptureService {
         }
         let policy = CameraQualityPolicy.decision(requested: .maximum)
         let effectivePrioritization: AVCapturePhotoOutput.QualityPrioritization
-        if prioritization == .speed || policy.effective == .economy {
+        if settings.photoCodec == .raw || prioritization == .speed || policy.effective == .economy {
             effectivePrioritization = .speed
         } else if policy.effective == .balanced {
             effectivePrioritization = .balanced
@@ -3672,7 +3676,8 @@ actor CameraCaptureService {
            photoOutput.isVirtualDeviceFusionSupported {
             photoSettings.isAutoVirtualDeviceFusionEnabled = true
         }
-        if photoOutput.isContentAwareDistortionCorrectionEnabled,
+        if settings.photoCodec != .raw,
+           photoOutput.isContentAwareDistortionCorrectionEnabled,
            photoOutput.isContentAwareDistortionCorrectionSupported {
             photoSettings.isAutoContentAwareDistortionCorrectionEnabled = true
         }
@@ -4190,6 +4195,12 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
             return
         }
         photoData = data
+        if photo.isRawPhoto, let pixelBuffer = photo.pixelBuffer {
+            let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            metadata["bayerRAW"] = String(AVCapturePhotoOutput.isBayerRAWPixelFormat(pixelFormat))
+            metadata["appleProRAW"] = String(AVCapturePhotoOutput.isAppleProRAWPixelFormat(pixelFormat))
+            metadata["rawPixelFormat"] = String(pixelFormat)
+        }
         timestampSeconds = photo.timestamp.seconds
         let exifOrientation = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) }

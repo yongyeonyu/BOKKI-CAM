@@ -1164,10 +1164,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["최근 5분"].waitForExistence(timeout: 5))
     }
 
-    func testSpecialVideoModesKeepCaptureRailPositionsOnSimulator() throws {
+    func testAllCaptureModesKeepCaptureRailGeometryOnSimulator() throws {
         try XCTSkipUnless(isSimulator)
-        var reference: [CGRect]?
-        for mode in ["video", "timeLapse", "slowMotion"] {
+        var referenceControls: [CGRect]?
+        var referenceLensStrip: CGRect?
+        for mode in simulatorDemoModeIDs {
             app.terminate()
             app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
             launchAndAssertSurface()
@@ -1175,16 +1176,35 @@ final class ShotGuideUITests: XCTestCase {
             let controls = ["shotguide.camera.recent", "shotguide.capture", "shotguide.camera.flip"]
                 .map { app.buttons[$0] }
             for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 10)) }
+            let lensStrip = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.lensStrip")
+                .firstMatch
+            XCTAssertTrue(lensStrip.waitForExistence(timeout: 10), mode)
             let frames = controls.map(\.frame)
-            if let reference {
-                for (actual, expected) in zip(frames, reference) {
+            if let referenceControls {
+                for (actual, expected) in zip(frames, referenceControls) {
                     XCTAssertEqual(actual.midX, expected.midX, accuracy: 1, mode)
                     XCTAssertEqual(actual.midY, expected.midY, accuracy: 1, mode)
                 }
             } else {
-                reference = frames
+                referenceControls = frames
             }
-            keepScreenshot("BARPOS9061-\(mode)")
+            if let referenceLensStrip {
+                XCTAssertEqual(lensStrip.frame.midY, referenceLensStrip.midY, accuracy: 1, mode)
+                XCTAssertEqual(lensStrip.frame.height, referenceLensStrip.height, accuracy: 1, mode)
+            } else {
+                referenceLensStrip = lensStrip.frame
+            }
+            if ["slowMotion", "timeLapse"].contains(mode) {
+                let ruler = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.camera.videoFormatRuler")
+                    .firstMatch
+                XCTAssertTrue(ruler.waitForExistence(timeout: 10), mode)
+                XCTAssertGreaterThanOrEqual(ruler.frame.width, 200, mode)
+                XCTAssertFalse(ruler.frame.intersects(controls[1].frame), mode)
+                XCTAssertFalse(ruler.frame.intersects(lensStrip.frame), mode)
+            }
+            keepScreenshot("BOTUI90608 \(mode) bottom controls")
         }
     }
 
@@ -1943,13 +1963,17 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(lanes[0].frame.intersects(app.otherElements["shotguide.camera.topBar"].frame))
     }
 
-    func testSensorRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
+    func testBayerRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
         try XCTSkipIf(isSimulator, "RAW 센서 촬영은 실기기에서 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCaptureReliability"]
         launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: capture
+        )], timeout: 30), .completed)
         let flip = app.buttons["shotguide.camera.flip"]
         if flip.value as? String == "front" {
             flip.tap()
@@ -1958,8 +1982,12 @@ final class ShotGuideUITests: XCTestCase {
         }
         let lut = app.buttons["shotguide.camera.lut"]
         XCTAssertTrue(lut.waitForExistence(timeout: 10))
-        lut.tap()
         let raw = app.buttons["shotguide.lut.sensorRAW"]
+        for _ in 0..<2 {
+            lut.tap()
+            if raw.waitForExistence(timeout: 5) { break }
+            dismissDeviceStatusAlertIfNeeded()
+        }
         XCTAssertTrue(raw.waitForExistence(timeout: 10))
         XCTAssertTrue(raw.isEnabled, "지원 실기기 후면 Photo 모드에서 RAW를 선택할 수 없습니다.")
         raw.tap()
@@ -1968,6 +1996,9 @@ final class ShotGuideUITests: XCTestCase {
         )], timeout: 10), .completed)
         app.buttons["shotguide.lut.done"].tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: capture
+        )], timeout: 30), .completed)
         capture.tap()
         allowPhotoLibraryPromptIfNeeded()
         let readback = app.descendants(matching: .any)
@@ -1977,6 +2008,7 @@ final class ShotGuideUITests: XCTestCase {
         ))
         XCTAssertTrue(value.contains("savedToPhotos=true"))
         XCTAssertTrue(value.contains("nativeOriginalSavedToPhotos=true"))
+        XCTAssertTrue(value.contains("bayerRAW=true"))
         XCTAssertTrue(value.contains("errorCount=0"))
         keepScreenshot("RAWLUT9061 RAW capture completed")
     }
@@ -2483,12 +2515,24 @@ final class ShotGuideUITests: XCTestCase {
             }
             source.tap()
             let label = policy == "sharedSensorCrop" ? "공통 센서 크롭" : "독립 센서"
-            let target = app.buttons[label]
+            let target = app.buttons["shotguide.dualAspect.source.\(policy)"]
             guard target.waitForExistence(timeout: 5) else {
                 XCTFail("세로·가로 소스 메뉴에 \(label)이 없습니다.")
                 return false
             }
-            target.tap()
+            let window = app.windows.firstMatch
+            guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in
+                    !target.frame.isEmpty && window.frame.contains(target.frame)
+                }, object: target
+            )], timeout: 5) == .completed else {
+                XCTFail("세로·가로 소스 메뉴의 \(label)이 화면 내부에 표시되지 않았습니다.")
+                return false
+            }
+            let frame = target.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY
+            )).tap()
             return waitForAccessibilityValue(policy, in: source, timeout: 30)
         }
 

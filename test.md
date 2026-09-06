@@ -1,5 +1,46 @@
 # ShotGuide physical-device validation ledger
 
+## 2026-09-06 RECFRM9061 shared-sensor bottom landscape frame
+
+- Applied the previously missing shared-sensor layout rule: with live source dimensions, the 16:9 guide now anchors to `sourceFrame.maxY`, directly above the bottom controls, while the 9:16 guide keeps its existing full-height/top alignment. The 16:9 exterior remains dimmed at 58%. Independent-sensor portrait top/bottom and landscape left/right splitting is unchanged.
+- `DualAspectPreviewConfiguration.appliedHorizontalCenter` preserves the stored horizontal X position but forces shared-sensor Y to 0. Preview layout, Metal crop, independent-lens service input and post-recording derivative processing all consume this same effective center. Shared-mode vertical panning of the landscape guide is disabled; independent-sensor center behavior remains unchanged.
+- Simulator `CameraFeatureModelsTests` r8 built the current implementation and recorded **127 passed / 1 failed / 0 skipped**; the only failure was the prior test expecting the landscape guide to move to the source top. The contract was updated to require bottom anchoring. Focused current-source rerun `build/validation/UIFIX90601/RECFRM9061-r9.xcresult`: **3 passed / 0 failed / 0 skipped**, including shared live-source geometry, effective save center and independent split. `git diff --check` passed.
+- This is source/model evidence. Physical iPhone preview, touch and saved 9:16/16:9 MOV inspection remain separate open gates, and the iPhone's installed build 90605 predates this change.
+
+## 2026-09-06 MPROT90609 MultiPhoto portrait preview
+
+- Added the user-requested clockwise 90-degree display correction for portrait and portraitUpsideDown at the MultiPhoto preview-angle source. Front-camera mirroring requires an opposite input-angle correction because mirroring follows rotation. Landscape angles and capture/output angles are unchanged.
+- Metal texture metadata, JPEG/composition preview and focus inverse mapping share the corrected preview angle. Removed the native-preview registration path's explicit sensor-angle bypass, so initial connection and orientation updates use the same correction. No whole-UI rotation or photo-original rewrite was introduced.
+- Simulator app build and `CameraFeatureModelsTests`: **128 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/UIFIX90601/MPROT90609-r1.xcresult`. New tests cover four device orientations, mirrored/unmirrored quarter-turn angles, and asymmetric focus-point equivalence after the clockwise display correction. `git diff --check` passed.
+- Physical iPhone preview direction, saved-photo readback and installation are not verified by these model tests. The iPhone's previously installed build 90605 predates this change; MPROT90609 remains in the queue for physical verification.
+
+## 2026-09-06 BOTUI90608 unified bottom controls
+
+- Cinematic's conditional zoom-readback text increased the intrinsic height of `lensStrip` inside the fixed-height bottom container, shifting both zoom and capture controls. The shared zoom row now occupies a fixed 50 pt; cinematic readback is an overlay and does not change layout height. Supported lens/zoom values remain capability-driven, with the same numeric presentation for multi-camera lenses.
+- Slow-motion/time-lapse format rulers now use the available capture-rail width instead of the shutter's narrow width. Label slots and drag-selection stride are both 96 pt, with 11 pt labels.
+- Focused Simulator regression expands the prior three-mode geometry check to all 10 Simulator-supported capture modes, comparing album/shutter/flip centers and zoom-row height/Y, plus ruler width >= 200 pt and no ruler overlap with shutter/zoom. Initial `BOTUI90608-r1.xcresult` failed because cinematic's readback was included in the zoom-row AX bounds (64 pt versus 42 pt), while shutter positions already matched. The zoom-row accessibility container now excludes the separately accessible readback; assertions were not relaxed.
+- Final `build/validation/UIFIX90601/BOTUI90608-r2.xcresult`: **1 test passed / 0 failed / 0 skipped**, covering timeLapse, slowMotion, cinematic, video, dualCapture, dualAspect, creator, photo, portrait and pano. Build/test exit 0, `git diff --check` passed. Per-mode screenshots retained in `BOTUI90608-attachments-r2`; cinematic and slow-motion screenshots inspected. MultiPhoto/spatial modes are not supported by this Simulator test and remain physical-device gates.
+- This change has not yet been installed on the iPhone; build 90605 predates it. No new physical sensor/save or TestFlight result is claimed.
+
+## 2026-09-06 DEVINS9067 developer installation
+
+- Latest working-tree source (base `97e92e5` plus Bayer-only corrections and existing UI changes) built successfully with CLI `CURRENT_PROJECT_VERSION=90605`; strict deep codesign verification passed. No source edits in this installation request.
+- iPhone 14 Pro installation succeeded and installed-app readback confirms `com.taption.shotguide` **1.0.0 (90605)**. Evidence: `build/validation/UIFIX90601/{device-install-r7.log,install-r7.json,apps-r7.json}`. Debug dylib SHA-256: `9178aef55beea53dfea95954bcd135fe0f3afabb0ad134f9f612dda2c9027714`.
+- Normal launch was denied because the iPhone was locked (`FBSOpenApplicationErrorDomain` 7), retained in `launch-r7.json`. Installation is complete; launch awaits user unlock. No TestFlight, Bayer photo-save, or Dual Aspect acceptance is claimed.
+
+## 2026-09-06 RAWISP9061 Bayer-only clarification
+
+- The user clarified that Sensor RAW means minimally processed Bayer sensor data, not Apple ProRAW. This supersedes the ProRAW fallback in `97e92e5` / development build 90602; the earlier RAW save test was not proof of Bayer-only output.
+- Removed ProRAW activation/fallback. Capability and capture selection now explicitly require `isBayerRAWPixelFormat`. Active-lens capability refresh remains, so the RAW option does not retain a stale lens/mode capability.
+- The photo delegate reads the delivered RAW pixel-buffer format, propagates `bayerRAW` in capture metadata and the existing reliability readback, and the physical RAW test requires `bayerRAW=true` as well as original Photos-save completion.
+- Build 90603 / `bayer-dual-device-r4.xcresult`: 0 passed, 2 failed, 1 skipped. Bayer selection was disabled on the active virtual camera; the correction now offers physical-lens switching on RAW selection while retaining strict Bayer capture validation. RAW uses the selected physical lens's native zoom: Apple requires hardware zoom 1.0 for Bayer capture, so digital crop is not preserved in RAW.
+- The other r4 failure was the source-policy menu item's invalid accessibility hit point; the recorded screen shows the menu visibly onscreen. Added explicit source-option accessibility identifiers/labels and a hittability wait to the test. r4 also exposed horizontal audio content overflowing its narrow parent; the meter may now shrink and the landscape card fits within 180 pt.
+- Dual Aspect video-save test was **skipped**, not passed: resource readback reported `thermal_serious` and disallowed expensive processing. Thermal protection remains unchanged.
+- Build 90604 `bayer-dual-device-r5.xcresult`: 0 passed / 2 failed / 0 skipped (LUT panel opening and native menu hit testing). `bayer-dual-device-r6.xcresult`: 0 passed / 2 failed / 1 skipped (RAW completion readback missing, source menu frame validation, thermal video skip). These are not Bayer-save or Dual Aspect acceptance evidence.
+- Simulator regression `unit-r5.xcresult`: 128 passed / 0 failed / 0 skipped; `audio-r5.xcresult`: portrait and landscape audio 2 passed / 0 failed / 0 skipped.
+- Local SDK `AVCapturePhotoOutput.h` Bayer rules require `.speed` photo quality and device/video-connection zoom 1.0. The service now forces `.speed` and native hardware zoom in both configuration and live zoom changes; RAW selection aligns the displayed zoom to the physical lens, and RAW does not request content-aware distortion correction. Build 90605 / `bayer-device-r7` did not start because another project's live build held the shared lock; only this task's waiting shell was stopped. Latest Bayer fixes remain unverified on device and uncommitted, not a completed installation.
+- RAW original and display rendering are separate: no creative LUT is baked into the RAW DNG. Apple distinguishes Bayer RAW from demosaiced/partially processed ProRAW: https://developer.apple.com/documentation/avfoundation/avcapturephotooutput/isappleprorawenabled
+
 ## 2026-09-06 TXTROT9061 / RECFRM9061 / AUDUI90601 / BARPOS9061 / RAWLUT9061
 
 - TXTROT9061: shutter text rotation now uses the actual fixed portrait controls canvas rather than the scene orientation, which can already be landscape.
@@ -210,3 +251,4 @@ Release artifact: `ShotGuide 1.0.0 (72)` from `main@7369932`
 - Build 72 archive/export/upload and ASC processing are complete: build ID `a939050d-6a0b-4768-838c-271d0df8539c`, `VALID`, `APP_STORE_ELIGIBLE`.
 - `ShotGuide Internal` group build list includes build 72 (`66` builds); API and ASC browser show `1` internal tester in state `INSTALLED`, currently on build 70.
 - `test.md` is the physical validation ledger; `temp.md` retains `DUSET90501` validation and the device-local UI Automation approval gate `XCURE90501`.
+- `TFREL90610` pre-release model gate: `CameraFeatureModelsTests` **128 passed / 0 failed / 0 skipped**, xcodebuild exit 0, `build/validation/TFREL90610-model-r2/results.xcresult`. This confirms the current Dual Aspect, portrait preview rotation, mode geometry, RAW capability, and capture policy contracts on Simulator; physical iPhone capture/render/thermal gates remain separate.

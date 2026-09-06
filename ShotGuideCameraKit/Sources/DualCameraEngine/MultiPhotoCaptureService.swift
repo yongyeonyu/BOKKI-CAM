@@ -2280,8 +2280,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         sensorOrientationSnapshots[configured.role] = orientation
         applyPreviewVideoTransform(
             to: connection,
-            role: configured.role,
-            rotationAngle: CGFloat(orientation.previewAngle)
+            role: configured.role
         )
         emit("sensor_orientation_snapshot", [
             "role": configured.role.rawValue,
@@ -2310,11 +2309,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func applyPreviewVideoTransform(
         to connection: AVCaptureConnection,
-        role: MultiCameraRole,
-        rotationAngle: CGFloat? = nil
+        role: MultiCameraRole
     ) {
-        let resolvedAngle = rotationAngle
-            ?? previewRotationAngle(for: role)
+        let resolvedAngle = previewRotationAngle(for: role)
         applyVideoRotation(to: connection, angle: resolvedAngle)
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
@@ -2333,8 +2330,30 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     private func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
-        guard usesHorizonLevelRotation else { return videoRotationAngle }
-        return CGFloat(sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle))
+        let sensorAngle = usesHorizonLevelRotation
+            ? CGFloat(sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle))
+            : videoRotationAngle
+        return Self.previewRotationAngle(
+            sensorAngle: sensorAngle,
+            physicalOrientation: physicalOrientation,
+            mirrored: role == .front
+        )
+    }
+
+    static func previewRotationAngle(
+        sensorAngle: CGFloat,
+        physicalOrientation: CameraPhysicalOrientation,
+        mirrored: Bool
+    ) -> CGFloat {
+        guard physicalOrientation == .portrait || physicalOrientation == .portraitUpsideDown else {
+            return sensorAngle
+        }
+        // Mirroring follows rotation, so its input angle must turn the other way
+        // to produce the same clockwise quarter-turn on the displayed preview.
+        return CGFloat(CameraSourceToDisplayTransform(
+            rotationDegrees: Double(sensorAngle) + (mirrored ? -90 : 90),
+            mirrorsHorizontally: mirrored
+        ).rotationDegrees)
     }
 
     private func captureRotationAngle(for role: MultiCameraRole) -> CGFloat {

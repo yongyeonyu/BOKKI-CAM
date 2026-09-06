@@ -747,17 +747,17 @@ struct CameraControlsView: View {
                     let isSelected = option == selectedOption
                     VStack(spacing: 1) {
                         Text(option.displayLabel)
-                            .font(.system(size: 9, weight: isSelected ? .bold : .medium).monospacedDigit())
+                            .font(.system(size: 11, weight: isSelected ? .bold : .medium).monospacedDigit())
                             .foregroundStyle(isSelected ? .yellow : .white.opacity(0.72))
                             .lineLimit(1)
                         Capsule()
                             .fill(isSelected ? Color.yellow : Color.white.opacity(0.58))
                             .frame(width: 1, height: isSelected ? 8 : 5)
                     }
-                    .frame(width: CameraUIControlMetrics.resolutionRulerTickSpacing * 4)
+                    .frame(width: CameraUIControlMetrics.resolutionRulerTickSpacing * 8)
                     .position(
                         x: proxy.size.width / 2
-                            + CGFloat(index - baseIndex) * CameraUIControlMetrics.resolutionRulerTickSpacing * 4
+                            + CGFloat(index - baseIndex) * CameraUIControlMetrics.resolutionRulerTickSpacing * 8
                             + videoRulerDragOffset,
                         y: proxy.size.height / 2
                     )
@@ -805,7 +805,7 @@ struct CameraControlsView: View {
 
     private func updateVideoRulerSelection(_ translation: CGFloat) {
         guard let baseIndex = videoRulerBaseIndex, !videoRulerOptions.isEmpty else { return }
-        let stride = CameraUIControlMetrics.resolutionRulerTickSpacing * 4
+        let stride = CameraUIControlMetrics.resolutionRulerTickSpacing * 8
         let index = min(
             max(Int((CGFloat(baseIndex) - translation / stride).rounded()), 0),
             videoRulerOptions.count - 1
@@ -1171,7 +1171,7 @@ struct CameraControlsView: View {
                             settings.zoomFactor = lens.nativeZoomFactor
                             notifySettingsChanged()
                         } label: {
-                            Text(lens.title)
+                            Text(zoomPresetTitle(lens.nativeZoomFactor, selected: settings.dualBackLensID == lens.id))
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
                                 .frame(width: 42, height: 42)
@@ -1200,6 +1200,12 @@ struct CameraControlsView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
+            .accessibilityIdentifier("shotguide.camera.lensStrip")
+        }
+        .frame(height: 50)
+        .overlay(alignment: .bottom) {
             if mode == .cinematic {
                 Text(cinematicZoomReadbackTitle)
                     .font(.caption2.weight(.semibold).monospacedDigit())
@@ -1208,12 +1214,10 @@ struct CameraControlsView: View {
                     .accessibilityLabel(cameraUIString("camera.cinematic.zoomReadback"))
                     .accessibilityValue(cinematicZoomReadbackAccessibilityValue)
                     .accessibilityIdentifier("shotguide.camera.cinematic.zoomReadback")
+                    .offset(y: 18)
             }
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(cameraUIString("camera.accessibility.lenses"))
-        .accessibilityIdentifier("shotguide.camera.lensStrip")
         .disabled(isRecording)
     }
 
@@ -2044,14 +2048,15 @@ struct CameraControlsView: View {
                             height: CameraUIControlMetrics.modeItemHeight
                         )
                 }
-                .overlay(alignment: .top) {
-                    if showsResolutionRuler {
-                        videoResolutionRuler
-                            .offset(y: -CameraUIControlMetrics.resolutionRulerHeight - CameraUIControlMetrics.captureRailGap)
-                    }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 82)
+            .overlay(alignment: .top) {
+                if showsResolutionRuler {
+                    videoResolutionRuler
+                        .offset(y: -CameraUIControlMetrics.resolutionRulerHeight - CameraUIControlMetrics.captureRailGap)
                 }
             }
-            .frame(height: 82)
         }
         .padding(.horizontal, 28)
         .frame(height: 110)
