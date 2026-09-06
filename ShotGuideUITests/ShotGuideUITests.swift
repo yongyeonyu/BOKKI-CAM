@@ -277,6 +277,43 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("CAM30FULL1-transparent-bottom-controls")
     }
 
+    func testBOTLOW9071BottomControlsUseLowestSafePlacement() throws {
+        try XCTSkipUnless(isSimulator, "하단 메뉴 배치는 simulator에서 먼저 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "photo"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let controls = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.controls")
+            .firstMatch
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        let recent = app.buttons["shotguide.camera.recent"]
+        let capture = app.buttons["shotguide.capture"]
+        let flip = app.buttons["shotguide.camera.flip"]
+        for element in [controls, modePicker, recent, capture, flip] {
+            XCTAssertTrue(element.waitForExistence(timeout: 10))
+            XCTAssertTrue(element.isHittable)
+        }
+
+        XCTAssertTrue(controls.frame.contains(capture.frame), "\(capture.frame) / \(controls.frame)")
+        XCTAssertTrue(controls.frame.contains(recent.frame), "\(recent.frame) / \(controls.frame)")
+        XCTAssertTrue(controls.frame.contains(flip.frame), "\(flip.frame) / \(controls.frame)")
+        XCTAssertLessThanOrEqual(controls.frame.maxY - capture.frame.maxY, 4)
+        XCTAssertLessThanOrEqual(controls.frame.maxY - modePicker.frame.maxY, 20)
+        XCTAssertLessThanOrEqual(controls.frame.maxY - recent.frame.maxY, 20)
+        XCTAssertLessThanOrEqual(controls.frame.maxY - flip.frame.maxY, 20)
+        XCTAssertEqual(modePicker.frame.midY, capture.frame.midY, accuracy: 2)
+        XCTAssertEqual(recent.frame.midY, capture.frame.midY, accuracy: 2)
+        XCTAssertEqual(flip.frame.midY, capture.frame.midY, accuracy: 2)
+        keepScreenshot("BOTLOW9071-lowest-safe-bottom-controls")
+    }
+
     func testVideoSettingsDoNotExposeAudioOffControl() throws {
         try XCTSkipUnless(isSimulator, "오디오 메뉴 제거 UI 검증은 simulator demo에서 실행합니다.")
         app.launchArguments = [
@@ -873,6 +910,114 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForAccessibilityValue("끔", in: relaunchedGrid, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("", in: relaunchedPreview, timeout: 10))
         XCTAssertTrue(app.buttons["shotguide.capture"].isHittable)
+    }
+
+    func testOVRSHAPE71RectangleAndEllipsePersistAsClosedPaths() throws {
+        try XCTSkipUnless(isSimulator, "오버레이 도형 편집은 simulator에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestResetOverlayGrid",
+            "-ShotGuideUITestOpenOverlayGridSlot",
+            "3"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let canvas = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.canvas")
+            .firstMatch
+        let pathCount = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.pathCount")
+            .firstMatch
+        let selectedPath = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.selectedPath")
+            .firstMatch
+        let styleReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.style")
+            .firstMatch
+        let toolbar = app.scrollViews["shotguide.camera.overlayGrid.toolbar"]
+        let rectangle = app.buttons["shotguide.camera.overlayGrid.tool.rectangle"]
+        let ellipse = app.buttons["shotguide.camera.overlayGrid.tool.ellipse"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
+        XCTAssertTrue(selectedPath.waitForExistence(timeout: 10))
+        XCTAssertTrue(styleReadback.waitForExistence(timeout: 10))
+        XCTAssertTrue(toolbar.waitForExistence(timeout: 10))
+        XCTAssertTrue(rectangle.waitForExistence(timeout: 10))
+        XCTAssertTrue(ellipse.waitForExistence(timeout: 10))
+
+        rectangle.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.32)).press(
+            forDuration: 0.05,
+            thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.58)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+
+        if !ellipse.isHittable { toolbar.swipeLeft() }
+        XCTAssertTrue(ellipse.isHittable)
+        ellipse.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.42)).press(
+            forDuration: 0.05,
+            thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.70)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+
+        let undo = app.buttons["shotguide.camera.overlayGrid.undo"]
+        let redo = app.buttons["shotguide.camera.overlayGrid.redo"]
+        for _ in 0..<3 where !undo.isHittable { toolbar.swipeLeft() }
+        XCTAssertTrue(undo.isHittable)
+        undo.tap()
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        XCTAssertTrue(redo.isEnabled)
+        redo.tap()
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        keepScreenshot("OVRSHAPE71-rectangle-ellipse")
+
+        app.buttons["shotguide.camera.overlayGrid.save"].tap()
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.preview")
+            .firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 2개", in: preview, timeout: 10))
+
+        app.terminate()
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestOpenOverlayGridSlot",
+            "3"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("노랑|1.5|실선|닫힘", in: styleReadback, timeout: 10))
+
+        let select = app.buttons["shotguide.camera.overlayGrid.tool.select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        select.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.56)).tap()
+        XCTAssertTrue(waitForAccessibilityValue("2", in: selectedPath, timeout: 10))
+        let delete = app.buttons["shotguide.camera.overlayGrid.delete"]
+        for _ in 0..<3 where !delete.isHittable { toolbar.swipeLeft() }
+        XCTAssertTrue(delete.isHittable)
+        delete.tap()
+        XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
+        XCTAssertTrue(undo.isHittable)
+        undo.tap()
+        XCTAssertTrue(waitForAccessibilityValue("2", in: pathCount, timeout: 10))
+        keepScreenshot("OVRSHAPE71-reopened-selection-undo")
     }
 
     func testOverlayGridPhotoPersistsAtHalfOpacitySupportsDrawingAndRemovesPerSlot() throws {

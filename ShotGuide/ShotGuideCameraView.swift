@@ -2570,6 +2570,8 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
     case freehand
     case line
     case bezier
+    case rectangle
+    case ellipse
 
     var id: String { rawValue }
 
@@ -2579,6 +2581,8 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
         case .freehand: "자유선"
         case .line: "직선"
         case .bezier: "베지어"
+        case .rectangle: "사각형"
+        case .ellipse: "원형"
         }
     }
 
@@ -2588,6 +2592,8 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
         case .freehand: "pencil.tip"
         case .line: "line.diagonal"
         case .bezier: "point.3.connected.trianglepath.dotted"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
         }
     }
 }
@@ -2750,19 +2756,23 @@ private struct OverlayGridEditorView: View {
                         .background(.black.opacity(0.72), in: Capsule())
                 }
                 strokeControls
-                HStack(spacing: 6) {
-                    ForEach(OverlayGridEditorTool.allCases) { candidate in
-                        toolButton(candidate)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(OverlayGridEditorTool.allCases) { candidate in
+                            toolButton(candidate)
+                        }
+                        actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
+                        actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
+                        actionButton(
+                            "trash",
+                            identifier: "delete",
+                            enabled: selectedPathIndex != nil,
+                            action: deleteSelectedPath
+                        )
                     }
-                    actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
-                    actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
-                    actionButton(
-                        "trash",
-                        identifier: "delete",
-                        enabled: selectedPathIndex != nil,
-                        action: deleteSelectedPath
-                    )
+                    .padding(.horizontal, 2)
                 }
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.toolbar")
                 .padding(7)
                 .background(.black.opacity(0.72), in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
@@ -3096,6 +3106,26 @@ private struct OverlayGridEditorView: View {
                 strokeColor: activeStrokeColor,
                 dashPattern: activeDashPattern
             )
+        case .rectangle:
+            guard livePoints.count == 2 else { return nil }
+            return OverlayVectorPath(
+                points: rectanglePoints(from: livePoints[0], to: livePoints[1]),
+                closed: true,
+                lineWidth: activeLineWidth,
+                kind: .freehand,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
+            )
+        case .ellipse:
+            guard livePoints.count == 2 else { return nil }
+            return OverlayVectorPath(
+                points: ellipsePoints(from: livePoints[0], to: livePoints[1]),
+                closed: true,
+                lineWidth: activeLineWidth,
+                kind: .freehand,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
+            )
         }
     }
 
@@ -3170,7 +3200,7 @@ private struct OverlayGridEditorView: View {
                     if let last = livePoints.last,
                        normalizedDistance(last, current) < 0.0025 { return }
                     livePoints.append(current)
-                case .line, .bezier:
+                case .line, .bezier, .rectangle, .ellipse:
                     livePoints = [gestureStart, current]
                 }
             }
@@ -3284,6 +3314,43 @@ private struct OverlayGridEditorView: View {
             OverlayNormalizedPoint(x: start.x + deltaX * 2 / 3, y: end.y),
             end
         ]
+    }
+
+    private func rectanglePoints(
+        from start: OverlayNormalizedPoint,
+        to end: OverlayNormalizedPoint
+    ) -> [OverlayNormalizedPoint] {
+        let minX = min(start.x, end.x)
+        let maxX = max(start.x, end.x)
+        let minY = min(start.y, end.y)
+        let maxY = max(start.y, end.y)
+        return [
+            OverlayNormalizedPoint(x: minX, y: minY),
+            OverlayNormalizedPoint(x: maxX, y: minY),
+            OverlayNormalizedPoint(x: maxX, y: maxY),
+            OverlayNormalizedPoint(x: minX, y: maxY)
+        ]
+    }
+
+    private func ellipsePoints(
+        from start: OverlayNormalizedPoint,
+        to end: OverlayNormalizedPoint
+    ) -> [OverlayNormalizedPoint] {
+        let minX = min(start.x, end.x)
+        let maxX = max(start.x, end.x)
+        let minY = min(start.y, end.y)
+        let maxY = max(start.y, end.y)
+        let centerX = (minX + maxX) / 2
+        let centerY = (minY + maxY) / 2
+        let radiusX = (maxX - minX) / 2
+        let radiusY = (maxY - minY) / 2
+        return (0..<32).map { index in
+            let angle = Double(index) * 2 * .pi / 32
+            return OverlayNormalizedPoint(
+                x: centerX + radiusX * cos(angle),
+                y: centerY + radiusY * sin(angle)
+            )
+        }
     }
 
     @ViewBuilder
