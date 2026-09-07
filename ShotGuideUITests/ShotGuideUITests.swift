@@ -2815,6 +2815,46 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(review.waitForExistence(timeout: 2))
     }
 
+    func testPHLUT9071APhotoLUTKeepsZoomAndModeControlsAfterResume() throws {
+        try XCTSkipUnless(isSimulator, "Simulator UI interaction regression; physical LUT orientation is separate.")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo",
+                               "-camera.lut.identifier", "identity", "-camera.photoCodec", "heif"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        for identifier in ["shotguide-warm", "identity"] {
+            app.buttons["shotguide.camera.lut"].tap()
+            let option = app.buttons["shotguide.lut.option.\(identifier)"]
+            XCTAssertTrue(option.waitForExistence(timeout: 10))
+            if !option.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            option.tap()
+            app.buttons["shotguide.lut.done"].tap()
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            XCTAssertTrue(capture.waitForExistence(timeout: 10))
+            XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == 'idle'"), object: capture
+            )], timeout: 10) == .completed)
+            for factor in ["1.0", "2.0"] {
+                let zoom = app.buttons["shotguide.camera.zoom.\(factor)"]
+                XCTAssertTrue(zoom.isHittable)
+                zoom.tap()
+                XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "selected == true"), object: zoom
+                )], timeout: 5) == .completed)
+            }
+            for mode in ["portrait", "photo"] {
+                app.buttons["shotguide.camera.mode.\(mode)"].tap()
+                XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value == %@", mode), object: picker
+                )], timeout: 10) == .completed)
+            }
+        }
+        keepScreenshot("PHLUT9071A LUT off-on zoom and mode after resume")
+    }
+
     func testLUTPickerUsesInlineCameraSettingsPanelOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "인라인 설정 패널 검증은 simulator에서 실행합니다.")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo"]

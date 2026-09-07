@@ -1756,6 +1756,8 @@ final class CameraCaptureController: ObservableObject {
         isLifecycleActive = false
         updateLocationService(active: false)
         isGraphRecoveryInProgress = false
+        // The cancelled startup no longer owns this generation, so its defer cannot release busy.
+        if isModeTransitioning { isBusy = false }
         isModeTransitioning = false
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
@@ -1811,6 +1813,8 @@ final class CameraCaptureController: ObservableObject {
         isLifecycleActive = false
         updateLocationService(active: false)
         isGraphRecoveryInProgress = false
+        // The cancelled startup no longer owns this generation, so its defer cannot release busy.
+        if isModeTransitioning { isBusy = false }
         isModeTransitioning = false
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
@@ -4373,6 +4377,7 @@ final class CameraCaptureController: ObservableObject {
             "operation_id": transitionOperation.map { String($0.id) } ?? "lifecycle",
             "resources_already_reset": String(resourcesAlreadyReset)
         ])
+        let pendingShutdown = shutdownTask
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
             startupTask = Task { [weak self] in
@@ -4383,6 +4388,8 @@ final class CameraCaptureController: ObservableObject {
                         if transitionOperation != nil { isBusy = false }
                     }
                 }
+                await pendingShutdown?.value
+                guard !Task.isCancelled else { return }
                 let previewsMultiPhoto = ProcessInfo.processInfo.arguments.contains(
                     "-ShotGuideUITestMultiPhotoReliability"
                 )
@@ -4558,7 +4565,6 @@ final class CameraCaptureController: ObservableObject {
         }
 #endif
         if !hasCompletedInitialCameraCheck { accessState = .checking }
-        let pendingShutdown = shutdownTask
         startupTask = Task { [weak self] in
             guard let self else { return }
             defer {

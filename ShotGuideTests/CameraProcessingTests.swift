@@ -105,6 +105,37 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testLUTPreviewUsesCaptureAngleWhenVideoDataHasNoPreviewLayer() async {
+        let service = CameraCaptureService()
+        let sensor = SensorUprightSnapshot(position: .back, deviceType: "fixture",
+            previewAngle: 0, captureAngle: 90, orientationEpoch: 7)
+        for override: Double? in [nil, 0, 90, 180, 270] {
+            await service.setVideoRotationAngle(90, usesHorizonLevelRotation: true,
+                sensorRotationOverrides: override.map { [.backWide: $0] } ?? [:])
+            let target = await service.orientationResolution(for: sensor)
+            let connectionAngle = await service.previewRotationAngle(for: sensor)
+            let expected = override ?? 90
+            XCTAssertEqual(connectionAngle, expected)
+            XCTAssertEqual(target.previewRotationDegrees, expected)
+            for applied in [0.0, 90.0, 180.0, 270.0] {
+                for mirrored in [false, true] {
+                    let remaining = CameraSensorDriver.resolvePreviewOrientation(target,
+                        appliedRotation: applied, appliedMirroring: mirrored)
+                    let expectedRotation = CameraSourceToDisplayTransform(
+                        rotationDegrees: (expected - applied) * (mirrored ? -1 : 1),
+                        mirrorsHorizontally: false).rotationDegrees
+                    XCTAssertEqual(remaining.previewRotationDegrees, expectedRotation)
+                    XCTAssertEqual(remaining.mirror, mirrored)
+                }
+            }
+        }
+        await service.setVideoRotationAngle(270, usesHorizonLevelRotation: false)
+        let lockedTarget = await service.orientationResolution(for: sensor)
+        let lockedConnection = await service.previewRotationAngle(for: sensor)
+        XCTAssertEqual(lockedTarget.previewRotationDegrees, 270)
+        XCTAssertEqual(lockedConnection, 270)
+    }
+
     func testMultiCamPreviewUsesLUTRendererInHardwareOnlyWhenSelected() {
         XCTAssertTrue(MultiCamPreviewView.softwarePreviewRequired(
             processingMode: .hardwareOnly,

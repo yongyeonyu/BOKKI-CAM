@@ -3598,7 +3598,7 @@ actor CameraCaptureService {
         driver.setPreviewOrientationTarget(orientationResolution(for: sensor))
     }
 
-    private func orientationResolution(
+    func orientationResolution(
         for sensor: SensorUprightSnapshot
     ) -> CameraOrientationResolution {
         let override = sensorRotationOverrides[sensorRole]
@@ -3609,7 +3609,7 @@ actor CameraCaptureService {
             physicalOrientation: physicalOrientation,
             previewRotationDegrees: override ?? (usesHorizonLevelRotation
                 && CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: currentSettings.mode)
-                ? sensor.previewAngle
+                ? sensor.captureAngle
                 : Double(videoRotationAngle)),
             captureRotationDegrees: override ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
@@ -3628,9 +3628,10 @@ actor CameraCaptureService {
         }
     }
 
-    private func previewRotationAngle(for sensor: SensorUprightSnapshot) -> Double {
+    // Pixel buffers have no preview layer: use the sensor-to-capture angle, not layer compensation.
+    func previewRotationAngle(for sensor: SensorUprightSnapshot) -> Double {
         sensorRotationOverrides[sensorRole]
-            ?? (usesHorizonLevelRotation ? sensor.previewAngle : Double(videoRotationAngle))
+            ?? (usesHorizonLevelRotation ? sensor.captureAngle : Double(videoRotationAngle))
     }
 
     private func prepareTimeLapseVideoDataOutput() throws {

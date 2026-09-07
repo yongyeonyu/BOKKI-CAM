@@ -455,6 +455,49 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(controller.isBusy)
     }
 
+    @MainActor
+    func testPHLUT9071ACancelledTransitionReleasesBusyBeforePhotoLUTAndControls() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo"),
+                          "Run with the Simulator demo test-host argument; no physical sensor claim.")
+        for suspend in [false, true] {
+            let controller = CameraCaptureController()
+            defer { controller.stop() }
+            controller.settings.mode = .creator
+            func waitForReady() async throws {
+                for _ in 0..<200 {
+                    if controller.accessState == .ready && controller.activeCaptureGraph != .none
+                        && !controller.isModeTransitioning && !controller.isBusy { return }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTFail("Camera did not release transition ownership")
+            }
+            controller.start()
+            try await waitForReady()
+            controller.setMode(.photo)
+            XCTAssertTrue(controller.isModeTransitioning)
+            XCTAssertTrue(controller.isBusy)
+            if suspend { controller.suspendForBackground() } else { controller.stop() }
+            XCTAssertFalse(controller.isModeTransitioning)
+            XCTAssertFalse(controller.isBusy, "Cancelled startup must release its busy state")
+            controller.start()
+            try await waitForReady()
+            for _ in 0..<200 where controller.availableLUTs.isEmpty {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let lut = try XCTUnwrap(controller.availableLUTs.first { !$0.isIdentity })
+            controller.selectLUT(lut.id)
+            XCTAssertEqual(controller.selectedLUTIdentifier, lut.id)
+            var zoomed = controller.settings
+            zoomed.zoomFactor = 2
+            controller.applySettings(zoomed)
+            XCTAssertEqual(controller.settings.zoomFactor, 2)
+            controller.setMode(.portrait)
+            XCTAssertEqual(controller.settings.mode, .portrait, "Mode must apply rather than defer forever")
+            try await waitForReady()
+            XCTAssertFalse(controller.isBusy)
+        }
+    }
+
     func testDualAspectStartupWaitsForIndependentLensDriversBeforeGraphIsPublished() {
         let configuration = DualAspectLensConfiguration(
             verticalLensID: "rear-wide",
