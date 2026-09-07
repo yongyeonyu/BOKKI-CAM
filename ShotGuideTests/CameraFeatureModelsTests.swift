@@ -1,4 +1,5 @@
 import AVFoundation
+import struct CameraContracts.MultiPhotoDimensions
 import AudioToolbox
 import CoreGraphics
 import CoreImage
@@ -34,6 +35,41 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testMPHRES0908PhotoOutputSizesPreserveNativeAndAspect() {
+        let native = [MultiPhotoDimensions(width: 640, height: 480),
+                      MultiPhotoDimensions(width: 4032, height: 3024)]
+        let sizes = MultiPhotoCaptureService.photoOutputDimensions(native: native)
+        XCTAssertEqual(sizes.map { "\($0.width)x\($0.height)" },
+                       ["640x480", "1280x960", "1920x1440", "2560x1920", "4032x3024"])
+        XCTAssertEqual(MultiPhotoCaptureService.photoOutputDimensions(native: [native[0]]), [native[0]])
+    }
+
+    func testMPHRES0908EncodedPhotoResizesAndPreservesOrientation() throws {
+        let image = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.6))
+            .cropped(to: CGRect(x: 0, y: 0, width: 2560, height: 1920))
+        let cgImage = try XCTUnwrap(CIContext().createCGImage(image, from: image.extent))
+        for type in [UTType.jpeg.identifier, UTType.heic.identifier] {
+            let data = NSMutableData()
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, cgImage, [kCGImagePropertyOrientation: 6] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let original = data as Data
+            let result = try MultiPhotoCaptureService.resizedPhotoData(original,
+                requested: .init(width: 1280, height: 960))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+            let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(decoded.width, 1280)
+            XCTAssertEqual(decoded.height, 960)
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+            XCTAssertEqual(properties[kCGImagePropertyOrientation as String] as? Int, 6)
+            XCTAssertEqual(result.dimensions, .init(width: 1280, height: 960))
+            XCTAssertEqual(try MultiPhotoCaptureService.resizedPhotoData(original,
+                requested: .init(width: 4032, height: 3024)).data, original)
+            XCTAssertEqual(try MultiPhotoCaptureService.resizedPhotoData(original,
+                requested: .init(width: 2560, height: 1920)).data, original)
+        }
+    }
+
     @MainActor
     func testEDGE0908OverlayUsesPhotoViewport() throws {
         let view = CameraAnalysisOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

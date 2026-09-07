@@ -292,6 +292,39 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("VID4K60-sensor-menu-defaults-to-maximum")
     }
 
+    func testMPHRES0908MultiPhotoOffersIntermediateResolutions() throws {
+        try XCTSkipIf(isSimulator, "Physical sensor resolution menu validation.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        menu.tap()
+        XCTAssertFalse(app.buttons["shotguide.sensorMenu.backWide.fps"].exists)
+        app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
+        let prefix = "shotguide.sensorMenu.backWide.resolution."
+        let original = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND value == %@", prefix, "Selected")).firstMatch
+        let originalID = original.exists ? original.identifier : nil
+        let hdOptions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix + "1280x"))
+        XCTAssertTrue(hdOptions.firstMatch.waitForExistence(timeout: 5))
+        for edge in [1920, 2560] {
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix + "\(edge)x")).firstMatch.exists)
+        }
+        let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+        XCTAssertTrue(options.contains { option in
+            let raw = option.identifier.replacingOccurrences(of: prefix, with: "")
+            return (Int(raw.split(separator: "x").first ?? "") ?? 0) > 2560
+        })
+        let hdID = hdOptions.firstMatch.identifier
+        app.buttons[hdID].tap()
+        menu.tap()
+        app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
+        XCTAssertEqual(app.buttons[hdID].value as? String, "Selected")
+        keepScreenshot("MPHRES0908-photo-resolution-options")
+        if let originalID { app.buttons[originalID].tap() }
+    }
+
     func testCAPMAX0908NormalVideoRecords4K60() throws {
         try XCTSkipIf(isSimulator, "실제 4K60 영상 트랙은 iPhone에서 판정합니다.")
         XCUIDevice.shared.orientation = .portrait

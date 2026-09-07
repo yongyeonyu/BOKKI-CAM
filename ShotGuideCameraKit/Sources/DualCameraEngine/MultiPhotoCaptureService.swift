@@ -5,6 +5,7 @@ import CameraCore
 import CameraMediaProcessing
 import CoreImage
 import Foundation
+import ImageIO
 import ImagePipeline
 import LUTKit
 
@@ -424,11 +425,63 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 ))
             }
         }
-        return Array(Set(dimensions)).sorted {
+        return Self.photoOutputDimensions(native: dimensions)
+    }
+
+    static func photoOutputDimensions(native dimensions: [MultiPhotoDimensions]) -> [MultiPhotoDimensions] {
+        var options = Set(dimensions)
+        for source in dimensions {
+            let longest = max(source.width, source.height)
+            for edge in [1280, 1920, 2560] where edge < longest {
+                let scale = Double(edge) / Double(longest)
+                options.insert(MultiPhotoDimensions(width: Int((Double(source.width) * scale).rounded()),
+                    height: Int((Double(source.height) * scale).rounded())))
+            }
+        }
+        return options.sorted {
             if $0.pixelCount != $1.pixelCount { return $0.pixelCount < $1.pixelCount }
             if $0.width != $1.width { return $0.width < $1.width }
             return $0.height < $1.height
         }
+    }
+
+    static func resizedPhotoData(_ data: Data, requested: MultiPhotoDimensions?) throws
+        -> (data: Data, dimensions: MultiPhotoDimensions) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              var metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = metadata[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = metadata[kCGImagePropertyPixelHeight as String] as? Int else {
+            throw MultiPhotoCaptureError.captureFailed("Invalid photo data")
+        }
+        let actual = MultiPhotoDimensions(width: width, height: height)
+        guard let requested, requested.width < width || requested.height < height,
+              requested.width <= width, requested.height <= height,
+              let type = CGImageSourceGetType(source),
+              ["public.jpeg", "public.heic", "public.heif"].contains(type as String) else {
+            return (data, actual)
+        }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: false,
+            kCGImageSourceThumbnailMaxPixelSize: max(requested.width, requested.height)
+        ] as CFDictionary) else { throw MultiPhotoCaptureError.captureFailed("Photo resize failed") }
+        metadata[kCGImagePropertyPixelWidth as String] = image.width
+        metadata[kCGImagePropertyPixelHeight as String] = image.height
+        if var exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+            exif[kCGImagePropertyExifPixelXDimension as String] = image.width
+            exif[kCGImagePropertyExifPixelYDimension as String] = image.height
+            metadata[kCGImagePropertyExifDictionary as String] = exif
+        }
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(encoded, type, 1, nil) else {
+            throw MultiPhotoCaptureError.captureFailed("Photo encoder unavailable")
+        }
+        metadata[kCGImageDestinationLossyCompressionQuality as String] = 0.95
+        CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw MultiPhotoCaptureError.captureFailed("Photo encoding failed")
+        }
+        return (encoded as Data, MultiPhotoDimensions(width: image.width, height: image.height))
     }
 
     /// Builds a calibration snapshot from public AVFoundation format/FOV data.
@@ -1432,6 +1485,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         var assets: [MultiPhotoAsset] = []
         var dataByAssetID: [String: Data] = [:]
+        var appliedDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
         for item in orderedCapturedPhotos {
             let assetID = "\(takeID)-\(item.role.rawValue)"
             assets.append(MultiPhotoAsset(
@@ -1445,15 +1499,22 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 hostTimestampDeltaNanoseconds: commonStart.offset(to: item.hostTimestamp),
                 orientationResolution: item.orientationResolution
             ))
-            dataByAssetID[assetID] = item.data
+            let requested = requestedPhotoDimensionsByRole[item.role] ?? requestedPhotoDimensions
+            do {
+                let output = try Self.resizedPhotoData(item.data, requested: requested)
+                dataByAssetID[assetID] = output.data
+                appliedDimensions[item.role] = output.dimensions
+            } catch {
+                // Preserve the captured image if encoding the smaller copy fails.
+                dataByAssetID[assetID] = item.data
+                appliedDimensions[item.role] = item.appliedPhotoDimensions
+                emit("photo_resize_failed", ["role": item.role.rawValue, "error": error.localizedDescription])
+            }
         }
-        let appliedDimensions = Dictionary(uniqueKeysWithValues: capturedPhotos.map {
-            ($0.role, $0.appliedPhotoDimensions)
-        })
         let adjustmentReasons: [MultiCameraRole: String] = Dictionary(uniqueKeysWithValues: capturedPhotos.compactMap { photo in
             let requested = self.requestedPhotoDimensionsByRole[photo.role] ?? requestedPhotoDimensions
             guard let requested else { return nil }
-            let applied = photo.appliedPhotoDimensions
+            let applied = appliedDimensions[photo.role] ?? photo.appliedPhotoDimensions
             guard applied != requested else { return nil }
             return (photo.role, "requested_dimensions_not_supported_by_sensor")
         })
@@ -4575,6 +4636,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
            }) {
             return exact
         }
+        if let requested, let larger = dimensions.first(where: {
+            Int($0.width) >= requested.width && Int($0.height) >= requested.height
+        }) { return larger }
         let maximumPixelCount = role.flatMap { maximumPhotoPixelCountsByRole[$0] } ?? maximumPixelCount
         guard let maximumPixelCount else { return dimensions.last }
         return dimensions.last(where: {
