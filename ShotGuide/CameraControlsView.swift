@@ -222,7 +222,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         .popover(
             isPresented: $isPresented,
             attachmentAnchor: .rect(.bounds),
-            arrowEdge: .bottom
+            arrowEdge: .top
         ) {
             CameraBoundedScrollContent(maxHeight: maxHeight) {
                 ForEach(options, id: \.self) { option in

@@ -254,3 +254,8 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 - `main@a2c4c2046454a0c18e4abe20f600c991f784e3c1` was signed and installed directly on the paired iPhone 14 Pro as `ShotGuide 1.0.0 (90704)`.
 - Code signing, install and launch exited 0. CoreDevice readback returned `builtByDeveloper=true`; the running ShotGuide process was PID `7097`.
 - This is a developer install, not a TestFlight-client install. Physical LUT orientation and touch behavior remain separate user checks.
+
+## MENPOS0908 — stacked sensor menu placement (2026-09-08)
+- Top stacked preview: bottom-right; lower preview: top-right, 4 pt inside visible bounds. MultiCam menu overlay uses the same safe-area extent as its UIKit preview. PiP and overlapping crop menu collision handling are preserved.
+- Layout popover opens below its trigger. No capture, format, color, or recording behavior changed.
+- Simulator UI r1: executed 2, passed 2, failed 0, skipped 0, exit 0. r2: executed 2, passed 2, failed 0, skipped 0, exit 0; includes five layout selections, downward option positions, and top/bottom menu containment. Results: build/validation/MENPOS0908/ui-r1.xcresult and ui-r2.xcresult. Demo frames do not establish physical camera rendering correctness.

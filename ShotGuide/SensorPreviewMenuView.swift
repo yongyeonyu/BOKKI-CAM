@@ -4,9 +4,9 @@ import AVFoundation
 enum SensorPreviewMenuLayout {
     static let coordinateSpace = "shotguide.camera.surface"
 
-    static func center(in frame: CGRect, maximumY: CGFloat?) -> CGPoint {
+    static func center(in frame: CGRect, maximumY: CGFloat?, atTop: Bool = false) -> CGPoint {
         let x = min(max(frame.maxX - 26, frame.minX + 22), frame.maxX - 22)
-        let y = min(max(frame.maxY - 26, frame.minY + 22), frame.maxY - 22)
+        let y = atTop ? frame.minY + 26 : min(max(frame.maxY - 26, frame.minY + 22), frame.maxY - 22)
         return CGPoint(x: x, y: maximumY.map { min(y, max(frame.minY + 22, $0 - 22)) } ?? y)
     }
 }
@@ -383,10 +383,11 @@ struct SensorPreviewFrameMenuOverlay: View {
     let frame: CGRect
     let menu: AnyView
     let maximumY: CGFloat?
+    var atTop: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
-            let center = SensorPreviewMenuLayout.center(in: frame, maximumY: maximumY)
+            let center = SensorPreviewMenuLayout.center(in: frame, maximumY: maximumY, atTop: atTop)
             let globalBounds = proxy.frame(in: .global)
             let triggerY = globalBounds.minY + center.y
             let arrowEdge = triggerY < globalBounds.midY ? Edge.top : .bottom

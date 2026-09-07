@@ -644,10 +644,13 @@ struct GuideEditorView: View {
                             if let frame = dualMenuFrames[pane] {
                                 SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
                                     menu: AnyView(sensorMenu(for: camera.dualSensorRole(for: pane), multiPane: pane)),
-                                    maximumY: sensorMenuMaximumY)
+                                    maximumY: sensorMenuMaximumY,
+                                    atTop: camera.dualPreviewConfiguration.mode != .pictureInPicture
+                                        && dualMenuFrames.values.contains { $0.maxY <= frame.minY + 1 })
                             }
                         }
                     }
+                    .ignoresSafeArea()
                     .zIndex(3)
                 }
 
@@ -658,13 +661,16 @@ struct GuideEditorView: View {
                     let verticalCenter = SensorPreviewMenuLayout.center(in: layout.verticalFrame, maximumY: sensorMenuMaximumY)
                     let menusOverlap = abs(horizontalCenter.x - verticalCenter.x) < 48
                         && abs(horizontalCenter.y - verticalCenter.y) < 48
+                        && layout.verticalFrame.intersects(layout.horizontalFrame)
                     ZStack {
                         SensorPreviewFrameMenuOverlay(frame: layout.verticalFrame,
                             menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .vertical), pane: .vertical)),
-                            maximumY: menusOverlap ? horizontalCenter.y - 26 : sensorMenuMaximumY)
+                            maximumY: menusOverlap ? horizontalCenter.y - 26 : sensorMenuMaximumY,
+                            atTop: layout.verticalFrame.minY >= layout.horizontalFrame.maxY - 1)
                         SensorPreviewFrameMenuOverlay(frame: layout.horizontalFrame,
                             menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .horizontal), pane: .horizontal)),
-                            maximumY: sensorMenuMaximumY)
+                            maximumY: sensorMenuMaximumY,
+                            atTop: layout.horizontalFrame.minY >= layout.verticalFrame.maxY - 1)
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)

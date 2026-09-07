@@ -64,6 +64,7 @@ final class ShotGuideUITests: XCTestCase {
             menu.tap()
             let choice = app.buttons["shotguide.camera.dual.layout.option.\(layoutID)"]
             XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            XCTAssertGreaterThanOrEqual(choice.frame.minY, menu.frame.maxY)
             choice.tap()
             XCTAssertTrue(menu.waitForExistence(timeout: 15))
         }
@@ -576,10 +577,12 @@ final class ShotGuideUITests: XCTestCase {
         assertMenu(horizontalMenu, inside: horizontalPreview)
         XCTAssertEqual(verticalMenu.frame.midY < horizontalMenu.frame.midY,
                        verticalPreview.frame.midY < horizontalPreview.frame.midY)
-        XCTAssertGreaterThan(
-            horizontalMenu.frame.midY,
-            horizontalPreview.frame.minY + horizontalMenu.frame.height
-        )
+        let topPreview = verticalPreview.frame.midY < horizontalPreview.frame.midY ? verticalPreview : horizontalPreview
+        let bottomPreview = verticalPreview.frame.midY < horizontalPreview.frame.midY ? horizontalPreview : verticalPreview
+        let topMenu = verticalPreview.frame.midY < horizontalPreview.frame.midY ? verticalMenu : horizontalMenu
+        let bottomMenu = verticalPreview.frame.midY < horizontalPreview.frame.midY ? horizontalMenu : verticalMenu
+        XCTAssertEqual(topMenu.frame.maxY, topPreview.frame.maxY - 4, accuracy: 2)
+        XCTAssertEqual(bottomMenu.frame.minY, bottomPreview.frame.minY + 4, accuracy: 2)
         keepScreenshot("DASPCT9071-dual-aspect-content-menus")
     }
 

@@ -701,3 +701,8 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Deep/strict code-sign verification, CoreDevice install, installed-app readback and launch all exited 0.
 - Device readback: `com.taption.shotguide`, build `90704`, `builtByDeveloper=true`; launched app PID `7097` and controls extension PID `7088`.
 - Evidence: `build/validation/PHLUT9071A/device-90704/`. This proves developer installation and launch only; physical LUT orientation, zoom touch, mode switching and saved-photo comparison still require on-device interaction.
+
+## MENPOS0908 — stacked sensor menu placement (2026-09-08)
+- Top stacked preview: bottom-right; lower preview: top-right, 4 pt inside visible bounds. MultiCam menu overlay uses the same safe-area extent as its UIKit preview. PiP and overlapping crop menu collision handling are preserved.
+- Layout popover opens below its trigger. No capture, format, color, or recording behavior changed.
+- Simulator UI r1: executed 2, passed 2, failed 0, skipped 0, exit 0. r2: executed 2, passed 2, failed 0, skipped 0, exit 0; includes five layout selections, downward option positions, and top/bottom menu containment. Results: build/validation/MENPOS0908/ui-r1.xcresult and ui-r2.xcresult. Demo frames do not establish physical camera rendering correctness.
