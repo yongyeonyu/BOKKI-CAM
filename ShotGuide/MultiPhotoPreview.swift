@@ -1564,15 +1564,12 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:))
         )
-        tap.delegate = context.coordinator
-        tap.cancelsTouchesInView = false
         let longPress = UILongPressGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleLongPress(_:))
         )
-        longPress.delegate = context.coordinator
-        longPress.cancelsTouchesInView = false
         longPress.minimumPressDuration = 0.45
+        tap.require(toFail: longPress)
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
         return view
@@ -1582,45 +1579,21 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
         context.coordinator.parent = self
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject {
         var parent: MultiPhotoInteractionView
-        private var longPressRecognized = false
 
         init(parent: MultiPhotoInteractionView) {
             self.parent = parent
         }
 
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            gestureRecognizer.view === otherGestureRecognizer.view
-                && ((gestureRecognizer is UITapGestureRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer)
-                    || (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UITapGestureRecognizer))
-        }
-
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
-            guard !longPressRecognized else { return }
             parent.onTap(normalizedPoint(gesture.location(in: view), in: view.bounds))
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            switch gesture.state {
-            case .began:
-                longPressRecognized = true
-                guard let view = gesture.view else { return }
-                parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
-            case .ended, .cancelled, .failed:
-                // Keep the guard through this touch-up cycle so a long press
-                // cannot also dispatch a focus tap when recognizers run
-                // simultaneously.
-                DispatchQueue.main.async { [weak self] in
-                    self?.longPressRecognized = false
-                }
-            default:
-                break
-            }
+            guard gesture.state == .began, let view = gesture.view else { return }
+            parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
         }
 
         private func normalizedPoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {

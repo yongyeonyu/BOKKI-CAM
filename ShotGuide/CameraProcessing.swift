@@ -1634,12 +1634,14 @@ actor DualAspectVideoProcessor {
         sourceURL: URL,
         verticalResolution: CaptureVideoResolution = .hd1080,
         horizontalResolution: CaptureVideoResolution = .hd1080,
+        verticalFrameRate: Double = 0,
+        horizontalFrameRate: Double = 0,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         verticalMirrored: Bool = false,
         horizontalMirrored: Bool = false,
-        verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
-        horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown,
+        verticalOrientation: CameraPhysicalOrientation = .portrait,
+        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString
@@ -1667,6 +1669,7 @@ actor DualAspectVideoProcessor {
             presentationRotationDegrees: verticalOrientation.modeTextRotationAngle
                 - CameraPhysicalOrientation.portrait.modeTextRotationAngle,
             mirrored: verticalMirrored,
+            outputFrameRate: verticalFrameRate,
             outputURL: verticalURL,
             metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
         )
@@ -1680,6 +1683,7 @@ actor DualAspectVideoProcessor {
             presentationRotationDegrees: horizontalOrientation.modeTextRotationAngle
                 - CameraPhysicalOrientation.landscapeRight.modeTextRotationAngle,
             mirrored: horizontalMirrored,
+            outputFrameRate: horizontalFrameRate,
             outputURL: horizontalURL,
             metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
         )
@@ -1756,6 +1760,7 @@ actor DualAspectVideoProcessor {
         center: CGPoint,
         presentationRotationDegrees: Double = 0,
         mirrored: Bool = false,
+        outputFrameRate: Double = 0,
         outputURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> DualAspectDerivative {
@@ -1830,10 +1835,9 @@ actor DualAspectVideoProcessor {
         let videoComposition = AVMutableVideoComposition()
         videoComposition.instructions = [instruction]
         videoComposition.renderSize = outputSize
-        videoComposition.frameDuration = CMTime(
-            value: 1,
-            timescale: max(1, CMTimeScale(nominalFrameRate.rounded()))
-        )
+        let sourceFPS = max(1, Double(nominalFrameRate))
+        let exportFPS = outputFrameRate > 0 ? min(outputFrameRate, sourceFPS) : sourceFPS
+        videoComposition.frameDuration = CMTime(seconds: 1 / exportFPS, preferredTimescale: 60_000)
 
         guard let exporter = AVAssetExportSession(
             asset: composition,

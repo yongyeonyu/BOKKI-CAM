@@ -105,6 +105,130 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testMultiCamPreviewUsesLUTRendererInHardwareOnlyWhenSelected() {
+        XCTAssertTrue(MultiCamPreviewView.softwarePreviewRequired(
+            processingMode: .hardwareOnly,
+            hasLUT: true
+        ))
+        XCTAssertFalse(MultiCamPreviewView.softwarePreviewRequired(
+            processingMode: .hardwareOnly,
+            hasLUT: false
+        ))
+        XCTAssertTrue(MultiCamPreviewView.softwarePreviewRequired(
+            processingMode: .softwareAndHardware,
+            hasLUT: false
+        ))
+    }
+
+    func testDualAspectRotationMapsToExistingPaneOrientationContract() throws {
+        let defaults = DualAspectPreviewConfiguration()
+        XCTAssertEqual(defaults.orientation(for: .vertical), .portrait)
+        XCTAssertEqual(defaults.orientation(for: .horizontal), .landscapeRight)
+        let encodedBaseline = Data(
+            #"{"verticalOrientation":"portrait","horizontalOrientation":"landscapeRight"}"#.utf8
+        )
+        let decodedBaseline = try JSONDecoder().decode(
+            DualAspectPreviewConfiguration.self,
+            from: encodedBaseline
+        )
+        XCTAssertEqual(decodedBaseline.orientation(for: .vertical), .portrait)
+        XCTAssertEqual(decodedBaseline.orientation(for: .horizontal), .landscapeRight)
+
+        let panes: [DualAspectPreviewPane] = [.vertical, .horizontal]
+        for pane in panes {
+            XCTAssertNil(CameraSensorRotation.automatic.dualAspectPhysicalOrientation(for: pane))
+        }
+        XCTAssertEqual(
+            CameraSensorRotation.zero.dualAspectPhysicalOrientation(for: .vertical),
+            .portrait
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.zero.dualAspectPhysicalOrientation(for: .horizontal),
+            .landscapeRight
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.ninety.dualAspectPhysicalOrientation(for: .vertical),
+            .landscapeLeft
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.ninety.dualAspectPhysicalOrientation(for: .horizontal),
+            .portrait
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.oneEighty.dualAspectPhysicalOrientation(for: .vertical),
+            .portraitUpsideDown
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.oneEighty.dualAspectPhysicalOrientation(for: .horizontal),
+            .landscapeLeft
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.twoSeventy.dualAspectPhysicalOrientation(for: .vertical),
+            .landscapeRight
+        )
+        XCTAssertEqual(
+            CameraSensorRotation.twoSeventy.dualAspectPhysicalOrientation(for: .horizontal),
+            .portraitUpsideDown
+        )
+
+        let rotations: [CameraSensorRotation] = [.zero, .ninety, .oneEighty, .twoSeventy]
+        let normalized: (Double) -> Double = { value in
+            let remainder = value.truncatingRemainder(dividingBy: 360)
+            return remainder >= 0 ? remainder : remainder + 360
+        }
+        for rotation in rotations {
+            let vertical = try XCTUnwrap(rotation.dualAspectPhysicalOrientation(for: .vertical))
+            let horizontal = try XCTUnwrap(rotation.dualAspectPhysicalOrientation(for: .horizontal))
+            let verticalOffset = vertical.modeTextRotationAngle
+                - CameraPhysicalOrientation.portrait.modeTextRotationAngle
+            let horizontalOffset = horizontal.modeTextRotationAngle
+                - CameraPhysicalOrientation.landscapeRight.modeTextRotationAngle
+            let normalizedVertical = normalized(verticalOffset)
+            let normalizedHorizontal = normalized(horizontalOffset)
+            XCTAssertEqual(normalizedVertical, normalizedHorizontal, accuracy: 0.001)
+            XCTAssertEqual(normalizedVertical, try XCTUnwrap(rotation.uprightRotationDegrees), accuracy: 0.001)
+        }
+    }
+
+    func testMultiCamPiPOutputAspectUsesRotatedDimensionsAndPreservesCircle() {
+        let landscape = CGSize(width: 1_920, height: 1_080)
+        XCTAssertEqual(
+            MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
+                sourceSize: landscape,
+                rotationAngle: 0
+            )!,
+            16.0 / 9.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
+                sourceSize: landscape,
+                rotationAngle: 90
+            )!,
+            9.0 / 16.0,
+            accuracy: 0.0001
+        )
+
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let normalized = MultiCamPreviewNormalizedRect(
+            x: 0.78, y: 0.78, width: 0.40, height: 0.30
+        )
+        let portraitFrame = normalized.resolvedPiP(
+            in: bounds,
+            mask: .roundedRectangle,
+            outputAspectRatio: 9.0 / 16.0
+        )
+        XCTAssertEqual(portraitFrame.width / portraitFrame.height, 9.0 / 16.0, accuracy: 0.0001)
+        XCTAssertTrue(bounds.insetBy(dx: 12, dy: 12).contains(portraitFrame))
+
+        let circleFrame = normalized.resolvedPiP(
+            in: bounds,
+            mask: .circle,
+            outputAspectRatio: 9.0 / 16.0
+        )
+        XCTAssertEqual(circleFrame.width, circleFrame.height, accuracy: 0.0001)
+    }
+
     func testSensorRAWReviewRequiresAppleProRAWDNGResult() {
         XCTAssertTrue(SensorRAWReviewRenderer.shouldRender(
             codec: .raw,
@@ -134,7 +258,9 @@ final class CameraProcessingTests: XCTestCase {
         let rotation = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
         let audioURL = directory.appendingPathComponent("tone.wav")
         try makeWAV(at: audioURL, duration: 0.1)
-        let audioTracks = try await AVURLAsset(url: audioURL).loadTracks(withMediaType: .audio)
+        let audioAsset = AVURLAsset(url: audioURL)
+        defer { withExtendedLifetime(audioAsset) {} }
+        let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
         let sourceAudio = try XCTUnwrap(audioTracks.first)
         for mixedSize in [false, true] {
             let first = directory.appendingPathComponent("first-\(mixedSize).mov")
@@ -391,7 +517,7 @@ final class CameraProcessingTests: XCTestCase {
         )
         XCTAssertEqual(serious.level, .limiting)
         XCTAssertFalse(serious.shouldPresentWarning)
-        XCTAssertEqual(serious.statusTitle, "제한 중")
+        XCTAssertEqual(serious.statusTitle, "Limited")
         XCTAssertEqual(serious.statusSymbolName, "arrow.down.right.circle.fill")
 
         let criticalHealth = CameraResourceHealth.evaluate(
@@ -400,7 +526,7 @@ final class CameraProcessingTests: XCTestCase {
             thermalStateOverride: "critical"
         )
         XCTAssertTrue(criticalHealth.shouldPresentWarning)
-        XCTAssertEqual(criticalHealth.statusTitle, "위험")
+        XCTAssertEqual(criticalHealth.statusTitle, "Critical")
         XCTAssertEqual(criticalHealth.statusSymbolName, "exclamationmark.triangle.fill")
 
         let criticalMemory = RuntimeResourceSnapshot(
@@ -432,7 +558,7 @@ final class CameraProcessingTests: XCTestCase {
             ),
             thermalStateOverride: "unknown"
         )
-        XCTAssertEqual(unknownThermalCriticalMemory.statusTitle, "위험")
+        XCTAssertEqual(unknownThermalCriticalMemory.statusTitle, "Critical")
         XCTAssertEqual(
             unknownThermalCriticalMemory.statusSymbolName,
             "exclamationmark.triangle.fill"
@@ -1373,7 +1499,9 @@ final class CameraProcessingTests: XCTestCase {
         let result = try await DualAspectVideoProcessor().process(
             sourceURL: sourceURL,
             verticalResolution: CaptureVideoResolution(width: 320, height: 240),
-            horizontalResolution: CaptureVideoResolution(width: 480, height: 270)
+            horizontalResolution: CaptureVideoResolution(width: 480, height: 270),
+            verticalFrameRate: 12,
+            horizontalFrameRate: 24
         )
         defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
 
@@ -1391,6 +1519,16 @@ final class CameraProcessingTests: XCTestCase {
             expectedWidth: 480,
             expectedHeight: 270
         )
+        let verticalAsset = AVURLAsset(url: result.vertical.fileURL)
+        let horizontalAsset = AVURLAsset(url: result.horizontal.fileURL)
+        let verticalTracks = try await verticalAsset.loadTracks(withMediaType: .video)
+        let horizontalTracks = try await horizontalAsset.loadTracks(withMediaType: .video)
+        let verticalTrack = try XCTUnwrap(verticalTracks.first)
+        let horizontalTrack = try XCTUnwrap(horizontalTracks.first)
+        let verticalFPS = try await verticalTrack.load(.nominalFrameRate)
+        let horizontalFPS = try await horizontalTrack.load(.nominalFrameRate)
+        XCTAssertEqual(verticalFPS, 12.0, accuracy: 0.5)
+        XCTAssertEqual(horizontalFPS, 24.0, accuracy: 0.5)
     }
 
     func testUnusedAudioCompanionMovieContainsBlackVideoAndLosslessPCM() async throws {

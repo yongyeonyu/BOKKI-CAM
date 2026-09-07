@@ -19,6 +19,10 @@ private struct SensorPreviewMenuMinimumYKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
 
+private struct SensorPreviewMenuArrowEdgeKey: EnvironmentKey {
+    static let defaultValue: Edge = .bottom
+}
+
 extension EnvironmentValues {
     var sensorPreviewMenuMaximumY: CGFloat? {
         get { self[SensorPreviewMenuMaximumYKey.self] }
@@ -28,6 +32,11 @@ extension EnvironmentValues {
     var sensorPreviewMenuMinimumY: CGFloat? {
         get { self[SensorPreviewMenuMinimumYKey.self] }
         set { self[SensorPreviewMenuMinimumYKey.self] = newValue }
+    }
+
+    var sensorPreviewMenuArrowEdge: Edge {
+        get { self[SensorPreviewMenuArrowEdgeKey.self] }
+        set { self[SensorPreviewMenuArrowEdgeKey.self] = newValue }
     }
 }
 
@@ -67,6 +76,7 @@ struct SensorPreviewMenuView: View {
     let selectedFrameRateID: String?
     let rotationOptions: [SensorPreviewMenuOption]
     let selectedRotationID: String?
+    var appliedStatus: String? = nil
     let showsFrameRate: Bool
     let onSensorSelected: (String) -> Void
     let onResolutionSelected: (String) -> Void
@@ -75,6 +85,7 @@ struct SensorPreviewMenuView: View {
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
+    @Environment(\.sensorPreviewMenuArrowEdge) private var arrowEdge
 
     var body: some View {
         Button {
@@ -94,7 +105,7 @@ struct SensorPreviewMenuView: View {
         .popover(
             isPresented: $isPresented,
             attachmentAnchor: .rect(.bounds),
-            arrowEdge: .bottom
+            arrowEdge: arrowEdge
         ) {
             ScrollView {
                 menuPage
@@ -112,6 +123,13 @@ struct SensorPreviewMenuView: View {
         switch page {
         case .root:
             VStack(spacing: 0) {
+                if let appliedStatus {
+                    Text(appliedStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                        .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).applied")
+                }
                 categoryButton("Sensor", identifier: "sensor", page: .sensor, enabled: !sensorOptions.isEmpty)
                 categoryButton(
                     cameraUIString("camera.menu.resolution"),
@@ -314,9 +332,16 @@ struct SensorPreviewFrameMenuOverlay: View {
     let maximumY: CGFloat?
 
     var body: some View {
-        let center = SensorPreviewMenuLayout.center(in: frame, maximumY: maximumY)
-        menu
-            .frame(width: 44, height: 44)
-            .position(center)
+        GeometryReader { proxy in
+            let center = SensorPreviewMenuLayout.center(in: frame, maximumY: maximumY)
+            let globalBounds = proxy.frame(in: .global)
+            let triggerY = globalBounds.minY + center.y
+            let arrowEdge = triggerY < globalBounds.midY ? Edge.top : .bottom
+            menu
+                .environment(\.sensorPreviewMenuArrowEdge, arrowEdge)
+                .frame(width: 44, height: 44)
+                .position(center)
+                .zIndex(20)
+        }
     }
 }

@@ -453,6 +453,7 @@ struct DualCaptureTakeReadback: Equatable, Sendable {
 struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
     let resolution: CaptureVideoResolution
     let frameRate: Double
+    let mainPane: DualCaptureCameraSide
     let frontResolution: CaptureVideoResolution?
     let frontFrameRate: Double?
     let backResolution: CaptureVideoResolution?
@@ -467,6 +468,7 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case resolution
         case frameRate
+        case mainPane
         case frontResolution
         case frontFrameRate
         case backResolution
@@ -491,10 +493,12 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
         performancePolicy: VideoPerformancePolicy = .automatic,
         encodingQuality: VideoEncodingQualityFloor = .high,
         encoderTopology: DualEncoderTopology = .automatic,
-        processingMode: MultiCamProcessingMode = .hardwareOnly
+        processingMode: MultiCamProcessingMode = .hardwareOnly,
+        mainPane: DualCaptureCameraSide = .back
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
+        self.mainPane = mainPane
         self.frontResolution = frontResolution
         self.frontFrameRate = frontFrameRate
         self.backResolution = backResolution
@@ -522,7 +526,8 @@ struct DualCaptureVideoConfiguration: Codable, Hashable, Sendable {
             encodingQuality: try values.decode(VideoEncodingQualityFloor.self, forKey: .encodingQuality),
             encoderTopology: try values.decode(DualEncoderTopology.self, forKey: .encoderTopology),
             processingMode: try values.decodeIfPresent(MultiCamProcessingMode.self, forKey: .processingMode)
-                ?? .hardwareOnly
+                ?? .hardwareOnly,
+            mainPane: try values.decodeIfPresent(DualCaptureCameraSide.self, forKey: .mainPane) ?? .back
         )
     }
 
@@ -571,6 +576,7 @@ struct MultiCamFormatPlanKey: Hashable, Sendable {
     let codec: CaptureVideoCodec
     let hdrEnabled: Bool
     let processingMode: MultiCamProcessingMode
+    let mainPane: DualCaptureCameraSide
 
     init(
         frontDeviceID: String,
@@ -590,6 +596,7 @@ struct MultiCamFormatPlanKey: Hashable, Sendable {
         self.codec = configuration.codec
         self.hdrEnabled = configuration.hdrEnabled
         self.processingMode = configuration.processingMode
+        self.mainPane = configuration.mainPane
     }
 }
 
@@ -859,7 +866,7 @@ struct DualCaptureAudioStoragePlan: Equatable, Sendable {
     }
 }
 
-private enum DualCaptureAudioAppendResult: String {
+enum DualCaptureAudioAppendResult: String {
     case queued
     case accepted
     case dropped
@@ -1403,12 +1410,12 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
     }
 
-    fileprivate func appendAudio(
+    func appendAudio(
         _ sampleBuffer: CMSampleBuffer,
         routeID: String
     ) -> DualCaptureAudioAppendResult {
         lock.lock()
-        guard acceptsSamples, !didFinish, startupError == nil,
+        guard !didFinish, startupError == nil,
               audioRoutes.contains(where: { $0.routeID == routeID }),
               let timestamp = sampleTimestamp(sampleBuffer) else {
             lock.unlock()
@@ -1702,6 +1709,30 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let backWriter = try AVAssetWriter(outputURL: backSegmentURL, fileType: .mov)
             let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
             let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
+            let frontOutputWidth = recordingConfiguration?.front.map { descriptor in
+                descriptor.width > 0
+                    ? min(descriptor.width, Int(frontDimensions.width))
+                    : Int(frontDimensions.width)
+            } ?? Int(frontDimensions.width)
+            let frontOutputHeight = recordingConfiguration?.front.map { descriptor in
+                descriptor.height > 0
+                    ? min(descriptor.height, Int(frontDimensions.height))
+                    : Int(frontDimensions.height)
+            } ?? Int(frontDimensions.height)
+            let backOutputWidth = recordingConfiguration?.back.map { descriptor in
+                descriptor.width > 0
+                    ? min(descriptor.width, Int(backDimensions.width))
+                    : Int(backDimensions.width)
+            } ?? Int(backDimensions.width)
+            let backOutputHeight = recordingConfiguration?.back.map { descriptor in
+                descriptor.height > 0
+                    ? min(descriptor.height, Int(backDimensions.height))
+                    : Int(backDimensions.height)
+            } ?? Int(backDimensions.height)
+            let frontNeedsResize = Int(frontDimensions.width) != frontOutputWidth
+                || Int(frontDimensions.height) != frontOutputHeight
+            let backNeedsResize = Int(backDimensions.width) != backOutputWidth
+                || Int(backDimensions.height) != backOutputHeight
             let minimumAggregateBitsPerSecond =
                 DualCaptureBitratePlanner.minimumStreamBitsPerSecond * 2
             let storageAggregateLimit = storageBudget.maximumVideoBitsPerSecond.map {
@@ -1712,9 +1743,15 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 storageAggregateLimit ?? DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
             )
             let bitratePlan = DualCaptureBitratePlanner.plan(
-                frontDimensions: frontDimensions,
+                frontDimensions: CMVideoDimensions(
+                    width: Int32(frontOutputWidth),
+                    height: Int32(frontOutputHeight)
+                ),
                 frontFrameRate: frontFrameRate,
-                backDimensions: backDimensions,
+                backDimensions: CMVideoDimensions(
+                    width: Int32(backOutputWidth),
+                    height: Int32(backOutputHeight)
+                ),
                 backFrameRate: backFrameRate,
                 codec: videoCodec,
                 bitrateMultiplier: bitrateMultiplier,
@@ -1724,14 +1761,14 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 bitratePlan.appliedFrontBitsPerSecond + bitratePlan.appliedBackBitsPerSecond
             appliedVideoBitsPerSecond = appliedAggregateBitsPerSecond
             let frontProfile = DualCaptureSegmentProfile(
-                width: Int(frontDimensions.width),
-                height: Int(frontDimensions.height),
+                width: frontOutputWidth,
+                height: frontOutputHeight,
                 frameRate: frontFrameRate,
                 videoBitsPerSecond: bitratePlan.appliedFrontBitsPerSecond
             )
             let backProfile = DualCaptureSegmentProfile(
-                width: Int(backDimensions.width),
-                height: Int(backDimensions.height),
+                width: backOutputWidth,
+                height: backOutputHeight,
                 frameRate: backFrameRate,
                 videoBitsPerSecond: bitratePlan.appliedBackBitsPerSecond
             )
@@ -1775,44 +1812,100 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 "prioritize_encoding_speed": String(bitratePlan.wasConstrained)
             ])
             frontWriter.metadata = frontMetadataSnapshot?.addingMediaFields([
-                "width": String(frontDimensions.width),
-                "height": String(frontDimensions.height),
+                "width": String(frontOutputWidth),
+                "height": String(frontOutputHeight),
                 "frameRate": String(frontFrameRate)
             ]).quickTimeMetadataItems ?? []
             backWriter.metadata = backMetadataSnapshot?.addingMediaFields([
-                "width": String(backDimensions.width),
-                "height": String(backDimensions.height),
+                "width": String(backOutputWidth),
+                "height": String(backOutputHeight),
                 "frameRate": String(backFrameRate)
             ]).quickTimeMetadataItems ?? []
             createdWriters.append(contentsOf: [frontWriter, backWriter])
-            let frontInput = AVAssetWriterInput(
-                mediaType: .video,
-                outputSettings: videoSettings(
-                    for: frontFormat,
-                    frameRate: frontFrameRate,
-                    bitRate: bitratePlan.appliedFrontBitsPerSecond,
-                    prioritizeEncodingSpeed: bitratePlan.wasConstrained
-                ),
-                sourceFormatHint: frontFormat
-            )
-            let backInput = AVAssetWriterInput(
-                mediaType: .video,
-                outputSettings: videoSettings(
-                    for: backFormat,
-                    frameRate: backFrameRate,
-                    bitRate: bitratePlan.appliedBackBitsPerSecond,
-                    prioritizeEncodingSpeed: bitratePlan.wasConstrained
-                ),
-                sourceFormatHint: backFormat
-            )
+            let frontInput: AVAssetWriterInput
+            let frontPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+            if frontNeedsResize {
+                let input = AVAssetWriterInput(
+                    mediaType: .video,
+                    outputSettings: videoSettings(
+                        for: frontFormat,
+                        frameRate: frontFrameRate,
+                        bitRate: bitratePlan.appliedFrontBitsPerSecond,
+                        prioritizeEncodingSpeed: bitratePlan.wasConstrained,
+                        outputWidth: frontOutputWidth,
+                        outputHeight: frontOutputHeight
+                    )
+                )
+                frontPixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+                    assetWriterInput: input,
+                    sourcePixelBufferAttributes: [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                        kCVPixelBufferWidthKey as String: frontOutputWidth,
+                        kCVPixelBufferHeightKey as String: frontOutputHeight,
+                        kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                    ]
+                )
+                frontInput = input
+            } else {
+                frontInput = AVAssetWriterInput(
+                    mediaType: .video,
+                    outputSettings: videoSettings(
+                        for: frontFormat,
+                        frameRate: frontFrameRate,
+                        bitRate: bitratePlan.appliedFrontBitsPerSecond,
+                        prioritizeEncodingSpeed: bitratePlan.wasConstrained
+                    ),
+                    sourceFormatHint: frontFormat
+                )
+                frontPixelBufferAdaptor = nil
+            }
+            let backInput: AVAssetWriterInput
+            let backPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+            if backNeedsResize {
+                let input = AVAssetWriterInput(
+                    mediaType: .video,
+                    outputSettings: videoSettings(
+                        for: backFormat,
+                        frameRate: backFrameRate,
+                        bitRate: bitratePlan.appliedBackBitsPerSecond,
+                        prioritizeEncodingSpeed: bitratePlan.wasConstrained,
+                        outputWidth: backOutputWidth,
+                        outputHeight: backOutputHeight
+                    )
+                )
+                backPixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+                    assetWriterInput: input,
+                    sourcePixelBufferAttributes: [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                        kCVPixelBufferWidthKey as String: backOutputWidth,
+                        kCVPixelBufferHeightKey as String: backOutputHeight,
+                        kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                    ]
+                )
+                backInput = input
+            } else {
+                backInput = AVAssetWriterInput(
+                    mediaType: .video,
+                    outputSettings: videoSettings(
+                        for: backFormat,
+                        frameRate: backFrameRate,
+                        bitRate: bitratePlan.appliedBackBitsPerSecond,
+                        prioritizeEncodingSpeed: bitratePlan.wasConstrained
+                    ),
+                    sourceFormatHint: backFormat
+                )
+                backPixelBufferAdaptor = nil
+            }
             frontInput.transform = Self.videoTransform(
                 angle: frontVideoRotationAngle,
-                format: frontFormat,
+                width: CGFloat(frontOutputWidth),
+                height: CGFloat(frontOutputHeight),
                 mirror: frontVideoMirrored
             )
             backInput.transform = Self.videoTransform(
                 angle: backVideoRotationAngle,
-                format: backFormat,
+                width: CGFloat(backOutputWidth),
+                height: CGFloat(backOutputHeight),
                 mirror: backVideoMirrored
             )
             frontInput.expectsMediaDataInRealTime = true
@@ -1915,8 +2008,8 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             self.backAudioInput = backAudioInput
             self.frontAudioFormatDescription = frontAudioFormatDescription
             self.backAudioFormatDescription = backAudioFormatDescription
-            self.frontPixelBufferAdaptor = nil
-            self.backPixelBufferAdaptor = nil
+            self.frontPixelBufferAdaptor = frontPixelBufferAdaptor
+            self.backPixelBufferAdaptor = backPixelBufferAdaptor
             self.frontSegmentStart = epoch
             self.backSegmentStart = epoch
             self.frontSegmentIndex = 0
@@ -1936,6 +2029,8 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 appendVideoIfAtOrAfterEpoch(
                     sample,
                     to: self.frontInput,
+                    adaptor: self.frontPixelBufferAdaptor,
+                    profile: self.frontSegmentProfile,
                     epoch: epoch,
                     side: .front
                 )
@@ -1944,6 +2039,8 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 appendVideoIfAtOrAfterEpoch(
                     sample,
                     to: self.backInput,
+                    adaptor: self.backPixelBufferAdaptor,
+                    profile: self.backSegmentProfile,
                     epoch: epoch,
                     side: .back
                 )
@@ -2059,21 +2156,17 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     private func appendVideoLocked(
         _ sampleBuffer: CMSampleBuffer,
-        to input: AVAssetWriterInput?
+        to input: AVAssetWriterInput?,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor? = nil,
+        profile: DualCaptureSegmentProfile? = nil
     ) -> Bool {
         videoAppendAttempts += 1
-        let result: VideoAppendResult
-        if let input {
-            if !input.isReadyForMoreMediaData {
-                result = .rejected("input_not_ready")
-            } else {
-                result = input.append(sampleBuffer)
-                    ? .accepted
-                    : .rejected("sample_buffer_append_failed")
-            }
-        } else {
-            result = .rejected("missing_video_input")
-        }
+        let result = appendVideoSample(
+            sampleBuffer,
+            to: input,
+            adaptor: adaptor,
+            profile: profile
+        )
         switch result {
         case .accepted:
             return true
@@ -2988,7 +3081,7 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return false
         }
         lock.lock()
-        let canAppend = acceptsSamples && !didFinish && startupError == nil
+        let canAppend = !didFinish && startupError == nil
         lock.unlock()
         guard canAppend else { return false }
         let accepted = input.isReadyForMoreMediaData && input.append(sampleBuffer)
@@ -3002,11 +3095,18 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private func appendVideoIfAtOrAfterEpoch(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor?,
+        profile: DualCaptureSegmentProfile?,
         epoch: CMTime,
         side: DualCaptureCameraSide
     ) {
         guard let timestamp = sampleTimestamp(sampleBuffer), timestamp >= epoch else { return }
-        guard appendVideoLocked(sampleBuffer, to: input) else { return }
+        guard appendVideoLocked(
+            sampleBuffer,
+            to: input,
+            adaptor: adaptor,
+            profile: profile
+        ) else { return }
         recordAcceptedVideoLocked(side: side, timestamp: timestamp)
     }
 
@@ -3339,7 +3439,7 @@ actor MultiCamCaptureService {
     private var frontAudioRouteID: String?
     private var backAudioRouteID: String?
     private var audioWaveformMeter: AudioWaveformMeter?
-    private var delegates: [DualCaptureSampleBufferDelegate] = []
+    private var delegates: [NSObject] = []
     private var recorder: DualCaptureRecordingCoordinator?
     private var configured = false
     private var isRecording = false
@@ -3347,11 +3447,14 @@ actor MultiCamCaptureService {
     private var appliedVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     private var formatPlanCache = MultiCamFormatPlanCache()
     private var lastFormatPlanCacheHit = false
+    private var requestedFrontDeviceID: String?
     private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
     private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
+    private var frontRotationOverride: Double?
+    private var backRotationOverride: Double?
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var receivedMemoryWarning = false
@@ -3378,10 +3481,8 @@ actor MultiCamCaptureService {
             }
             layer.setSessionWithNoConnection(session)
         }
-        for (layer, position) in [(frontLayer, AVCaptureDevice.Position.front), (backLayer, .back)] {
-            guard let input = session.inputs
-                .compactMap({ $0 as? AVCaptureDeviceInput })
-                .first(where: { $0.device.position == position }),
+        for (layer, input) in [(frontLayer, frontInput), (backLayer, backInput)] {
+            guard let input,
                   let port = input.ports.first(where: { $0.mediaType == .video }) else { continue }
             let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
             guard session.canAddConnection(connection) else { continue }
@@ -3389,6 +3490,12 @@ actor MultiCamCaptureService {
             addedConnections.append(connection)
         }
         return addedConnections
+    }
+
+    /// Logical slots are independent from AVCaptureDevice.Position. This
+    /// keeps preview attachment correct for rear/rear and shared-input pairs.
+    func configuredDeviceIDs() -> (front: String?, back: String?) {
+        (frontInput?.device.uniqueID, backInput?.device.uniqueID)
     }
 
     func detachPreviewConnections(
@@ -3419,23 +3526,35 @@ actor MultiCamCaptureService {
         }
     }
 
-    func capabilityReport() -> DualCaptureCapabilityReport {
-        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
-        let front = frontInput?.device ?? discovery.front
-        let back = backInput?.device ?? discovery.back
+    func capabilityReport(
+        frontDeviceID: String? = nil,
+        backDeviceID: String? = nil
+    ) -> DualCaptureCapabilityReport {
+        let explicitDeviceSelection = frontDeviceID != nil || backDeviceID != nil
+        let discovery = discoverCameraPair(
+            preferredFrontDeviceID: frontDeviceID ?? requestedFrontDeviceID,
+            preferredBackDeviceID: backDeviceID ?? requestedBackDeviceID
+        )
+        let front = explicitDeviceSelection ? discovery.front : frontInput?.device ?? discovery.front
+        let back = explicitDeviceSelection ? discovery.back : backInput?.device ?? discovery.back
         let frontVideoCapability = front.map(Self.streamCapability)
         let backVideoCapability = back.map(Self.streamCapability)
         let canAddOutputs = (front != nil && back != nil)
             && (configured || (session.canAddOutput(frontOutput) && session.canAddOutput(backOutput)))
-        let base = DualCaptureSupportPolicy.evaluate(
-            isMultiCamSupported: AVCaptureMultiCamSession.isMultiCamSupported,
-            hasFrontCamera: discovery.devices.contains { $0.position == .front },
-            hasBackCamera: discovery.devices.contains { $0.position == .back },
-            canAddIndependentOutputs: canAddOutputs,
-            supportsAudio: CameraHardwareDiscovery.defaultAudioDevice() != nil,
-            hardwareCost: configured ? session.hardwareCost : nil,
-            systemPressureCost: configured ? session.systemPressureCost : nil
-        )
+        let base: DualCaptureCapabilityReport
+        if !discovery.isSupportedPair {
+            base = .unavailable("선택한 MultiCam 센서 조합은 동시에 사용할 수 없습니다.")
+        } else {
+            base = DualCaptureSupportPolicy.evaluate(
+                isMultiCamSupported: AVCaptureMultiCamSession.isMultiCamSupported,
+                hasFrontCamera: front != nil,
+                hasBackCamera: back != nil,
+                canAddIndependentOutputs: canAddOutputs,
+                supportsAudio: CameraHardwareDiscovery.defaultAudioDevice() != nil,
+                hardwareCost: configured ? session.hardwareCost : nil,
+                systemPressureCost: configured ? session.systemPressureCost : nil
+            )
+        }
         let report = base.isSupported ? DualCaptureCapabilityReport(
             isSupported: true,
             frontCameraID: front?.uniqueID,
@@ -3479,6 +3598,7 @@ actor MultiCamCaptureService {
 
     func start(
         configuration: DualCaptureVideoConfiguration,
+        frontDeviceID: String? = nil,
         backDeviceID: String? = nil,
         checkpoint: MultiCamOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualCaptureCapabilityReport {
@@ -3490,6 +3610,7 @@ actor MultiCamCaptureService {
             "requested_resolution": configuration.resolution.rawValue,
             "requested_fps": String(configuration.frameRate),
             "requested_codec": configuration.codec.rawValue,
+            "requested_front_camera": frontDeviceID ?? "default",
             "requested_back_camera": backDeviceID ?? "default",
             "performance_policy": configuration.performancePolicy.rawValue,
             "encoding_quality": configuration.encodingQuality.rawValue,
@@ -3518,15 +3639,20 @@ actor MultiCamCaptureService {
         }
         try await requestAuthorization()
         try await checkpoint()
+        let previousRequestedVideoConfiguration = requestedVideoConfiguration
         do {
             if configured,
-               let backDeviceID,
-               backInput?.device.uniqueID != backDeviceID {
-                throw CaptureError.configurationFailed("후면 카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
+               (frontDeviceID != nil && frontInput?.device.uniqueID != frontDeviceID
+                || backDeviceID != nil && backInput?.device.uniqueID != backDeviceID) {
+                throw CaptureError.configurationFailed("카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
             }
             try await checkpoint()
+            requestedFrontDeviceID = frontDeviceID
             requestedBackDeviceID = backDeviceID
-            try configureIfNeeded(backDeviceID: backDeviceID)
+            try configureIfNeeded(
+                frontDeviceID: frontDeviceID,
+                backDeviceID: backDeviceID
+            )
             try await checkpoint()
             requestedVideoConfiguration = configuration
             var decision = resourceDecision()
@@ -3568,6 +3694,7 @@ actor MultiCamCaptureService {
             )
             recordResourceDecision(decision)
         } catch {
+            requestedVideoConfiguration = previousRequestedVideoConfiguration
             CameraDiagnostics.shared.record(error: error, event: "multicam_configuration_failed")
             throw error
         }
@@ -3608,7 +3735,10 @@ actor MultiCamCaptureService {
     }
 
     func supportedVideoOptions() -> [DualCaptureVideoOption] {
-        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
+        let discovery = discoverCameraPair(
+            preferredFrontDeviceID: requestedFrontDeviceID,
+            preferredBackDeviceID: requestedBackDeviceID
+        )
         guard let front = frontInput?.device ?? discovery.front,
               let back = backInput?.device ?? discovery.back else { return [] }
         let options = Self.commonVideoOptions(front: front, back: back)
@@ -3620,7 +3750,10 @@ actor MultiCamCaptureService {
     }
 
     func supportedVideoOptions(for side: DualCaptureCameraSide) -> [DualCaptureVideoOption] {
-        let discovery = discoverCameraPair(preferredBackDeviceID: requestedBackDeviceID)
+        let discovery = discoverCameraPair(
+            preferredFrontDeviceID: requestedFrontDeviceID,
+            preferredBackDeviceID: requestedBackDeviceID
+        )
         let device = side == .front
             ? (frontInput?.device ?? discovery.front)
             : (backInput?.device ?? discovery.back)
@@ -3721,13 +3854,17 @@ actor MultiCamCaptureService {
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
         usesHorizonLevelRotation: Bool = true,
-        sensorRotationOverrides: [MultiCameraRole: Double] = [:]
+        sensorRotationOverrides: [MultiCameraRole: Double] = [:],
+        frontRotationOverride: Double? = nil,
+        backRotationOverride: Double? = nil
     ) {
         guard !isRecording, [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.sensorRotationOverrides = sensorRotationOverrides
+        self.frontRotationOverride = frontRotationOverride
+        self.backRotationOverride = backRotationOverride
         refreshSensorOrientationResolutions()
         CameraDiagnostics.shared.record("multicam_recording_rotation_changed", fields: [
             "angle": String(describing: angle),
@@ -3802,7 +3939,10 @@ actor MultiCamCaptureService {
         delegates.removeAll(keepingCapacity: false)
         recorder = nil
         appliedVideoConfiguration = nil
+        requestedFrontDeviceID = nil
         requestedBackDeviceID = nil
+        frontRotationOverride = nil
+        backRotationOverride = nil
         configured = false
         frontSensorDriver.setOrientationResolution(nil)
         backSensorDriver.setOrientationResolution(nil)
@@ -3911,7 +4051,8 @@ actor MultiCamCaptureService {
             performancePolicy: configuration.performancePolicy,
             encodingQuality: quality,
             encoderTopology: configuration.encoderTopology,
-            processingMode: configuration.processingMode
+            processingMode: configuration.processingMode,
+            mainPane: configuration.mainPane
         )
     }
 
@@ -4112,7 +4253,8 @@ actor MultiCamCaptureService {
                 audioWaveformIsShared: waveformIsShared(route.descriptor)
             )
         }
-        delegates = [frontDelegate, backDelegate] + audioDelegates
+        delegates = [frontDelegate, backDelegate].map { $0 as NSObject }
+            + audioDelegates.map { $0 as NSObject }
         frontOutput.alwaysDiscardsLateVideoFrames = false
         backOutput.alwaysDiscardsLateVideoFrames = false
         frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
@@ -4478,18 +4620,27 @@ actor MultiCamCaptureService {
         ])
     }
 
-    private func configureIfNeeded(backDeviceID: String?) throws {
+    private func configureIfNeeded(
+        frontDeviceID: String?,
+        backDeviceID: String?
+    ) throws {
         guard !configured else { return }
-        let discovery = discoverCameraPair(preferredBackDeviceID: backDeviceID)
+        let discovery = discoverCameraPair(
+            preferredFrontDeviceID: frontDeviceID,
+            preferredBackDeviceID: backDeviceID
+        )
         guard let front = discovery.front, let back = discovery.back else {
             throw CaptureError.unsupported(
-                "이 iPad에서 Apple이 허용한 전·후면 MultiCam 조합을 찾지 못했습니다."
+                "선택한 MultiCam 센서 조합을 찾지 못했습니다."
             )
         }
+        guard discovery.isSupportedPair else {
+            throw CaptureError.unsupported("선택한 MultiCam 센서 조합은 동시에 사용할 수 없습니다.")
+        }
         try ensureMultiCamFormat(on: front)
-        try ensureMultiCamFormat(on: back)
+        if front !== back { try ensureMultiCamFormat(on: back) }
         let frontInput = try AVCaptureDeviceInput(device: front)
-        let backInput = try AVCaptureDeviceInput(device: back)
+        let backInput = front === back ? frontInput : try AVCaptureDeviceInput(device: back)
         session.beginConfiguration()
         var succeeded = false
         defer {
@@ -4500,7 +4651,8 @@ actor MultiCamCaptureService {
                 if session.outputs.contains(where: { $0 === frontOutput }) { session.removeOutput(frontOutput) }
                 if session.outputs.contains(where: { $0 === backOutput }) { session.removeOutput(backOutput) }
                 if session.inputs.contains(where: { $0 === frontInput }) { session.removeInput(frontInput) }
-                if session.inputs.contains(where: { $0 === backInput }) { session.removeInput(backInput) }
+                if front !== back,
+                   session.inputs.contains(where: { $0 === backInput }) { session.removeInput(backInput) }
                 if let audioInput, session.inputs.contains(where: { $0 === audioInput }) {
                     session.removeInput(audioInput)
                 }
@@ -4513,7 +4665,7 @@ actor MultiCamCaptureService {
         }
 
         let canAddFrontInput = session.canAddInput(frontInput)
-        let canAddBackInput = session.canAddInput(backInput)
+        let canAddBackInput = front === back || session.canAddInput(backInput)
         let canAddFrontOutput = session.canAddOutput(frontOutput)
         let canAddBackOutput = session.canAddOutput(backOutput)
         CameraDiagnostics.shared.record("multicam_graph_preflight", fields: [
@@ -4528,7 +4680,7 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported("전면·후면 멀티캠 그래프를 구성할 수 없습니다.")
         }
         session.addInputWithNoConnections(frontInput)
-        session.addInputWithNoConnections(backInput)
+        if front !== back { session.addInputWithNoConnections(backInput) }
         session.addOutputWithNoConnections(frontOutput)
         session.addOutputWithNoConnections(backOutput)
         try addVideoConnection(input: frontInput, output: frontOutput)
@@ -4724,7 +4876,7 @@ actor MultiCamCaptureService {
                 audioWaveformIsShared: waveformIsShared(route.descriptor)
             )
         }
-        delegates = audioDelegates
+        delegates = audioDelegates.map { $0 as NSObject }
         for (route, delegate) in zip(audioRoutes, audioDelegates) {
             route.output.setSampleBufferDelegate(delegate, queue: route.queue)
         }
@@ -4766,23 +4918,27 @@ actor MultiCamCaptureService {
     private func refreshSensorOrientationResolutions() {
         orientationEpoch &+= 1
         if let device = frontInput?.device {
+            let role = sensorRole(for: device)
+            let isPhysicallyFront = device.position == .front
             let sensor = sensorOrientationRegistry.snapshot(
                 device: device,
-                role: .front,
+                role: role,
                 orientationEpoch: orientationEpoch,
-                supportsMirroring: true,
-                mirrorsByDefault: true
+                supportsMirroring: isPhysicallyFront,
+                mirrorsByDefault: isPhysicallyFront
             )
             frontSensorDriver.setOrientationResolution(CameraOrientationResolution(
                 sensor: sensor,
                 canvas: .followDevice,
-                mirror: true,
+                mirror: isPhysicallyFront,
                 physicalOrientation: physicalOrientation,
-                previewRotationDegrees: sensorRotationOverrides[.front]
+                previewRotationDegrees: frontRotationOverride
+                    ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.previewAngle
                         : Double(recordingRotationAngle)),
-                captureRotationDegrees: sensorRotationOverrides[.front]
+                captureRotationDegrees: frontRotationOverride
+                    ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
                         : Double(recordingRotationAngle)),
@@ -4791,21 +4947,26 @@ actor MultiCamCaptureService {
         }
         if let device = backInput?.device {
             let role = sensorRole(for: device)
+            let isPhysicallyFront = device.position == .front
             let sensor = sensorOrientationRegistry.snapshot(
                 device: device,
                 role: role,
-                orientationEpoch: orientationEpoch
+                orientationEpoch: orientationEpoch,
+                supportsMirroring: isPhysicallyFront,
+                mirrorsByDefault: isPhysicallyFront
             )
             backSensorDriver.setOrientationResolution(CameraOrientationResolution(
                 sensor: sensor,
                 canvas: .followDevice,
-                mirror: false,
+                mirror: isPhysicallyFront,
                 physicalOrientation: physicalOrientation,
-                previewRotationDegrees: sensorRotationOverrides[role]
+                previewRotationDegrees: backRotationOverride
+                    ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.previewAngle
                         : Double(recordingRotationAngle)),
-                captureRotationDegrees: sensorRotationOverrides[role]
+                captureRotationDegrees: backRotationOverride
+                    ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
                         : Double(recordingRotationAngle)),
@@ -4827,32 +4988,83 @@ actor MultiCamCaptureService {
         let devices: [AVCaptureDevice]
         let front: AVCaptureDevice?
         let back: AVCaptureDevice?
+        let isSupportedPair: Bool
         let supportedBackCameraIDs: [String]
         let deviceSummary: String
         let supportedSetSummary: String
     }
 
-    private func discoverCameraPair(preferredBackDeviceID: String? = nil) -> CameraPairDiscovery {
+    private func discoverCameraPair(
+        preferredFrontDeviceID: String? = nil,
+        preferredBackDeviceID: String? = nil
+    ) -> CameraPairDiscovery {
         let discovery = CameraHardwareDiscovery.discoverySession()
         let supportedSets = discovery.supportedMultiCamDeviceSets.map(Array.init)
         let descriptors = supportedSets.map { $0.map(Self.descriptor) }
-        let selection = DualCaptureDevicePairSelector.select(
+        let defaultSelection = DualCaptureDevicePairSelector.select(
             from: descriptors,
             preferredBackID: preferredBackDeviceID
         )
         let devicesByID = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
-        let supportedBackCameraIDs = Set(supportedSets.filter { set in
-            set.contains { $0.position == .front }
-        }.flatMap { set in
-            set.filter { $0.position == .back }.map(\.uniqueID)
-        }).sorted()
+        let selectedIDs: (front: String, back: String)? = {
+            if let preferredFrontDeviceID,
+               let preferredBackDeviceID,
+               devicesByID[preferredFrontDeviceID] != nil,
+               devicesByID[preferredBackDeviceID] != nil {
+                return (preferredFrontDeviceID, preferredBackDeviceID)
+            }
+            if let preferredFrontDeviceID,
+               let set = supportedSets.first(where: { set in
+                   set.contains { $0.uniqueID == preferredFrontDeviceID }
+               }),
+               let back = set.first(where: {
+                   $0.position == .back
+                       && (preferredBackDeviceID == nil || $0.uniqueID == preferredBackDeviceID)
+               }) {
+                return (preferredFrontDeviceID, back.uniqueID)
+            }
+            if let preferredBackDeviceID,
+               let set = supportedSets.first(where: { set in
+                   set.contains { $0.uniqueID == preferredBackDeviceID }
+               }),
+               let front = set.first(where: {
+                   $0.position == .front
+                       && (preferredFrontDeviceID == nil || $0.uniqueID == preferredFrontDeviceID)
+               }) {
+                return (front.uniqueID, preferredBackDeviceID)
+            }
+            guard let defaultSelection else { return nil }
+            return (defaultSelection.frontID, defaultSelection.backID)
+        }()
+        let isSupportedPair: Bool = {
+            guard let selectedIDs,
+                  let front = devicesByID[selectedIDs.front],
+                  let back = devicesByID[selectedIDs.back] else { return false }
+            if front.uniqueID == back.uniqueID {
+                return front.formats.contains(where: \.isMultiCamSupported)
+            }
+            return supportedSets.contains { set in
+                let ids = Set(set.map(\.uniqueID))
+                return ids.contains(front.uniqueID) && ids.contains(back.uniqueID)
+            }
+        }()
+        let supportedBackCameraIDs = Set(
+            supportedSets.flatMap { set in
+                set.filter { $0.position == .back }.map(\.uniqueID)
+            }
+            + discovery.devices.filter { device in
+                device.position == .back
+                    && device.formats.contains(where: \.isMultiCamSupported)
+            }.map(\.uniqueID)
+        ).sorted()
         let setSummary = supportedSets.enumerated().map { index, set in
             "set\(index)=[\(set.map(Self.deviceSummary).sorted().joined(separator: ","))]"
         }.joined(separator: ";")
         return CameraPairDiscovery(
             devices: discovery.devices,
-            front: selection.flatMap { devicesByID[$0.frontID] },
-            back: selection.flatMap { devicesByID[$0.backID] },
+            front: selectedIDs.flatMap { devicesByID[$0.front] },
+            back: selectedIDs.flatMap { devicesByID[$0.back] },
+            isSupportedPair: isSupportedPair,
             supportedBackCameraIDs: supportedBackCameraIDs,
             deviceSummary: discovery.devices.map(Self.deviceSummary).joined(separator: ";"),
             supportedSetSummary: setSummary.isEmpty ? "none" : setSummary
@@ -4927,6 +5139,80 @@ actor MultiCamCaptureService {
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return CaptureVideoResolution(width: Int(dimensions.width), height: Int(dimensions.height))
         })
+    }
+
+    private static func normalizedFrameRate(
+        _ requested: Double,
+        for device: AVCaptureDevice,
+        resolution: CaptureVideoResolution
+    ) -> Double {
+        guard requested.isFinite, requested > 0 else {
+            let candidates = device.formats.filter { format in
+                guard format.isMultiCamSupported else { return false }
+                guard resolution.isAutomatic else {
+                    let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    return max(Int(dimensions.width), Int(dimensions.height))
+                            == max(resolution.width, resolution.height)
+                        && min(Int(dimensions.width), Int(dimensions.height))
+                            == min(resolution.width, resolution.height)
+                }
+                return true
+            }
+            let maximumPixelCount = candidates.map { format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return Int64(dimensions.width) * Int64(dimensions.height)
+            }.max() ?? Int64(0)
+            return candidates
+                .filter {
+                    let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return Int64(dimensions.width) * Int64(dimensions.height) == maximumPixelCount
+                }
+                .flatMap { $0.videoSupportedFrameRateRanges.map(\.maxFrameRate) }
+                .filter { $0.isFinite && $0 > 0 }
+                .max() ?? 30
+        }
+        return requested
+    }
+
+    private static func samePhysicalResolution(
+        _ lhs: CaptureVideoResolution,
+        _ rhs: CaptureVideoResolution
+    ) -> Bool {
+        lhs.isAutomatic && rhs.isAutomatic
+            || (!lhs.isAutomatic && !rhs.isAutomatic
+                && max(lhs.width, lhs.height) == max(rhs.width, rhs.height)
+                && min(lhs.width, lhs.height) == min(rhs.width, rhs.height))
+    }
+
+    private static func clampedFrameRate(
+        _ requested: Double,
+        for format: AVCaptureDevice.Format
+    ) -> Double {
+        let ranges = format.videoSupportedFrameRateRanges
+            .sorted { $0.minFrameRate < $1.minFrameRate }
+        guard let first = ranges.first else { return max(1, requested) }
+        if ranges.contains(where: {
+            $0.minFrameRate <= requested && requested <= $0.maxFrameRate
+        }) {
+            return requested
+        }
+        if requested < first.minFrameRate { return first.minFrameRate }
+        return ranges.last?.maxFrameRate ?? max(1, requested)
+    }
+
+    private static func sharedOutputResolution(
+        requested: CaptureVideoResolution,
+        source: CaptureVideoResolution
+    ) -> CaptureVideoResolution {
+        guard !requested.isAutomatic else { return source }
+        let sourceLong = max(source.width, source.height)
+        let sourceShort = min(source.width, source.height)
+        let requestedLong = max(requested.width, requested.height)
+        let requestedShort = min(requested.width, requested.height)
+        guard sourceLong >= requestedLong, sourceShort >= requestedShort else {
+            return source
+        }
+        return requested
     }
 
     private static func sensorVideoCapability(for device: AVCaptureDevice) -> SensorVideoCapability {
@@ -5089,15 +5375,32 @@ actor MultiCamCaptureService {
         guard !isRecording,
               let front = frontInput?.device,
               let back = backInput?.device else { throw CaptureError.notConfigured }
+        if front === back {
+            return try await applySharedDeviceVideoConfiguration(
+                requested,
+                device: front,
+                checkpoint: checkpoint
+            )
+        }
         let frontRequest = DualCaptureVideoConfiguration(
             resolution: requested.resolution(for: .front),
-            frameRate: requested.frameRate(for: .front),
-            codec: requested.codec
+            frameRate: Self.normalizedFrameRate(
+                requested.frameRate(for: .front),
+                for: front,
+                resolution: requested.resolution(for: .front)
+            ),
+            codec: requested.codec,
+            mainPane: requested.mainPane
         )
         let backRequest = DualCaptureVideoConfiguration(
             resolution: requested.resolution(for: .back),
-            frameRate: requested.frameRate(for: .back),
-            codec: requested.codec
+            frameRate: Self.normalizedFrameRate(
+                requested.frameRate(for: .back),
+                for: back,
+                resolution: requested.resolution(for: .back)
+            ),
+            codec: requested.codec,
+            mainPane: requested.mainPane
         )
         let negotiated = DualSensorVideoNegotiator().negotiate(
             front: Self.sensorVideoCapability(for: front),
@@ -5259,6 +5562,22 @@ actor MultiCamCaptureService {
                 (frontIndex + backIndex, frontIndex, backIndex, frontOption, backOption)
             }
         }.sorted {
+            let lhsMain = requested.mainPane == .front ? $0.3 : $0.4
+            let rhsMain = requested.mainPane == .front ? $1.3 : $1.4
+            if lhsMain.resolution.pixelCount != rhsMain.resolution.pixelCount {
+                return lhsMain.resolution.pixelCount > rhsMain.resolution.pixelCount
+            }
+            let lhsSecondary = requested.mainPane == .front ? $0.4 : $0.3
+            let rhsSecondary = requested.mainPane == .front ? $1.4 : $1.3
+            if lhsSecondary.resolution.pixelCount != rhsSecondary.resolution.pixelCount {
+                return lhsSecondary.resolution.pixelCount > rhsSecondary.resolution.pixelCount
+            }
+            if lhsMain.frameRate != rhsMain.frameRate {
+                return lhsMain.frameRate > rhsMain.frameRate
+            }
+            if lhsSecondary.frameRate != rhsSecondary.frameRate {
+                return lhsSecondary.frameRate > rhsSecondary.frameRate
+            }
             if $0.0 != $1.0 { return $0.0 < $1.0 }
             if $0.1 != $1.1 { return $0.1 < $1.1 }
             return $0.2 < $1.2
@@ -5490,7 +5809,8 @@ actor MultiCamCaptureService {
             performancePolicy: requested.performancePolicy,
             encodingQuality: requested.encodingQuality,
             encoderTopology: requested.encoderTopology,
-            processingMode: requested.processingMode
+            processingMode: requested.processingMode,
+            mainPane: requested.mainPane
         )
         let frontDimensions = CMVideoFormatDescriptionGetDimensions(selected.frontFormat.formatDescription)
         let backDimensions = CMVideoFormatDescriptionGetDimensions(selected.backFormat.formatDescription)
@@ -5502,14 +5822,16 @@ actor MultiCamCaptureService {
            requested.resolution(for: .front) != selected.frontOption.resolution {
             fallbackReasons.append("front_resolution_fallback")
         }
-        if requested.frameRate(for: .front) != selected.frontOption.frameRate {
+        if requested.frameRate(for: .front) > 0,
+           requested.frameRate(for: .front) != selected.frontOption.frameRate {
             fallbackReasons.append("front_frame_rate_fallback")
         }
         if requested.resolution(for: .back) != .automatic,
            requested.resolution(for: .back) != selected.backOption.resolution {
             fallbackReasons.append("back_resolution_fallback")
         }
-        if requested.frameRate(for: .back) != selected.backOption.frameRate {
+        if requested.frameRate(for: .back) > 0,
+           requested.frameRate(for: .back) != selected.backOption.frameRate {
             fallbackReasons.append("back_frame_rate_fallback")
         }
         if requested.codec == .proRes422 { fallbackReasons.append("codec_fallback_prores_unavailable") }
@@ -5568,6 +5890,241 @@ actor MultiCamCaptureService {
         lastFormatPlanCacheHit = usedCachedPlan
         shouldRestoreConfiguration = false
         return result
+    }
+
+    /// A physical device may feed both logical slots. AVFoundation exposes one
+    /// format and one source cadence for that input, while each output can
+    /// retain its own writer FPS and rotation contract. The source cadence is
+    /// therefore the higher requested slot rate and the writer drops frames
+    /// for the lower slot.
+    private func applySharedDeviceVideoConfiguration(
+        _ requested: DualCaptureVideoConfiguration,
+        device: AVCaptureDevice,
+        checkpoint: MultiCamOperationCheckpoint
+    ) async throws -> DualCaptureAppliedVideoConfiguration {
+        guard let input = frontInput, input === backInput else {
+            throw CaptureError.configurationFailed("공유 센서 입력 상태가 일치하지 않습니다.")
+        }
+        let frontRequest = requested.resolution(for: .front)
+        let backRequest = requested.resolution(for: .back)
+        let requestedFrameRates = [
+            Self.normalizedFrameRate(
+                requested.frameRate(for: .front),
+                for: device,
+                resolution: frontRequest
+            ),
+            Self.normalizedFrameRate(
+                requested.frameRate(for: .back),
+                for: device,
+                resolution: backRequest
+            )
+        ].map { max(1, $0) }
+        let requestedSourceFrameRate = requestedFrameRates.max() ?? 30
+        let candidates = device.formats.filter(\.isMultiCamSupported)
+        guard !candidates.isEmpty else {
+            throw CaptureError.unsupported("선택한 공유 센서의 MultiCam 포맷이 없습니다.")
+        }
+        let manualResolutions = [frontRequest, backRequest].filter { !$0.isAutomatic }
+        let sourceResolutionRequest = manualResolutions.max {
+            Int64(max($0.width, 1)) * Int64(max($0.height, 1))
+                < Int64(max($1.width, 1)) * Int64(max($1.height, 1))
+        }
+        let matchesRequestedResolution: (AVCaptureDevice.Format) -> Bool = { format in
+            guard let resolution = sourceResolutionRequest else {
+                return true
+            }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let width = Int(dimensions.width)
+            let height = Int(dimensions.height)
+            return max(width, height) == max(resolution.width, resolution.height)
+                && min(width, height) == min(resolution.width, resolution.height)
+        }
+        let exactResolutionCandidates = candidates.filter(matchesRequestedResolution)
+        let resolutionCandidates = exactResolutionCandidates.isEmpty ? candidates : exactResolutionCandidates
+        let sourceFrameRateCandidates = resolutionCandidates.filter {
+            $0.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= requestedSourceFrameRate
+                    && requestedSourceFrameRate <= $0.maxFrameRate
+            }
+        }
+        let candidatePool = sourceFrameRateCandidates.isEmpty
+            ? resolutionCandidates
+            : sourceFrameRateCandidates
+        guard let candidate = candidatePool.max(by: { lhs, rhs in
+            let lhsDimensions = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+            let rhsDimensions = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+            let lhsPixels = Int64(lhsDimensions.width) * Int64(lhsDimensions.height)
+            let rhsPixels = Int64(rhsDimensions.width) * Int64(rhsDimensions.height)
+            if lhsPixels != rhsPixels { return lhsPixels < rhsPixels }
+            let lhsFPS = lhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            let rhsFPS = rhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            if lhsFPS != rhsFPS { return lhsFPS < rhsFPS }
+            let lhsBinned = lhs.isVideoBinned
+            let rhsBinned = rhs.isVideoBinned
+            if lhsBinned != rhsBinned { return !lhsBinned && rhsBinned }
+            return (device.formats.firstIndex { $0 === lhs } ?? 0)
+                < (device.formats.firstIndex { $0 === rhs } ?? 0)
+        }) else {
+            throw CaptureError.unsupported("공유 센서에서 요청한 해상도와 FPS를 적용할 수 없습니다.")
+        }
+        let previous = (
+            device.activeFormat,
+            device.activeVideoMinFrameDuration,
+            device.activeVideoMaxFrameDuration,
+            input.videoMinFrameDurationOverride
+        )
+        var shouldRestoreConfiguration = true
+        defer {
+            if shouldRestoreConfiguration {
+                session.beginConfiguration()
+                try? restoreFormat(
+                    previous.0,
+                    minimumDuration: previous.1,
+                    maximumDuration: previous.2,
+                    on: device
+                )
+                input.videoMinFrameDurationOverride = previous.3
+                session.commitConfiguration()
+            }
+        }
+        let sourceFrameRate = Self.clampedFrameRate(
+            requestedSourceFrameRate,
+            for: candidate
+        )
+        let appliedFrontFrameRate = Self.clampedFrameRate(
+            requestedFrameRates[0],
+            for: candidate
+        )
+        let appliedBackFrameRate = Self.clampedFrameRate(
+            requestedFrameRates[1],
+            for: candidate
+        )
+        let codec: CaptureVideoCodec = requested.codec == .proRes422 ? .hevc : requested.codec
+        let hdrApplied = requested.hdrEnabled
+            && codec == .hevc
+            && candidate.isVideoHDRSupported
+            && frontOutput.availableVideoPixelFormatTypes.contains(
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            )
+            && backOutput.availableVideoPixelFormatTypes.contains(
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            )
+        try await checkpoint()
+        try applySharedFormat(
+            candidate,
+            frameRate: sourceFrameRate,
+            input: input,
+            hdrEnabled: hdrApplied
+        )
+        try await checkpoint()
+        guard session.hardwareCost <= 1, session.systemPressureCost <= 1 else {
+            throw CaptureError.unsupported("공유 센서의 MultiCam 비용 한도를 초과합니다.")
+        }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
+        let actualResolution = CaptureVideoResolution(
+            width: Int(dimensions.width),
+            height: Int(dimensions.height)
+        )
+        let frontOutputResolution = Self.sharedOutputResolution(
+            requested: frontRequest,
+            source: actualResolution
+        )
+        let backOutputResolution = Self.sharedOutputResolution(
+            requested: backRequest,
+            source: actualResolution
+        )
+        let formatIndex = device.formats.firstIndex { $0 === candidate }
+        let formatID = formatIndex.map {
+            Self.formatID(for: candidate, index: $0)
+        }
+        var fallbackReasons: [String] = []
+        if !frontRequest.isAutomatic && frontOutputResolution != frontRequest {
+            fallbackReasons.append("front_resolution_fallback")
+        }
+        if !backRequest.isAutomatic && backOutputResolution != backRequest {
+            fallbackReasons.append("back_resolution_fallback")
+        }
+        if requested.frameRate(for: .front) > 0,
+           abs(appliedFrontFrameRate - requested.frameRate(for: .front)) > 0.01 {
+            fallbackReasons.append("front_frame_rate_fallback")
+        }
+        if requested.frameRate(for: .back) > 0,
+           abs(appliedBackFrameRate - requested.frameRate(for: .back)) > 0.01 {
+            fallbackReasons.append("back_frame_rate_fallback")
+        }
+        if requested.codec == .proRes422 { fallbackReasons.append("codec_fallback_prores_unavailable") }
+        if requested.hdrEnabled != hdrApplied { fallbackReasons.append("hdr_fallback_unavailable") }
+        let applied = DualCaptureVideoConfiguration(
+            resolution: actualResolution,
+            frameRate: appliedBackFrameRate,
+            frontResolution: frontOutputResolution,
+            frontFrameRate: appliedFrontFrameRate,
+            backResolution: backOutputResolution,
+            backFrameRate: appliedBackFrameRate,
+            codec: codec,
+            hdrEnabled: hdrApplied,
+            performancePolicy: requested.performancePolicy,
+            encodingQuality: requested.encodingQuality,
+            encoderTopology: requested.encoderTopology,
+            processingMode: requested.processingMode,
+            mainPane: requested.mainPane
+        )
+        let result = DualCaptureAppliedVideoConfiguration(
+            requested: requested,
+            applied: applied,
+            frontWidth: frontOutputResolution.width,
+            frontHeight: frontOutputResolution.height,
+            backWidth: backOutputResolution.width,
+            backHeight: backOutputResolution.height,
+            didFallback: !fallbackReasons.isEmpty,
+            frontFormatID: formatID,
+            backFormatID: formatID,
+            frontFrameRate: appliedFrontFrameRate,
+            backFrameRate: appliedBackFrameRate,
+            fallbackReasons: fallbackReasons
+        )
+        CameraDiagnostics.shared.record("multicam_shared_input_format_applied", fields: [
+            "device_id": device.uniqueID,
+            "format_id": formatID ?? "unknown",
+            "dimensions": "\(dimensions.width)x\(dimensions.height)",
+            "source_fps": String(sourceFrameRate),
+            "front_output_fps": String(appliedFrontFrameRate),
+            "back_output_fps": String(appliedBackFrameRate),
+            "hardware_cost": String(session.hardwareCost),
+            "system_pressure_cost": String(session.systemPressureCost),
+            "fallback_reasons": fallbackReasons.joined(separator: ",")
+        ])
+        shouldRestoreConfiguration = false
+        return result
+    }
+
+    private func applySharedFormat(
+        _ format: AVCaptureDevice.Format,
+        frameRate: Double,
+        input: AVCaptureDeviceInput,
+        hdrEnabled: Bool
+    ) throws {
+        session.beginConfiguration()
+        do {
+            try setFormat(
+                format,
+                frameRate: frameRate,
+                hdrEnabled: hdrEnabled,
+                on: input.device
+            )
+            input.videoMinFrameDurationOverride = CMTime(
+                seconds: 1 / frameRate,
+                preferredTimescale: 60_000
+            )
+            guard let appliedRate = Self.frameRate(from: input.videoMinFrameDurationOverride),
+                  abs(appliedRate - frameRate) <= 0.1 else {
+                throw CaptureError.configurationFailed("공유 센서 입력 FPS 상한 적용 결과가 요청과 다릅니다.")
+            }
+            session.commitConfiguration()
+        } catch {
+            session.commitConfiguration()
+            throw error
+        }
     }
 
     static func rankedFallbacks(
@@ -6081,6 +6638,33 @@ actor DualAspectLensCaptureService {
         self.horizontalOrientation = horizontalOrientation
         self.rotationAngle = rotationAngle
         self.physicalOrientation = physicalOrientation
+        let previousVerticalFormat = (
+            vertical.activeFormat,
+            vertical.activeVideoMinFrameDuration,
+            vertical.activeVideoMaxFrameDuration
+        )
+        let previousHorizontalFormat = (
+            horizontal.activeFormat,
+            horizontal.activeVideoMinFrameDuration,
+            horizontal.activeVideoMaxFrameDuration
+        )
+        var formatsApplied = false
+        defer {
+            if !formatsApplied {
+                try? restoreFormat(
+                    previousVerticalFormat.0,
+                    minimumDuration: previousVerticalFormat.1,
+                    maximumDuration: previousVerticalFormat.2,
+                    on: vertical
+                )
+                try? restoreFormat(
+                    previousHorizontalFormat.0,
+                    minimumDuration: previousHorizontalFormat.1,
+                    maximumDuration: previousHorizontalFormat.2,
+                    on: horizontal
+                )
+            }
+        }
         let verticalFormat = try configureFormat(
             vertical,
             resolution: verticalResolution,
@@ -6119,6 +6703,7 @@ actor DualAspectLensCaptureService {
         )
         try configureGraph(vertical: vertical, horizontal: horizontal, formatsAlreadyConfigured: true)
         configured = true
+        formatsApplied = true
         if (session.hardwareCost > 1 || session.systemPressureCost > 1), audioInput != nil {
             removeAudioGraph()
             CameraDiagnostics.shared.record("dual_aspect_audio_removed_for_cost", fields: [
@@ -6779,66 +7364,79 @@ actor DualAspectLensCaptureService {
         guard !candidates.isEmpty else {
             throw CaptureError.unsupported("선택한 렌즈가 다중 카메라 비디오 포맷을 지원하지 않습니다.")
         }
-        let exactCandidates = candidates.filter { format in
+        let requestedFrameRate = Self.normalizedFrameRate(
+            frameRate,
+            for: device,
+            resolution: resolution,
+            pane: pane,
+            physicalOrientation: physicalOrientation
+        )
+        let outputResolution: (AVCaptureDevice.Format) -> CaptureVideoResolution = { format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let outputResolution = CaptureVideoResolution(
+            return CaptureVideoResolution(
                 width: Int(dimensions.width),
                 height: Int(dimensions.height)
             ).maximumAspectCrop(
                 portrait: pane == .vertical,
-                deviceOrientation: physicalOrientation
+                deviceOrientation: self.physicalOrientation
             )
-            let matchesResolution = resolution.isAutomatic
-                || outputResolution == resolution
-            return matchesResolution && format.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
+        }
+        let resolutionCandidates = candidates.filter { format in
+            resolution.isAutomatic || Self.canProvideOutput(
+                outputResolution(format),
+                requested: resolution
+            )
+        }
+        let fpsCandidates = resolutionCandidates.filter {
+            $0.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= requestedFrameRate && $0.maxFrameRate >= requestedFrameRate
             }
         }
-        let candidate = exactCandidates.max { lhs, rhs in
+        let exactCandidates = fpsCandidates.isEmpty ? resolutionCandidates : fpsCandidates
+        let candidate = exactCandidates.sorted { lhs, rhs in
+            let leftOutput = outputResolution(lhs)
+            let rightOutput = outputResolution(rhs)
+            if resolution.isAutomatic {
+                if leftOutput.pixelCount != rightOutput.pixelCount {
+                    return leftOutput.pixelCount > rightOutput.pixelCount
+                }
+            } else if leftOutput.pixelCount != rightOutput.pixelCount {
+                return leftOutput.pixelCount < rightOutput.pixelCount
+            }
             let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
             let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
-            return Int64(left.width) * Int64(left.height) < Int64(right.width) * Int64(right.height)
-        } ?? candidates.min { lhs, rhs in
-            let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
-            let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
-            let leftOutput = CaptureVideoResolution(
-                width: Int(left.width),
-                height: Int(left.height)
-            ).maximumAspectCrop(
-                portrait: pane == .vertical,
-                deviceOrientation: physicalOrientation
-            )
-            let rightOutput = CaptureVideoResolution(
-                width: Int(right.width),
-                height: Int(right.height)
-            ).maximumAspectCrop(
-                portrait: pane == .vertical,
-                deviceOrientation: physicalOrientation
-            )
+            let leftPixels = Int64(left.width) * Int64(left.height)
+            let rightPixels = Int64(right.width) * Int64(right.height)
+            if leftPixels != rightPixels { return leftPixels > rightPixels }
+            return Self.maximumFrameRate(for: lhs) > Self.maximumFrameRate(for: rhs)
+        }.first ?? candidates.sorted { lhs, rhs in
             let requestedPixels = resolution.isAutomatic
                 ? Int64.max
                 : Int64(max(resolution.width, 1)) * Int64(max(resolution.height, 1))
+            let leftOutput = outputResolution(lhs)
+            let rightOutput = outputResolution(rhs)
             let leftPixels = Int64(leftOutput.pixelCount)
             let rightPixels = Int64(rightOutput.pixelCount)
-            if requestedPixels == Int64.max { return leftPixels > rightPixels }
+            if requestedPixels == Int64.max {
+                if leftPixels != rightPixels { return leftPixels > rightPixels }
+                return Self.maximumFrameRate(for: lhs) > Self.maximumFrameRate(for: rhs)
+            }
             let leftDistance = abs(leftPixels - requestedPixels)
             let rightDistance = abs(rightPixels - requestedPixels)
-            return leftDistance == rightDistance
-                ? leftPixels > rightPixels
-                : leftDistance < rightDistance
-        }
+            if leftDistance != rightDistance { return leftDistance < rightDistance }
+            return Self.maximumFrameRate(for: lhs) > Self.maximumFrameRate(for: rhs)
+        }.first
         guard let candidate else {
             throw CaptureError.unsupported("선택한 렌즈의 비디오 포맷을 구성할 수 없습니다.")
         }
-        let appliedFrameRate = Self.clampedFrameRate(frameRate, for: candidate)
+        let appliedFrameRate = Self.clampedFrameRate(requestedFrameRate, for: candidate)
         let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
-        let appliedResolution = CaptureVideoResolution(
-            width: Int(dimensions.width),
-            height: Int(dimensions.height)
-        ).maximumAspectCrop(
-            portrait: pane == .vertical,
-            deviceOrientation: physicalOrientation
-        )
+        let sourceOutputResolution = outputResolution(candidate)
+        let appliedResolution = resolution.isAutomatic
+            ? sourceOutputResolution
+            : (Self.canProvideOutput(sourceOutputResolution, requested: resolution)
+                ? resolution
+                : sourceOutputResolution)
         let formatIndex = device.formats.firstIndex { $0 === candidate }
         let maximumFrameRate = candidate.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
         let formatID = formatIndex.map {
@@ -6860,13 +7458,14 @@ actor DualAspectLensCaptureService {
             ? 1 / actualFrameRate
             : appliedFrameRate
         var fallbackReasons: [String] = []
-        if exactCandidates.isEmpty {
+        if resolutionCandidates.isEmpty || fpsCandidates.isEmpty {
             fallbackReasons.append(
-                "\(device.localizedName) format/FPS fallback: requested=\(resolution.rawValue)@\(frameRate), applied=\(appliedResolution.rawValue)@\(readbackFrameRate)"
+                "\(device.localizedName) format/FPS fallback: requested=\(resolution.rawValue)@\(requestedFrameRate), applied=\(appliedResolution.rawValue)@\(readbackFrameRate)"
             )
         }
-        if abs(readbackFrameRate - frameRate) > 0.01,
-           exactCandidates.contains(where: { $0 === candidate }) {
+        if frameRate > 0,
+           abs(readbackFrameRate - frameRate) > 0.01,
+           fpsCandidates.contains(where: { $0 === candidate }) {
             fallbackReasons.append(
                 "\(device.localizedName) FPS fallback: requested=\(frameRate), applied=\(readbackFrameRate)"
             )
@@ -6886,13 +7485,77 @@ actor DualAspectLensCaptureService {
         let ranges = format.videoSupportedFrameRateRanges
             .sorted { $0.minFrameRate < $1.minFrameRate }
         guard let first = ranges.first else { return max(1, requested) }
-        if let range = ranges.first(where: {
+        if ranges.contains(where: {
             $0.minFrameRate <= requested && requested <= $0.maxFrameRate
         }) {
             return requested
         }
         if requested < first.minFrameRate { return first.minFrameRate }
         return ranges.last?.maxFrameRate ?? max(1, requested)
+    }
+
+    private static func maximumFrameRate(for format: AVCaptureDevice.Format) -> Double {
+        format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+    }
+
+    private static func normalizedFrameRate(
+        _ requested: Double,
+        for device: AVCaptureDevice,
+        resolution: CaptureVideoResolution,
+        pane: DualAspectPreviewPane,
+        physicalOrientation: CameraPhysicalOrientation
+    ) -> Double {
+        guard requested.isFinite, requested > 0 else {
+            let candidates = device.formats
+                .filter { format in
+                    guard format.isMultiCamSupported else { return false }
+                guard !resolution.isAutomatic else { return true }
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    let outputResolution = CaptureVideoResolution(
+                        width: Int(dimensions.width),
+                        height: Int(dimensions.height)
+                    ).maximumAspectCrop(
+                        portrait: pane == .vertical,
+                        deviceOrientation: physicalOrientation
+                    )
+                    return canProvideOutput(outputResolution, requested: resolution)
+                }
+            let maximumPixelCount = candidates.map { format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return Int64(dimensions.width) * Int64(dimensions.height)
+            }.max() ?? Int64(0)
+            return candidates
+                .filter {
+                    let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return Int64(dimensions.width) * Int64(dimensions.height) == maximumPixelCount
+                }
+                .map(Self.maximumFrameRate)
+                .filter { $0.isFinite && $0 > 0 }
+                .max() ?? 30
+        }
+        return requested
+    }
+
+    private static func canProvideOutput(
+        _ source: CaptureVideoResolution,
+        requested: CaptureVideoResolution
+    ) -> Bool {
+        guard !requested.isAutomatic else { return true }
+        return max(source.width, source.height) >= max(requested.width, requested.height)
+            && min(source.width, source.height) >= min(requested.width, requested.height)
+    }
+
+    private func restoreFormat(
+        _ format: AVCaptureDevice.Format,
+        minimumDuration: CMTime,
+        maximumDuration: CMTime,
+        on device: AVCaptureDevice
+    ) throws {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = format
+        device.activeVideoMinFrameDuration = minimumDuration
+        device.activeVideoMaxFrameDuration = maximumDuration
     }
 
     private func discoverPhysicalDevices() -> [AVCaptureDevice] {

@@ -4,6 +4,37 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testALLRUN9072UnifiedLayoutsAndSharedSensorMenu() throws {
+        try XCTSkipUnless(isSimulator, "Simulator menu and state regression only.")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "dualCapture",
+            "-ShotGuideUITestVideoFormatMenus", "-ShotGuideUITestSensorSelection",
+            "-camera.video.dual.front.lensID", "demo-front",
+            "-camera.video.dual.back.lensID", "demo-back"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        for layoutID in ["equalSplit", "speaker", "portraitOnTop", "landscapeOnTop", "pictureInPicture"] {
+            let menu = app.buttons["shotguide.camera.dual.layout"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 15))
+            menu.tap()
+            let choice = app.buttons["shotguide.camera.dual.layout.option.\(layoutID)"]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            choice.tap()
+            XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        }
+        let front = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 15))
+        front.tap()
+        app.buttons["shotguide.sensorMenu.front.sensor"].tap()
+        for sensorID in ["demo-front", "demo-back", "demo-ultra", "demo-telephoto"] {
+            XCTAssertTrue(app.buttons["shotguide.sensorMenu.front.sensor.\(sensorID)"].exists)
+        }
+        app.buttons["shotguide.sensorMenu.front.sensor.demo-back"].tap()
+        XCTAssertTrue(front.waitForExistence(timeout: 15))
+        XCTAssertTrue((front.value as? String ?? "").contains("Wide"))
+        XCTAssertFalse(app.buttons["shotguide.camera.mode.dualAspect"].exists)
+        keepScreenshot("ALLRUN9072-unified-layouts-shared-sensor")
+    }
+
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -37,7 +68,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(hud.waitForExistence(timeout: 10))
         XCTAssertTrue(hud.isHittable)
         hud.tap()
-        let toggle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GPS HUD ")).firstMatch
+        let toggle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Turn GPS HUD ")).firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         toggle.tap()
         XCTAssertFalse(toggle.exists)
@@ -305,7 +336,8 @@ final class ShotGuideUITests: XCTestCase {
 
         assertMenu(verticalMenu, inside: verticalPreview)
         assertMenu(horizontalMenu, inside: horizontalPreview)
-        XCTAssertLessThan(verticalMenu.frame.midY, horizontalMenu.frame.midY)
+        XCTAssertEqual(verticalMenu.frame.midY < horizontalMenu.frame.midY,
+                       verticalPreview.frame.midY < horizontalPreview.frame.midY)
         XCTAssertGreaterThan(
             horizontalMenu.frame.midY,
             horizontalPreview.frame.minY + horizontalMenu.frame.height
@@ -590,7 +622,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.ride.hud")
             .firstMatch
         XCTAssertTrue(hud.waitForExistence(timeout: 10))
-        for label in ["고도", "경사도", "총 거리", "페이스", "심박수", "Apple Watch", "연결됨", "142", "1.62"] {
+        for label in ["Altitude", "Grade", "Total Distance", "Pace", "Heart Rate", "Apple Watch", "Connected", "142", "1.62"] {
             XCTAssertTrue(
                 app.staticTexts[label].waitForExistence(timeout: 5),
                 "대시보드 텍스트 누락: \(label)"
@@ -600,7 +632,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.audio.waveform")
             .firstMatch.exists)
 
-        let altitude = app.staticTexts["고도"]
+        let altitude = app.staticTexts["Altitude"]
         keepScreenshot("CAM906B001-HUD-before-editing")
         XCTAssertTrue(altitude.isHittable)
         altitude.doubleTap()
@@ -777,10 +809,13 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
 
         let dismissKeyboard = app.buttons["shotguide.creator.keyboardDismiss"]
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
-        if !dismissKeyboard.waitForExistence(timeout: 2) {
-            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
-        }
+        editor.doubleTap()
+        keepScreenshot("ALLRUN9072-creator-after-double-tap")
+        let focusSnapshot = XCTAttachment(string: app.debugDescription)
+        focusSnapshot.lifetime = .keepAlways
+        add(focusSnapshot)
+        XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
+        editor.typeText("Focus")
         XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
         let surface = app.descendants(matching: .any)
             .matching(identifier: "shotguide.creator.editor.surface")
@@ -797,11 +832,8 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.modePicker")
             .firstMatch
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
-        let dualAspect = app.buttons["shotguide.camera.mode.dualAspect"]
-        XCTAssertTrue(dualAspect.waitForExistence(timeout: 5))
-        XCTAssertTrue(dualAspect.isHittable)
-        dualAspect.tap()
-        XCTAssertEqual(waitForValueChange(in: modePicker, from: "creator", timeout: 10), "dualAspect")
+        modePicker.swipeRight()
+        XCTAssertNotEqual(waitForValueChange(in: modePicker, from: "creator", timeout: 10), "creator")
         keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")
     }
 
@@ -1066,6 +1098,9 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertLessThan(pair.0.frame.midY, pair.1.frame.midY)
             }
             keepScreenshot("CAM30GRID1-overlay-grid-menu-order")
+            off.tap()
+            grid.tap()
+            XCTAssertTrue(slots[0].waitForExistence(timeout: 5))
             slots[0].tap()
         }
         let editor = app.descendants(matching: .any)
@@ -1237,7 +1272,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
         firstPreset.tap()
         XCTAssertTrue(
-            waitForAccessibilityValue("3×3 삼분할 + 오버레이 그리드 1", in: grid, timeout: 10)
+            waitForAccessibilityValue("Rule of thirds + 오버레이 그리드 1", in: grid, timeout: 10)
         )
 
         grid.tap()
@@ -1304,7 +1339,7 @@ final class ShotGuideUITests: XCTestCase {
         let relaunchedOff = app.buttons["shotguide.camera.grid.off"]
         XCTAssertTrue(relaunchedOff.waitForExistence(timeout: 10))
         relaunchedOff.tap()
-        XCTAssertTrue(waitForAccessibilityValue("끔", in: relaunchedGrid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Off", in: relaunchedGrid, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("", in: relaunchedPreview, timeout: 10))
         XCTAssertTrue(app.buttons["shotguide.capture"].isHittable)
     }
@@ -1429,6 +1464,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideInitialMode",
             "video",
             "-ShotGuideUITestResetOverlayGrid",
+            "-camera.gridPreset", "off", "-camera.grid.dimension", "0",
             "-ShotGuideUITestOverlayGridPhotoFixture",
             "2",
             "-ShotGuideUITestOpenOverlayGridSlot",
@@ -1450,7 +1486,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.overlayGrid.editor.pathCount")
             .firstMatch
         XCTAssertTrue(photoState.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("가져옴 · 50% 표시", in: photoState, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Imported · 50% Opacity", in: photoState, timeout: 10))
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
 
@@ -1499,7 +1535,7 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
 
         let expandedGrid = app.buttons.matching(
-            NSPredicate(format: "label == %@", "격자, 오버레이 그리드 2")
+            NSPredicate(format: "label == %@", "Grid, 오버레이 그리드 2")
         ).firstMatch
         let expandedPanel = app.scrollViews["shotguide.camera.expandedPanel"]
         XCTAssertTrue(expandedGrid.waitForExistence(timeout: 10))
@@ -1518,7 +1554,7 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10))
         if !relaunchedPhotoState.exists { expandedGrid.tap() }
-        XCTAssertTrue(waitForAccessibilityValue("없음", in: relaunchedPhotoState, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("None", in: relaunchedPhotoState, timeout: 10))
 
         app.terminate()
         app.launchArguments = [
@@ -1532,7 +1568,7 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
         XCTAssertTrue(photoState.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("없음", in: photoState, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("None", in: photoState, timeout: 10))
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
@@ -4849,6 +4885,7 @@ final class ShotGuideUITests: XCTestCase {
         from previousSummary: String
     ) -> String? {
         let menuFrame = menu.frame
+        let menuID = menu.identifier
         menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let submenu = app.buttons["\(menu.identifier).sensor"]
         XCTAssertTrue(submenu.waitForExistence(timeout: 5), "센서 하위 메뉴 누락: \(menu.identifier)")
@@ -4867,6 +4904,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTFail("현재 선택과 다른 센서 옵션이 없습니다: \(menu.identifier)")
             return nil
         }
+        let selectedTitle = option.label
         option.tap()
         let deadline = Date().addingTimeInterval(10)
         repeat {
@@ -4874,9 +4912,11 @@ final class ShotGuideUITests: XCTestCase {
                 NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
             ).allElementsBoundByIndex.first(where: {
                 $0.frame.width >= 40
-                    && abs($0.frame.midX - menuFrame.midX) <= 3
-                    && abs($0.frame.midY - menuFrame.midY) <= 3
+                    && ($0.identifier == menuID
+                        || (abs($0.frame.midX - menuFrame.midX) <= 3
+                            && abs($0.frame.midY - menuFrame.midY) <= 3))
                     && ($0.value as? String) != previousSummary
+                    && ($0.value as? String ?? "").contains(selectedTitle)
             }) {
                 return replacement.value as? String
             }

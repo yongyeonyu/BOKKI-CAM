@@ -1,9 +1,19 @@
 # ShotGuide development validation
 
 Updated: 2026-09-07 KST
-Requests: `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF02`, `REL907TF01`, `DUSET90501`, `XCURE90501`
+Requests: `ALLRUN9072`, `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF02`, `REL907TF01`, `DUSET90501`, `XCURE90501`
 
-## Current integration snapshot — REL907TF02
+## ALLRUN9072 integration — 2026-09-07
+
+- One visible **Multi Camera** mode preserves the legacy dual capture / dual aspect engines and settings. Layout selects PiP, Speaker, Equal Split, Portrait on Top or Landscape on Top; requests during transitions are deferred atomically. Creator retains its existing engine.
+- Logical panes store independent physical sensor IDs and output rotation. Duplicate IDs share one hardware input. Format negotiation prefers resolution, then FPS; manual valid output settings survive restoration. Shared aspect inputs account for both crop capacities, and derivatives apply each output's requested FPS without exceeding the source.
+- LUT preview uses the existing Metal/Core Image path over hardware inputs even when HW only is selected. Critical resource pressure reports a paused LUT preview. Native orientation and explicit output rotation are distinct; PiP geometry follows output aspect rather than an old freely stretched rectangle.
+- Sensor menu popovers open toward available screen space and remain above the HUD map. Creator preserves its UITextView identity across editing layouts so keyboard focus survives. Bottom control bounds stay inside the safe area.
+- Queued audio drains after capture acceptance stops; the 0.35 second audio tolerance is unchanged and no silence is injected. Recorder output dimensions/downscale and independent transforms are covered with real AVAssetWriter fixtures. MultiPhoto tap focus waits for long-press failure.
+- Model/processing XCTest: `models-r8.xcresult`, 206 executed / 206 passed / 0 failed / 0 skipped, xcodebuild exit 0. UI validation is in progress; no physical capture, thermal, long-recording or TestFlight-client installation claim is made here. Final xcresult counts and release provenance are recorded below when available.
+- Evidence directory: `build/validation/ALLRUN9072/`. Failed attempts, xcresults, logs and archives are retained. Physical gates: all sensors/orientations/LUT parity/focus/crop, maximum simultaneous formats, ProRAW DNG/review, five comparable performance runs, 600 second audio/sync/Photos, Creator and iPad `DUSET90501` / `XCURE90501`.
+
+## Previous release snapshot — REL907TF02
 
 - Release source `main@5f79a4b6d234e2a09d0619b7c0719f8d2b53aa47` contains the integrated per-preview sensor controls and was pushed to `origin/main` before archiving.
 - Fresh release-candidate Simulator regressions passed with xcodebuild exit 0: `models-r1.xcresult` executed 8 tests with 8 passed, 0 failed and 0 skipped; `ui-r1.xcresult` executed 12 tests with 12 passed, 0 failed and 0 skipped.
@@ -192,3 +202,11 @@ The app target still builds in Swift 5 language mode while local packages use Sw
 ### Distribution governance
 
 No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another encoder, pin its source revision and record its license, notices, patent terms, SBOM entry, App Store compatibility, and measured device performance. Public-API hardware codec support remains the preferred production path.
+
+### ALLRUN9072 final automated validation — 2026-09-07
+
+- Models: models-r8.xcresult, executed 206 / passed 206 / failed 0 / skipped 0, exit 0.
+- UI: all 16 selected unique regression cases have passing latest observations. ui-r3: 16/12/4/0, exit 65; ui-r4: 6/5/1/0, exit 65; final ui-r5: 3/3/0/0, exit 0. Failed cases were corrected and rerun; intermediate suites are not reported as wholly passing.
+- Final rerun covers five unified layouts/shared sensor menus, complete overlay document edit/save/restore/remove, and independent pane rotation. Creator keyboard/input and photo-overlay persistence passed ui-r4.
+- Evidence: build/validation/ALLRUN9072/{models-r8,ui-r3,ui-r4,ui-r5}.xcresult and corresponding summary JSON/exit logs.
+- Simulator results do not establish physical sensor capability, color, orientation, focus, saved framing, ProRAW DNG, 5-run performance or 600-second audio/Photos acceptance. The 0.35-second tolerance remains unchanged; no silence insertion. Physical and iPad gates remain in temp.md.

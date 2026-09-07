@@ -340,6 +340,14 @@ struct GuideEditorView: View {
                             overlayPhoto: editingOverlayGridSlot == nil ? activeOverlayPhoto : nil,
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
+                            frontOutputSize: camera.dualPaneOutputSize(for: .front),
+                            backOutputSize: camera.dualPaneOutputSize(for: .back),
+                            frontOutputRotation: camera.dualPaneRotation(for: .front).videoRotationAngle.map {
+                                CGFloat($0)
+                            },
+                            backOutputRotation: camera.dualPaneRotation(for: .back).videoRotationAngle.map {
+                                CGFloat($0)
+                            },
                             lutItem: camera.activeDualPreviewLUT,
                             lutIntensity: camera.lutIntensity,
                             onActivePaneChanged: camera.setDualActivePane,
@@ -353,17 +361,6 @@ struct GuideEditorView: View {
                                 }
                             }
                         )
-                        .overlay {
-                            ZStack {
-                                ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
-                                    if let frame = dualMenuFrames[pane] {
-                                        SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
-                                            menu: AnyView(sensorMenu(for: pane == .front ? .front : camera.dualBackSensorRole)),
-                                            maximumY: sensorMenuMaximumY)
-                                    }
-                                }
-                            }
-                        }
                     } else if camera.activeCaptureGraph == .single {
                         singleCameraPreview(maximumMenuY: sensorMenuMaximumY)
                     } else {
@@ -456,11 +453,16 @@ struct GuideEditorView: View {
                     .ignoresSafeArea()
                 }
 
-                if camera.settings.mode.usesMultiCamSession {
+                if camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect {
                     DualPreviewLayoutBar(
-                        selected: camera.dualPreviewConfiguration.mode,
+                        selected: camera.settings.mode == .creator
+                            ? (MultiCameraLayout(rawValue: camera.dualPreviewConfiguration.mode.rawValue) ?? .pictureInPicture)
+                            : camera.multiCameraLayout,
+                        includesAspectLayouts: camera.settings.mode != .creator,
+                        lutStatus: camera.activePreviewLUT == nil ? nil
+                            : (camera.activeDualPreviewLUT == nil ? "LUT paused" : "LUT preview on"),
                         mask: camera.dualPreviewConfiguration.pipMask ?? .roundedRectangle,
-                        onSelect: camera.setDualPreviewMode,
+                        onSelect: camera.setMultiCameraLayout,
                         onSwap: camera.flipCamera,
                         onToggleMask: camera.toggleDualPreviewMask,
                         rideHUDEnabled: camera.settings.rideHUDEnabled,
@@ -587,7 +589,7 @@ struct GuideEditorView: View {
                         )
                     )
                     .rotationEffect(.degrees(cameraContentRotationDegrees))
-                    .zIndex(isCreatorPromptEditing ? 1 : 0)
+                    .zIndex(isCreatorPromptEditing ? 4 : 2)
                 }
 
                 audioWaveformOverlay(
@@ -601,6 +603,20 @@ struct GuideEditorView: View {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
+                }
+
+                if camera.settings.mode.usesMultiCamSession, !isCreatorPromptEditing,
+                   editingOverlayGridSlot == nil {
+                    ZStack {
+                        ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
+                            if let frame = dualMenuFrames[pane] {
+                                SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
+                                    menu: AnyView(sensorMenu(for: camera.dualSensorRole(for: pane), multiPane: pane)),
+                                    maximumY: sensorMenuMaximumY)
+                            }
+                        }
+                    }
+                    .zIndex(3)
                 }
 
                 if camera.activeCaptureGraph == .dualAspect,
@@ -620,6 +636,7 @@ struct GuideEditorView: View {
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    .zIndex(3)
                 }
 
                 if let editingOverlayGridSlot {
@@ -873,10 +890,10 @@ struct GuideEditorView: View {
         let configuration = camera.dualPreviewConfiguration
         if configuration.mode == .pictureInPicture && configuration.mainPane != pane { return frame }
         let resolution = pane == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution
-        let role: MultiCameraRole = pane == .front ? .front : camera.dualBackSensorRole
         let driver = pane == .front ? camera.dualFrontSensorDriver : camera.dualBackSensorDriver
-        let angle = driver.orientationResolutionSnapshot?.previewRotationDegrees
-            ?? Double(camera.previewRotationAngle(for: role))
+        let angle = camera.dualPaneRotation(for: pane).videoRotationAngle
+            ?? driver.orientationResolutionSnapshot?.previewRotationDegrees
+            ?? Double(camera.videoRotationAngle)
         let portrait = Int(angle.rounded()) % 180 != 0
         let applied = camera.appliedDualVideoConfiguration
         let width = pane == .front ? applied?.frontWidth : applied?.backWidth
@@ -922,19 +939,22 @@ struct GuideEditorView: View {
         }))
     }
 
-    private func sensorMenu(for role: MultiCameraRole, pane: DualAspectPreviewPane? = nil) -> some View {
-        let menuID = pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue
+    private func sensorMenu(for role: MultiCameraRole, pane: DualAspectPreviewPane? = nil, multiPane: MultiCamPreviewPane? = nil) -> some View {
+        let menuID = multiPane.map { $0.rawValue } ?? pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
         let dual = camera.settings.mode.usesMultiCamSession
         let sensors = previewSensorLenses(for: role, pane: pane)
-        let selectedSensorID = selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
-        let portrait = Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
-        let options = sensorVideoOptions(for: role, pane: pane)
+        let selectedSensorID = multiPane.map { $0 == .front ? camera.settings.dualFrontLensID : camera.settings.dualBackLensID } ?? selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
+        let portrait = pane.map { $0 == .vertical } ?? (Int((multiPane.map { camera.dualPaneRotationAngle(for: $0) } ?? camera.previewRotationAngle(for: role)).rounded()) % 180 != 0)
+        let options = multiPane.map { $0 == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions } ?? sensorVideoOptions(for: role, pane: pane)
+        let appliedSide: DualCaptureCameraSide = multiPane == .front ? .front : .back
         let videoResolution = pane.map { camera.dualAspectPreviewConfiguration.resolution(for: $0) }
-            ?? (dual ? (role == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution) : camera.settings.videoResolution)
+            ?? (dual ? (camera.appliedDualVideoConfiguration?.applied.resolution(for: appliedSide)
+                ?? (multiPane == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution)) : camera.settings.videoResolution)
         let frameRate = pane.map { camera.dualAspectPreviewConfiguration.frameRate(for: $0) }
-            ?? (dual ? (role == .front ? camera.settings.dualFrontFrameRate : camera.settings.dualBackFrameRate) : camera.settings.frameRate)
+            ?? (dual ? (camera.appliedDualVideoConfiguration?.applied.frameRate(for: appliedSide)
+                ?? (multiPane == .front ? camera.settings.dualFrontFrameRate : camera.settings.dualBackFrameRate)) : camera.settings.frameRate)
         let photoResolution = multiPhoto ? camera.multiPhotoResolution(for: role) : camera.settings.photoResolution
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
         let resolutions: [SensorPreviewMenuOption] = photo
@@ -953,7 +973,8 @@ struct GuideEditorView: View {
             },
             selectedFrameRateID: String(frameRate),
             rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
-            selectedRotationID: camera.sensorRotation(for: role).rawValue,
+            selectedRotationID: (multiPane.map { camera.dualPaneRotation(for: $0) } ?? pane.map { camera.dualAspectPaneRotation(for: $0) } ?? camera.sensorRotation(for: role)).rawValue,
+            appliedStatus: multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
             showsFrameRate: !photo,
             onSensorSelected: { id in
                 guard let lens = sensors.first(where: { $0.id == id }) else { return }
@@ -967,11 +988,7 @@ struct GuideEditorView: View {
                     order.swapAt(sourceIndex, targetIndex)
                     multiPhotoRoleOrder = order
                 } else if dual {
-                    guard role != .front else { return }
-                    var updated = camera.settings
-                    updated.dualBackLensID = lens.id
-                    updated.zoomFactor = lens.nativeZoomFactor
-                    camera.applySettings(updated)
+                    camera.setDualSensor(lens.id, pane: multiPane ?? .back)
                 } else {
                     var updated = camera.settings
                     updated.position = lens.position
@@ -996,7 +1013,7 @@ struct GuideEditorView: View {
                         var updated = camera.settings
                         let rates = options.filter { $0.resolution == resolution }.map(\.frameRate)
                         let selectedRate = rates.contains(frameRate) ? frameRate : (rates.max() ?? frameRate)
-                        if dual && role == .front {
+                        if dual && multiPane == .front {
                             updated.dualFrontVideoResolution = resolution
                             updated.dualFrontFrameRate = selectedRate
                         } else if dual {
@@ -1015,7 +1032,7 @@ struct GuideEditorView: View {
                 if let pane { camera.setDualAspectFrameRate(rate, pane: pane) }
                 else {
                     var updated = camera.settings
-                    if dual && role == .front { updated.dualFrontFrameRate = rate }
+                    if dual && multiPane == .front { updated.dualFrontFrameRate = rate }
                     else if dual { updated.dualBackFrameRate = rate }
                     else { updated.frameRate = rate }
                     camera.applySettings(updated)
@@ -1023,7 +1040,9 @@ struct GuideEditorView: View {
             },
             onRotationSelected: { id in
                 guard let rotation = CameraSensorRotation(rawValue: id) else { return }
-                camera.setSensorRotation(rotation, for: role)
+                if let multiPane { camera.setDualPaneRotation(rotation, pane: multiPane) }
+                else if let pane { camera.setDualAspectPaneRotation(rotation, pane: pane) }
+                else { camera.setSensorRotation(rotation, for: role) }
             },
             isPresented: Binding(
                 get: { presentedSensorMenuID == menuID },
@@ -1041,27 +1060,8 @@ struct GuideEditorView: View {
         for role: MultiCameraRole,
         pane: DualAspectPreviewPane?
     ) -> [CameraLens] {
-        if let pane {
-            let configuration = camera.dualAspectPreviewConfiguration.lensConfiguration
-            let formatCompatible = camera.dualAspectLensOptions.filter { lens in
-                camera.capability.formats.contains { format in
-                    format.deviceID == lens.id
-                        && (configuration.sourcePolicy != .independentSensors || format.supportsMultiCam)
-                }
-            }
-            let candidates = formatCompatible.isEmpty ? camera.dualAspectLensOptions : formatCompatible
-            guard configuration.sourcePolicy == .independentSensors else {
-                return candidates
-            }
-            let selectedID = pane == .vertical
-                ? configuration.verticalLensID
-                : configuration.horizontalLensID
-            let otherID = pane == .vertical
-                ? configuration.horizontalLensID
-                : configuration.verticalLensID
-            return candidates.filter {
-                $0.id == selectedID || $0.id != otherID
-            }
+        if pane != nil || camera.settings.mode.usesMultiCamSession {
+            return camera.capability.lenses.filter { !$0.isVirtualDevice }
         }
         if camera.settings.mode == .multiPhoto {
             let lenses = camera.capability.lenses.filter { !$0.isVirtualDevice }
@@ -1419,8 +1419,8 @@ struct GuideEditorView: View {
 
     private var modeBinding: Binding<CameraMode> {
         Binding(
-            get: { camera.selectedMode },
-            set: { camera.setMode($0) }
+            get: { camera.selectedMode == .dualAspect ? .dualCapture : camera.selectedMode },
+            set: { camera.selectVisibleMode($0) }
         )
     }
 
@@ -1660,22 +1660,7 @@ struct GuideEditorView: View {
         safeTop: CGFloat,
         cameraLayout: CameraUILayoutSnapshot
     ) -> some View {
-        if camera.settings.mode == .dualAspect,
-           camera.dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .independentSensors {
-            CameraTopLayoutMenu(
-                title: "Input Order",
-                selected: camera.dualAspectPreviewConfiguration.verticalPaneFirst,
-                options: [true, false],
-                optionTitle: { $0 ? "Portrait on Top" : "Landscape on Top" },
-                optionSymbol: { $0 ? "arrow.up" : "arrow.down" },
-                optionIdentifier: { $0 ? "verticalFirst" : "horizontalFirst" },
-                onSelect: setDualAspectPaneOrder,
-                accessibilityIdentifier: "shotguide.dualAspect.layoutOrder"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.top, max(0, cameraLayout.contextBarTop - safeTop))
-            .padding(.horizontal, 18)
-        }
+        EmptyView()
     }
 
     private func setRideHUDEnabled(_ enabled: Bool) {
@@ -2321,9 +2306,11 @@ private actor CameraLUTReferenceThumbnailRenderer {
 }
 
 private struct DualPreviewLayoutBar: View {
-    let selected: MultiCamPreviewLayoutMode
+    let selected: MultiCameraLayout
+    let includesAspectLayouts: Bool
+    let lutStatus: String?
     let mask: MultiCamPreviewMask
-    let onSelect: (MultiCamPreviewLayoutMode) -> Void
+    let onSelect: (MultiCameraLayout) -> Void
     let onSwap: () -> Void
     let onToggleMask: () -> Void
     let rideHUDEnabled: Bool
@@ -2340,15 +2327,20 @@ private struct DualPreviewLayoutBar: View {
     var body: some View {
         HStack(spacing: 8) {
             CameraTopLayoutMenu(
-                title: "Camera Layout",
+                title: "Layout",
                 selected: selected,
-                options: MultiCamPreviewLayoutMode.allCases,
-                optionTitle: { (mode: MultiCamPreviewLayoutMode) in label(for: mode) },
-                optionSymbol: { (mode: MultiCamPreviewLayoutMode) in symbol(for: mode) },
+                options: MultiCameraLayout.allCases.filter { includesAspectLayouts || $0.engineMode != .dualAspect },
+                optionTitle: { $0.title },
+                optionSymbol: { $0.symbol },
                 optionIdentifier: { $0.rawValue },
                 onSelect: onSelect,
                 accessibilityIdentifier: "shotguide.camera.dual.layout"
             )
+            if let lutStatus {
+                Text(lutStatus)
+                    .font(.caption2)
+                    .accessibilityIdentifier("shotguide.camera.dual.lutStatus")
+            }
             Divider()
                 .frame(height: 20)
                 .overlay(.white.opacity(0.35))
@@ -2688,19 +2680,19 @@ private struct CreatorPromptLayout: ViewModifier {
     let height: CGFloat
     let rotatesQuarterTurn: Bool
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if isEditing {
+        GeometryReader { proxy in
             content
                 .frame(
-                    width: rotatesQuarterTurn ? height : width,
-                    height: rotatesQuarterTurn ? width : height
+                    width: isEditing ? (rotatesQuarterTurn ? height : width)
+                        : max(0, proxy.size.width - 64),
+                    height: isEditing ? (rotatesQuarterTurn ? width : height)
+                        : max(0, proxy.size.height - 460)
                 )
-                .position(x: leading + width / 2, y: top + height / 2)
-        } else {
-            content
-                .padding(.horizontal, 32)
-                .padding(.vertical, 230)
+                .position(
+                    x: isEditing ? leading + width / 2 : proxy.size.width / 2,
+                    y: isEditing ? top + height / 2 : proxy.size.height / 2
+                )
         }
     }
 }

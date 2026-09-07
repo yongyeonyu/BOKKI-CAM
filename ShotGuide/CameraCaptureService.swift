@@ -3106,7 +3106,9 @@ actor CameraCaptureService {
         for format: AVCaptureDevice.Format,
         requested: Double
     ) -> Double? {
-        nearestSupportedVideoFrameRate(
+        let requested = requested > 0 ? requested
+            : format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        return nearestSupportedVideoFrameRate(
             requested: requested,
             ranges: format.videoSupportedFrameRateRanges.map {
                 (minimum: $0.minFrameRate, maximum: $0.maxFrameRate)

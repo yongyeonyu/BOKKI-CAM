@@ -564,3 +564,30 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - `REL907TF02` fresh release-candidate regression: `build/validation/REL907TF02/models-r1.xcresult`는 LUT preview/save 색상·Multi Photo LUT·Dual Aspect layout 모델을 **8 실행 / 8 성공 / 0 실패 / 0 건너뜀**, xcodebuild exit **0**으로 확인했다. `ui-r1.xcresult`는 센서별 메뉴·Resolution/FPS/Rotation·HD 이하 More·Dual Aspect·Multi Photo 위치/센서 선택·LUT picker를 **12 실행 / 12 성공 / 0 실패 / 0 건너뜀**, exit **0**으로 확인했다.
 - 모델 XCTest는 Simulator test host 주입 단계의 `testmanagerd` XPC `Operation not permitted`로 테스트 본문이 실행되지 않았다. 일반 앱 실행과 UI XCTest는 정상이며 이 결과를 모델 테스트 성공으로 판정하지 않는다.
 - 실기기 잔여 확인: 실제 센서 선택 후 영상·라벨 일치, 촬영 포함 토글, 센서 교환 후 초점 좌표, 세로·양쪽 가로, 저장 사진의 LUT·HDR 색상 및 구도 일치. Simulator에는 물리 MultiCam 센서 capability가 없어 대표님 수동 검증 대상으로 남긴다.
+
+
+## ALLRUN9072 — 통합 구현·검증 진행 (2026-09-07)
+
+- 확정 범위: Multi Camera 모드 통합/5개 레이아웃, 모든 물리 센서 및 동일 입력 공유, 화면별 회전·저장 포맷, 해상도 우선 최대 FPS, HW only 위 LUT preview, 하단 곡면 여백. 이전 Dual Capture/Dual Aspect 저장값과 내부 엔진 ID는 유지한다.
+- 회귀에서 확인한 제품 결함: PiP popover 상단 잘림(화살표 방향 고정), HUD 지도에 가려진 센서 메뉴/프롬프터 터치, 안전 영역 밖 3pt 하단 배치, 실제 센서와 다른 front-slot mirror 가정, main pane 우선순위가 빠진 포맷 캐시, 큐에 남은 종료 직전 오디오 거부. 해당 경로를 수정했다.
+- 공유 센서 source는 두 crop의 픽셀 용량을 함께 만족하도록 선택한다. 저장 출력은 실제 source보다 업스케일하지 않으며 독립 FPS를 적용한다. 0.35초 오디오 허용 오차를 유지하고 무음 삽입을 추가하지 않았다.
+- 중간 실패 근거: models-r4 203 실행/200 성공/3 실패, models-r6 206 실행/205 성공/1 실패; ui-r1 14 실행/7 성공/7 실패, ui-r2 16 실행/10 성공/6 실패, 각각 exit65. 빌드 실패 r1/r2/r3/r5 및 진단 context 예외 r7도 삭제하지 않는다. 실행 중 또는 재시작 뒤 일부 테스트 성공을 전체 PASS로 판정하지 않는다.
+- 테스트 정비: 승인된 영어 메뉴 기대값, 명시적인 그리드 초기화, 프롬프터 더블탭 편집을 반영했다. merge-r1 단계 진단은 production merge 전 오디오 fixture 삽입에서 -12780을 확인했다. 임시 AVURLAsset에서 track만 보관하던 fixture를 asset 수명 보존 방식으로 수정하고 임시 진단 wrapper/추측성 크기·export 변경은 제거했다.
+- 실기기 대기(완료 처리 제외): 모든 센서의 세로/양쪽 가로 방향, LUT 세 종류·강도·해제 및 저장 색상, 초점/노출 공유, 저장 구도·최대 포맷, ProRAW DNG·리뷰, 동일 조건 5회 성능 중앙값/최악값, 600초 오디오 길이/동기/Photos, Creator 프롬프터, iPad DUSET90501/XCURE90501.
+- 최종 자동 검증 및 배포 판정은 아래에 기록한다. 근거: `build/validation/ALLRUN9072/`.
+
+- `models-r8.xcresult`: **206 실행 / 206 성공 / 0 실패 / 0 건너뜀**, xcodebuild **exit 0**. 동일/상이 포맷 병합 원본 테스트, 실제 AVAssetWriter 세 가지, shared source crop/최대 포맷/cache main pane, 출력 12/24 FPS, 방향·LUT·RAW 리뷰 모델 포함. 마지막 merge fixture 원인은 track의 원본 AVURLAsset 수명이며, production merger·오디오 허용 오차는 변경하지 않았다.
+
+- UI 최종 보완: HUD 지도보다 센서 메뉴 host를 위에 배치했고, CreatorPromptLayout의 편집/비편집 구조 분기를 단일 content 구조로 바꿔 UITextView와 first responder를 보존했다. r4에서 프롬프터 더블탭·키보드 입력/숨김·전체 폭·모드 이동이 통과했다. PiP 비율 재계산으로 이동한 메뉴는 고정 좌표가 아닌 논리 pane ID와 실제 선택 센서 이름으로 판정한다.
+
+- `ui-r3.xcresult`: 16 실행/12 성공/4 실패/0 건너뜀, exit65. `ui-r4.xcresult`: 6 실행/5 성공/1 실패/0 건너뜀, exit65. r4에서 Creator 키보드·레이아웃, 오버레이 사진 50%/저장/복원/제거, 센서 교환, 통합 레이아웃이 통과했고 마지막 도형 그리드 해제의 한국어 `끔` 기대값만 남아 영어 `Off`로 갱신했다. r5에서 이 도형 회귀와 화면별 회전·통합 레이아웃을 최종 확인한다.
+
+- 큐 정리: `DAMAX9071A`의 중복 초안은 `DULMAX9072`에 통합했다. 구현된 요청도 실기기 확인 기준이 남아 있으면 temp.md에서 삭제하지 않는다. `DUSET90501`·`XCURE90501` 및 실패 촬영 원본은 보존한다.
+
+### ALLRUN9072 final automated validation — 2026-09-07
+
+- Models: models-r8.xcresult, executed 206 / passed 206 / failed 0 / skipped 0, exit 0.
+- UI: all 16 selected unique regression cases have passing latest observations. ui-r3: 16/12/4/0, exit 65; ui-r4: 6/5/1/0, exit 65; final ui-r5: 3/3/0/0, exit 0. Failed cases were corrected and rerun; intermediate suites are not reported as wholly passing.
+- Final rerun covers five unified layouts/shared sensor menus, complete overlay document edit/save/restore/remove, and independent pane rotation. Creator keyboard/input and photo-overlay persistence passed ui-r4.
+- Evidence: build/validation/ALLRUN9072/{models-r8,ui-r3,ui-r4,ui-r5}.xcresult and corresponding summary JSON/exit logs.
+- Simulator results do not establish physical sensor capability, color, orientation, focus, saved framing, ProRAW DNG, 5-run performance or 600-second audio/Photos acceptance. The 0.35-second tolerance remains unchanged; no silence insertion. Physical and iPad gates remain in temp.md.

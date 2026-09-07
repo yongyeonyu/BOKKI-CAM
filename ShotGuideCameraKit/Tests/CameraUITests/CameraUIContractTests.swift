@@ -26,7 +26,7 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIControlMetrics.sideControlVerticalOffset, -41)
         XCTAssertEqual(CameraUIControlMetrics.shutterVerticalOffset, -22)
         XCTAssertEqual(CameraUIControlMetrics.modePickerVerticalOffset, -53)
-        XCTAssertEqual(CameraUIControlMetrics.bottomControlsVerticalOffset, 56)
+        XCTAssertEqual(CameraUIControlMetrics.bottomControlsVerticalOffset, 57)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 900), 300)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 372), 84)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 280), 0)

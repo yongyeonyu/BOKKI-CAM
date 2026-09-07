@@ -546,18 +546,26 @@ final class CameraCaptureController: ObservableObject {
     nonisolated static func dualAspectSharedLensSupportReport(
         configuration: DualAspectPreviewConfiguration,
         capability: CaptureCapability,
-        commonEpoch: UInt64?
+        commonEpoch: UInt64?,
+        physicalOrientation: CameraPhysicalOrientation = .portrait
     ) -> DualAspectLensSupportReport {
         let lensConfiguration = configuration.lensConfiguration
         guard let verticalLensID = lensConfiguration.verticalLensID,
               let horizontalLensID = lensConfiguration.horizontalLensID else {
             return .unavailable("세로·가로 렌즈를 각각 선택해야 합니다.")
         }
-        let requestedSourceResolution = dualAspectSharedSourceResolution(
-            vertical: configuration.verticalResolution,
-            horizontal: configuration.horizontalResolution
+        let requestedSourceResolution = sharedDualAspectSourceResolution(
+            configuration: configuration, formats: capability.formats,
+            physicalOrientation: physicalOrientation
         )
         let appliedResolution = capability.activeVideoResolution
+        func outputResolution(_ requested: CaptureVideoResolution, portrait: Bool) -> CaptureVideoResolution? {
+            guard let appliedResolution else { return nil }
+            let crop = appliedResolution.maximumAspectCrop(portrait: portrait, deviceOrientation: physicalOrientation)
+            if requested.isAutomatic { return crop }
+            return max(requested.width, requested.height) <= max(crop.width, crop.height)
+                && min(requested.width, requested.height) <= min(crop.width, crop.height) ? requested : crop
+        }
         let appliedFrameRate = capability.activeVideoFrameRate
         let lensSelectionIsShared = verticalLensID == horizontalLensID
         let activeLensMatchesSelection = lensSelectionIsShared
@@ -579,7 +587,7 @@ final class CameraCaptureController: ObservableObject {
                 "shared source lens fallback: requested=\(verticalLensID), applied=\(capability.activeVideoDeviceID ?? "none")"
             )
         }
-        if let appliedResolution, appliedResolution != requestedSourceResolution {
+        if let appliedResolution, !requestedSourceResolution.isAutomatic, appliedResolution != requestedSourceResolution {
             fallbackReasons.append(
                 "shared source format fallback: requested=\(requestedSourceResolution.rawValue), applied=\(appliedResolution.rawValue)"
             )
@@ -588,7 +596,7 @@ final class CameraCaptureController: ObservableObject {
             configuration.verticalFrameRate,
             configuration.horizontalFrameRate
         )
-        if let appliedFrameRate,
+        if let appliedFrameRate, requestedFrameRate > 0,
            abs(appliedFrameRate - requestedFrameRate) > 0.01 {
             fallbackReasons.append(
                 "shared source FPS fallback: requested=\(requestedFrameRate), applied=\(appliedFrameRate)"
@@ -600,12 +608,12 @@ final class CameraCaptureController: ObservableObject {
             horizontalLensID: horizontalLensID,
             requestedVerticalResolution: configuration.verticalResolution,
             requestedHorizontalResolution: configuration.horizontalResolution,
-            appliedVerticalResolution: appliedResolution,
-            appliedHorizontalResolution: appliedResolution,
+            appliedVerticalResolution: outputResolution(configuration.verticalResolution, portrait: true),
+            appliedHorizontalResolution: outputResolution(configuration.horizontalResolution, portrait: false),
             requestedVerticalFrameRate: configuration.verticalFrameRate,
             requestedHorizontalFrameRate: configuration.horizontalFrameRate,
-            appliedVerticalFrameRate: appliedFrameRate,
-            appliedHorizontalFrameRate: appliedFrameRate,
+            appliedVerticalFrameRate: appliedFrameRate.map { configuration.verticalFrameRate > 0 ? min($0, configuration.verticalFrameRate) : $0 },
+            appliedHorizontalFrameRate: appliedFrameRate.map { configuration.horizontalFrameRate > 0 ? min($0, configuration.horizontalFrameRate) : $0 },
             verticalFormatID: formatID,
             horizontalFormatID: formatID,
             verticalMirror: configuration.verticalMirror,
@@ -705,6 +713,13 @@ final class CameraCaptureController: ObservableObject {
             UserDefaults.standard.set(lutIntensity, forKey: "camera.lut.intensity")
             refreshPreviewFrameDeliveryAfterControlChange()
         }
+    }
+    private var dualSensorSelectionGeneration = 0
+    private var pendingMultiCameraRestore: (settings: ShotGuideCaptureSettings, aspect: DualAspectPreviewConfiguration)?
+    @Published private(set) var multiCameraConfigurationNotice: String?
+    @Published private var dualPaneRotations: [MultiCamPreviewPane: CameraSensorRotation] = [:]
+    @Published private(set) var multiCameraLayout: MultiCameraLayout = .pictureInPicture {
+        didSet { UserDefaults.standard.set(multiCameraLayout.rawValue, forKey: "camera.multicam.layout") }
     }
     @Published var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
         didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
@@ -886,13 +901,16 @@ final class CameraCaptureController: ObservableObject {
     }
     private enum DeferredCameraControl {
         case mode(CameraMode)
+        case layout(MultiCameraLayout)
         case settings(ShotGuideCaptureSettings)
     }
+    private var dualAspectPresentationTask: Task<Void, Never>?
     @Published private var deferredCameraControl: DeferredCameraControl?
 
     var selectedMode: CameraMode {
         switch deferredCameraControl {
         case .mode(let mode): mode
+        case .layout(let layout): layout.engineMode
         case .settings(let pending): pending.mode
         case nil: settings.mode
         }
@@ -1245,7 +1263,18 @@ final class CameraCaptureController: ObservableObject {
             Self.saveSettings(launchRecovery.settings)
         }
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
+        for pane in MultiCamPreviewPane.allCases {
+            if let raw = UserDefaults.standard.string(forKey: "camera.multicam.rotation.\(pane.rawValue)"),
+               let rotation = CameraSensorRotation(rawValue: raw) {
+                dualPaneRotations[pane] = rotation
+            }
+        }
         dualAspectPreviewConfiguration = Self.loadDualAspectPreviewConfiguration()
+        multiCameraLayout = MultiCameraLayout.restored(
+            rawValue: testInitialMode == nil ? UserDefaults.standard.string(forKey: "camera.multicam.layout") : nil,
+            legacyMode: settings.mode, previewMode: dualPreviewConfiguration.mode,
+            verticalFirst: dualAspectPreviewConfiguration.verticalPaneFirst
+        )
         if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
             multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
@@ -1430,7 +1459,9 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var activeDualPreviewLUT: CameraLUTItem? {
-        dualHighCostPreviewEnabled ? activePreviewLUT : nil
+        guard let lut = activePreviewLUT else { return nil }
+        return resourceHealth.thermalState == "critical"
+            || resourceHealth.memoryPressure.lowercased() == "critical" ? nil : lut
     }
 
     var sensorRAWCaptureSelected: Bool {
@@ -1488,7 +1519,7 @@ final class CameraCaptureController: ObservableObject {
     private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         configuration.mode.usesMultiCamSession
             && (
-                (dualHighCostPreviewEnabled && selectedLUTRequiresPreviewFrames)
+                (activeDualPreviewLUT != nil && selectedLUTRequiresPreviewFrames)
                     || configuration.multiCamProcessingMode == .softwareAndHardware
             )
     }
@@ -1518,11 +1549,11 @@ final class CameraCaptureController: ObservableObject {
         if multiCamEnabled, hasActiveCaptureSession {
             prepareSensorBufferPool(
                 for: dualFrontSensorDriver,
-                resolution: configuration.dualFrontVideoResolution
+                resolution: appliedDualVideoConfiguration?.applied.resolution(for: .front) ?? configuration.dualFrontVideoResolution
             )
             prepareSensorBufferPool(
                 for: dualBackSensorDriver,
-                resolution: configuration.dualBackVideoResolution
+                resolution: appliedDualVideoConfiguration?.applied.resolution(for: .back) ?? configuration.dualBackVideoResolution
             )
         }
         sensorBufferPoolReadbackValue = sensorDriver.bufferPoolReadbackValue
@@ -2077,6 +2108,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.dualFrontFrameRate != updated.dualFrontFrameRate
             || previous.dualBackVideoResolution != updated.dualBackVideoResolution
             || previous.dualBackFrameRate != updated.dualBackFrameRate
+            || previous.dualFrontLensID != updated.dualFrontLensID
             || previous.dualBackLensID != updated.dualBackLensID
             || previous.hdrEnabled != updated.hdrEnabled
             || previous.videoPerformancePolicy != updated.videoPerformancePolicy
@@ -2172,6 +2204,7 @@ final class CameraCaptureController: ObservableObject {
         deferredCameraControl = control
         let controlKind = switch control {
         case .mode: "mode"
+        case .layout: "layout"
         case .settings: "settings"
         }
         CameraDiagnostics.shared.record("camera_control_deferred", fields: [
@@ -2196,6 +2229,7 @@ final class CameraCaptureController: ObservableObject {
             deferredCameraControl = nil
             switch pending {
             case .mode(let mode): setMode(mode)
+            case .layout(let layout): setMultiCameraLayout(layout)
             case .settings(let settings): applySettings(settings)
             case nil: break
             }
@@ -2222,7 +2256,12 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func flipCamera() {
-        guard settings.mode != .multiPhoto else { return }
+        guard settings.mode != .multiPhoto, !isRecording, recordingStartTask == nil,
+              recordingFinalizeTask == nil else { return }
+        if settings.mode == .dualAspect {
+            setMultiCameraLayout(multiCameraLayout == .portraitOnTop ? .landscapeOnTop : .portraitOnTop)
+            return
+        }
         if settings.mode.usesMultiCamSession {
             var updated = dualPreviewConfiguration
             updated.mainPane = updated.mainPane.opposite
@@ -2235,6 +2274,58 @@ final class CameraCaptureController: ObservableObject {
         updated.lensID = nil
         updated.zoomFactor = 1
         applySettings(updated, requiresReconfiguration: true)
+    }
+
+    func setMultiCameraLayout(_ layout: MultiCameraLayout) {
+        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
+        if isBusy || isModeTransitioning {
+            deferCameraControl(.layout(layout))
+            return
+        }
+        if settings.mode == .creator {
+            if let previewMode = MultiCamPreviewLayoutMode(rawValue: layout.rawValue) {
+                setDualPreviewMode(previewMode)
+            }
+            return
+        }
+        multiCameraLayout = layout
+        if layout.engineMode == .dualAspect {
+            var configuration = dualAspectPreviewConfiguration
+            if settings.mode == .dualCapture {
+                configuration.lensConfiguration = DualAspectLensConfiguration(
+                    verticalLensID: settings.dualFrontLensID,
+                    horizontalLensID: settings.dualBackLensID,
+                    sourcePolicy: settings.dualFrontLensID == settings.dualBackLensID
+                        ? .sharedSensorCrop : .independentSensors
+                )
+                configuration.verticalResolution = settings.dualFrontVideoResolution
+                configuration.horizontalResolution = settings.dualBackVideoResolution
+                configuration.verticalFrameRate = settings.dualFrontFrameRate
+                configuration.horizontalFrameRate = settings.dualBackFrameRate
+                configuration.verticalOrientation = (dualPaneRotation(for: .front) == .automatic ? CameraSensorRotation.zero : dualPaneRotation(for: .front)).dualAspectPhysicalOrientation(for: .vertical)!
+                configuration.horizontalOrientation = (dualPaneRotation(for: .back) == .automatic ? CameraSensorRotation.zero : dualPaneRotation(for: .back)).dualAspectPhysicalOrientation(for: .horizontal)!
+                reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
+                reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
+            }
+            configuration.verticalPaneFirst = layout == .portraitOnTop
+            updateDualAspectPreviewConfiguration(configuration)
+        } else if let previewMode = MultiCamPreviewLayoutMode(rawValue: layout.rawValue) {
+            if settings.mode == .dualAspect {
+                settings.dualFrontLensID = dualAspectPreviewConfiguration.lensConfiguration.verticalLensID
+                settings.dualBackLensID = dualAspectPreviewConfiguration.lensConfiguration.horizontalLensID
+                settings.dualFrontVideoResolution = dualAspectPreviewConfiguration.verticalResolution
+                settings.dualBackVideoResolution = dualAspectPreviewConfiguration.horizontalResolution
+                settings.dualFrontFrameRate = dualAspectPreviewConfiguration.verticalFrameRate
+                settings.dualBackFrameRate = dualAspectPreviewConfiguration.horizontalFrameRate
+                modeVideoFormatMemory[CameraMode.dualCapture.rawValue] = CameraModeVideoFormatMemory(settings: settings)
+            }
+            setDualPreviewMode(previewMode)
+        }
+        setMode(layout.engineMode)
+    }
+
+    func selectVisibleMode(_ mode: CameraMode) {
+        setMode(mode == .dualCapture ? multiCameraLayout.engineMode : mode)
     }
 
     func setDualPreviewMode(_ mode: MultiCamPreviewLayoutMode) {
@@ -2491,8 +2582,10 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         dualAspectPreviewConfiguration = configuration
-        Task { [weak self] in
-            guard let self else { return }
+        let previousPresentation = dualAspectPresentationTask
+        dualAspectPresentationTask = Task { [weak self] in
+            await previousPresentation?.value
+            guard let self, dualAspectPreviewConfiguration == configuration else { return }
             await dualAspectLensService.setPanePresentation(
                 verticalMirror: configuration.verticalMirror,
                 horizontalMirror: configuration.horizontalMirror,
@@ -2507,10 +2600,7 @@ final class CameraCaptureController: ObservableObject {
                 if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop,
                    let sharedLensID = configuration.lensConfiguration.verticalLensID {
                     captureSettings.lensID = sharedLensID
-                    captureSettings.videoResolution = Self.dualAspectSharedSourceResolution(
-                        vertical: configuration.verticalResolution,
-                        horizontal: configuration.horizontalResolution
-                    )
+                    captureSettings.videoResolution = sharedDualAspectSourceResolution(configuration)
                     captureSettings.frameRate = max(
                         configuration.verticalFrameRate,
                         configuration.horizontalFrameRate
@@ -2530,22 +2620,19 @@ final class CameraCaptureController: ObservableObject {
         guard !dualAspectConfigurationMutationBlocked else { return }
         guard dualAspectLensOptions.contains(where: { $0.id == lensID }) else { return }
         var configuration = dualAspectPreviewConfiguration
-        if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop {
-            configuration.lensConfiguration.verticalLensID = lensID
-            configuration.lensConfiguration.horizontalLensID = lensID
-        } else {
-            switch pane {
-            case .vertical:
-                configuration.lensConfiguration.verticalLensID = lensID
-            case .horizontal:
-                configuration.lensConfiguration.horizontalLensID = lensID
-            }
+        switch pane {
+        case .vertical: configuration.lensConfiguration.verticalLensID = lensID
+        case .horizontal: configuration.lensConfiguration.horizontalLensID = lensID
         }
+        configuration.lensConfiguration.sourcePolicy =
+            configuration.lensConfiguration.verticalLensID == configuration.lensConfiguration.horizontalLensID
+                ? .sharedSensorCrop : .independentSensors
         reconcileDualAspectFormat(for: pane, configuration: &configuration)
         if configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop {
             reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
             reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
         }
+        if hasActiveCaptureSession { pendingMultiCameraRestore = (settings, dualAspectPreviewConfiguration) }
         updateDualAspectPreviewConfiguration(configuration)
     }
 
@@ -2645,21 +2732,22 @@ final class CameraCaptureController: ObservableObject {
                     width: format.width,
                     height: format.height
                 )
-                let outputResolution = requiresMultiCamFormat
-                    ? sourceResolution.maximumAspectCrop(
-                        portrait: pane == .vertical,
-                        deviceOrientation: physicalDeviceOrientation
-                    )
-                    : sourceResolution
-                return frameRateCandidates.compactMap { frameRate -> DualCaptureVideoOption? in
+                let crop = sourceResolution.maximumAspectCrop(
+                    portrait: pane == .vertical, deviceOrientation: physicalDeviceOrientation
+                )
+                let outputResolutions = CaptureVideoResolution.sortedUnique(
+                    [crop] + [CaptureVideoResolution.uhd4K, .hd1080, .hd720].filter {
+                        max($0.width, $0.height) <= max(crop.width, crop.height)
+                            && min($0.width, $0.height) <= min(crop.width, crop.height)
+                    }
+                )
+                return Array(Set(frameRateCandidates + [format.minimumFrameRate, format.maximumFrameRate])).flatMap { frameRate -> [DualCaptureVideoOption] in
                     guard format.minimumFrameRate <= frameRate,
-                          format.maximumFrameRate >= frameRate else { return nil }
-                    return DualCaptureVideoOption(
-                        resolution: outputResolution,
-                        frameRate: frameRate,
-                        width: format.width,
-                        height: format.height
-                    )
+                          format.maximumFrameRate >= frameRate else { return [] }
+                    return outputResolutions.map { outputResolution in
+                        DualCaptureVideoOption(resolution: outputResolution, frameRate: frameRate,
+                            width: format.width, height: format.height)
+                    }
                 }
             }
         return Array(Set(options)).sorted {
@@ -2668,6 +2756,87 @@ final class CameraCaptureController: ObservableObject {
             }
             return $0.frameRate < $1.frameRate
         }
+    }
+
+    private func sharedDualAspectSourceResolution(_ configuration: DualAspectPreviewConfiguration) -> CaptureVideoResolution {
+        Self.sharedDualAspectSourceResolution(
+            configuration: configuration,
+            formats: capability.formats,
+            physicalOrientation: physicalDeviceOrientation
+        )
+    }
+
+    nonisolated static func sharedDualAspectSourceResolution(
+        configuration: DualAspectPreviewConfiguration,
+        formats: [CameraFormat],
+        physicalOrientation: CameraPhysicalOrientation
+    ) -> CaptureVideoResolution {
+        struct SourceCandidate {
+            let source: CaptureVideoResolution
+            let verticalCrop: CaptureVideoResolution
+            let horizontalCrop: CaptureVideoResolution
+            let maximumFrameRate: Double
+
+            var pixelCount: Int64 {
+                Int64(source.width) * Int64(source.height)
+            }
+        }
+
+        guard let lensID = configuration.lensConfiguration.verticalLensID else {
+            return .automatic
+        }
+        let candidates = formats.filter { $0.deviceID == lensID }.map { format in
+            let source = CaptureVideoResolution(width: format.width, height: format.height)
+            return SourceCandidate(
+                source: source,
+                verticalCrop: source.maximumAspectCrop(
+                    portrait: true,
+                    deviceOrientation: physicalOrientation
+                ),
+                horizontalCrop: source.maximumAspectCrop(
+                    portrait: false,
+                    deviceOrientation: physicalOrientation
+                ),
+                maximumFrameRate: format.maximumFrameRate
+            )
+        }
+        guard !candidates.isEmpty else { return .automatic }
+
+        let verticalRequest = configuration.verticalResolution
+        let horizontalRequest = configuration.horizontalResolution
+        func canProvide(
+            _ source: CaptureVideoResolution,
+            requested: CaptureVideoResolution
+        ) -> Bool {
+            guard !requested.isAutomatic else { return true }
+            return max(source.width, source.height) >= max(requested.width, requested.height)
+                && min(source.width, source.height) >= min(requested.width, requested.height)
+        }
+        let cropCapable = candidates.filter {
+            canProvide($0.verticalCrop, requested: verticalRequest)
+                && canProvide($0.horizontalCrop, requested: horizontalRequest)
+        }
+        let requestedFPS = [configuration.verticalFrameRate, configuration.horizontalFrameRate]
+            .filter { $0.isFinite && $0 > 0 }
+            .max() ?? 0
+        let fpsCapable = cropCapable.filter {
+            requestedFPS <= 0 || $0.maximumFrameRate >= requestedFPS
+        }
+        let hasManualOutput = !verticalRequest.isAutomatic || !horizontalRequest.isAutomatic
+
+        if hasManualOutput, !cropCapable.isEmpty {
+            let selected = (fpsCapable.isEmpty ? cropCapable : fpsCapable).min { lhs, rhs in
+                if lhs.pixelCount != rhs.pixelCount { return lhs.pixelCount < rhs.pixelCount }
+                return lhs.maximumFrameRate > rhs.maximumFrameRate
+            }
+            return selected?.source ?? .automatic
+        }
+
+        let selected = (cropCapable.isEmpty ? candidates : cropCapable).max { lhs, rhs in
+            if lhs.pixelCount != rhs.pixelCount { return lhs.pixelCount < rhs.pixelCount }
+            return lhs.maximumFrameRate < rhs.maximumFrameRate
+        }
+        return selected?.source ?? .automatic
     }
 
     private func reconcileDualAspectFormat(
@@ -2699,7 +2868,7 @@ final class CameraCaptureController: ObservableObject {
             .filter { $0.resolution == resolution }
             .map(\.frameRate)
         guard !rates.isEmpty, !rates.contains(configuration.frameRate(for: pane)) else { return }
-        let replacement = rates.contains(30) ? 30 : rates.max() ?? 30
+        let replacement = rates.max() ?? 30
         switch pane {
         case .vertical: configuration.verticalFrameRate = replacement
         case .horizontal: configuration.horizontalFrameRate = replacement
@@ -4326,12 +4495,10 @@ final class CameraCaptureController: ObservableObject {
                         }
                     demoCapability.formats += sensorFormats
                     availableDualBackCameraIDs = ["demo-back", "demo-ultra", "demo-telephoto"]
-                    let fixtureLensIDs = Set(["demo-back", "demo-ultra", "demo-telephoto"])
+                    let fixtureLensIDs = Set(demoCapability.lenses.map(\.id))
                     let fixtureConfiguration = dualAspectPreviewConfiguration.lensConfiguration
                     if settings.mode == .dualAspect,
-                       fixtureConfiguration.sourcePolicy != .independentSensors
-                        || fixtureConfiguration.verticalLensID == fixtureConfiguration.horizontalLensID
-                        || fixtureConfiguration.verticalLensID.map(fixtureLensIDs.contains) != true
+                       fixtureConfiguration.verticalLensID.map(fixtureLensIDs.contains) != true
                         || fixtureConfiguration.horizontalLensID.map(fixtureLensIDs.contains) != true {
                         dualAspectPreviewConfiguration = DualAspectPreviewConfiguration(
                             lensConfiguration: DualAspectLensConfiguration(
@@ -4343,6 +4510,10 @@ final class CameraCaptureController: ObservableObject {
                     }
                 }
                 capability = demoCapability
+                if settings.dualFrontLensID == nil {
+                    settings.dualFrontLensID = demoCapability.lenses.first(where: { $0.position == .front && !$0.isVirtualDevice })?.id
+                }
+                if settings.dualBackLensID == nil { settings.dualBackLensID = "demo-back" }
                 if !availableModes.contains(settings.mode) { settings.mode = .photo }
                 do {
                     let plan = try await prepareCaptureGraph(
@@ -4447,6 +4618,13 @@ final class CameraCaptureController: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                if settings.mode == .dualAspect {
+                    if capability.formats.isEmpty {
+                        capability = try await discoverAuthorizedCapabilities()
+                        guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    }
+                    ensureDualAspectLensSelection(from: capability)
+                }
                 let requestedMode = settings.mode
                 let targetSignature = captureGraphSignature(for: settings)
                 preparingCaptureGraph = activeGraph(for: targetSignature)
@@ -4497,12 +4675,7 @@ final class CameraCaptureController: ObservableObject {
                             ?? .back
                         singleCaptureSettings.mirrorFrontCamera = false
                         singleCaptureSettings.lensID = sharedLensID
-                        let verticalResolution = dualAspectPreviewConfiguration.verticalResolution
-                        let horizontalResolution = dualAspectPreviewConfiguration.horizontalResolution
-                        singleCaptureSettings.videoResolution = Self.dualAspectSharedSourceResolution(
-                            vertical: verticalResolution,
-                            horizontal: horizontalResolution
-                        )
+                        singleCaptureSettings.videoResolution = sharedDualAspectSourceResolution(dualAspectPreviewConfiguration)
                         singleCaptureSettings.frameRate = max(
                             dualAspectPreviewConfiguration.verticalFrameRate,
                             dualAspectPreviewConfiguration.horizontalFrameRate
@@ -4537,7 +4710,8 @@ final class CameraCaptureController: ObservableObject {
                         dualAspectLensSupport = Self.dualAspectSharedLensSupportReport(
                             configuration: dualAspectPreviewConfiguration,
                             capability: discovered,
-                            commonEpoch: cameraOrientationState.epoch
+                            commonEpoch: cameraOrientationState.epoch,
+                            physicalOrientation: physicalDeviceOrientation
                         )
                     }
                     if requestedMode != .dualAspect {
@@ -4560,8 +4734,13 @@ final class CameraCaptureController: ObservableObject {
                 )
                 refreshResourceHealth()
                 availableDualBackCameraIDs = Set(await multiCamService.supportedBackCameraIDs())
+                if let selectedLensID = settings.dualFrontLensID,
+                   !discovered.lenses.contains(where: { $0.id == selectedLensID && !$0.isVirtualDevice }) {
+                    settings.dualFrontLensID = nil
+                }
+                if settings.dualFrontLensID == nil { settings.dualFrontLensID = dualReport.frontCameraID }
                 if let selectedLensID = settings.dualBackLensID,
-                   !availableDualBackCameraIDs.contains(selectedLensID) {
+                   !discovered.lenses.contains(where: { $0.id == selectedLensID && !$0.isVirtualDevice }) {
                     settings.dualBackLensID = nil
                 }
                 if settings.dualBackLensID == nil {
@@ -4715,6 +4894,7 @@ final class CameraCaptureController: ObservableObject {
                     )
                     let service = multiCamService
                     let configuration = dualVideoConfiguration(for: settings)
+                    let frontDeviceID = settings.dualFrontLensID
                     let backDeviceID = settings.dualBackLensID
                     recordCreatorAudioRoutePrepared(for: settings)
                     _ = try await captureSessionCoordinator.start(
@@ -4722,6 +4902,7 @@ final class CameraCaptureController: ObservableObject {
                     ) { lease in
                         try await service.start(
                             configuration: configuration,
+                            frontDeviceID: frontDeviceID,
                             backDeviceID: backDeviceID,
                             checkpoint: { try await lease.checkpoint() }
                         )
@@ -4845,6 +5026,7 @@ final class CameraCaptureController: ObservableObject {
         }
         activeCaptureGraph = graph
         hasActiveCaptureSession = true
+        pendingMultiCameraRestore = nil
         activeCaptureSignature = sessionSnapshot.plan?.signature
         preparingCaptureGraph = nil
         hasCompletedInitialCameraCheck = true
@@ -4984,6 +5166,20 @@ final class CameraCaptureController: ObservableObject {
             break
         }
 
+        if let previous = pendingMultiCameraRestore {
+            pendingMultiCameraRestore = nil
+            await resetAllCaptureResources(reason: "restore_previous_sensor_configuration")
+            guard isLifecycleActive, lifecycleGeneration == generation else { return }
+            settings = previous.settings
+            dualAspectPreviewConfiguration = previous.aspect
+            Self.saveSettings(settings)
+            multiCameraConfigurationNotice = "Keeping the previous camera setup. " + error.localizedDescription
+            startupTask = nil
+            isBusy = false
+            isModeTransitioning = false
+            startCapture(resourcesAlreadyReset: true)
+            return
+        }
         CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo")
         let requestedSettings = settings
         var fallback = settings
@@ -5337,11 +5533,13 @@ final class CameraCaptureController: ObservableObject {
                 let plan = captureGraphPlan(for: updated, generation: generation)
                 let service = multiCamService
                 let configuration = dualVideoConfiguration(for: updated)
+                let frontDeviceID = updated.dualFrontLensID
                 let backDeviceID = updated.dualBackLensID
                 recordCreatorAudioRoutePrepared(for: updated)
                 let report = try await captureSessionCoordinator.reconfigure(plan) { lease in
                     try await service.start(
                         configuration: configuration,
+                        frontDeviceID: frontDeviceID,
                         backDeviceID: backDeviceID,
                         checkpoint: { try await lease.checkpoint() }
                     )
@@ -5386,13 +5584,15 @@ final class CameraCaptureController: ObservableObject {
                     )
                     let service = multiCamService
                     let configuration = dualVideoConfiguration(for: updated)
-                    let backDeviceID = updated.dualBackLensID
+                    let frontDeviceID = updated.dualFrontLensID
+                let backDeviceID = updated.dualBackLensID
                     recordCreatorAudioRoutePrepared(for: updated)
                     let report = try await captureSessionCoordinator.start(
                         generation: plan.generation
                     ) { lease in
                         try await service.start(
                             configuration: configuration,
+                            frontDeviceID: frontDeviceID,
                             backDeviceID: backDeviceID,
                             checkpoint: { try await lease.checkpoint() }
                         )
@@ -5442,7 +5642,8 @@ final class CameraCaptureController: ObservableObject {
             performancePolicy: captureSettings.videoPerformancePolicy,
             encodingQuality: captureSettings.videoEncodingQuality,
             encoderTopology: captureSettings.dualEncoderTopology,
-            processingMode: captureSettings.multiCamProcessingMode
+            processingMode: captureSettings.multiCamProcessingMode,
+            mainPane: dualPreviewConfiguration.mainPane == .front ? .front : .back
         )
     }
 
@@ -5985,6 +6186,18 @@ final class CameraCaptureController: ObservableObject {
                     }
                     let lensConfiguration = captureConfiguration.lensConfiguration
                     let appliedReadback = take.manifest.appliedConfiguration
+                    let cropped = try await dualAspectProcessor.process(
+                        verticalSourceURL: take.frontVideoURL,
+                        horizontalSourceURL: take.backVideoURL,
+                        verticalResolution: appliedReadback?.appliedVerticalResolution ?? captureConfiguration.verticalResolution,
+                        horizontalResolution: appliedReadback?.appliedHorizontalResolution ?? captureConfiguration.horizontalResolution,
+                        verticalCenter: captureConfiguration.verticalCenter.point,
+                        horizontalCenter: captureConfiguration.horizontalCenter.point,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                    verticalURL = cropped.vertical.fileURL
+                    horizontalURL = cropped.horizontal.fileURL
+                    stagingFiles.formUnion([verticalURL, horizontalURL])
                     var metadata: [String: String] = [
                         "vertical9x16URL": verticalURL.path,
                         "horizontal16x9URL": horizontalURL.path,
@@ -6004,7 +6217,7 @@ final class CameraCaptureController: ObservableObject {
                     if let item = colorEffectSnapshot.item {
                         do {
                             async let vertical = lutVideoProcessor.process(
-                                sourceURL: take.frontVideoURL,
+                                sourceURL: verticalURL,
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
                                 metadataSnapshot: metadataSnapshot?.addingMediaFields([
@@ -6012,7 +6225,7 @@ final class CameraCaptureController: ObservableObject {
                                 ])
                             )
                             async let horizontal = lutVideoProcessor.process(
-                                sourceURL: take.backVideoURL,
+                                sourceURL: horizontalURL,
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
                                 metadataSnapshot: metadataSnapshot?.addingMediaFields([
@@ -6573,6 +6786,8 @@ final class CameraCaptureController: ObservableObject {
                                 sourceURL: sourceURL,
                                 verticalResolution: captureConfiguration.verticalResolution,
                                 horizontalResolution: captureConfiguration.horizontalResolution,
+                                verticalFrameRate: captureConfiguration.verticalFrameRate,
+                                horizontalFrameRate: captureConfiguration.horizontalFrameRate,
                                 verticalCenter: captureConfiguration.verticalCenter.point,
                                 horizontalCenter: captureConfiguration.appliedHorizontalCenter.point,
                                 verticalMirrored: captureConfiguration.verticalMirror,
@@ -8748,7 +8963,7 @@ final class CameraCaptureController: ObservableObject {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
-            sensorRotationOverrides: rotationOverrides
+            sensorRotationOverrides: settings.mode == .dualAspect ? [:] : rotationOverrides
         )
         guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
             return
@@ -8757,7 +8972,9 @@ final class CameraCaptureController: ObservableObject {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
-            sensorRotationOverrides: rotationOverrides
+            sensorRotationOverrides: rotationOverrides,
+            frontRotationOverride: dualPaneRotation(for: .front).videoRotationAngle,
+            backRotationOverride: dualPaneRotation(for: .back).videoRotationAngle
         )
         guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
             return
@@ -8766,7 +8983,7 @@ final class CameraCaptureController: ObservableObject {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
-            sensorRotationOverrides: rotationOverrides
+            sensorRotationOverrides: [:]
         )
         guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
             return
@@ -8869,8 +9086,105 @@ final class CameraCaptureController: ObservableObject {
         sensorRole(for: settings.position, lensID: settings.lensID)
     }
 
-    var dualBackSensorRole: MultiCameraRole {
-        sensorRole(for: .back, lensID: settings.dualBackLensID)
+    func dualSensorRole(for pane: MultiCamPreviewPane) -> MultiCameraRole {
+        let lensID = pane == .front ? settings.dualFrontLensID : settings.dualBackLensID
+        let position = capability.lenses.first(where: { $0.id == lensID })?.position
+            ?? (pane == .front ? .front : .back)
+        return sensorRole(for: position, lensID: lensID)
+    }
+
+    var dualBackSensorRole: MultiCameraRole { dualSensorRole(for: .back) }
+
+    func dualPaneRotation(for pane: MultiCamPreviewPane) -> CameraSensorRotation {
+        dualPaneRotations[pane] ?? sensorRotation(for: dualSensorRole(for: pane))
+    }
+
+    func dualPaneRotationAngle(for pane: MultiCamPreviewPane) -> CGFloat {
+        CGFloat(dualPaneRotation(for: pane).videoRotationAngle ?? Double(videoRotationAngle))
+    }
+
+    func setDualPaneRotation(_ rotation: CameraSensorRotation, pane: MultiCamPreviewPane) {
+        guard !isRecording, !isBusy, recordingStartTask == nil else { return }
+        dualPaneRotations[pane] = rotation
+        UserDefaults.standard.set(rotation.rawValue, forKey: "camera.multicam.rotation.\(pane.rawValue)")
+        orientationEpoch &+= 1
+        let state = CameraOrientationState(
+            interfaceOrientation: cameraOrientationState.interfaceOrientation,
+            epoch: orientationEpoch,
+            isLocked: cameraOrientationState.isLocked
+        )
+        cameraOrientationState = state
+        let physical = appliedPhysicalDeviceOrientation
+        Task { [weak self] in
+            guard let self else { return }
+            await applyVideoRotation(for: state, physicalOrientation: physical)
+            guard isCurrentOrientationApplication(state, physicalOrientation: physical) else { return }
+            objectWillChange.send()
+        }
+    }
+
+    func dualAspectPaneRotation(for pane: DualAspectPreviewPane) -> CameraSensorRotation {
+        let slot: MultiCamPreviewPane = pane == .vertical ? .front : .back
+        if let saved = dualPaneRotations[slot] { return saved }
+        let orientation = dualAspectPreviewConfiguration.orientation(for: pane)
+        if orientation == CameraSensorRotation.zero.dualAspectPhysicalOrientation(for: pane) { return .automatic }
+        return CameraSensorRotation.allCases.first {
+            $0.dualAspectPhysicalOrientation(for: pane) == orientation
+        } ?? .automatic
+    }
+
+    func setDualAspectPaneRotation(_ rotation: CameraSensorRotation, pane: DualAspectPreviewPane) {
+        guard !dualAspectConfigurationMutationBlocked else { return }
+        let slot: MultiCamPreviewPane = pane == .vertical ? .front : .back
+        dualPaneRotations[slot] = rotation
+        UserDefaults.standard.set(rotation.rawValue, forKey: "camera.multicam.rotation.\(slot.rawValue)")
+        let orientation = (rotation == .automatic ? CameraSensorRotation.zero : rotation)
+            .dualAspectPhysicalOrientation(for: pane)!
+        setDualAspectOrientation(orientation, pane: pane)
+    }
+
+    func dualPaneOutputSize(for pane: MultiCamPreviewPane) -> CGSize {
+        let side: DualCaptureCameraSide = pane == .front ? .front : .back
+        let resolution = appliedDualVideoConfiguration?.applied.resolution(for: side)
+            ?? (pane == .front ? settings.dualFrontVideoResolution : settings.dualBackVideoResolution)
+        let resolved = resolution.isAutomatic ? CaptureVideoResolution.uhd4K : resolution
+        return CGSize(width: resolved.width, height: resolved.height)
+    }
+
+    func dualAppliedStatus(for pane: MultiCamPreviewPane) -> String? {
+        if let multiCameraConfigurationNotice { return multiCameraConfigurationNotice }
+        guard let applied = appliedDualVideoConfiguration else { return nil }
+        let side: DualCaptureCameraSide = pane == .front ? .front : .back
+        let resolution = applied.applied.resolution(for: side)
+        let fps = applied.applied.frameRate(for: side)
+        let format = "Applied: \(resolution.width) × \(resolution.height) · \(Int(fps)) FPS"
+        return applied.didFallback ? format + "\nLimited by the active camera combination or available resources." : format
+    }
+
+    func setDualSensor(_ lensID: String, pane: MultiCamPreviewPane) {
+        guard !isRecording, !isBusy, !isModeTransitioning else { return }
+        var updated = settings
+        if pane == .front { updated.dualFrontLensID = lensID }
+        else { updated.dualBackLensID = lensID }
+        dualSensorSelectionGeneration &+= 1
+        let generation = dualSensorSelectionGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            if !ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
+                let report = await multiCamService.capabilityReport(
+                    frontDeviceID: updated.dualFrontLensID, backDeviceID: updated.dualBackLensID
+                )
+                guard generation == dualSensorSelectionGeneration, !isRecording else { return }
+                guard report.isSupported else {
+                    publishError(CaptureError.unsupported(report.reason ?? "This camera combination is not supported."))
+                    return
+                }
+            }
+            guard generation == dualSensorSelectionGeneration, !isRecording else { return }
+            if hasActiveCaptureSession { pendingMultiCameraRestore = (settings, dualAspectPreviewConfiguration) }
+            multiCameraConfigurationNotice = nil
+            applySettings(updated)
+        }
     }
 
     func dualAspectSensorRole(for pane: DualAspectPreviewPane) -> MultiCameraRole {
@@ -9244,16 +9558,17 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.frameRate
         if let resolution = defaults.string(forKey: "camera.video.dual.front.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
-            settings.dualFrontVideoResolution = resolution.isAutomatic ? .hd1080 : resolution
+            settings.dualFrontVideoResolution = resolution
         }
         settings.dualFrontFrameRate = (defaults.object(forKey: "camera.video.dual.front.frameRate") as? NSNumber)?.doubleValue
             ?? settings.dualFrontFrameRate
         if let resolution = defaults.string(forKey: "camera.video.dual.back.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
-            settings.dualBackVideoResolution = resolution.isAutomatic ? .hd1080 : resolution
+            settings.dualBackVideoResolution = resolution
         }
         settings.dualBackFrameRate = (defaults.object(forKey: "camera.video.dual.back.frameRate") as? NSNumber)?.doubleValue
             ?? settings.dualBackFrameRate
+        settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
         if let storedInterval = (defaults.object(forKey: "camera.timeLapse.interval") as? NSNumber)?.doubleValue,
            [0.5, 1, 2, 5, 10].contains(storedInterval) {
@@ -9334,6 +9649,7 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.dualFrontFrameRate, forKey: "camera.video.dual.front.frameRate")
         defaults.set(settings.dualBackVideoResolution.rawValue, forKey: "camera.video.dual.back.resolution")
         defaults.set(settings.dualBackFrameRate, forKey: "camera.video.dual.back.frameRate")
+        defaults.set(settings.dualFrontLensID, forKey: "camera.video.dual.front.lensID")
         if let dualBackLensID = settings.dualBackLensID {
             defaults.set(dualBackLensID, forKey: "camera.video.dual.back.lensID")
         } else {
@@ -9408,8 +9724,21 @@ final class CameraCaptureController: ObservableObject {
               let configuration = try? JSONDecoder().decode(
                 DualAspectPreviewConfiguration.self,
                 from: data
-              ) else { return DualAspectPreviewConfiguration() }
-        return configuration
+              ) else {
+            return DualAspectPreviewConfiguration(
+                verticalResolution: .automatic, horizontalResolution: .automatic,
+                verticalFrameRate: 0, horizontalFrameRate: 0
+            )
+        }
+        var restored = configuration
+        if restored.verticalOrientation == .landscapeRight,
+           restored.horizontalOrientation == .portraitUpsideDown,
+           defaults.string(forKey: "camera.multicam.rotation.front") == nil,
+           defaults.string(forKey: "camera.multicam.rotation.back") == nil {
+            restored.verticalOrientation = .portrait
+            restored.horizontalOrientation = .landscapeRight
+        }
+        return restored
     }
 
     private static func saveDualAspectPreviewConfiguration(

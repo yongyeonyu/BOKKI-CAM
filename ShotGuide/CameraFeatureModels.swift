@@ -11,6 +11,45 @@ import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
 import ImageIO
 
+/// Product layout selection; legacy engine identifiers remain persisted for compatibility.
+enum MultiCameraLayout: String, CaseIterable, Codable, Sendable {
+    case pictureInPicture, speaker, equalSplit, portraitOnTop, landscapeOnTop
+
+    var engineMode: CameraMode {
+        switch self {
+        case .portraitOnTop, .landscapeOnTop: .dualAspect
+        default: .dualCapture
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .pictureInPicture: "Picture in Picture"
+        case .speaker: "Speaker"
+        case .equalSplit: "Equal Split"
+        case .portraitOnTop: "Portrait on Top"
+        case .landscapeOnTop: "Landscape on Top"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .pictureInPicture: "pip"
+        case .speaker: "rectangle.split.2x1"
+        case .equalSplit: "rectangle.split.1x2"
+        case .portraitOnTop: "arrow.up"
+        case .landscapeOnTop: "arrow.down"
+        }
+    }
+
+    static func restored(rawValue: String?, legacyMode: CameraMode,
+                         previewMode: MultiCamPreviewLayoutMode, verticalFirst: Bool) -> Self {
+        if let rawValue, let layout = Self(rawValue: rawValue) { return layout }
+        if legacyMode == .dualAspect { return verticalFirst ? .portraitOnTop : .landscapeOnTop }
+        return Self(rawValue: previewMode.rawValue) ?? .pictureInPicture
+    }
+}
+
 typealias ModePickerInteractionReducer = CameraInteractionKit.ModePickerInteractionReducer
 typealias ModePickerCenterResolver = CameraInteractionKit.ModePickerCenterResolver
 typealias ModePickerSwipeResolver = CameraInteractionKit.ModePickerSwipeResolver
@@ -1460,6 +1499,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var dualFrontFrameRate: Double
     var dualBackVideoResolution: CaptureVideoResolution
     var dualBackFrameRate: Double
+    var dualFrontLensID: String? = nil
     var dualBackLensID: String?
     var videoCodec: CaptureVideoCodec
     var hdrEnabled: Bool
@@ -1519,10 +1559,10 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         videoResolution: .hd1080,
         frameRate: 30,
         timeLapseIntervalSeconds: 0.5,
-        dualFrontVideoResolution: .hd1080,
-        dualFrontFrameRate: 30,
-        dualBackVideoResolution: .hd1080,
-        dualBackFrameRate: 30,
+        dualFrontVideoResolution: .automatic,
+        dualFrontFrameRate: 0,
+        dualBackVideoResolution: .automatic,
+        dualBackFrameRate: 0,
         dualBackLensID: nil,
         videoCodec: .hevc,
         hdrEnabled: true,
@@ -1611,7 +1651,7 @@ extension ShotGuideCaptureSettings {
         return CaptureSettings(
             mode: mode,
             position: position.contractPosition,
-            lensID: lensID,
+            lensID: mode.usesMultiCamSession ? dualFrontLensID : lensID,
             zoomFactor: zoomFactor,
             exposureEV: Double(exposureBias),
             focusPosition: focusControlMode == .manual ? Double(manualFocusPosition) : nil,

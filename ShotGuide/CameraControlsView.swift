@@ -31,9 +31,9 @@ extension CameraMode {
         case .slowMotion: cameraUIString("camera.mode.slowMotion")
         case .timeLapse: cameraUIString("camera.mode.timeLapse")
         case .spatialVideo: cameraUIString("camera.mode.spatialVideo")
-        case .dualCapture: cameraUIString("camera.mode.dualCapture")
+        case .dualCapture: "Multi Camera"
         case .multiPhoto: cameraUIString("camera.mode.multiPhoto")
-        case .dualAspect: cameraUIString("camera.mode.dualAspect")
+        case .dualAspect: "Multi Camera"
         case .creator: cameraUIString("camera.mode.creator")
         }
     }
@@ -67,9 +67,9 @@ extension CameraMode {
         case .slowMotion: "Slo-mo"
         case .timeLapse: "Time-lapse"
         case .spatialVideo: "Spatial Video"
-        case .dualCapture: "Dual Capture"
+        case .dualCapture: "Multi Camera"
         case .multiPhoto: "Multi Photo"
-        case .dualAspect: "Dual Aspect"
+        case .dualAspect: "Multi Camera"
         case .creator: "Creator"
         }
     }
@@ -322,7 +322,11 @@ struct CameraControlsView: View {
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
     private var visibleModes: [CameraMode] {
-        availableModes.isEmpty ? [mode] : availableModes
+        let modes = availableModes.isEmpty ? [mode] : availableModes
+        return modes.reduce(into: []) { result, candidate in
+            let visible: CameraMode = candidate == .dualAspect ? .dualCapture : candidate
+            if !result.contains(visible) { result.append(visible) }
+        }
     }
 
     private var boundedPopoverHeight: CGFloat {
@@ -808,7 +812,7 @@ struct CameraControlsView: View {
                     }
                 }
                 .disabled(isRecording)
-                if mode == .dualAspect {
+                if settings.mode == .dualAspect {
                     actionButton(
                         title: "Dual Recording",
                         symbol: "rectangle.split.2x1",
@@ -1839,6 +1843,8 @@ struct CameraControlsView: View {
                 Capsule()
                     .fill(.black.opacity(0.42))
                     .frame(height: 112)
+                    .padding(.horizontal, 8)
+                    .offset(y: 3)
             }
             .contentShape(Rectangle())
             .onChange(of: modePickerDragInProgress) { wasInProgress, isInProgress in

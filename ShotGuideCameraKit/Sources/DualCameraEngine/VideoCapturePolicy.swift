@@ -310,7 +310,6 @@ public struct DualSensorVideoNegotiator: Sendable {
     }
 
     private func candidatePrecedes(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
-        if lhs.exactFrameRate != rhs.exactFrameRate { return lhs.exactFrameRate }
         if lhs.exactResolution != rhs.exactResolution { return lhs.exactResolution }
         if lhs.mode.pixelArea != rhs.mode.pixelArea {
             return lhs.mode.pixelArea > rhs.mode.pixelArea
@@ -318,6 +317,7 @@ public struct DualSensorVideoNegotiator: Sendable {
         if lhs.requestedResolutionDistance != rhs.requestedResolutionDistance {
             return lhs.requestedResolutionDistance < rhs.requestedResolutionDistance
         }
+        if lhs.exactFrameRate != rhs.exactFrameRate { return lhs.exactFrameRate }
         return lhs.mode.frameRate > rhs.mode.frameRate
     }
 

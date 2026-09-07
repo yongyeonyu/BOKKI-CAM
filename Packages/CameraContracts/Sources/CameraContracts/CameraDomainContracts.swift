@@ -31,7 +31,8 @@ public struct CaptureGraphSignature: Codable, Equatable, Sendable {
         case .single:
             return true
         case .multiCam:
-            return secondaryLensID == target.secondaryLensID
+            return primaryLensID == target.primaryLensID
+                && secondaryLensID == target.secondaryLensID
         case .dualAspect, .multiPhoto:
             return false
         }

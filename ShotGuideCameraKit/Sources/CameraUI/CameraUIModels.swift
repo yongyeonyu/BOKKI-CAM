@@ -346,7 +346,7 @@ public enum CameraUIControlMetrics {
     public static let shutterVerticalOffset: CGFloat = -22
     public static let modePickerVerticalOffset: CGFloat = -53
     // Keep the capture rail within the safe edge while using the remaining bottom space.
-    public static let bottomControlsVerticalOffset: CGFloat = 56
+    public static let bottomControlsVerticalOffset: CGFloat = 57
 
     public static func expandedPanelHeight(availableHeight: CGFloat) -> CGFloat {
         expandedPanelHeight(

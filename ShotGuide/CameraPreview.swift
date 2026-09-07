@@ -3700,8 +3700,8 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var horizontalFrameRate: Double = 30
     var verticalMirror = false
     var horizontalMirror = false
-    var verticalOrientation = CameraPhysicalOrientation.landscapeRight
-    var horizontalOrientation = CameraPhysicalOrientation.portraitUpsideDown
+    var verticalOrientation = CameraPhysicalOrientation.portrait
+    var horizontalOrientation = CameraPhysicalOrientation.landscapeRight
 
     var appliedHorizontalCenter: DualAspectCropCenter {
         horizontalCenter.clamped()
@@ -3733,8 +3733,8 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         horizontalFrameRate: Double = 30,
         verticalMirror: Bool = false,
         horizontalMirror: Bool = false,
-        verticalOrientation: CameraPhysicalOrientation = .landscapeRight,
-        horizontalOrientation: CameraPhysicalOrientation = .portraitUpsideDown
+        verticalOrientation: CameraPhysicalOrientation = .portrait,
+        horizontalOrientation: CameraPhysicalOrientation = .landscapeRight
     ) {
         self.verticalPaneFirst = verticalPaneFirst
         self.verticalCenter = verticalCenter
@@ -3768,22 +3768,14 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         horizontalFrameRate = try container.decodeIfPresent(Double.self, forKey: .horizontalFrameRate) ?? 30
         verticalMirror = try container.decodeIfPresent(Bool.self, forKey: .verticalMirror) ?? false
         horizontalMirror = try container.decodeIfPresent(Bool.self, forKey: .horizontalMirror) ?? false
-        let decodedVerticalOrientation = try container.decodeIfPresent(
+        verticalOrientation = try container.decodeIfPresent(
             CameraPhysicalOrientation.self,
             forKey: .verticalOrientation
         ) ?? .portrait
-        let decodedHorizontalOrientation = try container.decodeIfPresent(
+        horizontalOrientation = try container.decodeIfPresent(
             CameraPhysicalOrientation.self,
             forKey: .horizontalOrientation
         ) ?? .landscapeRight
-        if decodedVerticalOrientation == .portrait,
-           decodedHorizontalOrientation == .landscapeRight {
-            verticalOrientation = .landscapeRight
-            horizontalOrientation = .portraitUpsideDown
-        } else {
-            verticalOrientation = decodedVerticalOrientation
-            horizontalOrientation = decodedHorizontalOrientation
-        }
     }
 
     func resolution(for pane: DualAspectPreviewPane) -> CaptureVideoResolution {
@@ -4744,6 +4736,28 @@ enum MultiCamPreviewMask: String, CaseIterable, Codable, Hashable, Sendable {
     case circle
 }
 
+extension CameraSensorRotation {
+    /// Maps a user-facing upright rotation to Dual Aspect's existing pane
+    /// orientation contract. The two panes have different upright baselines,
+    /// so the same user rotation maps to a different physical orientation for
+    /// each pane. Auto leaves the sensor-coordinator choice intact.
+    func dualAspectPhysicalOrientation(
+        for pane: DualAspectPreviewPane
+    ) -> CameraPhysicalOrientation? {
+        switch (self, pane) {
+        case (.automatic, _): nil
+        case (.zero, .vertical): .portrait
+        case (.zero, .horizontal): .landscapeRight
+        case (.ninety, .vertical): .landscapeLeft
+        case (.ninety, .horizontal): .portrait
+        case (.oneEighty, .vertical): .portraitUpsideDown
+        case (.oneEighty, .horizontal): .landscapeLeft
+        case (.twoSeventy, .vertical): .landscapeRight
+        case (.twoSeventy, .horizontal): .portraitUpsideDown
+        }
+    }
+}
+
 /// A normalized rectangle keeps a PiP position stable when the device rotates
 /// or the preview is embedded in a different-sized view.
 struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
@@ -4760,8 +4774,12 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
     )
 
     func clamped(minimumSize: CGSize = CGSize(width: 0.16, height: 0.12)) -> Self {
-        let width = min(max(width, minimumSize.width), 1)
-        let height = min(max(height, minimumSize.height), 1)
+        let minimumWidth = minimumSize.width.isFinite ? max(minimumSize.width, 0) : 0
+        let minimumHeight = minimumSize.height.isFinite ? max(minimumSize.height, 0) : 0
+        let width = min(max(width.isFinite ? width : minimumWidth, minimumWidth), 1)
+        let height = min(max(height.isFinite ? height : minimumHeight, minimumHeight), 1)
+        let x = x.isFinite ? x : 0
+        let y = y.isFinite ? y : 0
         return Self(
             x: min(max(x, 0), 1 - width),
             y: min(max(y, 0), 1 - height),
@@ -4784,7 +4802,8 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         in bounds: CGRect,
         mask: MultiCamPreviewMask,
         presentationScale: CGFloat = 1,
-        edgeInset: CGFloat = 12
+        edgeInset: CGFloat = 12,
+        outputAspectRatio: CGFloat? = nil
     ) -> CGRect {
         guard !bounds.isEmpty else { return .zero }
         let requestedInset = edgeInset.isFinite ? max(edgeInset, 0) : 0
@@ -4793,6 +4812,7 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         let safeBounds = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
         let scale = presentationScale.isFinite ? max(1, presentationScale) : 1
         var frame = normalized(for: mask).resolved(in: safeBounds)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
 
         if mask == .circle {
             let side = min(frame.width, frame.height)
@@ -4802,6 +4822,20 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
                 width: side,
                 height: side
             )
+        } else if let outputAspectRatio,
+                  outputAspectRatio.isFinite,
+                  outputAspectRatio > 0,
+                  frame.width > 0,
+                  frame.height > 0 {
+            let area = frame.width * frame.height
+            let width = sqrt(area * outputAspectRatio)
+            let height = width / outputAspectRatio
+            frame = CGRect(
+                x: center.x - width / 2,
+                y: center.y - height / 2,
+                width: width,
+                height: height
+            )
         }
 
         let maximumWidth = safeBounds.width / scale
@@ -4809,6 +4843,12 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         if mask == .circle {
             let side = min(frame.width, frame.height, maximumWidth, maximumHeight)
             frame.size = CGSize(width: side, height: side)
+        } else if let outputAspectRatio,
+                  outputAspectRatio.isFinite,
+                  outputAspectRatio > 0 {
+            let width = min(frame.width, maximumWidth, maximumHeight * outputAspectRatio)
+            let height = width / outputAspectRatio
+            frame.size = CGSize(width: width, height: height)
         } else {
             frame.size.width = min(frame.width, maximumWidth)
             frame.size.height = min(frame.height, maximumHeight)
@@ -4825,6 +4865,26 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
             y: centerY - frame.height / 2
         )
         return frame
+    }
+
+    static func rotatedOutputAspectRatio(
+        sourceSize: CGSize?,
+        rotationAngle: CGFloat?
+    ) -> CGFloat? {
+        guard let sourceSize,
+              sourceSize.width.isFinite,
+              sourceSize.height.isFinite,
+              sourceSize.width > 0,
+              sourceSize.height > 0 else { return nil }
+        let rawAngle = rotationAngle.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        let angle = abs(rawAngle.truncatingRemainder(dividingBy: 180))
+            * .pi / 180
+        let sine = abs(sin(angle))
+        let cosine = abs(cos(angle))
+        let width = sourceSize.width * cosine + sourceSize.height * sine
+        let height = sourceSize.width * sine + sourceSize.height * cosine
+        guard width.isFinite, height.isFinite, height > 0 else { return nil }
+        return width / height
     }
 
     func normalized(for mask: MultiCamPreviewMask) -> Self {
@@ -4944,6 +5004,10 @@ struct MultiCamPreview: UIViewRepresentable {
     let overlayPhoto: CGImage?
     let frontSensorDriver: CameraSensorDriver?
     let backSensorDriver: CameraSensorDriver?
+    let frontOutputSize: CGSize?
+    let backOutputSize: CGSize?
+    let frontOutputRotation: CGFloat?
+    let backOutputRotation: CGFloat?
     let lutItem: CameraLUTItem?
     let lutIntensity: Double
     let onActivePaneChanged: ((MultiCamPreviewPane) -> Void)?
@@ -4964,6 +5028,10 @@ struct MultiCamPreview: UIViewRepresentable {
         overlayPhoto: CGImage? = nil,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
+        frontOutputSize: CGSize? = nil,
+        backOutputSize: CGSize? = nil,
+        frontOutputRotation: CGFloat? = nil,
+        backOutputRotation: CGFloat? = nil,
         lutItem: CameraLUTItem? = nil,
         lutIntensity: Double = 1,
         onActivePaneChanged: ((MultiCamPreviewPane) -> Void)? = nil,
@@ -4983,6 +5051,10 @@ struct MultiCamPreview: UIViewRepresentable {
         self.overlayPhoto = overlayPhoto
         self.frontSensorDriver = frontSensorDriver
         self.backSensorDriver = backSensorDriver
+        self.frontOutputSize = frontOutputSize
+        self.backOutputSize = backOutputSize
+        self.frontOutputRotation = frontOutputRotation
+        self.backOutputRotation = backOutputRotation
         self.lutItem = lutItem
         self.lutIntensity = lutIntensity
         self.onActivePaneChanged = onActivePaneChanged
@@ -5009,6 +5081,10 @@ struct MultiCamPreview: UIViewRepresentable {
             overlayPhoto: overlayPhoto,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
+            frontOutputSize: frontOutputSize,
+            backOutputSize: backOutputSize,
+            frontOutputRotation: frontOutputRotation,
+            backOutputRotation: backOutputRotation,
             lutItem: lutItem,
             lutIntensity: lutIntensity
         )
@@ -5032,6 +5108,10 @@ struct MultiCamPreview: UIViewRepresentable {
             overlayPhoto: overlayPhoto,
             frontSensorDriver: frontSensorDriver,
             backSensorDriver: backSensorDriver,
+            frontOutputSize: frontOutputSize,
+            backOutputSize: backOutputSize,
+            frontOutputRotation: frontOutputRotation,
+            backOutputRotation: backOutputRotation,
             lutItem: lutItem,
             lutIntensity: lutIntensity
         )
@@ -5072,8 +5152,13 @@ final class MultiCamPreviewView: UIView {
     private var rotationObservations: [AVCaptureDevice.Position: NSKeyValueObservation] = [:]
     private weak var frontSensorDriver: CameraSensorDriver?
     private weak var backSensorDriver: CameraSensorDriver?
+    private var frontOutputSize: CGSize?
+    private var backOutputSize: CGSize?
+    private var frontOutputRotation: CGFloat?
+    private var backOutputRotation: CGFloat?
     private var frontLUTView: LUTCameraPreviewView?
     private var backLUTView: LUTCameraPreviewView?
+    private var lastEffectiveRendererState: String?
     private var configuredGridLayers: [CameraGridLayer] = []
     private lazy var paneTapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handlePaneTap(_:)))
     private lazy var pipPanRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
@@ -5104,6 +5189,10 @@ final class MultiCamPreviewView: UIView {
         overlayPhoto: CGImage? = nil,
         frontSensorDriver: CameraSensorDriver? = nil,
         backSensorDriver: CameraSensorDriver? = nil,
+        frontOutputSize: CGSize? = nil,
+        backOutputSize: CGSize? = nil,
+        frontOutputRotation: CGFloat? = nil,
+        backOutputRotation: CGFloat? = nil,
         lutItem: CameraLUTItem? = nil,
         lutIntensity: Double = 1
     ) {
@@ -5119,6 +5208,10 @@ final class MultiCamPreviewView: UIView {
         self.processingMode = processingMode
         self.frontSensorDriver = frontSensorDriver
         self.backSensorDriver = backSensorDriver
+        self.frontOutputSize = frontOutputSize
+        self.backOutputSize = backOutputSize
+        self.frontOutputRotation = frontOutputRotation
+        self.backOutputRotation = backOutputRotation
         configuredGridLayers = gridLayers
         if self.session !== session {
             previewConnectionTask?.cancel()
@@ -5147,8 +5240,9 @@ final class MultiCamPreviewView: UIView {
                 }
                 let elapsed = (ProcessInfo.processInfo.systemUptime - startedUptime) * 1_000
                 for (layer, position) in [(frontLayer, AVCaptureDevice.Position.front), (backLayer, .back)] {
-                    let input = session.inputs.compactMap { $0 as? AVCaptureDeviceInput }
-                        .first { $0.device.position == position }
+                    let input = layer.connection?.inputPorts
+                        .compactMap { $0.input as? AVCaptureDeviceInput }
+                        .first
                     self.configureRotationCoordinator(device: input?.device, layer: layer, position: position)
                     self.updateConnection(layer, position: position)
                     self.reportPreviewConnection(
@@ -5191,7 +5285,11 @@ final class MultiCamPreviewView: UIView {
         intensity: Double,
         processingMode: MultiCamProcessingMode
     ) {
-        guard processingMode == .softwareAndHardware,
+        let usesSoftwarePreview = Self.softwarePreviewRequired(
+            processingMode: processingMode,
+            hasLUT: item != nil
+        )
+        guard usesSoftwarePreview,
               let frontSensorDriver,
               let backSensorDriver else {
             frontLUTView?.disconnect()
@@ -5200,7 +5298,18 @@ final class MultiCamPreviewView: UIView {
             backLUTView?.removeFromSuperview()
             frontLUTView = nil
             backLUTView = nil
+            lastEffectiveRendererState = nil
             return
+        }
+        let state = "\(processingMode.rawValue)|\(item?.id ?? "none")|\(min(max(intensity, 0), 1))"
+        if lastEffectiveRendererState != state {
+            lastEffectiveRendererState = state
+            CameraDiagnostics.shared.record("multicam_preview_effective_renderer", fields: [
+                "requested_processing_mode": processingMode.rawValue,
+                "effective_renderer": item == nil ? "software_passthrough" : "software_lut",
+                "lut": item?.id ?? "none",
+                "intensity": String(format: "%.3f", min(max(intensity, 0), 1))
+            ])
         }
         if frontLUTView == nil {
             let view = LUTCameraPreviewView(frame: .zero)
@@ -5235,6 +5344,13 @@ final class MultiCamPreviewView: UIView {
             fillsBounds: configuration.mode == .pictureInPicture
                 && configuration.mainPane == .front
         )
+    }
+
+    static func softwarePreviewRequired(
+        processingMode: MultiCamProcessingMode,
+        hasLUT: Bool
+    ) -> Bool {
+        processingMode == .softwareAndHardware || hasLUT
     }
 
     override func layoutSubviews() {
@@ -5340,7 +5456,8 @@ final class MultiCamPreviewView: UIView {
             let pipFrame = configuration.pipRect.resolvedPiP(
                 in: bounds,
                 mask: configuration.pipMask ?? .roundedRectangle,
-                presentationScale: configuration.pipMask == .circle ? 1.12 : 1
+                presentationScale: configuration.pipMask == .circle ? 1.12 : 1,
+                outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite)
             )
             return [
                 configuration.mainPane: mainFrame,
@@ -5351,6 +5468,29 @@ final class MultiCamPreviewView: UIView {
         case .equalSplit:
             return splitFrames(in: bounds, mainFraction: 0.50)
         }
+    }
+
+    private func outputAspectRatio(for pane: MultiCamPreviewPane) -> CGFloat? {
+        let size: CGSize?
+        let rotation: CGFloat?
+        let driver: CameraSensorDriver?
+        switch pane {
+        case .front:
+            size = frontOutputSize
+            rotation = frontOutputRotation
+            driver = frontSensorDriver
+        case .back:
+            size = backOutputSize
+            rotation = backOutputRotation
+            driver = backSensorDriver
+        }
+        return MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
+            sourceSize: size,
+            rotationAngle: rotation
+                ?? driver?.previewOrientationTargetSnapshot.map { CGFloat($0.previewRotationDegrees) }
+                ?? driver?.orientationResolutionSnapshot.map { CGFloat($0.previewRotationDegrees) }
+                ?? rotationAngle
+        )
     }
 
     private func splitFrames(in bounds: CGRect, mainFraction: CGFloat) -> [MultiCamPreviewPane: CGRect] {
@@ -5592,22 +5732,28 @@ final class MultiCamPreviewView: UIView {
     ) {
         guard let connection = layer.connection else { return }
         let driver = position == .front ? frontSensorDriver : backSensorDriver
-        let resolvedAngle = driver?.orientationResolutionSnapshot.map { CGFloat($0.previewRotationDegrees) }
+        let explicitOutputRotation = position == .front ? frontOutputRotation : backOutputRotation
+        let resolvedAngle = explicitOutputRotation
+            ?? driver?.previewOrientationTargetSnapshot.map { CGFloat($0.previewRotationDegrees) }
+            ?? driver?.orientationResolutionSnapshot.map { CGFloat($0.previewRotationDegrees) }
             ?? (usesHorizonLevelRotation
                 ? rotationCoordinators[position]?.videoRotationAngleForHorizonLevelPreview ?? rotationAngle
                 : rotationAngle)
+        let resolvedMirroring = driver?.previewOrientationTargetSnapshot?.mirror
+            ?? driver?.orientationResolutionSnapshot?.mirror
+            ?? (position == .front)
         if connection.isVideoRotationAngleSupported(resolvedAngle) {
             connection.videoRotationAngle = resolvedAngle
         }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = position == .front
+            connection.isVideoMirrored = resolvedMirroring
         }
         guard !connection.isVideoRotationAngleSupported(resolvedAngle) else { return }
         let fallbackAngle: CGFloat = bounds.height > bounds.width ? 90 : 0
         guard connection.isVideoRotationAngleSupported(fallbackAngle) else {
             CameraDiagnostics.shared.record("multicam_preview_rotation_unsupported", fields: [
-                "requested_angle": String(describing: rotationAngle),
+                "requested_angle": String(describing: resolvedAngle),
                 "fallback_angle": String(describing: fallbackAngle),
                 "preview_width": String(describing: bounds.width),
                 "preview_height": String(describing: bounds.height)
@@ -5616,7 +5762,7 @@ final class MultiCamPreviewView: UIView {
         }
         connection.videoRotationAngle = fallbackAngle
         CameraDiagnostics.shared.record("multicam_preview_rotation_fallback", fields: [
-            "requested_angle": String(describing: rotationAngle),
+            "requested_angle": String(describing: resolvedAngle),
             "applied_angle": String(describing: fallbackAngle),
             "preview_width": String(describing: bounds.width),
             "preview_height": String(describing: bounds.height)

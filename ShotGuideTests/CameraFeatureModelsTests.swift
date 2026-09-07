@@ -34,6 +34,171 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    private func sharedSourceFormat(
+        _ id: String,
+        width: Int,
+        height: Int,
+        maximumFrameRate: Double
+    ) -> CameraFormat {
+        CameraFormat(
+            id: id,
+            deviceID: "shared",
+            position: .back,
+            width: width,
+            height: height,
+            minimumFrameRate: 24,
+            maximumFrameRate: maximumFrameRate,
+            pixelFormatType: 0,
+            supportsHDR: false,
+            supportsMultiCam: false,
+            supportsCinematicVideo: false,
+            supportsSpatialVideo: false
+        )
+    }
+
+    private func sharedSourceConfiguration(
+        verticalResolution: CaptureVideoResolution,
+        horizontalResolution: CaptureVideoResolution,
+        verticalFrameRate: Double,
+        horizontalFrameRate: Double
+    ) -> DualAspectPreviewConfiguration {
+        DualAspectPreviewConfiguration(
+            lensConfiguration: DualAspectLensConfiguration(
+                verticalLensID: "shared",
+                horizontalLensID: "shared",
+                sourcePolicy: .sharedSensorCrop
+            ),
+            verticalResolution: verticalResolution,
+            horizontalResolution: horizontalResolution,
+            verticalFrameRate: verticalFrameRate,
+            horizontalFrameRate: horizontalFrameRate
+        )
+    }
+
+    func testALLRUN9072SharedSourceUsesMinimumFormatForManualPaneCrops() {
+        let formats = [
+            sharedSourceFormat("1080p120", width: 1_920, height: 1_080, maximumFrameRate: 120),
+            sharedSourceFormat("4k30", width: 3_840, height: 2_160, maximumFrameRate: 30),
+            sharedSourceFormat("sensor4032", width: 4_032, height: 3_024, maximumFrameRate: 24)
+        ]
+        let configuration = sharedSourceConfiguration(
+            verticalResolution: .hd1080,
+            horizontalResolution: .hd1080,
+            verticalFrameRate: 30,
+            horizontalFrameRate: 30
+        )
+
+        XCTAssertEqual(
+            CameraCaptureController.sharedDualAspectSourceResolution(
+                configuration: configuration,
+                formats: formats,
+                physicalOrientation: .portrait
+            ),
+            CaptureVideoResolution(width: 3_840, height: 2_160)
+        )
+    }
+
+    func testALLRUN9072SharedSourceAutomaticUsesMaximumRealResolutionBeforeFPS() {
+        let formats = [
+            sharedSourceFormat("4k60", width: 3_840, height: 2_160, maximumFrameRate: 60),
+            sharedSourceFormat("sensor4032", width: 4_032, height: 3_024, maximumFrameRate: 24)
+        ]
+        let configuration = sharedSourceConfiguration(
+            verticalResolution: .automatic,
+            horizontalResolution: .automatic,
+            verticalFrameRate: 60,
+            horizontalFrameRate: 60
+        )
+
+        XCTAssertEqual(
+            CameraCaptureController.sharedDualAspectSourceResolution(
+                configuration: configuration,
+                formats: formats,
+                physicalOrientation: .portrait
+            ),
+            CaptureVideoResolution(width: 4_032, height: 3_024)
+        )
+    }
+
+    func testALLRUN9072SharedSourceKeepsCropCapacityWhenRequestedFPSIsUnavailable() {
+        let formats = [
+            sharedSourceFormat("1080p120", width: 1_920, height: 1_080, maximumFrameRate: 120),
+            sharedSourceFormat("4k30", width: 3_840, height: 2_160, maximumFrameRate: 30),
+            sharedSourceFormat("sensor4032", width: 4_032, height: 3_024, maximumFrameRate: 24)
+        ]
+        let configuration = sharedSourceConfiguration(
+            verticalResolution: .hd1080,
+            horizontalResolution: .hd1080,
+            verticalFrameRate: 60,
+            horizontalFrameRate: 60
+        )
+
+        XCTAssertEqual(
+            CameraCaptureController.sharedDualAspectSourceResolution(
+                configuration: configuration,
+                formats: formats,
+                physicalOrientation: .portrait
+            ),
+            CaptureVideoResolution(width: 3_840, height: 2_160)
+        )
+    }
+
+    func testALLRUN9072ResolutionTakesPriorityOverFrameRate() {
+        let formats = [
+            SensorVideoFormat(id: "4k", width: 3840, height: 2160,
+                minimumFrameRate: 24, maximumFrameRate: 30, supportsMultiCam: true),
+            SensorVideoFormat(id: "1080", width: 1920, height: 1080,
+                minimumFrameRate: 24, maximumFrameRate: 60, supportsMultiCam: true)
+        ]
+        let front = SensorVideoCapability(deviceID: "front", position: .front,
+            lensKind: .trueDepth, formats: formats)
+        let back = SensorVideoCapability(deviceID: "back", position: .back,
+            lensKind: .wide, formats: formats)
+        let result = DualSensorVideoNegotiator().negotiate(front: front, back: back,
+            requestedWidth: 3840, requestedHeight: 2160, requestedFrameRate: 60)
+        XCTAssertEqual(result?.front.width, 3840)
+        XCTAssertEqual(result?.back.width, 3840)
+        XCTAssertEqual(result?.front.frameRate, 30)
+        XCTAssertEqual(result?.back.frameRate, 30)
+        XCTAssertTrue(result?.fallbackReasons.contains("front_frame_rate_fallback") == true)
+    }
+
+    func testALLRUN9072VideoConfigurationRestoresLegacyMainPane() throws {
+        let config = DualCaptureVideoConfiguration(resolution: .uhd4K, frameRate: 30, codec: .hevc)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
+        json.removeValue(forKey: "mainPane")
+        let restored = try JSONDecoder().decode(DualCaptureVideoConfiguration.self,
+            from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(restored.mainPane, .back)
+    }
+
+    func testALLRUN9072RestoresLegacyAndUnifiedLayouts() {
+        XCTAssertEqual(MultiCameraLayout.restored(rawValue: nil, legacyMode: .video,
+            previewMode: .pictureInPicture, verticalFirst: true), .pictureInPicture)
+        XCTAssertEqual(MultiCameraLayout.restored(rawValue: nil, legacyMode: .dualAspect,
+            previewMode: .pictureInPicture, verticalFirst: false), .landscapeOnTop)
+        XCTAssertEqual(MultiCameraLayout.restored(rawValue: "speaker", legacyMode: .dualAspect,
+            previewMode: .equalSplit, verticalFirst: true), .speaker)
+        XCTAssertEqual(MultiCameraLayout.restored(rawValue: nil, legacyMode: .dualCapture,
+            previewMode: .equalSplit, verticalFirst: true), .equalSplit)
+        XCTAssertEqual(MultiCameraLayout.allCases.count, 5)
+        XCTAssertEqual(MultiCameraLayout.portraitOnTop.engineMode, .dualAspect)
+        XCTAssertEqual(MultiCameraLayout.pictureInPicture.engineMode, .dualCapture)
+    }
+
+    func testALLRUN9072GraphIdentityIncludesBothSelectedSensors() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .dualCapture
+        settings.dualFrontLensID = "rear-wide"
+        settings.dualBackLensID = "rear-tele"
+        let first = CaptureGraphSignature.forSettings(settings, dualAspectUsesIndependentLenses: false)
+        settings.dualFrontLensID = "front"
+        let second = CaptureGraphSignature.forSettings(settings, dualAspectUsesIndependentLenses: false)
+        XCTAssertNotEqual(first, second)
+        XCTAssertFalse(first.canReconfigureInPlace(to: second))
+        XCTAssertEqual(settings.contractSettings.lensID, "front")
+    }
+
     func testMPLUT9071BCompositionUsesLUTDerivativeWhenAvailable() {
         let derivative = MultiPhotoDerivedAsset(
             id: "take-wide-lut",
@@ -1105,8 +1270,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.dualEncoderTopology, .automatic)
         XCTAssertEqual(settings.multiCamProcessingMode, .hardwareOnly)
         XCTAssertEqual(settings.videoResolution, .hd1080)
-        XCTAssertEqual(settings.dualFrontVideoResolution, .hd1080)
-        XCTAssertEqual(settings.dualBackVideoResolution, .hd1080)
+        XCTAssertEqual(settings.dualFrontVideoResolution, .automatic)
+        XCTAssertEqual(settings.dualBackVideoResolution, .automatic)
     }
 
     func testRideHUDStylesAreMutuallyExclusiveAndUnitsFollowRegion() throws {
@@ -1348,6 +1513,15 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
 
         XCTAssertEqual(highKey, economyKey)
+        let frontPriority = DualCaptureVideoConfiguration(
+            resolution: .hd1080, frameRate: 30, codec: .hevc,
+            encodingQuality: .high, processingMode: .hardwareOnly, mainPane: .front
+        )
+        XCTAssertNotEqual(highKey, MultiCamFormatPlanKey(
+            frontDeviceID: "front", backDeviceID: "back",
+            frontSensorGeneration: 1, backSensorGeneration: 2,
+            configuration: frontPriority
+        ))
 
         let hdrKey = MultiCamFormatPlanKey(
             frontDeviceID: "front",
@@ -2371,16 +2545,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.verticalCenter.x, 0.2)
         XCTAssertNil(decoded.lensConfiguration.verticalLensID)
         XCTAssertNil(decoded.lensConfiguration.horizontalLensID)
-        XCTAssertEqual(decoded.verticalOrientation, .landscapeRight)
-        XCTAssertEqual(decoded.horizontalOrientation, .portraitUpsideDown)
+        XCTAssertEqual(decoded.verticalOrientation, .portrait)
+        XCTAssertEqual(decoded.horizontalOrientation, .landscapeRight)
     }
 
-    func testDualAspectPreviewConfigurationMigratesLegacyOrientationDefaults() throws {
+    func testDualAspectPreviewConfigurationPreservesUprightOrientationDefaults() throws {
         let data = Data(#"{"verticalOrientation":"portrait","horizontalOrientation":"landscapeRight"}"#.utf8)
         let decoded = try JSONDecoder().decode(DualAspectPreviewConfiguration.self, from: data)
 
-        XCTAssertEqual(decoded.verticalOrientation, .landscapeRight)
-        XCTAssertEqual(decoded.horizontalOrientation, .portraitUpsideDown)
+        XCTAssertEqual(decoded.verticalOrientation, .portrait)
+        XCTAssertEqual(decoded.horizontalOrientation, .landscapeRight)
     }
 
     func testDualAspectCropResolutionTracksPhysicalOrientation() {
@@ -2588,8 +2762,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.resolution(for: .horizontal), CaptureVideoResolution(width: 3_840, height: 2_160))
         XCTAssertEqual(decoded.frameRate(for: .vertical), 60)
         XCTAssertEqual(decoded.frameRate(for: .horizontal), 30)
-        XCTAssertEqual(decoded.orientation(for: .vertical), .landscapeRight)
-        XCTAssertEqual(decoded.orientation(for: .horizontal), .portraitUpsideDown)
+        XCTAssertEqual(decoded.orientation(for: .vertical), .portrait)
+        XCTAssertEqual(decoded.orientation(for: .horizontal), .landscapeRight)
     }
 
     func testDualAspectConfigurationPersistsPaneMirrorAndOrientation() throws {
