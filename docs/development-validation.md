@@ -12,6 +12,8 @@
 - Final model/processing result: 213 total, 211 passed, zero failed, two physical-only skips. All ten targeted UI cases have passing latest results (ui-r1 9/10; ui-r2 3/3 after fixing HUD visibility for both unified engines).
 - Device 4K60 file and five-run timing/readback pass. The 600-second run was interrupted by another foreground app after 54 seconds and remains incomplete. Physical re-entry after the final thermal correction, rotation/color/ProRAW/GPS and iPad gates remain in temp.md; exact counts and evidence are in test.md.
 
+- Source `b7d88ea` was pushed, signed as development 1.0.0 (90801), installed and read back on iPhone 14 Pro. Normal launch and MultiPhoto graph readiness were observed; uninterrupted device validation remains pending. Final delivery evidence is recorded in test.md.
+
 
 Updated: 2026-09-07 KST
 Requests: `ALLRUN9072`, `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF02`, `REL907TF01`, `DUSET90501`, `XCURE90501`
