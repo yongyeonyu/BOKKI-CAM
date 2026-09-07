@@ -548,7 +548,11 @@ struct PhotoLibraryView: View {
                 .tint(.white)
                 .foregroundStyle(.white)
         case .denied:
-            accessMessage(title: "Photos access is off", detail: "Allow ShotGuide to access Photos in Settings.")
+            accessMessage(
+                title: "Photos access is off",
+                detail: "Allow ShotGuide to access Photos in Settings. Captured items stay in ShotGuide Pending until access is restored.",
+                showsSettingsButton: true
+            )
         case .restricted:
             accessMessage(title: "Photos access is restricted", detail: "Device management policy must allow Photos access.")
         case .authorized, .limited:
@@ -823,7 +827,11 @@ struct PhotoLibraryView: View {
         }
     }
 
-    private func accessMessage(title: String, detail: String) -> some View {
+    private func accessMessage(
+        title: String,
+        detail: String,
+        showsSettingsButton: Bool = false
+    ) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 44, weight: .semibold))
@@ -835,6 +843,14 @@ struct PhotoLibraryView: View {
             Button("Close") { dismiss() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("shotguide.photo.library.close")
+            if showsSettingsButton {
+                Button("Open Settings") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("shotguide.photo.library.openSettings")
+            }
             PhotosPicker(
                 selection: $systemPickerItem,
                 matching: .any(of: [.images, .videos]),

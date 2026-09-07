@@ -4,6 +4,52 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testCAPMAX0908PhotoMaximumResolutionIsSelectable() throws {
+        try XCTSkipIf(isSimulator, "Physical photo dimensions required")
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestSkipPhotoSave"]
+        launchAndAssertSurface()
+        let sensor = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")).firstMatch
+        XCTAssertTrue(sensor.waitForExistence(timeout: 20))
+        let prefix = sensor.identifier
+        sensor.tap()
+        XCTAssertFalse(app.buttons["\(prefix).fps"].exists)
+        app.buttons["\(prefix).resolution"].tap()
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "\(prefix).resolution."))
+        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 10))
+        let maximum = try XCTUnwrap(choices.allElementsBoundByIndex.compactMap { button -> (XCUIElement, Int)? in
+            let dimensions = button.identifier.split(separator: ".").last?.split(separator: "x").compactMap { Int($0) } ?? []
+            guard dimensions.count == 2 else { return nil }
+            return (button, dimensions[0] * dimensions[1])
+        }.max(by: { $0.1 < $1.1 }))
+        XCTAssertGreaterThanOrEqual(maximum.1, 12_000_000)
+        keepScreenshot("CAPMAX0908-photo-maximum-options")
+        maximum.0.tap()
+        XCTAssertTrue(sensor.waitForExistence(timeout: 20))
+        keepScreenshot("CAPMAX0908-photo-maximum-selected")
+    }
+
+    func testPROUI0908ACameraSurfaceAndSensorMenu() throws {
+        app.launchArguments = ["-ShotGuideInitialMode", "dualAspect", "-ShotGuideUITestSkipPhotoSave"]
+        if isSimulator { app.launchArguments += ["-ShotGuideCameraDemo", "-ShotGuideUITestVideoFormatMenus", "-ShotGuideUITestSensorSelection"] }
+        launchAndAssertSurface()
+        let layout = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 20))
+        XCTAssertLessThan(layout.frame.maxY, app.frame.height * 0.30)
+        let sensor = app.buttons["shotguide.sensorMenu.dualAspect.horizontal"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 20))
+        XCTAssertTrue(sensor.isHittable)
+        keepScreenshot("PROUI0908A-camera-surface")
+        sensor.tap()
+        let resolution = app.buttons["shotguide.sensorMenu.dualAspect.horizontal.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(resolution.frame.height, 44)
+        XCTAssertFalse((resolution.value as? String ?? "").isEmpty)
+        keepScreenshot("PROUI0908A-sensor-current-values")
+        resolution.tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.horizontal.back"].waitForExistence(timeout: 5))
+        keepScreenshot("PROUI0908A-resolution-options")
+    }
+
     func testALLRUN9072UnifiedLayoutsAndSharedSensorMenu() throws {
         try XCTSkipUnless(isSimulator, "Simulator menu and state regression only.")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "dualCapture",
@@ -153,7 +199,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value ENDSWITH %@", "90°"), object: sensor
         )], timeout: 5), .completed)
-        XCTAssertEqual(viewport.frame.width / viewport.frame.height, 4.0 / 3.0, accuracy: 0.01)
+        let renderedPreview = viewport.children(matching: .any).firstMatch
+        XCTAssertTrue(renderedPreview.exists)
+        XCTAssertEqual(renderedPreview.frame.width / renderedPreview.frame.height, 4.0 / 3.0, accuracy: 0.01)
         sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["shotguide.sensorMenu.backWide.rotation"].tap()
         app.buttons["shotguide.sensorMenu.backWide.rotation.auto"].tap()
@@ -209,6 +257,196 @@ final class ShotGuideUITests: XCTestCase {
             object: sensor
         )], timeout: 10), .completed)
         keepScreenshot("SENMENU971-video-fps-hd-disclosure")
+    }
+
+    func testVID4K60NewResolutionDefaultsToSensorMaximum() throws {
+        try XCTSkipUnless(isSimulator, "4K60 menu regression uses the simulator sensor fixture.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        sensor.tap()
+        app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
+        let fourK = app.buttons["shotguide.sensorMenu.backWide.resolution.3840x2160"]
+        XCTAssertTrue(fourK.waitForExistence(timeout: 5))
+        fourK.tap()
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "3840"),
+            object: sensor
+        )], timeout: 10), .completed)
+        XCTAssertTrue((sensor.value as? String ?? "").contains("60 FPS"))
+
+        sensor.tap()
+        app.buttons["shotguide.sensorMenu.backWide.fps"].tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.backWide.fps.60.0"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shotguide.sensorMenu.backWide.fps.120.0"].exists)
+        keepScreenshot("VID4K60-sensor-menu-defaults-to-maximum")
+    }
+
+    func testCAPMAX0908NormalVideoRecords4K60() throws {
+        try XCTSkipIf(isSimulator, "실제 4K60 영상 트랙은 iPhone에서 판정합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 20))
+        XCTAssertTrue(sensor.isHittable)
+        // Keep the normal persisted/automatic device; do not force Wide.
+        sensor.tap()
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        resolution.tap()
+        let fourK = app.buttons["shotguide.sensorMenu.backWide.resolution.3840x2160"]
+        XCTAssertTrue(fourK.waitForExistence(timeout: 5), "후면 센서가 4K 옵션을 노출하지 않습니다.")
+        fourK.tap()
+        XCTAssertTrue(sensor.waitForExistence(timeout: 30))
+        sensor.tap()
+        let frameRate = app.buttons["shotguide.sensorMenu.backWide.fps"]
+        XCTAssertTrue(frameRate.waitForExistence(timeout: 5))
+        frameRate.tap()
+        let sixtyFPS = app.buttons["shotguide.sensorMenu.backWide.fps.60.0"]
+        XCTAssertTrue(sixtyFPS.waitForExistence(timeout: 5), "후면 4K가 60 FPS 옵션을 노출하지 않습니다.")
+        sixtyFPS.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "60 FPS"),
+            object: sensor
+        )], timeout: 30), .completed)
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+            "state=completed;kind=video", in: readback, timeout: 15
+        ))
+        let readbackAttachment = XCTAttachment(string: value)
+        readbackAttachment.name = "CAPMAX0908 normal-device recording readback"
+        readbackAttachment.lifetime = .keepAlways
+        add(readbackAttachment)
+        let width = captureIntegerField("encodedWidth", in: value) ?? 0
+        let height = captureIntegerField("encodedHeight", in: value) ?? 0
+        XCTAssertEqual(max(width, height), 3840, value)
+        XCTAssertEqual(min(width, height), 2160, value)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("nominalFPS", in: value) ?? 0, 59, value)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("measuredFPS", in: value) ?? 0, 55, value)
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+        keepScreenshot("CAPMAX0908-normal-video-recording-readback")
+    }
+
+    func testVID4K60RecordsActual4K60MovieWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_CAMERA_CAPABILITY"] == "1",
+            "실기기 4K60 검증은 전용 test plan에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "실제 4K60 영상 트랙은 iPhone에서 판정합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestCameraCapabilityProbe",
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 20))
+        XCTAssertTrue(sensor.isHittable)
+        sensor.tap()
+        let sensorCategory = app.buttons["shotguide.sensorMenu.backWide.sensor"]
+        XCTAssertTrue(sensorCategory.waitForExistence(timeout: 5))
+        sensorCategory.tap()
+        let physicalWide = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@",
+            "shotguide.sensorMenu.backWide.sensor.",
+            "1x Wide"
+        )).firstMatch
+        XCTAssertTrue(physicalWide.waitForExistence(timeout: 5), "후면 물리 Wide 센서가 표시되지 않습니다.")
+        physicalWide.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: sensor
+        )], timeout: 30), .completed)
+
+        XCTAssertTrue(sensor.waitForExistence(timeout: 30))
+        sensor.tap()
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        resolution.tap()
+        let fourK = app.buttons["shotguide.sensorMenu.backWide.resolution.3840x2160"]
+        XCTAssertTrue(fourK.waitForExistence(timeout: 5), "후면 센서가 4K 옵션을 노출하지 않습니다.")
+        fourK.tap()
+        XCTAssertTrue(sensor.waitForExistence(timeout: 30))
+        sensor.tap()
+        let frameRate = app.buttons["shotguide.sensorMenu.backWide.fps"]
+        XCTAssertTrue(frameRate.waitForExistence(timeout: 5))
+        frameRate.tap()
+        let sixtyFPS = app.buttons["shotguide.sensorMenu.backWide.fps.60.0"]
+        XCTAssertTrue(sixtyFPS.waitForExistence(timeout: 5), "후면 4K가 60 FPS 옵션을 노출하지 않습니다.")
+        sixtyFPS.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "60 FPS"),
+            object: sensor
+        )], timeout: 30), .completed)
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+            "state=completed;kind=video", in: readback, timeout: 15
+        ))
+        let readbackAttachment = XCTAttachment(string: value)
+        readbackAttachment.name = "VID4K60 iPhone recording readback"
+        readbackAttachment.lifetime = .keepAlways
+        add(readbackAttachment)
+        let width = captureIntegerField("encodedWidth", in: value) ?? 0
+        let height = captureIntegerField("encodedHeight", in: value) ?? 0
+        XCTAssertEqual(max(width, height), 3840, value)
+        XCTAssertEqual(min(width, height), 2160, value)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("nominalFPS", in: value) ?? 0, 59, value)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("measuredFPS", in: value) ?? 0, 55, value)
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+        keepScreenshot("VID4K60-iPhone-recording-readback")
     }
 
     func testSENMENU971DualSensorsKeepRotationIndependent() throws {
@@ -613,7 +851,8 @@ final class ShotGuideUITests: XCTestCase {
         try XCTSkipUnless(isSimulator, "대시보드 HUD 시각 검증은 simulator fixture에서 실행합니다.")
         app.launchArguments = [
             "-ShotGuideCameraDemo",
-            "-ShotGuideUITestRideHUDPreview"
+            "-ShotGuideUITestRideHUDPreview",
+            "-camera.multicam.layout", "portraitOnTop"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -2400,6 +2639,63 @@ final class ShotGuideUITests: XCTestCase {
         drag(modePicker, horizontalOffset: 50, screenshotName: "CAM30LIBR1 Stage3 live sensor photo restored")
     }
 
+    func testMCLUT0908AAspectLooksCanBeSelectedOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Physical Multi Camera frames required")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "dualAspect", "-ShotGuideUITestSkipPhotoSave"]
+        launchAndAssertSurface()
+        for identifier in ["shotguide-golden_years_film", "shotguide-night_glow", "identity"] {
+            app.buttons["shotguide.camera.lut"].tap()
+            let option = app.buttons["shotguide.lut.option.\(identifier)"]
+            XCTAssertTrue(app.buttons["shotguide.lut.done"].waitForExistence(timeout: 15))
+            for _ in 0..<4 where !option.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertTrue(option.isHittable)
+            option.tap()
+            XCTAssertFalse((option.value as? String ?? "").isEmpty)
+            keepScreenshot("MCLUT0908A-picker-\(identifier)")
+            app.buttons["shotguide.lut.done"].tap()
+            XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 15))
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
+            keepScreenshot("MCLUT0908A-preview-\(identifier)")
+        }
+    }
+
+    func testLUTSET0908FiveLooksCanBeSelectedOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Physical Multi Camera frames required")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestSkipPhotoSave"]
+        launchAndAssertSurface()
+        for identifier in ["shotguide-teal_punch", "shotguide-golden_years_film", "shotguide-faded_memories", "shotguide-night_glow", "shotguide-emerald_film", "identity"] {
+            app.buttons["shotguide.camera.lut"].tap()
+            let option = app.buttons["shotguide.lut.option.\(identifier)"]
+            XCTAssertTrue(app.buttons["shotguide.lut.done"].waitForExistence(timeout: 15))
+            for _ in 0..<4 where !option.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertTrue(option.isHittable)
+            option.tap()
+            XCTAssertFalse((option.value as? String ?? "").isEmpty)
+            keepScreenshot("LUTSET0908-picker-\(identifier)")
+            app.buttons["shotguide.lut.done"].tap()
+            XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 15))
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
+            keepScreenshot("LUTSET0908-preview-\(identifier)")
+        }
+    }
+
+    func testMCLROT0908MultiCameraLUTPresentationOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Physical Multi Camera frames required")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestSkipPhotoSave"]
+        launchAndAssertSurface()
+        for (identity, name) in [(true, "Apple-before"), (false, "LUT-on"), (true, "Apple-after")] {
+            applyWorstCaseLUT(useIdentity: identity)
+            RunLoop.current.run(until: Date().addingTimeInterval(3))
+            XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
+            keepScreenshot("MCLROT0908-\(name)")
+        }
+    }
+
     func testLUTSelectionKeepsSingleCameraOrientationOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "LUT pixel-buffer 방향은 실기기 센서 화면으로 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -2705,9 +3001,9 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.audio.waveform.live")
         XCTAssertEqual(liveLanes.count, 3)
         let labels = liveLanes.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(labels.contains { $0.contains("전면") })
-        XCTAssertTrue(labels.contains { $0.contains("후면") })
-        XCTAssertTrue(labels.contains { $0.contains("미사용") })
+        XCTAssertTrue(labels.contains { $0.contains("Front") })
+        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Unused") })
         XCTAssertFalse(lanes[0].frame.intersects(lanes[1].frame))
         XCTAssertFalse(lanes[1].frame.intersects(lanes[2].frame))
     }
@@ -2816,9 +3112,10 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testPHLUT9071APhotoLUTKeepsZoomAndModeControlsAfterResume() throws {
-        try XCTSkipUnless(isSimulator, "Simulator UI interaction regression; physical LUT orientation is separate.")
-        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo",
-                               "-camera.lut.identifier", "identity", "-camera.photoCodec", "heif"]
+        app.launchArguments = ["-ShotGuideInitialMode", "photo",
+                               "-camera.lut.identifier", "identity", "-camera.photoCodec", "heif",
+                               "-ShotGuideUITestSkipPhotoSave"]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
         let picker = app.descendants(matching: .any)
@@ -2950,9 +3247,9 @@ final class ShotGuideUITests: XCTestCase {
             "전면·후면·미사용 마이크 3개 waveform lane이 모두 표시되지 않았습니다."
         )
         let labels = liveWaveforms.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(labels.contains { $0.contains("전면") })
-        XCTAssertTrue(labels.contains { $0.contains("후면") })
-        XCTAssertTrue(labels.contains { $0.contains("미사용") })
+        XCTAssertTrue(labels.contains { $0.contains("Front") })
+        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Unused") })
 
         let frontWaveform = app.descendants(matching: .any)
             .matching(identifier: "shotguide.audio.waveform.front")
@@ -3280,7 +3577,7 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertTrue(
             liveWaveforms.allElementsBoundByIndex.map(\.label)
-                .contains { $0.contains("공유 마이크") || $0.contains("마이크 입력") }
+                .contains { $0.contains("Shared") || $0.contains("Microphone Input") }
         )
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "ShotGuide dual aspect shared audio waveform placement"
@@ -3490,6 +3787,51 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         close.tap()
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 5))
+    }
+
+    func testPHOTOS907ADeniedLibraryOffersSettingsRecovery() throws {
+        if isSimulator {
+            app.launchArguments = ["-ShotGuideControlsExpanded", "-ShotGuideCameraDemo"]
+        } else {
+            try XCTSkipUnless(
+                ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_PHOTOS_DENIED"] == "1",
+                "실기기 Photos 거부 검증은 전용 test plan에서만 수행합니다."
+            )
+            app.launchArguments = [
+                "-ShotGuideControlsExpanded",
+                "-ShotGuideInitialMode",
+                "photo",
+                "-ShotGuideUITestCaptureReliability"
+            ]
+        }
+        launchAndAssertSurface()
+
+        let recent = app.buttons["shotguide.camera.recent"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.tap()
+
+        let settings = app.buttons["shotguide.photo.library.openSettings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.isHittable)
+        XCTAssertTrue(app.staticTexts["Photos access is off"].exists)
+        app.buttons["shotguide.photo.library.close"].tap()
+        guard !isSimulator else { return }
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        capture.tap()
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+            "state=completed;kind=photo", in: readback, timeout: 45
+        ))
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "false")
+        XCTAssertGreaterThan(captureIntegerField("dataBytes", in: value) ?? 0, 0)
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
     func testMultiPhotoCaptureReturnsToReadyOnRealDevice() throws {
@@ -4177,6 +4519,197 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(preview.exists)
     }
 
+    func testSharedSensorRecordingPhotoAndMultiCameraReentryWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_SHARED_SENSOR_REENTRY"] == "1",
+            "공통 센서 녹화·Photos 저장·Multi Camera 재진입은 전용 실기기 실행에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "공통 센서 graph 재진입은 실제 iPhone에서만 검증합니다.")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestCaptureReliability"
+        ]
+        launchAndAssertSurface()
+
+        let settings = app.buttons["shotguide.camera.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
+        XCTAssertTrue(recordingSettings.waitForExistence(timeout: 10))
+        recordingSettings.tap()
+        let sourcePolicy = app.buttons["shotguide.dualAspect.sourcePolicy"]
+        XCTAssertTrue(sourcePolicy.waitForExistence(timeout: 10))
+        if sourcePolicy.value as? String != "sharedSensorCrop" {
+            sourcePolicy.tap()
+            let shared = app.buttons["shotguide.dualAspect.source.sharedSensorCrop"]
+            XCTAssertTrue(shared.waitForExistence(timeout: 10))
+            shared.tap()
+            XCTAssertTrue(waitForAccessibilityValue("sharedSensorCrop", in: sourcePolicy, timeout: 20))
+        }
+        XCTAssertEqual(sourcePolicy.value as? String, "sharedSensorCrop")
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 20))
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        capture.tap()
+        allowPhotoLibraryPromptIfNeeded(timeout: 5)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 180))
+        allowPhotoLibraryPromptIfNeeded(timeout: 5)
+
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+            "state=completed;kind=video", in: readback, timeout: 20,
+            allowingPhotoLibraryPrompt: true
+        ))
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "Shared sensor recording before Multi Camera reentry"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(captureField("mode", in: value), "dualAspect")
+        XCTAssertEqual(captureIntegerField("dualAspectRoleCount", in: value), 2)
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertGreaterThan(captureIntegerField("photoLibraryVideoCount", in: value) ?? 0, 0)
+        XCTAssertEqual(captureIntegerField("photoLibraryFailureCount", in: value), 0)
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+
+        moveCameraModeOnRail(from: "dualCapture", to: "photo", picker: modePicker)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        moveCameraModeOnRail(
+            from: "photo",
+            to: "dualCapture",
+            picker: modePicker
+        )
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.vertical"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.dualAspect.horizontal"].waitForExistence(timeout: 20))
+        XCTAssertTrue(capture.isEnabled && capture.isHittable)
+        keepScreenshot("Shared sensor recording to Photo to Multi Camera reentry")
+    }
+
+    func testDualCaptureFiveRunPerformanceWhenExplicitlyRequested() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_PERFORMANCE_FIVE"] == "1",
+            "5회 멀티카메라 성능 readback은 전용 실기기 실행에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "5회 멀티카메라 성능은 실제 iPhone에서만 검증합니다.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-camera.lut.identifier", "identity"
+        ]
+        launchAndAssertSurface()
+        let layout = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 20))
+        layout.tap()
+        app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"].tap()
+
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        let resourceStatus = app.buttons["shotguide.resource.status"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 20))
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        XCTAssertTrue(resourceStatus.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        var runReadbacks: [String] = []
+        var startToRecording: [Double] = []
+        var stopToIdle: [Double] = []
+        var resourceValues: [String] = []
+        for run in 1...5 {
+            let startRequestedAt = ProcessInfo.processInfo.systemUptime
+            capture.tap()
+            XCTAssertTrue(
+                waitForCaptureState("recording", capture: capture, timeout: 20),
+                "\(run)회차 녹화가 recording 상태에 진입하지 않았습니다."
+            )
+            startToRecording.append(ProcessInfo.processInfo.systemUptime - startRequestedAt)
+            RunLoop.current.run(until: Date().addingTimeInterval(4))
+            let stopRequestedAt = ProcessInfo.processInfo.systemUptime
+            capture.tap()
+            XCTAssertTrue(
+                waitForCaptureState("idle", capture: capture, timeout: 90),
+                "\(run)회차 녹화 종료 후 idle로 복귀하지 않았습니다."
+            )
+            stopToIdle.append(ProcessInfo.processInfo.systemUptime - stopRequestedAt)
+            let value = try XCTUnwrap(waitForAccessibilityValuePrefix(
+                "state=completed;kind=video", in: readback, timeout: 15
+            ))
+            let resourceValue = resourceStatus.value as? String ?? "missing"
+            resourceValues.append(resourceValue)
+            runReadbacks.append(
+                "run=\(run);resource=\(resourceValue);\(value)"
+            )
+            XCTAssertEqual(captureField("mode", in: value), "dualCapture")
+            XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+            XCTAssertEqual(captureField("videoDecode", in: value), "true")
+            XCTAssertGreaterThan(captureDoubleField("nominalFPS", in: value) ?? 0, 0)
+            XCTAssertGreaterThan(captureDoubleField("measuredFPS", in: value) ?? 0, 0)
+            XCTAssertGreaterThan(captureDoubleField("durationSeconds", in: value) ?? 0, 0)
+            XCTAssertGreaterThan(captureIntegerField("videoSamples", in: value) ?? 0, 0)
+            XCTAssertGreaterThan(captureIntegerField("audioSamples", in: value) ?? 0, 0)
+            XCTAssertGreaterThan(captureIntegerField("audioTrackCount", in: value) ?? 0, 0)
+            XCTAssertEqual(captureField("previewRestored", in: value), "true")
+            XCTAssertEqual(captureField("errorCount", in: value), "0")
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+        }
+
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            return sorted[sorted.count / 2]
+        }
+        let thermalStates = resourceValues.map {
+            resourceStatusField("temperature", in: $0) ?? "unknown"
+        }
+        let thermalComparable = Set(thermalStates).count <= 1
+        let timingSummary = String(
+            format: "thermal_comparable=%@ thermal_states=%@\n"
+                + "start_to_recording_median=%.3f worst=%.3f\n"
+                + "stop_to_idle_median=%.3f worst=%.3f",
+            thermalComparable ? "true" : "false",
+            thermalStates.joined(separator: ","),
+            median(startToRecording),
+            startToRecording.max() ?? 0,
+            median(stopToIdle),
+            stopToIdle.max() ?? 0
+        )
+        let attachment = XCTAttachment(
+            string: timingSummary + "\n" + runReadbacks.joined(separator: "\n")
+        )
+        attachment.name = "Dual Camera five run performance readbacks"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testDualRecordingSoakWhenExplicitlyRequested() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak"),
@@ -4202,7 +4735,7 @@ final class ShotGuideUITests: XCTestCase {
             String(Int(requestedDuration)),
             "-ShotGuideUITestSoakProfile",
             requestedProfile,
-            "-ShotGuideUITestSkipPhotoSave"
+            "-ShotGuideUITestCaptureReliability"
         ]
         launchAndAssertSurface()
 
@@ -4308,6 +4841,28 @@ final class ShotGuideUITests: XCTestCase {
             "실제 포맷·MOV/WAV sample·waveform·staging 검증이 통과하지 않았습니다: "
                 + "\(finalResult.value as? String ?? "missing")"
         )
+
+        let captureReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(captureReadback.waitForExistence(timeout: 10))
+        guard let captureValue = waitForAccessibilityValuePrefix(
+            "state=completed;kind=video",
+            in: captureReadback,
+            timeout: 15,
+            allowingPhotoLibraryPrompt: true
+        ) else {
+            XCTFail(
+                "600초 듀얼 녹화 Photos 저장 readback이 완료되지 않았습니다: "
+                    + "\(captureReadback.value as? String ?? "missing")"
+            )
+            return
+        }
+        XCTAssertEqual(captureField("savedToPhotos", in: captureValue), "true")
+        XCTAssertGreaterThan(captureIntegerField("photoLibraryVideoCount", in: captureValue) ?? 0, 0)
+        XCTAssertEqual(captureIntegerField("photoLibraryFailureCount", in: captureValue), 0)
+        XCTAssertEqual(captureField("previewRestored", in: captureValue), "true")
+        XCTAssertEqual(captureField("errorCount", in: captureValue), "0")
 
         addSoakResultAttachment(
             startedAt: startedAt,
@@ -4882,6 +5437,52 @@ final class ShotGuideUITests: XCTestCase {
         return nil
     }
 
+    private func moveCameraModeOnRail(
+        from source: String,
+        to target: String,
+        picker: XCUIElement
+    ) {
+        let expected = target
+        let targetButton = app.buttons["shotguide.camera.mode.\(target)"]
+        if targetButton.waitForExistence(timeout: 2), targetButton.isHittable {
+            targetButton.tap()
+            XCTAssertTrue(
+                waitForAccessibilityValue(expected, in: picker, timeout: 45),
+                "\(target) 모드 버튼 선택 후 mode rail readback이 갱신되지 않았습니다."
+            )
+            return
+        }
+
+        guard let sourceIndex = cameraModeIDs.firstIndex(of: source),
+              let targetIndex = cameraModeIDs.firstIndex(of: target) else {
+            XCTFail("카메라 mode rail 대상이 등록되지 않았습니다: \(source) -> \(target)")
+            return
+        }
+        var current = picker.value as? String ?? source
+        var attempts = 0
+        while current != expected, attempts < cameraModeIDs.count * 2 {
+            let currentIndex = cameraModeIDs.firstIndex(of: current) ?? sourceIndex
+            let movingForward = currentIndex < targetIndex
+            let start = picker.coordinate(
+                withNormalizedOffset: CGVector(dx: movingForward ? 0.85 : 0.15, dy: 0.5)
+            )
+            let previous = current
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: movingForward ? -50 : 50, dy: 0)),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+            guard let next = waitForValueChange(in: picker, from: previous, timeout: 45) else {
+                XCTFail("mode rail이 \(target)까지 진행되지 않았습니다. 현재값: \(picker.value as? String ?? "none")")
+                return
+            }
+            current = next
+            attempts += 1
+        }
+        XCTAssertEqual(current, expected, "mode rail 재진입 대상이 아닙니다: \(source) -> \(target)")
+    }
+
     private func captureField(_ name: String, in value: String) -> String? {
         let marker = name + "="
         guard let range = value.range(of: marker) else { return nil }
@@ -4894,6 +5495,12 @@ final class ShotGuideUITests: XCTestCase {
 
     private func captureDoubleField(_ name: String, in value: String) -> Double? {
         captureField(name, in: value).flatMap(Double.init)
+    }
+
+    private func resourceStatusField(_ name: String, in value: String) -> String? {
+        let marker = name + " "
+        guard let range = value.range(of: marker) else { return nil }
+        return String(value[range.upperBound...].split(separator: ",", maxSplits: 1).first ?? "")
     }
 
     private var worstCaseIterationCount: Int {

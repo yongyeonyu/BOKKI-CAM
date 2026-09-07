@@ -12,6 +12,32 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
+        let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
+        XCTAssertEqual(items.map(\.name).dropFirst(), ["Teal Punch", "Golden Years", "Faded Memories", "Night Glow", "Emerald Film"])
+        XCTAssertEqual(items.first?.id, "identity")
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let swatches = [(0.18, 0.18, 0.18), (0.65, 0.42, 0.30), (0.15, 0.40, 0.65), (0.25, 0.55, 0.20)]
+        var signatures: [[UInt8]] = []
+        for item in items {
+            if !item.isIdentity { XCTAssertEqual(item.cube.descriptor.size, 33) }
+            let data = try XCTUnwrap(CameraLUTRenderer.prepareCubeData(for: item))
+            var signature: [UInt8] = []
+            for (r, g, b) in swatches {
+                let source = CIImage(color: CIColor(red: r, green: g, blue: b))
+                    .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let output = try XCTUnwrap(CameraLUTRenderer.filteredImage(source, item: item,
+                    intensity: 1, colorSpace: colorSpace, preparedCubeData: data))
+                let zero = try XCTUnwrap(CameraLUTRenderer.filteredImage(source, item: item,
+                    intensity: 0, colorSpace: colorSpace, preparedCubeData: data))
+                XCTAssertEqual(try pixel(from: zero, at: .zero), try pixel(from: source, at: .zero))
+                signature += try pixel(from: output, at: .zero)
+            }
+            XCTAssertFalse(signatures.contains(signature), "Duplicate look: \(item.name)")
+            signatures.append(signature)
+        }
+    }
+
     func testMultiCamStopRejectsLateFrames() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("VALALL9061-\(UUID().uuidString)")
@@ -63,7 +89,7 @@ final class CameraProcessingTests: XCTestCase {
             .cropped(to: CGRect(x: 3, y: 2, width: 1, height: 1))
         let frame = blue.composited(over: green.composited(over: source))
         let library = try await CameraLUTLibrary().load()
-        let builtIn = try XCTUnwrap(library.first { !$0.isIdentity && !$0.isUserImported })
+        let builtIns = library.filter { !$0.isIdentity && !$0.isUserImported }
         let imported = CameraLUTItem(cube: try CubeLUTParser().parse(
             "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1",
             identifier: "user-orientation-fixture"
@@ -83,8 +109,19 @@ final class CameraProcessingTests: XCTestCase {
                     let buffer = LUTCameraPreviewView.orientedImage(frame, rotationAngle: applied, mirrored: mirrored)
                     let rendered = LUTCameraPreviewView.orientedImage(buffer,
                         rotationAngle: remaining.previewRotationDegrees, mirrored: false)
-                    let expected = LUTCameraPreviewView.orientedImage(frame, rotationAngle: target, mirrored: mirrored)
-                    for item: CameraLUTItem? in [nil, builtIn, imported] {
+                    let exif: CGImagePropertyOrientation = switch target {
+                    case 90: .right
+                    case 180: .down
+                    case 270: .left
+                    default: .up
+                    }
+                    var expected = frame.oriented(exif)
+                    if mirrored {
+                        expected = expected.transformed(by: CGAffineTransform(
+                            a: -1, b: 0, c: 0, d: 1, tx: expected.extent.width, ty: 0
+                        ))
+                    }
+                    for item: CameraLUTItem? in [nil, imported] + builtIns.map(Optional.some) {
                         func filtered(_ image: CIImage) -> CIImage {
                             guard let item else { return image }
                             return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1,
@@ -1562,6 +1599,172 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(horizontalFPS, 24.0, accuracy: 0.5)
     }
 
+    func testALLRUN0908SharedSourceSelectionFollowsPhysicalOrientation() {
+        let formats = [
+            CameraFormat(
+                id: "1080p30",
+                deviceID: "rear-wide",
+                position: .back,
+                width: 1_920,
+                height: 1_080,
+                minimumFrameRate: 24,
+                maximumFrameRate: 30,
+                pixelFormatType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                supportsHDR: true,
+                supportsMultiCam: true,
+                supportsCinematicVideo: false,
+                supportsSpatialVideo: false
+            ),
+            CameraFormat(
+                id: "4K60",
+                deviceID: "rear-wide",
+                position: .back,
+                width: 3_840,
+                height: 2_160,
+                minimumFrameRate: 24,
+                maximumFrameRate: 60,
+                pixelFormatType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                supportsHDR: true,
+                supportsMultiCam: true,
+                supportsCinematicVideo: false,
+                supportsSpatialVideo: false
+            )
+        ]
+        let configuration = DualAspectPreviewConfiguration(
+            lensConfiguration: DualAspectLensConfiguration(
+                verticalLensID: "rear-wide",
+                horizontalLensID: "rear-wide",
+                sourcePolicy: .sharedSensorCrop
+            ),
+            verticalResolution: CaptureVideoResolution(width: 960, height: 540),
+            horizontalResolution: .hd1080,
+            verticalFrameRate: 30,
+            horizontalFrameRate: 30
+        )
+        let portraitSource = CameraCaptureController.sharedDualAspectSourceResolution(
+            configuration: configuration,
+            formats: formats,
+            physicalOrientation: .portrait
+        )
+        let landscapeSource = CameraCaptureController.sharedDualAspectSourceResolution(
+            configuration: configuration,
+            formats: formats,
+            physicalOrientation: .landscapeRight
+        )
+        XCTAssertEqual(portraitSource, .uhd4K)
+        XCTAssertEqual(landscapeSource, .hd1080)
+    }
+
+    func testALLRUN0908RotationTimelineKeepsCanvasAndUsesAspectFitBars() {
+        let timeline = DualAspectRecordingRotationTimeline(
+            startPhysicalOrientation: .portrait,
+            samples: [
+                DualAspectRecordingOrientationSample(
+                    timeSeconds: 1,
+                    physicalOrientation: .landscapeRight
+                )
+            ]
+        )
+        XCTAssertEqual(
+            timeline.rotationDegrees(
+                at: 0,
+                paneOrientation: .portrait,
+                defaultPaneOrientation: .portrait
+            ),
+            0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            timeline.rotationDegrees(
+                at: 1,
+                paneOrientation: .portrait,
+                defaultPaneOrientation: .portrait
+            ),
+            90,
+            accuracy: 0.001
+        )
+
+        let canvas = CGSize(width: 1_080, height: 1_920)
+        let initial = DualAspectRecordingRotation.aspectFitPlacement(
+            sourceSize: canvas,
+            canvasSize: canvas,
+            rotationDegrees: 0
+        )
+        let rotated = DualAspectRecordingRotation.aspectFitPlacement(
+            sourceSize: canvas,
+            canvasSize: canvas,
+            rotationDegrees: 90
+        )
+        XCTAssertEqual(initial.frame, CGRect(origin: .zero, size: canvas))
+        XCTAssertEqual(rotated.frame.width, canvas.width, accuracy: 0.001)
+        XCTAssertLessThan(rotated.frame.height, canvas.height)
+        XCTAssertEqual(rotated.frame.midX, canvas.width / 2, accuracy: 0.001)
+        XCTAssertEqual(rotated.frame.midY, canvas.height / 2, accuracy: 0.001)
+    }
+
+    func testALLRUN0908TimelineExportKeepsOneRasterAndAddsRotationBars() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideALLRUN0908-(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeTimelineVideo(
+            at: sourceURL,
+            width: 180,
+            height: 320,
+            transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 320, ty: 0),
+            frameCount: 4
+        )
+        let timeline = DualAspectRecordingRotationTimeline(
+            startPhysicalOrientation: .portrait,
+            samples: [
+                DualAspectRecordingOrientationSample(
+                    timeSeconds: 0.05,
+                    physicalOrientation: .landscapeRight
+                )
+            ]
+        )
+        let result = try await DualAspectVideoProcessor().process(
+            sourceURL: sourceURL,
+            verticalResolution: CaptureVideoResolution(width: 90, height: 160),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90),
+            verticalFrameRate: 30,
+            horizontalFrameRate: 30,
+            rotationTimeline: timeline
+        )
+        defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
+
+        let asset = AVURLAsset(url: result.vertical.fileURL)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        XCTAssertEqual(size.width, 90, accuracy: 0.5)
+        XCTAssertEqual(size.height, 160, accuracy: 0.5)
+        XCTAssertEqual(transform, .identity)
+
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var samples: [CMSampleBuffer] = []
+        while let sample = output.copyNextSampleBuffer() {
+            samples.append(sample)
+        }
+        XCTAssertGreaterThanOrEqual(samples.count, 4)
+
+        let firstBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(samples[0]))
+        let lastBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(samples.last!))
+        XCTAssertGreaterThan(try luma(at: firstBuffer, x: 45, y: 4), 30)
+        XCTAssertLessThan(try luma(at: lastBuffer, x: 45, y: 4), 16)
+        XCTAssertLessThan(try luma(at: lastBuffer, x: 45, y: 155), 16)
+    }
+
     func testUnusedAudioCompanionMovieContainsBlackVideoAndLosslessPCM() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideUnusedAudioTests-\(UUID().uuidString)", isDirectory: true)
@@ -2352,6 +2555,99 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    private func makeTimelineVideo(
+        at url: URL,
+        width: Int,
+        height: Int,
+        transform: CGAffineTransform,
+        frameCount: Int
+    ) throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: 500_000,
+                    AVVideoExpectedSourceFrameRateKey: 30
+                ]
+            ]
+        )
+        input.transform = transform
+        input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else {
+            throw CaptureError.captureFailed("timeline fixture video input을 추가할 수 없습니다.")
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? CaptureError.captureFailed("timeline fixture writer를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        for index in 0..<frameCount {
+            let frame = try makeOrientationFrame(width: width, height: height, index: index)
+            guard let formatDescription = makeFormatDescription(for: frame) else {
+                throw CaptureError.captureFailed("timeline fixture video format을 만들 수 없습니다.")
+            }
+            while !input.isReadyForMoreMediaData {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: CMTimeValue(index), timescale: 30),
+                decodeTimeStamp: .invalid
+            )
+            var sampleBuffer: CMSampleBuffer?
+            let status = CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: frame,
+                formatDescription: formatDescription,
+                sampleTiming: &timing,
+                sampleBufferOut: &sampleBuffer
+            )
+            guard status == noErr, let sampleBuffer, input.append(sampleBuffer) else {
+                throw writer.error ?? CaptureError.captureFailed("timeline fixture video frame을 기록할 수 없습니다.")
+            }
+        }
+        input.markAsFinished()
+        let semaphore = DispatchSemaphore(value: 0)
+        writer.finishWriting { semaphore.signal() }
+        guard semaphore.wait(timeout: .now() + 10) == .success,
+              writer.status == .completed else {
+            throw writer.error ?? CaptureError.captureFailed("timeline fixture video를 종료할 수 없습니다.")
+        }
+    }
+
+    private func makeOrientationFrame(width: Int, height: Int, index: Int) throws -> CVPixelBuffer {
+        let buffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return buffer }
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        let gray = UInt8(min(180, 96 + index * 12))
+        for y in 0..<height {
+            let row = baseAddress.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<width {
+                let pixel = row.advanced(by: x * 4)
+                pixel[0] = gray
+                pixel[1] = gray
+                pixel[2] = gray
+                pixel[3] = 255
+            }
+        }
+        for y in 8..<min(height, 48) {
+            let row = baseAddress.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in 8..<min(width, 48) {
+                let pixel = row.advanced(by: x * 4)
+                pixel[0] = 32
+                pixel[1] = 32
+                pixel[2] = 230
+            }
+        }
+        return buffer
+    }
+
     private func makeFormatDescription(for pixelBuffer: CVPixelBuffer) -> CMFormatDescription? {
         var formatDescription: CMFormatDescription?
         let status = CMVideoFormatDescriptionCreateForImageBuffer(
@@ -2406,6 +2702,22 @@ final class CameraProcessingTests: XCTestCase {
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         let baseAddress = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
         return Data(bytes: baseAddress, count: CVPixelBufferGetDataSize(buffer))
+    }
+
+    private func luma(at buffer: CVPixelBuffer, x: Int, y: Int) throws -> UInt8 {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        guard (0..<width).contains(x), (0..<height).contains(y),
+              let baseAddress = CVPixelBufferGetBaseAddress(buffer) else {
+            throw CaptureError.captureFailed("fixture pixel 좌표를 읽을 수 없습니다.")
+        }
+        let pixel = baseAddress
+            .advanced(by: y * CVPixelBufferGetBytesPerRow(buffer))
+            .assumingMemoryBound(to: UInt8.self)
+            .advanced(by: x * 4)
+        return UInt8((Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3)
     }
 
     private func makePlainJPEG() throws -> Data {

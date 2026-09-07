@@ -1,5 +1,18 @@
 # ShotGuide development validation
 
+## ALLRUN0908 — integrated implementation, physical gates pending (2026-09-08)
+
+- Current main preserves the existing 90705 development changes. No temporary branch/worktree or TestFlight upload is part of this run.
+- Same-sensor portrait/landscape source is automatic by physical orientation; source and output raster are frozen at recording start. During recording, upright content must fit the fixed raster with black bars as needed. Preview framing is preserved.
+- Re-entry restores the saved unified layout/engine; shared-input cost negotiation must retain hardware limits and reduce FPS before resolution.
+- Edge/zebra overlay uses the real single-camera viewport and the same residual rotation/mirroring as LUT preview; old orientation epochs are discarded.
+- Automatic Video format menus use exact frame-rate ranges across eligible sensors; automatic capture falls back to a physical sensor only when it supports the exact requested resolution/FPS. Current iPhone 14 Pro 4K60 source readback passes.
+- MultiCam concurrent frames before the writer-ready epoch are discarded, matching the audio cutoff. Failed recording staging is preserved. Foreground same-source dual outputs remain required under thermal pressure; background source journaling remains available.
+- Denoise output reuses the writer pixel-buffer pool and reports render/audio/mux durations. Encoder/reader terminal failures exit the backpressure wait; no effect, tolerance, or arbitrary timeout change.
+- Final model/processing result: 213 total, 211 passed, zero failed, two physical-only skips. All ten targeted UI cases have passing latest results (ui-r1 9/10; ui-r2 3/3 after fixing HUD visibility for both unified engines).
+- Device 4K60 file and five-run timing/readback pass. The 600-second run was interrupted by another foreground app after 54 seconds and remains incomplete. Physical re-entry after the final thermal correction, rotation/color/ProRAW/GPS and iPad gates remain in temp.md; exact counts and evidence are in test.md.
+
+
 Updated: 2026-09-07 KST
 Requests: `ALLRUN9072`, `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF02`, `REL907TF01`, `DUSET90501`, `XCURE90501`
 

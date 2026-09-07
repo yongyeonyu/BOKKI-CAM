@@ -1230,6 +1230,7 @@ final class CameraSensorDriver: NSObject,
     func setOrientationResolution(_ resolution: CameraOrientationResolution?) {
         lock.lock()
         orientationResolution = resolution
+        if resolution == nil { previewOrientationTarget = nil }
         lock.unlock()
     }
 
@@ -2570,8 +2571,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         var output = image
         let normalizedDegrees = rotationAngle.truncatingRemainder(dividingBy: 360)
         if normalizedDegrees != 0 {
+            // AVCapture angles are clockwise; Core Image uses a Y-up coordinate system.
             output = output.transformed(by: CGAffineTransform(
-                rotationAngle: normalizedDegrees * .pi / 180
+                rotationAngle: -normalizedDegrees * .pi / 180
             ))
         }
         output = output.transformed(by: CGAffineTransform(
@@ -2752,6 +2754,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
 struct CameraAnalysisOverlay: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
+    let visibleAspectRatio: CGFloat
+    let rotationAngle: CGFloat
     let histogramEnabled: Bool
     let zebraEnabled: Bool
     let focusPeakingEnabled: Bool
@@ -2763,6 +2767,8 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
         let view = CameraAnalysisOverlayView(frame: .zero)
         view.configure(
             sensorDriver: sensorDriver,
+            visibleAspectRatio: visibleAspectRatio,
+            rotationAngle: rotationAngle,
             histogramEnabled: histogramEnabled,
             zebraEnabled: zebraEnabled,
             focusPeakingEnabled: focusPeakingEnabled,
@@ -2776,6 +2782,8 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
     func updateUIView(_ uiView: CameraAnalysisOverlayView, context: Context) {
         uiView.configure(
             sensorDriver: sensorDriver,
+            visibleAspectRatio: visibleAspectRatio,
+            rotationAngle: rotationAngle,
             histogramEnabled: histogramEnabled,
             zebraEnabled: zebraEnabled,
             focusPeakingEnabled: focusPeakingEnabled,
@@ -2792,6 +2800,9 @@ struct CameraAnalysisOverlay: UIViewRepresentable {
 
 final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private let stateLock = NSLock()
+    private var visibleAspectRatio: CGFloat = 0.75
+    private var rotationAngle: CGFloat = 90
+    private var latestOrientation: CameraOrientationResolution?
     private let metalView: MTKView
     private let context: CIContext?
     private let commandQueue: MTLCommandQueue?
@@ -2882,7 +2893,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        metalView.frame = bounds
+        metalView.frame = AVMakeRect(aspectRatio: CGSize(width: visibleAspectRatio, height: 1), insideRect: bounds)
+        metalView.clipsToBounds = true
         let histogramFrame = CGRect(x: 18, y: 106, width: 144, height: 64)
         histogramBackdrop.frame = histogramFrame
         histogramBackdrop.path = UIBezierPath(
@@ -2929,6 +2941,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
 
     func configure(
         sensorDriver: CameraSensorDriver,
+        visibleAspectRatio: CGFloat,
+        rotationAngle: CGFloat,
         histogramEnabled: Bool,
         zebraEnabled: Bool,
         focusPeakingEnabled: Bool,
@@ -2938,7 +2952,10 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     ) {
         let driverChanged = self.sensorDriver !== sensorDriver
         stateLock.lock()
-        let configurationChanged = self.histogramEnabled != histogramEnabled
+        let geometryChanged = self.visibleAspectRatio != visibleAspectRatio || self.rotationAngle != rotationAngle
+        self.visibleAspectRatio = visibleAspectRatio
+        self.rotationAngle = rotationAngle
+        let configurationChanged = geometryChanged || self.histogramEnabled != histogramEnabled
             || self.zebraEnabled != zebraEnabled
             || self.focusPeakingEnabled != focusPeakingEnabled
             || self.waveformEnabled != waveformEnabled
@@ -2950,7 +2967,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         self.waveformEnabled = waveformEnabled
         self.rgbParadeEnabled = rgbParadeEnabled
         self.vectorscopeEnabled = vectorscopeEnabled
-        if driverChanged {
+        if driverChanged || geometryChanged {
+            latestOrientation = nil
             latestImage = nil
             acceptedFrameIndex = 0
             nextEligibleFrameUptime = nil
@@ -3020,6 +3038,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
         let shouldDraw = zebraEnabled || focusPeakingEnabled
         if shouldDraw {
+            latestOrientation = sensorDriver?.orientationResolutionSnapshot
             latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         }
         let shouldScheduleDisplay = shouldDraw && !displayRequestPending
@@ -3049,16 +3068,27 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         stateLock.lock()
-        let source = latestImage
+        let frameOrientation = latestOrientation
+        let rawSource = frameOrientation?.orientationEpoch == sensorDriver?.orientationResolutionSnapshot?.orientationEpoch ? latestImage : nil
+        let angle = frameOrientation.map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
+        let mirror = frameOrientation?.mirror ?? false
         let zebraEnabled = zebraEnabled
         let focusPeakingEnabled = focusPeakingEnabled
         stateLock.unlock()
-        guard let source,
-              zebraEnabled || focusPeakingEnabled,
+        guard zebraEnabled || focusPeakingEnabled,
               let context,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let drawable = view.currentDrawable else { return }
+        guard let rawSource else {
+            let destination = CGRect(origin: .zero, size: view.drawableSize)
+            context.render(CIImage(color: .clear).cropped(to: destination), to: drawable.texture,
+                           commandBuffer: commandBuffer, bounds: destination, colorSpace: colorSpace)
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return
+        }
+        let source = LUTCameraPreviewView.orientedImage(rawSource, rotationAngle: angle, mirrored: mirror)
         var overlay = CIImage(color: .clear).cropped(to: source.extent)
         if zebraEnabled, let zebra = zebraImage(source) {
             overlay = zebra.composited(over: overlay)
@@ -3809,6 +3839,7 @@ struct DualAspectPreviewLayout: Equatable {
     static func resolve(
         in bounds: CGRect,
         sharedSensor: Bool,
+        verticalPaneFirst: Bool = true,
         sourceSize: CGSize? = nil,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5)
@@ -3818,19 +3849,22 @@ struct DualAspectPreviewLayout: Equatable {
             return Self(verticalFrame: bounds, horizontalFrame: bounds)
         }
         guard sharedSensor else {
-            let height = (bounds.height - spacing) / 2
+            // Reserve only the height the landscape image can use. Give the
+            // remaining space to the portrait image without changing its crop.
+            let horizontalHeight = min(bounds.width * 9 / 16 + 4, (bounds.height - spacing) / 2)
+            let verticalHeight = bounds.height - spacing - horizontalHeight
             return Self(
                 verticalFrame: CGRect(
                     x: bounds.minX,
-                    y: bounds.minY,
+                    y: verticalPaneFirst ? bounds.minY : bounds.minY + horizontalHeight + spacing,
                     width: bounds.width,
-                    height: height
+                    height: verticalHeight
                 ),
                 horizontalFrame: CGRect(
                     x: bounds.minX,
-                    y: bounds.minY + height + spacing,
+                    y: verticalPaneFirst ? bounds.minY + verticalHeight + spacing : bounds.minY,
                     width: bounds.width,
-                    height: height
+                    height: horizontalHeight
                 )
             )
         }
@@ -3911,6 +3945,7 @@ struct DualAspectPreview: UIViewRepresentable {
     let lutItem: CameraLUTItem?
     let lutIntensity: Double
     let rotationAngle: CGFloat
+    let recordingRotationDegrees: CGFloat?
     let configuration: DualAspectPreviewConfiguration
     let isInteractionEnabled: Bool
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
@@ -3926,6 +3961,7 @@ struct DualAspectPreview: UIViewRepresentable {
         lutItem: CameraLUTItem? = nil,
         lutIntensity: Double = 1,
         rotationAngle: CGFloat = 90,
+        recordingRotationDegrees: CGFloat? = nil,
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool = true,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void,
@@ -3941,6 +3977,7 @@ struct DualAspectPreview: UIViewRepresentable {
         self.lutItem = lutItem
         self.lutIntensity = lutIntensity
         self.rotationAngle = rotationAngle
+        self.recordingRotationDegrees = recordingRotationDegrees
         self.configuration = configuration
         self.isInteractionEnabled = isInteractionEnabled
         self.onConfigurationChanged = onConfigurationChanged
@@ -3952,6 +3989,7 @@ struct DualAspectPreview: UIViewRepresentable {
         secondarySensorDriver: CameraSensorDriver? = nil,
         gridEnabled: Bool,
         rotationAngle: CGFloat = 90,
+        recordingRotationDegrees: CGFloat? = nil,
         configuration: DualAspectPreviewConfiguration,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void
     ) {
@@ -3963,6 +4001,7 @@ struct DualAspectPreview: UIViewRepresentable {
             overlayDocument: nil,
             overlayPhoto: nil,
             rotationAngle: rotationAngle,
+            recordingRotationDegrees: recordingRotationDegrees,
             configuration: configuration,
             onConfigurationChanged: onConfigurationChanged
         )
@@ -3981,6 +4020,7 @@ struct DualAspectPreview: UIViewRepresentable {
             lutItem: lutItem,
             lutIntensity: lutIntensity,
             rotationAngle: rotationAngle,
+            recordingRotationDegrees: recordingRotationDegrees,
             configuration: configuration,
             isInteractionEnabled: isInteractionEnabled
         )
@@ -3999,6 +4039,7 @@ struct DualAspectPreview: UIViewRepresentable {
             lutItem: lutItem,
             lutIntensity: lutIntensity,
             rotationAngle: rotationAngle,
+            recordingRotationDegrees: recordingRotationDegrees,
             configuration: configuration,
             isInteractionEnabled: isInteractionEnabled
         )
@@ -4025,6 +4066,7 @@ final class DualAspectPreviewView: UIView {
     private var sourceFramesNeedOrientation = false
     private var usesSharedSensor = true
     private var sharedSourceSize: CGSize?
+    private var recordingRotationDegrees: CGFloat?
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
     var onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
@@ -4065,6 +4107,7 @@ final class DualAspectPreviewView: UIView {
         lutItem: CameraLUTItem?,
         lutIntensity: Double,
         rotationAngle: CGFloat,
+        recordingRotationDegrees: CGFloat?,
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool
     ) {
@@ -4102,14 +4145,15 @@ final class DualAspectPreviewView: UIView {
         verticalPane.configureLUT(item: lutItem, intensity: lutIntensity)
         horizontalPane.configureLUT(item: lutItem, intensity: lutIntensity)
         self.rotationAngle = rotationAngle
+        self.recordingRotationDegrees = recordingRotationDegrees
         sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
         verticalPane.isInteractionEnabled = isInteractionEnabled
         horizontalPane.isInteractionEnabled = isInteractionEnabled
         verticalPane.showsTitle = !usesSharedSensor
         horizontalPane.showsTitle = !usesSharedSensor
-        verticalPane.fillsAvailableBounds = usesSharedSensor
-        horizontalPane.showsContent = !usesSharedSensor
+        verticalPane.fillsAvailableBounds = usesSharedSensor && recordingRotationDegrees == nil
+        horizontalPane.showsContent = !usesSharedSensor || recordingRotationDegrees != nil
         verticalPane.cropCenter = configuration.verticalCenter
         horizontalPane.cropCenter = configuration.appliedHorizontalCenter
         setNeedsLayout()
@@ -4180,7 +4224,12 @@ final class DualAspectPreviewView: UIView {
             : .landscapeRight
         let orientationOffset = configuration.orientation(for: configurationPane).modeTextRotationAngle
             - defaultOrientation.modeTextRotationAngle
-        if orientationOffset != 0 {
+        let recordingRotationDegrees = usesSharedSensor
+            ? self.recordingRotationDegrees.map {
+                CGFloat($0) + CGFloat(orientationOffset)
+            }
+            : nil
+        if recordingRotationDegrees == nil, orientationOffset != 0 {
             displayedImage = Self.orientedImage(
                 displayedImage,
                 rotationAngle: CGFloat(orientationOffset)
@@ -4191,9 +4240,19 @@ final class DualAspectPreviewView: UIView {
         }
         switch pane {
         case .vertical:
-            verticalPane.display(displayedImage, timestamp: timestamp, colorProfile: colorProfile)
+            verticalPane.display(
+                displayedImage,
+                timestamp: timestamp,
+                colorProfile: colorProfile,
+                presentationRotationDegrees: recordingRotationDegrees
+            )
         case .horizontal:
-            horizontalPane.display(displayedImage, timestamp: timestamp, colorProfile: colorProfile)
+            horizontalPane.display(
+                displayedImage,
+                timestamp: timestamp,
+                colorProfile: colorProfile,
+                presentationRotationDegrees: recordingRotationDegrees
+            )
         }
         guard !reportedFirstFrame else { return }
         reportedFirstFrame = true
@@ -4231,23 +4290,23 @@ final class DualAspectPreviewView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let usesRecordingFixedAspect = usesSharedSensor && recordingRotationDegrees != nil
         let layout = DualAspectPreviewLayout.resolve(
-            in: bounds, sharedSensor: usesSharedSensor, sourceSize: sharedSourceSize,
+            in: bounds, sharedSensor: usesSharedSensor && !usesRecordingFixedAspect,
+            verticalPaneFirst: configuration.verticalPaneFirst, sourceSize: sharedSourceSize,
             verticalCenter: CGPoint(x: configuration.verticalCenter.x, y: configuration.verticalCenter.y),
             horizontalCenter: configuration.appliedHorizontalCenter.point
         )
-        verticalPane.contentVerticalAlignment = usesSharedSensor
+        verticalPane.contentVerticalAlignment = usesSharedSensor && !usesRecordingFixedAspect
             ? .center
             : (configuration.verticalPaneFirst ? .bottom : .top)
-        horizontalPane.contentVerticalAlignment = usesSharedSensor
+        horizontalPane.contentVerticalAlignment = usesSharedSensor && !usesRecordingFixedAspect
             ? .center
             : (configuration.verticalPaneFirst ? .top : .bottom)
-        verticalPane.frame = usesSharedSensor ? (layout.sourceFrame ?? bounds) : layout.verticalFrame
+        verticalPane.frame = usesSharedSensor && !usesRecordingFixedAspect
+            ? (layout.sourceFrame ?? bounds)
+            : layout.verticalFrame
         horizontalPane.frame = layout.horizontalFrame
-        if !usesSharedSensor, !configuration.verticalPaneFirst {
-            verticalPane.frame = layout.horizontalFrame
-            horizontalPane.frame = layout.verticalFrame
-        }
         verticalPane.cropGuideTravel = layout.sourceFrame.map {
             CGSize(width: max(0, $0.width - layout.verticalFrame.width),
                    height: max(0, $0.height - layout.verticalFrame.height))
@@ -4258,20 +4317,20 @@ final class DualAspectPreviewView: UIView {
         }
         sharedDimmingView.frame = bounds
         sharedDimmingView.highlightedFrame = layout.horizontalFrame
-        sharedDimmingView.isHidden = !usesSharedSensor
+        sharedDimmingView.isHidden = !usesSharedSensor || usesRecordingFixedAspect
         verticalFrameGuide.frame = layout.verticalFrame
-        verticalFrameGuide.isHidden = !usesSharedSensor
+        verticalFrameGuide.isHidden = !usesSharedSensor || usesRecordingFixedAspect
         horizontalFrameGuide.frame = layout.horizontalFrame
-        horizontalFrameGuide.isHidden = !usesSharedSensor
+        horizontalFrameGuide.isHidden = !usesSharedSensor || usesRecordingFixedAspect
         verticalPane.setNeedsLayout()
         horizontalPane.setNeedsLayout()
         verticalPane.layoutIfNeeded()
         horizontalPane.layoutIfNeeded()
         onLayoutChanged?(DualAspectPreviewLayout(
-            verticalFrame: usesSharedSensor
+            verticalFrame: usesSharedSensor && !usesRecordingFixedAspect
                 ? layout.verticalFrame
                 : verticalPane.convert(verticalPane.contentFrame, to: self),
-            horizontalFrame: usesSharedSensor
+            horizontalFrame: usesSharedSensor && !usesRecordingFixedAspect
                 ? layout.horizontalFrame
                 : horizontalPane.convert(horizontalPane.contentFrame, to: self),
             sourceFrame: layout.sourceFrame
@@ -4368,6 +4427,7 @@ final class DualAspectPreviewView: UIView {
             lutIntensity: Double,
             preparedLUTCube: CameraPreparedLUTCube?,
             cropCenter: DualAspectCropCenter,
+            presentationRotationDegrees: CGFloat?,
             in view: MTKView
         ) -> Bool {
             let isHDR = colorProfile.colorContract.output.dynamicRange == .hdr
@@ -4418,6 +4478,25 @@ final class DualAspectPreviewView: UIView {
                 translationX: -cropRect.minX,
                 y: -cropRect.minY
             ))
+            if let presentationRotationDegrees {
+                let fitted = DualAspectVideoProcessor.aspectFitFrame(
+                    normalized,
+                    sourceSize: cropRect.size,
+                    canvasSize: destination.size,
+                    rotationDegrees: Double(presentationRotationDegrees),
+                    mirrored: false
+                )
+                context.render(
+                    fitted,
+                    to: drawable.texture,
+                    commandBuffer: commandBuffer,
+                    bounds: destination,
+                    colorSpace: outputSpace
+                )
+                commandBuffer.present(drawable)
+                commandBuffer.commit()
+                return true
+            }
             let scaled = normalized.transformed(by: CGAffineTransform(
                 scaleX: destination.width / max(cropRect.width, 1),
                 y: destination.height / max(cropRect.height, 1)
@@ -4452,6 +4531,7 @@ final class DualAspectPreviewView: UIView {
             colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
         )
         private var latestTimestamp = CMTime.invalid
+        private var latestPresentationRotationDegrees: CGFloat?
         private var drawRequestPending = false
         private var didReportFirstRenderedFrame = false
         private var inputFrameCount = 0
@@ -4588,11 +4668,17 @@ final class DualAspectPreviewView: UIView {
             titleLayer.cornerRadius = 11
         }
 
-        func display(_ image: CIImage, timestamp: CMTime, colorProfile: CameraVideoColorProfile) {
+        func display(
+            _ image: CIImage,
+            timestamp: CMTime,
+            colorProfile: CameraVideoColorProfile,
+            presentationRotationDegrees: CGFloat? = nil
+        ) {
             stateLock.lock()
             latestImage = image
             latestColorProfile = colorProfile
             latestTimestamp = timestamp
+            latestPresentationRotationDegrees = presentationRotationDegrees
             inputFrameCount += 1
             let shouldRequestDraw = !drawRequestPending
             drawRequestPending = true
@@ -4632,6 +4718,7 @@ final class DualAspectPreviewView: UIView {
             let image = latestImage
             let colorProfile = latestColorProfile
             let timestamp = latestTimestamp
+            let presentationRotationDegrees = latestPresentationRotationDegrees
             let inputFrames = inputFrameCount
             drawRequestPending = false
             stateLock.unlock()
@@ -4644,6 +4731,7 @@ final class DualAspectPreviewView: UIView {
                       lutIntensity: lutIntensity,
                       preparedLUTCube: preparedLUTCube,
                       cropCenter: cropCenter,
+                      presentationRotationDegrees: presentationRotationDegrees,
                       in: view
                   ) else { return }
             renderedFrameCount += 1
@@ -4662,7 +4750,12 @@ final class DualAspectPreviewView: UIView {
                 "ratio": ratio < 1 ? "9:16" : "16:9",
                 "input_frames": String(inputFrames),
                 "rendered_frames": String(renderedFrameCount),
-                "last_pts_seconds": String(CMTimeGetSeconds(timestamp))
+                "last_pts_seconds": String(CMTimeGetSeconds(timestamp)),
+                "source_color_primaries": colorProfile.colorPrimaries,
+                "source_transfer_function": colorProfile.transferFunction,
+                "source_ycbcr_matrix": colorProfile.yCbCrMatrix,
+                "output_dynamic_range": colorProfile.colorContract.output.dynamicRange.rawValue,
+                "lut": lutItem?.id ?? "none"
             ])
             stateLock.lock()
             inputFrameCount = 0

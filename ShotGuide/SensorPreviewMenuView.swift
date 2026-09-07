@@ -67,6 +67,13 @@ enum SensorPreviewMenuPage {
 }
 
 struct SensorPreviewMenuView: View {
+    private enum Metrics {
+        static let menuWidth: CGFloat = 320
+        static let rowHeight: CGFloat = 48
+        static let horizontalPadding: CGFloat = 12
+        static let maximumHeight: CGFloat = 420
+    }
+
     let sensorID: String
     let sensorOptions: [SensorPreviewMenuOption]
     let selectedSensorID: String?
@@ -112,7 +119,7 @@ struct SensorPreviewMenuView: View {
                     .padding(8)
             }
             .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).panel")
-            .frame(width: 280, height: popoverHeight)
+            .frame(width: Metrics.menuWidth, height: popoverHeight)
             .background(.regularMaterial)
             .presentationCompactAdaptation(.popover)
         }
@@ -127,12 +134,21 @@ struct SensorPreviewMenuView: View {
                     Text(appliedStatus)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Metrics.horizontalPadding)
+                        .padding(.vertical, 8)
                         .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).applied")
                 }
-                categoryButton("Sensor", identifier: "sensor", page: .sensor, enabled: !sensorOptions.isEmpty)
+                categoryButton(
+                    "Sensor",
+                    value: selectedValue(in: sensorOptions, selectedID: selectedSensorID),
+                    identifier: "sensor",
+                    page: .sensor,
+                    enabled: !sensorOptions.isEmpty
+                )
                 categoryButton(
                     cameraUIString("camera.menu.resolution"),
+                    value: selectedValue(in: resolutionOptions, selectedID: selectedResolutionID),
                     identifier: "resolution",
                     page: .resolution,
                     enabled: !resolutionOptions.isEmpty
@@ -140,12 +156,19 @@ struct SensorPreviewMenuView: View {
                 if showsFrameRate {
                     categoryButton(
                         cameraUIString("camera.menu.fps"),
+                        value: selectedValue(in: frameRateOptions, selectedID: selectedFrameRateID),
                         identifier: "fps",
                         page: .frameRate,
                         enabled: !frameRateOptions.isEmpty
                     )
                 }
-                categoryButton("Rotation", identifier: "rotation", page: .rotation, enabled: !rotationOptions.isEmpty)
+                categoryButton(
+                    "Rotation",
+                    value: selectedValue(in: rotationOptions, selectedID: selectedRotationID),
+                    identifier: "rotation",
+                    page: .rotation,
+                    enabled: !rotationOptions.isEmpty
+                )
             }
         case .sensor:
             optionPage(
@@ -193,6 +216,7 @@ struct SensorPreviewMenuView: View {
 
     private func categoryButton(
         _ title: String,
+        value: String,
         identifier: String,
         page destination: SensorPreviewMenuPage,
         enabled: Bool
@@ -200,18 +224,27 @@ struct SensorPreviewMenuView: View {
         Button {
             page = destination
         } label: {
-            HStack {
+            HStack(spacing: 10) {
                 Text(title)
+                    .font(.body.weight(.medium))
                 Spacer()
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, Metrics.horizontalPadding)
+            .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
         .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier)")
     }
 
@@ -229,13 +262,18 @@ struct SensorPreviewMenuView: View {
             } label: {
                 HStack {
                     Image(systemName: "chevron.left")
-                    Text(title).fontWeight(.semibold)
+                        .font(.body.weight(.semibold))
+                    Text(title)
+                        .font(.headline)
                     Spacer()
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, Metrics.horizontalPadding)
+                .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(identifier == "resolution.low" ? "Back to Resolution" : "Back to Sensor settings")
+            .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).back")
 
             Divider()
 
@@ -252,10 +290,13 @@ struct SensorPreviewMenuView: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, Metrics.horizontalPadding)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(option.id == selectedID ? "Selected" : "Not selected")
+                .accessibilityAddTraits(option.id == selectedID ? .isSelected : [])
                 .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier).\(option.id)")
             }
 
@@ -269,7 +310,8 @@ struct SensorPreviewMenuView: View {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, Metrics.horizontalPadding)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -290,7 +332,12 @@ struct SensorPreviewMenuView: View {
         case .frameRate: frameRateOptions.count + 1
         case .rotation: rotationOptions.count + 1
         }
-        return min(420, CGFloat(rowCount * 44 + 16))
+        let statusRows: Int
+        switch page {
+        case .root: statusRows = appliedStatus == nil ? 0 : 1
+        default: statusRows = 0
+        }
+        return min(Metrics.maximumHeight, CGFloat(rowCount + statusRows) * Metrics.rowHeight + 16)
     }
 
     private var summary: String {
@@ -305,6 +352,12 @@ struct SensorPreviewMenuView: View {
 
     private func selectedTitle(in options: [SensorPreviewMenuOption], selectedID: String?) -> String {
         options.first(where: { $0.id == selectedID })?.title ?? "—"
+    }
+
+    private func selectedValue(in options: [SensorPreviewMenuOption], selectedID: String?) -> String {
+        let title = selectedTitle(in: options, selectedID: selectedID)
+        guard let separator = title.range(of: " · ") else { return title }
+        return String(title[..<separator.lowerBound])
     }
 }
 

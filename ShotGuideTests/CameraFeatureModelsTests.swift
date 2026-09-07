@@ -34,6 +34,92 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testEDGE0908OverlayUsesPhotoViewport() throws {
+        let view = CameraAnalysisOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        view.configure(sensorDriver: CameraSensorDriver(), visibleAspectRatio: 0.75,
+                       rotationAngle: 90, histogramEnabled: true, zebraEnabled: false,
+                       focusPeakingEnabled: true, waveformEnabled: false,
+                       rgbParadeEnabled: false, vectorscopeEnabled: false)
+        view.layoutIfNeeded()
+        let metal = try XCTUnwrap(view.subviews.compactMap { $0 as? MTKView }.first)
+        XCTAssertEqual(metal.frame, CGRect(x: 0, y: 162, width: 390, height: 520))
+        XCTAssertTrue(metal.clipsToBounds)
+        view.disconnect()
+    }
+
+    func testVID4K60PhysicalRearCameraReports4K60Capability() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("실제 센서 포맷은 iPhone에서 판정합니다.")
+#else
+        let capability = await CameraCaptureService().discoverCapabilities()
+        let formats = capability.formats.filter {
+            $0.position == .back
+                && $0.width == 3840
+                && $0.height == 2160
+                && $0.maximumFrameRate >= 59
+        }
+        XCTAssertFalse(
+            formats.isEmpty,
+            "후면 물리 센서에서 3840x2160@60 이상의 포맷을 발견하지 못했습니다: \(capability.formats)"
+        )
+#endif
+    }
+
+    func testPHOTOS907APendingJournalRoundTripsWithPhotoType() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHOTOS907A-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let jpeg = try makeJPEGFixture()
+        let fileExtension = PendingPhotoLibraryMediaStore.photoFileExtension(for: jpeg)
+        let job = PendingPhotoLibraryMedia(
+            id: "photo-1",
+            kind: .photo,
+            payloadFilename: "media.\(fileExtension)",
+            pairedVideoFilename: nil,
+            originalFilename: "ShotGuide-Pending-photo-1.\(fileExtension)",
+            isDeferredProxy: true,
+            metadataSnapshot: nil
+        )
+
+        try PendingPhotoLibraryMediaStore.write(job, to: directory)
+        let restored = try XCTUnwrap(PendingPhotoLibraryMediaStore.load(directory))
+
+        XCTAssertEqual(fileExtension, "jpg")
+        XCTAssertEqual(restored.id, job.id)
+        XCTAssertEqual(restored.kind, .photo)
+        XCTAssertEqual(restored.payloadFilename, "media.jpg")
+        XCTAssertTrue(restored.isDeferredProxy)
+    }
+
+    func testVID4K60ResolutionSelectionUsesMaximumOnlyForNewResolution() {
+        let options = [
+            DualCaptureVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080),
+            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160),
+            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 60, width: 3_840, height: 2_160)
+        ]
+
+        XCTAssertEqual(
+            preferredSensorVideoFrameRate(
+                selectedResolution: .uhd4K,
+                currentResolution: .hd1080,
+                currentFrameRate: 30,
+                options: options
+            ),
+            60
+        )
+        XCTAssertEqual(
+            preferredSensorVideoFrameRate(
+                selectedResolution: .uhd4K,
+                currentResolution: .uhd4K,
+                currentFrameRate: 30,
+                options: options
+            ),
+            30
+        )
+    }
+
     private func sharedSourceFormat(
         _ id: String,
         width: Int,
@@ -393,6 +479,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(mapped.x, 0.3, accuracy: 0.0001)
         XCTAssertEqual(mapped.y, 0.8, accuracy: 0.0001)
+
+        let driver = CameraSensorDriver()
+        driver.setPreviewOrientationTarget(target)
+        XCTAssertEqual(driver.previewOrientationTargetSnapshot?.previewRotationDegrees, 90)
+        driver.setOrientationResolution(nil)
+        XCTAssertNil(driver.previewOrientationTargetSnapshot)
     }
 
     func testSharedDualAspectGuidesMapPortraitCenterAndCenterHorizontalCrop() throws {
@@ -2601,6 +2693,16 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testDualAspectCropResolutionTracksPhysicalOrientation() {
+        // MCMAX0908A: 4K sensor data cannot provide an uncropped landscape
+        // 4K image while held upright; turning the device restores the width.
+        XCTAssertEqual(CaptureVideoResolution.uhd4K.maximumAspectCrop(
+            portrait: false, deviceOrientation: .portrait),
+            CaptureVideoResolution(width: 2_160, height: 1_216))
+        XCTAssertEqual(CaptureVideoResolution.uhd4K.maximumAspectCrop(
+            portrait: false, deviceOrientation: .landscapeRight), .uhd4K)
+        XCTAssertEqual(CaptureVideoResolution.uhd4K.maximumAspectCrop(
+            portrait: true, deviceOrientation: .portrait),
+            CaptureVideoResolution(width: 2_160, height: 3_840))
         XCTAssertEqual(
             CaptureVideoResolution.hd1080.maximumAspectCrop(
                 portrait: true,
@@ -2739,6 +2841,12 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         let independent = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false)
         XCTAssertFalse(independent.verticalFrame.intersects(independent.horizontalFrame))
+        XCTAssertGreaterThan(independent.verticalFrame.height, independent.horizontalFrame.height)
+        let reversed = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false, verticalPaneFirst: false)
+        XCTAssertLessThan(reversed.horizontalFrame.maxY, reversed.verticalFrame.minY)
+        XCTAssertEqual(reversed.verticalFrame.height, independent.verticalFrame.height)
+        XCTAssertEqual(independent.horizontalFrame.maxY, bounds.maxY, accuracy: 0.01)
+
         let wide = DualAspectPreviewLayout.resolve(in: CGRect(x: 0, y: 0, width: 800, height: 300), sharedSensor: false)
         XCTAssertLessThan(wide.verticalFrame.maxY, wide.horizontalFrame.minY)
         XCTAssertEqual(wide.verticalFrame.width, 800)
@@ -2956,7 +3064,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         meter.consume(
             try makePCM16SampleBuffer([0, 8_192, -16_384, 32_767]),
             routeID: "front",
-            label: "전면 마이크"
+            label: "Front Microphone"
         )
 
         wait(for: [update], timeout: 1)
@@ -2973,12 +3081,12 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testSingleCameraAudioWaveformRouteFollowsCameraPosition() {
         let front = CameraCaptureService.audioWaveformRoute(for: .front)
         XCTAssertEqual(front.id, "single.front")
-        XCTAssertEqual(front.label, "전면 마이크")
+        XCTAssertEqual(front.label, "Front Microphone")
         XCTAssertFalse(front.isShared)
 
         let back = CameraCaptureService.audioWaveformRoute(for: .back)
         XCTAssertEqual(back.id, "single.back")
-        XCTAssertEqual(back.label, "후면 마이크")
+        XCTAssertEqual(back.label, "Rear Microphone")
         XCTAssertFalse(back.isShared)
 
         let shared = CameraCaptureService.audioWaveformRoute(for: .unspecified)
@@ -2989,7 +3097,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testVideoAudioWaveformRejectsPreviousCameraRoute() {
         let front = AudioWaveformSnapshot(
             routeID: "single.front",
-            label: "전면 마이크",
+            label: "Front Microphone",
             samples: [],
             rmsDecibels: -60,
             peakDecibels: -60,

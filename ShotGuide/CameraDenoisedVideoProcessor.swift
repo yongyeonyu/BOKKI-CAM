@@ -25,20 +25,33 @@ actor CameraDenoisedVideoProcessor {
         let silentURL = directory.appendingPathComponent(".denoised-\(UUID().uuidString).mov")
         let audioURL = directory.appendingPathComponent(".suppressed-\(UUID().uuidString).mov")
         let outputURL = directory.appendingPathComponent("denoised.mov")
+        let processingStartedAt = Date()
+        CameraDiagnostics.shared.record("video_denoise_started", fields: [
+            "width": String(width),
+            "height": String(height)
+        ])
         defer {
             try? FileManager.default.removeItem(at: silentURL)
             try? FileManager.default.removeItem(at: audioURL)
         }
-        try await renderVideo(
+        let renderStartedAt = Date()
+        let renderedFrameCount = try await renderVideo(
             asset: asset,
             track: sourceTrack,
             width: width,
             height: height,
             outputURL: silentURL
         )
+        CameraDiagnostics.shared.record("video_denoise_render_completed", fields: [
+            "duration_ms": String(Int(Date().timeIntervalSince(renderStartedAt) * 1_000)),
+            "frame_count": String(renderedFrameCount),
+            "width": String(width),
+            "height": String(height)
+        ])
 
         let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
         if hasAudio {
+            let audioStartedAt = Date()
             _ = try await audioProcessor.processFinalMix(
                 sources: [DualCaptureAudioOutputSource(
                     routeID: "single",
@@ -48,13 +61,22 @@ actor CameraDenoisedVideoProcessor {
                 outputURL: audioURL,
                 metadataSnapshot: metadataSnapshot
             )
+            CameraDiagnostics.shared.record("video_denoise_audio_completed", fields: [
+                "duration_ms": String(Int(Date().timeIntervalSince(audioStartedAt) * 1_000))
+            ])
         }
+        let muxStartedAt = Date()
         try await mux(
             videoURL: silentURL,
             audioURL: hasAudio ? audioURL : nil,
             outputURL: outputURL,
             metadataSnapshot: metadataSnapshot
         )
+        CameraDiagnostics.shared.record("video_denoise_completed", fields: [
+            "duration_ms": String(Int(Date().timeIntervalSince(processingStartedAt) * 1_000)),
+            "mux_duration_ms": String(Int(Date().timeIntervalSince(muxStartedAt) * 1_000)),
+            "frame_count": String(renderedFrameCount)
+        ])
         return outputURL
     }
 
@@ -64,7 +86,7 @@ actor CameraDenoisedVideoProcessor {
         width: Int,
         height: Int,
         outputURL: URL
-    ) async throws {
+    ) async throws -> Int {
         try? FileManager.default.removeItem(at: outputURL)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(
@@ -107,6 +129,9 @@ actor CameraDenoisedVideoProcessor {
                 ?? CaptureError.captureFailed("노이즈 제거 처리를 시작할 수 없습니다.")
         }
         writer.startSession(atSourceTime: .zero)
+        guard let pixelBufferPool = adaptor.pixelBufferPool else {
+            throw CaptureError.captureFailed("노이즈 제거 출력 buffer pool을 만들 수 없습니다.")
+        }
         let profile = NoiseProfileSnapshot.captureStart(
             captureID: UUID().uuidString,
             mediaKind: .video,
@@ -118,6 +143,7 @@ actor CameraDenoisedVideoProcessor {
         )
         var previous: CIImage?
         var firstPTS: CMTime?
+        var renderedFrameCount = 0
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             guard let sourceBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
@@ -141,9 +167,17 @@ actor CameraDenoisedVideoProcessor {
             let outputPTS = CMTimeSubtract(pts, firstPTS ?? .zero)
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation()
+                if writer.status == .failed || writer.status == .cancelled || writer.status == .completed {
+                    throw writer.error ?? CaptureError.captureFailed("노이즈 제거 writer가 종료되었습니다.")
+                }
+                if reader.status == .failed || reader.status == .cancelled {
+                    throw reader.error ?? CaptureError.captureFailed("노이즈 제거 reader가 종료되었습니다.")
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
-            guard let buffer = makePixelBuffer(width: width, height: height) else {
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &buffer) == kCVReturnSuccess,
+                  let buffer else {
                 throw CaptureError.captureFailed("노이즈 제거 출력 buffer를 만들 수 없습니다.")
             }
             context.render(
@@ -155,6 +189,7 @@ actor CameraDenoisedVideoProcessor {
             guard adaptor.append(buffer, withPresentationTime: outputPTS) else {
                 throw writer.error ?? CaptureError.captureFailed("노이즈 제거 frame을 기록할 수 없습니다.")
             }
+            renderedFrameCount += 1
             previous = current
         }
         input.markAsFinished()
@@ -165,6 +200,7 @@ actor CameraDenoisedVideoProcessor {
             throw reader.error ?? writer.error
                 ?? CaptureError.captureFailed("노이즈 제거 영상 기록을 완료하지 못했습니다.")
         }
+        return renderedFrameCount
     }
 
     private func mux(
@@ -211,16 +247,4 @@ actor CameraDenoisedVideoProcessor {
         try await exporter.export(to: outputURL, as: .mov)
     }
 
-    private func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
-        var buffer: CVPixelBuffer?
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
-            &buffer
-        )
-        return buffer
-    }
 }

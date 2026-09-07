@@ -1,52 +1,81 @@
 {
-  "configurations" : [
+  "configurations": [
     {
-      "id" : "A0000000-0000-0000-0000-000000000005",
-      "name" : "Real Device Camera Capability Probe (Opt-in)",
-      "options" : {
-        "environmentVariableEntries" : [
+      "id": "A0000000-0000-0000-0000-000000000005",
+      "name": "Real Device Camera Capability Probe (Opt-in)",
+      "options": {
+        "environmentVariableEntries": [
           {
-            "key" : "SHOTGUIDE_RUN_CAMERA_CAPABILITY",
-            "value" : "1"
+            "key": "SHOTGUIDE_RUN_CAMERA_CAPABILITY",
+            "value": "1"
           },
           {
-            "key" : "SHOTGUIDE_RUN_CINEMATIC_ZOOM",
-            "value" : "1"
+            "key": "SHOTGUIDE_RUN_PHOTOS_DENIED",
+            "value": "1"
           },
           {
-            "key" : "SHOTGUIDE_RUN_RESOURCE_CAPABILITY",
-            "value" : "1"
+            "key": "SHOTGUIDE_RUN_CINEMATIC_ZOOM",
+            "value": "1"
           },
           {
-            "key" : "SHOTGUIDE_RUN_SENSOR_BOOTSTRAP",
-            "value" : "1"
+            "key": "SHOTGUIDE_RUN_RESOURCE_CAPABILITY",
+            "value": "1"
+          },
+          {
+            "key": "SHOTGUIDE_RUN_SENSOR_BOOTSTRAP",
+            "value": "1"
+          },
+          {
+            "key": "SHOTGUIDE_RUN_SHARED_SENSOR_REENTRY",
+            "value": "1"
+          },
+          {
+            "key": "SHOTGUIDE_RUN_PERFORMANCE_FIVE",
+            "value": "1"
           }
         ]
       }
     }
   ],
-  "defaultOptions" : {
-    "targetForVariableExpansion" : {
-      "containerPath" : "container:ShotGuide.xcodeproj",
-      "identifier" : "E10000000000000000000001",
-      "name" : "ShotGuide"
+  "defaultOptions": {
+    "targetForVariableExpansion": {
+      "containerPath": "container:ShotGuide.xcodeproj",
+      "identifier": "E10000000000000000000001",
+      "name": "ShotGuide"
     }
   },
-  "testTargets" : [
+  "testTargets": [
     {
-      "target" : {
-        "containerPath" : "container:ShotGuide.xcodeproj",
-        "identifier" : "E60000000000000000000001",
-        "name" : "ShotGuideUITests"
+      "target": {
+        "containerPath": "container:ShotGuide.xcodeproj",
+        "identifier": "E60000000000000000000001",
+        "name": "ShotGuideUITests"
       },
-      "selectedTests" : [
+      "selectedTests": [
         "ShotGuideUITests/testCameraFormatCapabilityInventoryWhenExplicitlyRequested",
+        "ShotGuideUITests/testDualCaptureShowsThreeAudioInputLanes",
+        "ShotGuideUITests/testDualAspectRecordingKeepsSharedWaveformLiveThroughFileFinalization",
+        "ShotGuideUITests/testDualFormatSummaryUsesPerCameraValues",
+        "ShotGuideUITests/testDualRecordingKeepsWaveformsLiveThroughFileFinalization",
+        "ShotGuideUITests/testLUTSelectionKeepsSingleCameraOrientationOnRealDevice",
+        "ShotGuideUITests/testModeDragStartsFromLeftCaptureAndRightOnRealDevice",
+        "ShotGuideUITests/testPHOTOS907ADeniedLibraryOffersSettingsRecovery",
+        "ShotGuideUITests/testPHLUT9071APhotoLUTKeepsZoomAndModeControlsAfterResume",
+        "ShotGuideUITests/testVID4K60RecordsActual4K60MovieWhenExplicitlyRequested",
+        "ShotGuideUITests/testVideoRecordingKeepsWaveformLiveThroughFileFinalization",
         "ShotGuideUITests/testCinematicRecordingKeepsAppRunningOnRealDevice",
         "ShotGuideUITests/testCinematicZoomAppliesAvailableLensReadbackWhenExplicitlyRequested",
         "ShotGuideUITests/testRuntimeResourceCapabilityReadbackWhenExplicitlyRequested",
-        "ShotGuideUITests/testSensorBootstrapAndBufferPoolReadbackWhenExplicitlyRequested"
+        "ShotGuideUITests/testSensorBootstrapAndBufferPoolReadbackWhenExplicitlyRequested",
+        "ShotGuideUITests/testSharedSensorRecordingPhotoAndMultiCameraReentryWhenExplicitlyRequested",
+        "ShotGuideUITests/testDualCaptureFiveRunPerformanceWhenExplicitlyRequested",
+        "ShotGuideUITests/testCAPMAX0908NormalVideoRecords4K60",
+        "ShotGuideUITests/testCAPMAX0908PhotoMaximumResolutionIsSelectable",
+        "ShotGuideUITests/testPROUI0908ACameraSurfaceAndSensorMenu",
+        "ShotGuideUITests/testMCLUT0908AAspectLooksCanBeSelectedOnRealDevice",
+        "ShotGuideUITests/testLUTSET0908FiveLooksCanBeSelectedOnRealDevice"
       ]
     }
   ],
-  "version" : 1
+  "version": 1
 }

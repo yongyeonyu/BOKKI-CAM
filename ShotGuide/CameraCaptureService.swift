@@ -10,7 +10,79 @@ import Photos
 import SensorEngine
 import CameraModesKit
 import UniformTypeIdentifiers
+import UIKit
 import VideoToolbox
+
+struct PendingPhotoLibraryMedia: Codable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case photo
+        case video
+    }
+
+    let id: String
+    let kind: Kind
+    let payloadFilename: String
+    let pairedVideoFilename: String?
+    let originalFilename: String
+    let isDeferredProxy: Bool
+    let metadataSnapshot: CaptureMetadataSnapshot?
+}
+
+enum PendingPhotoLibraryMediaStore {
+    private static let rootPath = "ShotGuide/Photos/Pending"
+
+    static func root() throws -> URL {
+        try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent(rootPath, isDirectory: true)
+    }
+
+    static func journalURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("pending.json")
+    }
+
+    static func pendingDirectories() -> [URL] {
+        guard let root = try? root() else { return [] }
+        return ((try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []).filter { directory in
+            (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }.sorted { $0.path < $1.path }
+    }
+
+    static func load(_ directory: URL) -> PendingPhotoLibraryMedia? {
+        guard let data = try? Data(contentsOf: journalURL(in: directory)) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(PendingPhotoLibraryMedia.self, from: data)
+    }
+
+    static func write(_ job: PendingPhotoLibraryMedia, to directory: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(job).write(to: journalURL(in: directory), options: .atomic)
+    }
+
+    static func photoFileExtension(for data: Data) -> String {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String) else {
+            return "heic"
+        }
+        if type.conforms(to: .jpeg) { return "jpg" }
+        if type.conforms(to: .rawImage) { return "dng" }
+        return type.preferredFilenameExtension ?? "heic"
+    }
+
+    static func remove(_ directory: URL) {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
 
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
@@ -66,6 +138,8 @@ actor CameraCaptureService {
     private var videoRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
+    nonisolated(unsafe) private var photoLibraryActivationObserver: NSObjectProtocol?
+    private var isRetryingPendingPhotoLibraryMedia = false
     private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
@@ -98,9 +172,19 @@ actor CameraCaptureService {
         cinematicSubjects = stream.stream
         cinematicMetadataMonitor = CinematicMetadataMonitor(continuation: stream.continuation)
         metadataOutput.setMetadataObjectsDelegate(cinematicMetadataMonitor, queue: frameQueue)
+        photoLibraryActivationObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { await self?.handlePhotoLibraryActivation() }
+        }
     }
 
     deinit {
+        if let photoLibraryActivationObserver {
+            NotificationCenter.default.removeObserver(photoLibraryActivationObserver)
+        }
         photoCaptureTimeoutTask?.cancel()
         photoContinuation?.resume(throwing: CaptureError.cancelled)
         focusTimeoutTask?.cancel()
@@ -181,10 +265,8 @@ actor CameraCaptureService {
                 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 let ranges = format.videoSupportedFrameRateRanges
                 guard !ranges.isEmpty else { continue }
-                let minimumFrameRate = ranges.map(\.minFrameRate).min() ?? 0
-                let maximumFrameRate = ranges.map(\.maxFrameRate).max() ?? 0
 
-                // Aggregate feature capabilities before the generic format
+                // Aggregate feature capabilities before the per-range format
                 // de-duplication below. AVFoundation can expose two formats
                 // with the same dimensions/FPS but different feature flags;
                 // otherwise a non-cinematic entry can hide the cinematic one.
@@ -231,24 +313,33 @@ actor CameraCaptureService {
                     }
                 }
 
-                let id = "\(device.uniqueID)-\(dimensions.width)x\(dimensions.height)-\(minimumFrameRate)-\(maximumFrameRate)"
-                guard formatIDs.insert(id).inserted else { continue }
-                result.formats.append(
-                    CameraFormat(
-                        id: id,
-                        deviceID: device.uniqueID,
-                        position: position,
-                        width: Int(dimensions.width),
-                        height: Int(dimensions.height),
-                        minimumFrameRate: minimumFrameRate,
-                        maximumFrameRate: maximumFrameRate,
-                        pixelFormatType: CMFormatDescriptionGetMediaSubType(format.formatDescription),
-                        supportsHDR: format.isVideoHDRSupported,
-                        supportsMultiCam: format.isMultiCamSupported,
-                        supportsCinematicVideo: format.isCinematicVideoCaptureSupported,
-                        supportsSpatialVideo: format.isSpatialVideoCaptureSupported
+                for range in ranges {
+                    let minimumFrameRate = range.minFrameRate
+                    let maximumFrameRate = range.maxFrameRate
+                    guard minimumFrameRate.isFinite,
+                          maximumFrameRate.isFinite,
+                          minimumFrameRate >= 0,
+                          maximumFrameRate >= minimumFrameRate,
+                          maximumFrameRate > 0 else { continue }
+                    let id = "\(device.uniqueID)-\(dimensions.width)x\(dimensions.height)-\(minimumFrameRate)-\(maximumFrameRate)"
+                    guard formatIDs.insert(id).inserted else { continue }
+                    result.formats.append(
+                        CameraFormat(
+                            id: id,
+                            deviceID: device.uniqueID,
+                            position: position,
+                            width: Int(dimensions.width),
+                            height: Int(dimensions.height),
+                            minimumFrameRate: minimumFrameRate,
+                            maximumFrameRate: maximumFrameRate,
+                            pixelFormatType: CMFormatDescriptionGetMediaSubType(format.formatDescription),
+                            supportsHDR: format.isVideoHDRSupported,
+                            supportsMultiCam: format.isMultiCamSupported,
+                            supportsCinematicVideo: format.isCinematicVideoCaptureSupported,
+                            supportsSpatialVideo: format.isSpatialVideoCaptureSupported
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -391,6 +482,10 @@ actor CameraCaptureService {
     func start(settings: ShotGuideCaptureSettings = .default) async throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
         lifecycle = .configuring
+        let photoLibraryStatus = await requestPhotoLibraryAuthorizationIfNeeded()
+        if photoLibraryStatus == .authorized || photoLibraryStatus == .limited {
+            await retryPendingPhotoLibraryMedia()
+        }
         CameraDiagnostics.shared.record("single_session_start_begin", fields: [
             "mode": settings.mode.rawValue,
             "session_running": String(session.isRunning)
@@ -1594,6 +1689,20 @@ actor CameraCaptureService {
                 expectsAudio: expectsAudio,
                 label: "녹화"
             )
+            let asset = AVURLAsset(url: url)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw CaptureError.captureFailed("녹화 영상 트랙이 없습니다.")
+            }
+            async let naturalSize = track.load(.naturalSize)
+            async let nominalFrameRate = track.load(.nominalFrameRate)
+            let trackValues = try await (naturalSize, nominalFrameRate)
+            let measuredDuration = max(
+                readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
+                0
+            )
+            let measuredFrameRate = measuredDuration > 0
+                ? Double(readback.video.sampleCount) / measuredDuration
+                : 0
             try await validateVideoFrameDecode(at: url)
             let videoStart = readback.video.minimumPresentationSeconds
             let audioStart = readback.firstAudioPresentationSeconds
@@ -1601,6 +1710,10 @@ actor CameraCaptureService {
                 "recordingFileExtension": url.pathExtension.lowercased(),
                 "recordingTrackReadback": "valid",
                 "recordingVideoDecode": "true",
+                "recordingEncodedWidth": String(Int(trackValues.0.width.rounded())),
+                "recordingEncodedHeight": String(Int(trackValues.0.height.rounded())),
+                "recordingNominalFrameRate": String(Double(trackValues.1)),
+                "recordingMeasuredFrameRate": String(format: "%.3f", measuredFrameRate),
                 "recordingDurationSeconds": String(format: "%.6f", readback.durationSeconds),
                 "recordingVideoSampleCount": String(readback.video.sampleCount),
                 "recordingAudioSampleCount": String(readback.audioSampleCount),
@@ -2881,6 +2994,7 @@ actor CameraCaptureService {
                 )
                 var fields = [
                     "device": device.uniqueID,
+                    "device_type": device.deviceType.rawValue,
                     "requested_resolution": settings.videoResolution.rawValue,
                     "applied_resolution": appliedResolution.rawValue,
                     "requested_frame_rate": String(settings.frameRate),
@@ -3846,9 +3960,9 @@ actor CameraCaptureService {
         for position: AVCaptureDevice.Position
     ) -> (id: String, label: String, isShared: Bool) {
         switch position {
-        case .front: ("single.front", "전면 마이크", false)
-        case .back: ("single.back", "후면 마이크", false)
-        default: ("single.shared", "마이크 입력", true)
+        case .front: ("single.front", "Front Microphone", false)
+        case .back: ("single.back", "Rear Microphone", false)
+        default: ("single.shared", "Microphone Input", true)
         }
     }
 
@@ -3902,38 +4016,27 @@ actor CameraCaptureService {
         isDeferredProxy: Bool,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
-        let status = await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-                continuation.resume(returning: status)
-            }
-        }
+        let pending = try stagePendingPhoto(
+            data: data,
+            pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
         try Task.checkCancellation()
-        guard status == .authorized || status == .limited else { return false }
-        var identifier: String?
-        var mutationError: Error?
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = metadataSnapshot?.capturedAt
-            request.location = metadataSnapshot?.photoLibraryLocation
-            request.addResource(with: isDeferredProxy ? .photoProxy : .photo, data: data, options: nil)
-            if let pairedVideoURL {
-                let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = true
-                request.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: options)
-            }
-            guard let placeholder = request.placeholderForCreatedAsset else {
-                mutationError = CaptureError.saveFailed("사진 자산 식별자를 만들 수 없습니다.")
-                return
-            }
-            identifier = placeholder.localIdentifier
+        guard status == .authorized || status == .limited else {
+            recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
+            return false
         }
-        if let mutationError { throw mutationError }
-        guard let identifier,
-              PHAsset.fetchAssets(
-                withLocalIdentifiers: [identifier],
-                options: nil
-              ).firstObject != nil else {
-            throw CaptureError.saveFailed("사진의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+        do {
+            _ = try await savePendingPhotoLibraryMedia(
+                pending.job,
+                directory: pending.directory
+            )
+            PendingPhotoLibraryMediaStore.remove(pending.directory)
+        } catch {
+            recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
+            throw error
         }
         return true
     }
@@ -3942,24 +4045,154 @@ actor CameraCaptureService {
         _ url: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
-        let status = await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-                continuation.resume(returning: status)
-            }
+        let pending = try stagePendingVideo(url: url, metadataSnapshot: metadataSnapshot)
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else {
+            recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
+            return false
         }
-        guard status == .authorized || status == .limited else { return false }
+        do {
+            _ = try await savePendingPhotoLibraryMedia(
+                pending.job,
+                directory: pending.directory
+            )
+            PendingPhotoLibraryMediaStore.remove(pending.directory)
+        } catch {
+            recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
+            throw error
+        }
+        return true
+    }
+
+    private struct StagedPhotoLibraryMedia {
+        let job: PendingPhotoLibraryMedia
+        let directory: URL
+    }
+
+    private func stagePendingPhoto(
+        data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) throws -> StagedPhotoLibraryMedia {
+        let id = UUID().uuidString
+        let directory = try PendingPhotoLibraryMediaStore.root()
+            .appendingPathComponent(id, isDirectory: true)
+        let fileExtension = PendingPhotoLibraryMediaStore.photoFileExtension(for: data)
+        let payloadFilename = "media.\(fileExtension)"
+        let pairedFilename = pairedVideoURL == nil ? nil : "paired.mov"
+        let job = PendingPhotoLibraryMedia(
+            id: id,
+            kind: .photo,
+            payloadFilename: payloadFilename,
+            pairedVideoFilename: pairedFilename,
+            originalFilename: "ShotGuide-Pending-\(id).\(fileExtension)",
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            try data.write(
+                to: directory.appendingPathComponent(payloadFilename),
+                options: .atomic
+            )
+            if let pairedVideoURL, let pairedFilename {
+                try FileManager.default.copyItem(
+                    at: pairedVideoURL,
+                    to: directory.appendingPathComponent(pairedFilename)
+                )
+            }
+            try PendingPhotoLibraryMediaStore.write(job, to: directory)
+            return StagedPhotoLibraryMedia(job: job, directory: directory)
+        } catch {
+            PendingPhotoLibraryMediaStore.remove(directory)
+            throw error
+        }
+    }
+
+    private func stagePendingVideo(
+        url: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) throws -> StagedPhotoLibraryMedia {
+        let id = UUID().uuidString
+        let directory = try PendingPhotoLibraryMediaStore.root()
+            .appendingPathComponent(id, isDirectory: true)
+        let extensionName = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+        let payloadFilename = "media.\(extensionName)"
+        let job = PendingPhotoLibraryMedia(
+            id: id,
+            kind: .video,
+            payloadFilename: payloadFilename,
+            pairedVideoFilename: nil,
+            originalFilename: "ShotGuide-Pending-\(id).\(extensionName)",
+            isDeferredProxy: false,
+            metadataSnapshot: metadataSnapshot
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.copyItem(
+                at: url,
+                to: directory.appendingPathComponent(payloadFilename)
+            )
+            try PendingPhotoLibraryMediaStore.write(job, to: directory)
+            return StagedPhotoLibraryMedia(job: job, directory: directory)
+        } catch {
+            PendingPhotoLibraryMediaStore.remove(directory)
+            throw error
+        }
+    }
+
+    private func savePendingPhotoLibraryMedia(
+        _ job: PendingPhotoLibraryMedia,
+        directory: URL
+    ) async throws -> String {
+        let payloadURL = directory.appendingPathComponent(job.payloadFilename)
+        guard FileManager.default.fileExists(atPath: payloadURL.path) else {
+            throw CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
+        }
+        if let existing = existingPhotoLibraryIdentifier(
+            originalFilename: job.originalFilename,
+            capturedAt: job.metadataSnapshot?.capturedAt
+        ) {
+            return existing
+        }
         var identifier: String?
         var mutationError: Error?
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = metadataSnapshot?.capturedAt
-            request.location = metadataSnapshot?.photoLibraryLocation
+            request.creationDate = job.metadataSnapshot?.capturedAt
+            request.location = job.metadataSnapshot?.photoLibraryLocation
             let options = PHAssetResourceCreationOptions()
-            options.originalFilename = url.lastPathComponent
-            options.shouldMoveFile = false
-            request.addResource(with: .video, fileURL: url, options: options)
+            options.originalFilename = job.originalFilename
+            if job.kind == .video {
+                options.shouldMoveFile = false
+                request.addResource(with: .video, fileURL: payloadURL, options: options)
+            } else {
+                guard let data = try? Data(contentsOf: payloadURL) else {
+                    mutationError = CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
+                    return
+                }
+                request.addResource(
+                    with: job.isDeferredProxy ? .photoProxy : .photo,
+                    data: data,
+                    options: options
+                )
+            }
+            if let pairedVideoFilename = job.pairedVideoFilename {
+                let pairedURL = directory.appendingPathComponent(pairedVideoFilename)
+                let pairedOptions = PHAssetResourceCreationOptions()
+                pairedOptions.originalFilename = pairedVideoFilename
+                pairedOptions.shouldMoveFile = false
+                request.addResource(with: .pairedVideo, fileURL: pairedURL, options: pairedOptions)
+            }
             guard let placeholder = request.placeholderForCreatedAsset else {
-                mutationError = CaptureError.saveFailed("동영상 자산 식별자를 만들 수 없습니다.")
+                mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
                 return
             }
             identifier = placeholder.localIdentifier
@@ -3970,9 +4203,94 @@ actor CameraCaptureService {
                 withLocalIdentifiers: [identifier],
                 options: nil
               ).firstObject != nil else {
-            throw CaptureError.saveFailed("동영상의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+            throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
         }
-        return true
+        return identifier
+    }
+
+    private func requestPhotoLibraryAuthorizationIfNeeded() async -> PHAuthorizationStatus {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard current == .notDetermined else { return current }
+        return await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    private func handlePhotoLibraryActivation() async {
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else { return }
+        await retryPendingPhotoLibraryMedia()
+    }
+
+    private func retryPendingPhotoLibraryMedia() async {
+        guard !isRetryingPendingPhotoLibraryMedia else { return }
+        isRetryingPendingPhotoLibraryMedia = true
+        defer { isRetryingPendingPhotoLibraryMedia = false }
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else { return }
+        for directory in PendingPhotoLibraryMediaStore.pendingDirectories() {
+            guard let job = PendingPhotoLibraryMediaStore.load(directory) else {
+                CameraDiagnostics.shared.record("photo_library_pending_invalid", fields: [
+                    "directory": directory.lastPathComponent
+                ])
+                continue
+            }
+            do {
+                _ = try await savePendingPhotoLibraryMedia(
+                    job,
+                    directory: directory
+                )
+                PendingPhotoLibraryMediaStore.remove(directory)
+                CameraDiagnostics.shared.record("photo_library_pending_completed", fields: [
+                    "kind": job.kind.rawValue,
+                    "id": job.id
+                ])
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "photo_library_pending_retry_failed",
+                    fields: ["kind": job.kind.rawValue, "id": job.id]
+                )
+            }
+        }
+    }
+
+    private func existingPhotoLibraryIdentifier(
+        originalFilename: String,
+        capturedAt: Date?
+    ) -> String? {
+        let options = PHFetchOptions()
+        if let capturedAt {
+            options.predicate = NSPredicate(
+                format: "creationDate >= %@ AND creationDate <= %@",
+                capturedAt.addingTimeInterval(-1) as NSDate,
+                capturedAt.addingTimeInterval(1) as NSDate
+            )
+        }
+        let assets = PHAsset.fetchAssets(with: options)
+        var identifier: String?
+        assets.enumerateObjects { asset, _, stop in
+            guard PHAssetResource.assetResources(for: asset).contains(where: {
+                $0.originalFilename == originalFilename
+            }) else { return }
+            identifier = asset.localIdentifier
+            stop.pointee = true
+        }
+        return identifier
+    }
+
+    private func recordPendingPhotoLibraryMedia(
+        _ staged: StagedPhotoLibraryMedia,
+        reason: String
+    ) {
+        CameraDiagnostics.shared.record("photo_library_media_pending", fields: [
+            "kind": staged.job.kind.rawValue,
+            "id": staged.job.id,
+            "directory": staged.directory.path,
+            "reason": reason
+        ])
     }
 
     private func requestMicrophoneAuthorization() async -> Bool {
@@ -4215,10 +4533,74 @@ actor CameraCaptureService {
             .builtInDualCamera,
             .builtInWideAngleCamera
         ]
-        for type in preferredBackTypes {
-            if let device = devices.first(where: { $0.deviceType == type }) { return device }
+        let defaultDevice = preferredBackTypes.lazy
+            .compactMap { type in devices.first(where: { $0.deviceType == type }) }
+            .first ?? devices.first
+        if settings.lensID == nil,
+           settings.mode == .video,
+           let defaultDevice,
+           let exactDevice = automaticVideoDevice(
+               for: settings,
+               defaultDevice: defaultDevice,
+               candidates: devices
+           ) {
+            return exactDevice
         }
-        return devices.first
+        return defaultDevice
+    }
+
+    private func automaticVideoDevice(
+        for settings: ShotGuideCaptureSettings,
+        defaultDevice: AVCaptureDevice,
+        candidates: [AVCaptureDevice]
+    ) -> AVCaptureDevice? {
+        guard settings.videoResolution != .automatic,
+              settings.frameRate.isFinite,
+              settings.frameRate > 0,
+              exactVideoFormat(for: defaultDevice, settings: settings) == nil else {
+            return nil
+        }
+        let preferredTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInWideAngleCamera,
+            .builtInDualWideCamera,
+            .builtInDualCamera,
+            .builtInTripleCamera,
+            .builtInUltraWideCamera,
+            .builtInTelephotoCamera
+        ]
+        guard let fallback = preferredTypes.lazy
+            .compactMap({ type in candidates.first(where: { $0.deviceType == type }) })
+            .first(where: { exactVideoFormat(for: $0, settings: settings) != nil }) else {
+            return nil
+        }
+        guard fallback.uniqueID != defaultDevice.uniqueID else { return nil }
+        CameraDiagnostics.shared.record("automatic_video_device_fallback", fields: [
+            "requested_resolution": settings.videoResolution.rawValue,
+            "requested_frame_rate": String(settings.frameRate),
+            "from_device_type": defaultDevice.deviceType.rawValue,
+            "to_device_type": fallback.deviceType.rawValue,
+            "reason": "automatic_device_missing_exact_format"
+        ])
+        return fallback
+    }
+
+    private func exactVideoFormat(
+        for device: AVCaptureDevice,
+        settings: ShotGuideCaptureSettings
+    ) -> AVCaptureDevice.Format? {
+        guard let target = settings.videoResolution.dimensions else { return nil }
+        return device.formats.filter { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return dimensions.width == target.width
+                && dimensions.height == target.height
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= settings.frameRate
+                        && settings.frameRate <= $0.maxFrameRate
+                }
+        }.min {
+            videoFormatScore($0, target: target, wantsHDR: settings.hdrEnabled)
+                < videoFormatScore($1, target: target, wantsHDR: settings.hdrEnabled)
+        }
     }
 
     private func supportsSlowMotion(

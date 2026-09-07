@@ -210,7 +210,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         Button {
             isPresented.toggle()
         } label: {
-            Label(optionTitle(selected), systemImage: "rectangle.3.group")
+            Label(optionTitle(selected), systemImage: optionSymbol(selected))
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -568,10 +568,8 @@ struct CameraControlsView: View {
     }
 
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
-        let title = cameraUIString(
-            side == .front ? "camera.menu.frontResolution" : "camera.menu.backResolution"
-        )
-        return "\(title): \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side)) FPS"
+        let title = side == .front ? "Front" : "Rear"
+        return "\(title) \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side))"
     }
 
     private var exposureStatus: some View {
@@ -1840,7 +1838,10 @@ struct CameraControlsView: View {
             }
             .frame(height: 160)
             .background(alignment: .center) {
-                Capsule()
+                RoundedRectangle(
+                    cornerRadius: CameraUIControlMetrics.bottomControlsCornerRadius,
+                    style: .continuous
+                )
                     .fill(.black.opacity(0.42))
                     .frame(height: 112)
                     .padding(.horizontal, 8)

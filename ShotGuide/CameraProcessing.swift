@@ -39,6 +39,112 @@ struct UnusedAudioCompanionMovie: Equatable, Sendable {
     let movieURL: URL
 }
 
+/// The orientation samples recorded for one shared-sensor take. The source
+/// format and output cadence are fixed when recording starts; orientation is
+/// the only value that may change while the take is running.
+struct DualAspectRecordingOrientationSample: Codable, Equatable, Sendable {
+    let timeSeconds: Double
+    let physicalOrientation: CameraPhysicalOrientation
+
+    init(timeSeconds: Double, physicalOrientation: CameraPhysicalOrientation) {
+        self.timeSeconds = max(0, timeSeconds.isFinite ? timeSeconds : 0)
+        self.physicalOrientation = physicalOrientation
+    }
+}
+
+struct DualAspectRecordingRotationTimeline: Codable, Equatable, Sendable {
+    let startPhysicalOrientation: CameraPhysicalOrientation
+    let samples: [DualAspectRecordingOrientationSample]
+
+    init(
+        startPhysicalOrientation: CameraPhysicalOrientation,
+        samples: [DualAspectRecordingOrientationSample] = []
+    ) {
+        self.startPhysicalOrientation = startPhysicalOrientation
+        self.samples = samples
+            .sorted { $0.timeSeconds < $1.timeSeconds }
+    }
+
+    func physicalOrientation(at timeSeconds: Double) -> CameraPhysicalOrientation {
+        let time = max(0, timeSeconds.isFinite ? timeSeconds : 0)
+        return samples.last { $0.timeSeconds <= time }?.physicalOrientation
+            ?? startPhysicalOrientation
+    }
+
+    func rotationDegrees(
+        at timeSeconds: Double,
+        paneOrientation: CameraPhysicalOrientation,
+        defaultPaneOrientation: CameraPhysicalOrientation
+    ) -> Double {
+        let current = physicalOrientation(at: timeSeconds)
+        return DualAspectRecordingRotation.presentationDegrees(
+            paneOrientation: paneOrientation,
+            defaultPaneOrientation: defaultPaneOrientation,
+            startPhysicalOrientation: startPhysicalOrientation,
+            currentPhysicalOrientation: current
+        )
+    }
+}
+
+struct DualAspectRecordingFramePlacement: Equatable, Sendable {
+    let frame: CGRect
+    let rotationDegrees: Double
+}
+
+enum DualAspectRecordingRotation {
+    static func presentationDegrees(
+        paneOrientation: CameraPhysicalOrientation,
+        defaultPaneOrientation: CameraPhysicalOrientation,
+        startPhysicalOrientation: CameraPhysicalOrientation,
+        currentPhysicalOrientation: CameraPhysicalOrientation
+    ) -> Double {
+        let paneOffset = paneOrientation.modeTextRotationAngle
+            - defaultPaneOrientation.modeTextRotationAngle
+        let physicalDelta = currentPhysicalOrientation.modeTextRotationAngle
+            - startPhysicalOrientation.modeTextRotationAngle
+        return normalized(paneOffset - physicalDelta)
+    }
+
+    /// Returns the centered aspect-fit bounds for a frame in a fixed output
+    /// canvas. The unused area is intentionally left for the caller to fill
+    /// with black; no crop or file split is implied by an orientation change.
+    static func aspectFitPlacement(
+        sourceSize: CGSize,
+        canvasSize: CGSize,
+        rotationDegrees: Double,
+        mirrored: Bool = false
+    ) -> DualAspectRecordingFramePlacement {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              canvasSize.width > 0, canvasSize.height > 0 else {
+            return DualAspectRecordingFramePlacement(frame: .zero, rotationDegrees: 0)
+        }
+        let radians = CGFloat(normalized(rotationDegrees) * .pi / 180)
+        let cosine = abs(cos(radians))
+        let sine = abs(sin(radians))
+        let rotatedWidth = cosine * sourceSize.width + sine * sourceSize.height
+        let rotatedHeight = sine * sourceSize.width + cosine * sourceSize.height
+        let scale = min(
+            canvasSize.width / max(rotatedWidth, 1),
+            canvasSize.height / max(rotatedHeight, 1)
+        )
+        let frame = CGRect(
+            x: (canvasSize.width - rotatedWidth * scale) / 2,
+            y: (canvasSize.height - rotatedHeight * scale) / 2,
+            width: rotatedWidth * scale,
+            height: rotatedHeight * scale
+        )
+        return DualAspectRecordingFramePlacement(
+            frame: frame,
+            rotationDegrees: mirrored ? -normalized(rotationDegrees) : normalized(rotationDegrees)
+        )
+    }
+
+    private static func normalized(_ degrees: Double) -> Double {
+        let value = degrees.isFinite ? degrees.truncatingRemainder(dividingBy: 360) : 0
+        return value < 0 ? value + 360 : value
+    }
+}
+
 struct MediaSampleTimeline: Equatable, Sendable {
     let sampleCount: Int
     let firstPresentationSeconds: Double
@@ -1642,7 +1748,8 @@ actor DualAspectVideoProcessor {
         horizontalMirrored: Bool = false,
         verticalOrientation: CameraPhysicalOrientation = .portrait,
         horizontalOrientation: CameraPhysicalOrientation = .landscapeRight,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        rotationTimeline: DualAspectRecordingRotationTimeline? = nil
     ) async throws -> DualAspectCaptureSet {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
@@ -1671,7 +1778,10 @@ actor DualAspectVideoProcessor {
             mirrored: verticalMirrored,
             outputFrameRate: verticalFrameRate,
             outputURL: verticalURL,
-            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"]),
+            rotationTimeline: rotationTimeline,
+            paneOrientation: verticalOrientation,
+            defaultPaneOrientation: .portrait
         )
         async let horizontal = export(
             sourceURL: masterURL,
@@ -1685,7 +1795,10 @@ actor DualAspectVideoProcessor {
             mirrored: horizontalMirrored,
             outputFrameRate: horizontalFrameRate,
             outputURL: horizontalURL,
-            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"]),
+            rotationTimeline: rotationTimeline,
+            paneOrientation: horizontalOrientation,
+            defaultPaneOrientation: .landscapeRight
         )
         let derivatives = try await (vertical, horizontal)
         let manifestURL = directory.appendingPathComponent("dual-aspect.json")
@@ -1762,7 +1875,10 @@ actor DualAspectVideoProcessor {
         mirrored: Bool = false,
         outputFrameRate: Double = 0,
         outputURL: URL,
-        metadataSnapshot: CaptureMetadataSnapshot?
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        rotationTimeline: DualAspectRecordingRotationTimeline? = nil,
+        paneOrientation: CameraPhysicalOrientation? = nil,
+        defaultPaneOrientation: CameraPhysicalOrientation? = nil
     ) async throws -> DualAspectDerivative {
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -1812,32 +1928,78 @@ actor DualAspectVideoProcessor {
             preferred: preferredOutputSize,
             maximum: maximumOutput
         )
-        let normalizedOrientation = preferredTransform.concatenating(
-            CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
-        )
-        let cropped = normalizedOrientation.concatenating(
-            CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
-        )
-        let scale = outputSize.width / crop.width
-        let scaledCrop = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
-        let presentation = Self.presentationTransform(
-            outputSize: outputSize,
-            rotationDegrees: presentationRotationDegrees,
-            mirrored: mirrored
-        )
-        let transform = scaledCrop.concatenating(presentation)
-
-        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
-        layerInstruction.setTransform(transform, at: .zero)
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-        instruction.layerInstructions = [layerInstruction]
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.instructions = [instruction]
-        videoComposition.renderSize = outputSize
         let sourceFPS = max(1, Double(nominalFrameRate))
         let exportFPS = outputFrameRate > 0 ? min(outputFrameRate, sourceFPS) : sourceFPS
+        let colorProfile = CameraVideoColorProfile.read(
+            from: try await videoTrack.load(.formatDescriptions).first
+        )
+        let videoComposition: AVMutableVideoComposition
+        if let rotationTimeline,
+           let paneOrientation,
+           let defaultPaneOrientation {
+            // The CI filtering request applies the composition track's
+            // renderTransform to sourceImage. Preserve the source track's
+            // orientation on this branch so the request sees display-space
+            // pixels before the per-frame timeline rotation.
+            compositionVideo.preferredTransform = preferredTransform
+            let renderContext = CIContext(options: [.cacheIntermediates: false])
+            videoComposition = try await AVMutableVideoComposition(
+                applyingFiltersTo: composition
+            ) { request in
+                // AVAsynchronousCIImageFilteringRequest.sourceImage already
+                // has the track's renderTransform applied. Applying the
+                // preferredTransform here would rotate the source twice.
+                let source = request.sourceImage
+                    .cropped(to: crop)
+                    .transformed(by: CGAffineTransform(
+                        translationX: -crop.minX,
+                        y: -crop.minY
+                    ))
+                let degrees = rotationTimeline.rotationDegrees(
+                    at: request.compositionTime.seconds,
+                    paneOrientation: paneOrientation,
+                    defaultPaneOrientation: defaultPaneOrientation
+                )
+                let rendered = Self.aspectFitFrame(
+                    source,
+                    sourceSize: crop.size,
+                    canvasSize: outputSize,
+                    rotationDegrees: degrees,
+                    mirrored: mirrored
+                )
+                return AVCIImageFilteringResult(
+                    resultImage: rendered,
+                    ciContext: renderContext
+                )
+            }
+        } else {
+            let normalizedOrientation = preferredTransform.concatenating(
+                CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
+            )
+            let cropped = normalizedOrientation.concatenating(
+                CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
+            )
+            let scale = outputSize.width / crop.width
+            let scaledCrop = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            let presentation = Self.presentationTransform(
+                outputSize: outputSize,
+                rotationDegrees: presentationRotationDegrees,
+                mirrored: mirrored
+            )
+            let transform = scaledCrop.concatenating(presentation)
+            let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
+            layerInstruction.setTransform(transform, at: .zero)
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+            instruction.layerInstructions = [layerInstruction]
+            videoComposition = AVMutableVideoComposition()
+            videoComposition.instructions = [instruction]
+        }
+        videoComposition.renderSize = outputSize
         videoComposition.frameDuration = CMTime(seconds: 1 / exportFPS, preferredTimescale: 60_000)
+        videoComposition.colorPrimaries = colorProfile.colorPrimaries
+        videoComposition.colorTransferFunction = colorProfile.transferFunction
+        videoComposition.colorYCbCrMatrix = colorProfile.yCbCrMatrix
 
         guard let exporter = AVAssetExportSession(
             asset: composition,
@@ -1864,6 +2026,51 @@ actor DualAspectVideoProcessor {
         )
     }
 
+    nonisolated static func aspectFitFrame(
+        _ image: CIImage,
+        sourceSize: CGSize,
+        canvasSize: CGSize,
+        rotationDegrees: Double,
+        mirrored: Bool
+    ) -> CIImage {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              canvasSize.width > 0, canvasSize.height > 0 else {
+            return image
+        }
+        var transformed = image
+        if mirrored {
+            transformed = transformed.transformed(by: CGAffineTransform(
+                translationX: sourceSize.width,
+                y: 0
+            ).scaledBy(x: -1, y: 1))
+        }
+        let centerX = sourceSize.width / 2
+        let centerY = sourceSize.height / 2
+        let radians = CGFloat(rotationDegrees * .pi / 180)
+        transformed = transformed.transformed(by: CGAffineTransform(
+            translationX: centerX,
+            y: centerY
+        ).rotated(by: radians).translatedBy(
+            x: -centerX,
+            y: -centerY
+        ))
+        let bounds = transformed.extent.standardized
+        let scale = min(
+            canvasSize.width / max(bounds.width, 1),
+            canvasSize.height / max(bounds.height, 1)
+        )
+        transformed = transformed.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let scaledBounds = transformed.extent.standardized
+        transformed = transformed.transformed(by: CGAffineTransform(
+            translationX: (canvasSize.width - scaledBounds.width) / 2 - scaledBounds.minX,
+            y: (canvasSize.height - scaledBounds.height) / 2 - scaledBounds.minY
+        ))
+        let canvas = CGRect(origin: .zero, size: canvasSize)
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
+            .cropped(to: canvas)
+        return transformed.composited(over: black).cropped(to: canvas)
+    }
+
     nonisolated static func presentationTransform(
         outputSize: CGSize,
         rotationDegrees: Double,
@@ -1879,7 +2086,7 @@ actor DualAspectVideoProcessor {
         var d = cosine
         let rotatedWidth = abs(a) * outputSize.width + abs(c) * outputSize.height
         let rotatedHeight = abs(b) * outputSize.width + abs(d) * outputSize.height
-        let fillScale = max(
+        let fillScale = min(
             outputSize.width / max(rotatedWidth, 1),
             outputSize.height / max(rotatedHeight, 1)
         )
@@ -2065,7 +2272,7 @@ actor CameraLUTLibrary {
 
     func load() throws -> [CameraLUTItem] {
         if let cached { return cached }
-        var items = Self.builtIns
+        var items = try Self.builtIns()
         let directory = try libraryDirectory()
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,
@@ -2134,71 +2341,27 @@ actor CameraLUTLibrary {
         return root
     }
 
-    private static var builtIns: [CameraLUTItem] {
-        [
-            CameraLUTItem(cube: LUTCatalog.identity3D(size: 17)),
-            CameraLUTItem(cube: creativeCube(
-                identifier: "shotguide-warm",
-                name: "ShotGuide Warm"
-            ) { red, green, blue in
-                (min(1, red * 1.035 + 0.012), min(1, green * 1.008), max(0, blue * 0.965))
-            }),
-            CameraLUTItem(cube: creativeCube(
-                identifier: "shotguide-cool",
-                name: "ShotGuide Cool"
-            ) { red, green, blue in
-                (max(0, red * 0.97), min(1, green * 1.005), min(1, blue * 1.04 + 0.008))
-            }),
-            CameraLUTItem(cube: creativeCube(
-                identifier: "shotguide-contrast",
-                name: "ShotGuide Contrast"
-            ) { red, green, blue in
-                func contrast(_ value: Double) -> Double {
-                    min(1, max(0, (value - 0.5) * 1.12 + 0.5))
-                }
-                return (contrast(red), contrast(green), contrast(blue))
-            })
+    private static func builtIns() throws -> [CameraLUTItem] {
+        let presets = [
+            ("teal_punch", "Teal Punch"),
+            ("golden_years_film", "Golden Years"),
+            ("faded_memories", "Faded Memories"),
+            ("night_glow", "Night Glow"),
+            ("emerald_film", "Emerald Film")
         ]
+        return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + (try presets.map { file, name in
+            guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {
+                throw CaptureError.captureFailed("Missing built-in LUT: \(name)")
+            }
+            return CameraLUTItem(cube: try CubeLUTParser().parse(
+                String(contentsOf: url, encoding: .utf8),
+                identifier: "shotguide-\(file)",
+                name: name,
+                source: .builtIn
+            ))
+        })
     }
 
-    private static func creativeCube(
-        identifier: String,
-        name: String,
-        size: Int = 17,
-        transform: (Double, Double, Double) -> (Double, Double, Double)
-    ) -> CubeLUT {
-        var values: [LUTRGB] = []
-        let divisor = Double(size - 1)
-        for blueIndex in 0..<size {
-            for greenIndex in 0..<size {
-                for redIndex in 0..<size {
-                    let transformed = transform(
-                        Double(redIndex) / divisor,
-                        Double(greenIndex) / divisor,
-                        Double(blueIndex) / divisor
-                    )
-                    values.append(try! LUTRGB(
-                        red: transformed.0,
-                        green: transformed.1,
-                        blue: transformed.2
-                    ))
-                }
-            }
-        }
-        return try! CubeLUT(
-            descriptor: LUTDescriptor(
-                identifier: identifier,
-                name: name,
-                source: .builtIn,
-                dimension: .threeD,
-                size: size
-            ),
-            title: name,
-            domainMinimum: try! LUTRGB(red: 0, green: 0, blue: 0),
-            domainMaximum: try! LUTRGB(red: 1, green: 1, blue: 1),
-            values: values
-        )
-    }
 }
 
 fileprivate struct CameraResolvedQualityContext {

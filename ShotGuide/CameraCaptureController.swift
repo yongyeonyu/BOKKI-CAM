@@ -874,7 +874,11 @@ final class CameraCaptureController: ObservableObject {
     private var appliedPhysicalDeviceOrientation = CameraPhysicalOrientation.portrait
     private var orientationEpoch: UInt64 = 0
     private var recordingOrientationState: CameraOrientationState?
+    private var recordingPhysicalOrientation: CameraPhysicalOrientation?
+    private var recordingDualAspectRotationSamples: [DualAspectRecordingOrientationSample] = []
+    private var recordingDualAspectSourceStartPTS: CMTime?
     private var recordingDualAspectConfiguration: DualAspectPreviewConfiguration?
+    private var recordingDualAspectAppliedConfiguration: DualAspectCaptureReadback?
     private var recordingDualPreviewConfiguration: MultiCamPreviewConfiguration?
     private var recordingCommonEpoch: UInt64?
     private var captureOrientationState: CameraOrientationState?
@@ -1090,6 +1094,10 @@ final class CameraCaptureController: ObservableObject {
             "mov=\(metadata("recordingFileExtension") == "mov")",
             "trackReadback=\(metadata("recordingTrackReadback"))",
             "videoDecode=\(metadata("recordingVideoDecode"))",
+            "encodedWidth=\(metadata("recordingEncodedWidth"))",
+            "encodedHeight=\(metadata("recordingEncodedHeight"))",
+            "nominalFPS=\(metadata("recordingNominalFrameRate"))",
+            "measuredFPS=\(metadata("recordingMeasuredFrameRate"))",
             "durationSeconds=\(metadata("recordingDurationSeconds"))",
             "videoSamples=\(metadata("recordingVideoSampleCount"))",
             "audioSamples=\(metadata("recordingAudioSampleCount"))",
@@ -1275,6 +1283,12 @@ final class CameraCaptureController: ObservableObject {
             legacyMode: settings.mode, previewMode: dualPreviewConfiguration.mode,
             verticalFirst: dualAspectPreviewConfiguration.verticalPaneFirst
         )
+        if testInitialMode == nil,
+           settings.mode == .dualCapture,
+           multiCameraLayout.engineMode == .dualAspect {
+            settings.mode = .dualAspect
+            Self.saveSettings(settings)
+        }
         if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
             multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
@@ -2030,52 +2044,53 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
+        let resolvedMode = mode == .dualCapture ? multiCameraLayout.engineMode : mode
         if isBusy || isModeTransitioning,
            !isRecording,
            !isPanoramaCapturing,
-           availableModes.contains(mode) {
-            deferCameraControl(.mode(mode))
+           availableModes.contains(resolvedMode) {
+            deferCameraControl(.mode(resolvedMode))
             return
         }
-        guard !isRecording, !isPanoramaCapturing, availableModes.contains(mode) else {
+        guard !isRecording, !isPanoramaCapturing, availableModes.contains(resolvedMode) else {
             CameraDiagnostics.shared.record("camera_mode_change_rejected", fields: [
-                "requested": mode.rawValue,
+                "requested": resolvedMode.rawValue,
                 "current": settings.mode.rawValue,
                 "busy": String(isBusy),
                 "transitioning": String(isModeTransitioning),
                 "recording": String(isRecording),
                 "panorama": String(isPanoramaCapturing),
-                "available": String(availableModes.contains(mode))
+                "available": String(availableModes.contains(resolvedMode))
             ])
             return
         }
-        guard mode != settings.mode else { return }
+        guard resolvedMode != settings.mode else { return }
         CameraDiagnostics.shared.record("camera_mode_change_requested", fields: [
             "from": settings.mode.rawValue,
-            "to": mode.rawValue
+            "to": resolvedMode.rawValue
         ])
         clearPendingLaunchRecovery()
         var updated = settings
-        updated.mode = mode
+        updated.mode = resolvedMode
         updated.histogramEnabled = false
         updated.zebraEnabled = false
         updated.focusPeakingEnabled = false
         updated.waveformEnabled = false
         updated.rgbParadeEnabled = false
         updated.vectorscopeEnabled = false
-        if mode != .cinematic { cinematicSubjects = [] }
+        if resolvedMode != .cinematic { cinematicSubjects = [] }
         let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
-            mode,
+            resolvedMode,
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
-        if let remembered = modeVideoFormatMemory[mode.rawValue] {
+        if let remembered = modeVideoFormatMemory[resolvedMode.rawValue] {
             updated = remembered.applying(to: updated)
         }
-        if mode == .cinematic { updated.lensID = nil }
-        if mode == .pano || mode == .multiPhoto { updated.livePhotoEnabled = false }
+        if resolvedMode == .cinematic { updated.lensID = nil }
+        if resolvedMode == .pano || resolvedMode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
-        if mode == .dualAspect,
+        if resolvedMode == .dualAspect,
            !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {
             let options = dualAspectLensOptions
             if let defaultLens = options.first(where: { $0.position == .back }) ?? options.first {
@@ -5765,6 +5780,10 @@ final class CameraCaptureController: ObservableObject {
         CameraReliabilitySoakProfile.requested(arguments: ProcessInfo.processInfo.arguments)
     }
 
+    private var captureReliabilityReadbackRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCaptureReliability")
+    }
+
     private func reliabilitySoakReadbackFields(
         take: DualCaptureTake,
         applied: DualCaptureAppliedVideoConfiguration?
@@ -5950,15 +5969,23 @@ final class CameraCaptureController: ObservableObject {
             : nil
         let usesIndependentDualAspect = captureSettings.mode == .dualAspect
             && dualAspectConfigurationSnapshot?.lensConfiguration.usesIndependentLenses == true
+        let usesSharedSensorDualAspect = captureSettings.mode == .dualAspect
+            && dualAspectConfigurationSnapshot?.lensConfiguration.sourcePolicy == .sharedSensorCrop
         let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
         recordingDualAspectConfiguration = dualAspectConfigurationSnapshot
         recordingDualPreviewConfiguration = usesMultiCam ? dualPreviewConfiguration : nil
         recordingCommonEpoch = captureSettings.mode == .dualAspect ? commonEpoch : nil
+        recordingDualAspectRotationSamples.removeAll(keepingCapacity: true)
+        recordingDualAspectSourceStartPTS = nil
         let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: captureSettings)
         applyPreviewFrameDeliveryPolicy(for: captureSettings)
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
         recordingOrientationState = orientationState
+        recordingPhysicalOrientation = physicalOrientation
+        recordingDualAspectAppliedConfiguration = captureSettings.mode == .dualAspect
+            ? dualAspectLensSupport.appliedConfiguration
+            : nil
         let metadataSnapshot = captureMetadataSnapshot(
             mediaFields: [
                 "captureType": "video",
@@ -6022,6 +6049,16 @@ final class CameraCaptureController: ObservableObject {
                 isRecordingPaused = false
                 isBusy = false
                 recordingDuration = 0
+                if usesSharedSensorDualAspect {
+                    recordingDualAspectSourceStartPTS = dualAspectPreviewSensorDriver
+                        .currentPresentationTimestamp()
+                    CameraDiagnostics.shared.record("dual_aspect_recording_source_start", fields: [
+                        "source_pts_seconds": recordingDualAspectSourceStartPTS.map {
+                            String(format: "%.6f", CMTimeGetSeconds($0))
+                        } ?? "unknown",
+                        "physical_orientation": physicalOrientation.rawValue
+                    ])
+                }
                 setCaptureReliabilityState("recording", mode: captureSettings.mode)
                 if requestedReliabilitySoakProfile != nil {
                     reliabilitySoakFinalResultValue = "recording"
@@ -6049,7 +6086,11 @@ final class CameraCaptureController: ObservableObject {
                     recordingStartTask = nil
                 }
                 recordingOrientationState = nil
+                recordingPhysicalOrientation = nil
+                recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+                recordingDualAspectSourceStartPTS = nil
                 recordingDualAspectConfiguration = nil
+                recordingDualAspectAppliedConfiguration = nil
                 recordingDualPreviewConfiguration = nil
                 recordingCommonEpoch = nil
                 recordingLUTSnapshot = nil
@@ -6083,7 +6124,11 @@ final class CameraCaptureController: ObservableObject {
                     reliabilitySoakFinalResultValue = "fail:recording_start"
                 }
                 recordingOrientationState = nil
+                recordingPhysicalOrientation = nil
+                recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+                recordingDualAspectSourceStartPTS = nil
                 recordingDualAspectConfiguration = nil
+                recordingDualAspectAppliedConfiguration = nil
                 recordingDualPreviewConfiguration = nil
                 recordingCommonEpoch = nil
                 recordingLUTSnapshot = nil
@@ -6137,6 +6182,7 @@ final class CameraCaptureController: ObservableObject {
         isRecordingRideTelemetry = false
         let dualAspectConfigurationSnapshot = recordingDualAspectConfiguration
         let dualPreviewConfigurationSnapshot = recordingDualPreviewConfiguration
+        let dualAspectRotationTimelineSnapshot = recordingDualAspectRotationTimelineSnapshot()
         let captureCommonEpoch = recordingCommonEpoch ?? commonEpoch
         let usesIndependentDualAspect = recordingMode == .dualAspect
             && dualAspectConfigurationSnapshot?.lensConfiguration.usesIndependentLenses == true
@@ -6391,6 +6437,7 @@ final class CameraCaptureController: ObservableObject {
                 } else if settings.mode.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording(
                         validateReadback: requestedReliabilitySoakProfile != nil
+                            || captureReliabilityReadbackRequested
                     )
                     backendRecordingStopped = true
                     CameraDiagnostics.shared.recordRuntimeCaptureMetrics(
@@ -6427,6 +6474,29 @@ final class CameraCaptureController: ObservableObject {
                         "guideComposited": "false",
                         "outputStoragePolicy": takeOutputStoragePolicy.rawValue
                     ]
+                    if let backReadback = take.readback?.back {
+                        metadata["recordingFileExtension"] = take.backVideoURL.pathExtension.lowercased()
+                        metadata["recordingTrackReadback"] = "valid"
+                        metadata["recordingVideoDecode"] = String(backReadback.videoDecode)
+                        metadata["recordingEncodedWidth"] = String(backReadback.encodedWidth)
+                        metadata["recordingEncodedHeight"] = String(backReadback.encodedHeight)
+                        metadata["recordingNominalFrameRate"] = String(backReadback.nominalFrameRate)
+                        metadata["recordingMeasuredFrameRate"] = String(
+                            format: "%.3f",
+                            backReadback.measuredFrameRate
+                        )
+                        metadata["recordingDurationSeconds"] = String(
+                            format: "%.6f",
+                            backReadback.durationSeconds
+                        )
+                        metadata["recordingVideoSampleCount"] = String(backReadback.videoSampleCount)
+                        metadata["recordingAudioSampleCount"] = String(backReadback.audioSampleCount)
+                        metadata["recordingAudioTrackCount"] = String(backReadback.audioTrackCount)
+                        metadata["recordingVideoEndPTS"] = String(
+                            format: "%.6f",
+                            backReadback.videoEndSeconds
+                        )
+                    }
                     if let appliedConfiguration {
                         metadata["appliedResolution"] = appliedConfiguration.applied.resolution.rawValue
                         metadata["appliedFrameRate"] = String(appliedConfiguration.applied.frameRate)
@@ -6738,7 +6808,9 @@ final class CameraCaptureController: ObservableObject {
                             )
                         }
                     }
-                    if prioritizeDurableSave, let sourceURL = result.fileURL {
+                    if prioritizeDurableSave,
+                       (recordingMode != .dualAspect || deferPhotoLibrarySave),
+                       let sourceURL = result.fileURL {
                         if recordingMode == .dualAspect, wantsPhotoLibrarySave {
                             let saveSummary = await saveDualCaptureArtifacts(
                                 videoURLs: [sourceURL],
@@ -6780,8 +6852,8 @@ final class CameraCaptureController: ObservableObject {
                             "saved_to_photos": String(result.savedToPhotos)
                         ])
                     }
-                    if !prioritizeDurableSave,
-                       settings.mode == .dualAspect,
+                    if settings.mode == .dualAspect,
+                       !deferPhotoLibrarySave,
                        let sourceURL = result.fileURL {
                         var preservedSourceURL = sourceURL
                         do {
@@ -6800,7 +6872,8 @@ final class CameraCaptureController: ObservableObject {
                                 horizontalMirrored: captureConfiguration.horizontalMirror,
                                 verticalOrientation: captureConfiguration.verticalOrientation,
                                 horizontalOrientation: captureConfiguration.horizontalOrientation,
-                                metadataSnapshot: metadataSnapshot
+                                metadataSnapshot: metadataSnapshot,
+                                rotationTimeline: dualAspectRotationTimelineSnapshot
                             )
                             preservedSourceURL = set.masterURL
                             try CameraPrivacySanitizer.sanitizedJSONData(set).write(
@@ -7090,13 +7163,15 @@ final class CameraCaptureController: ObservableObject {
                 }
                 soakReason = "capture_error"
                 soakResult = "fail"
-                if requestedReliabilitySoakProfile != nil,
-                   canDeleteStaging,
-                   !stagingFiles.isEmpty || !stagingDirectories.isEmpty {
-                    soakFields["staging_removed"] = String(await removeCaptureStaging(
-                        files: stagingFiles,
-                        directories: stagingDirectories
-                    ))
+                if !stagingFiles.isEmpty || !stagingDirectories.isEmpty {
+                    soakFields["staging_preserved"] = "true"
+                    soakFields["staging_file_count"] = String(stagingFiles.count)
+                    soakFields["staging_directory_count"] = String(stagingDirectories.count)
+                    CameraDiagnostics.shared.record("recording_staging_preserved_after_failure", fields: [
+                        "mode": recordingMode.rawValue,
+                        "file_count": String(stagingFiles.count),
+                        "directory_count": String(stagingDirectories.count)
+                    ])
                 }
                 if isLifecycleActive {
                     setCaptureReliabilityFailure(for: recordingMode)
@@ -7127,7 +7202,11 @@ final class CameraCaptureController: ObservableObject {
             recordingFinalizeTask = nil
             recordingWantsPhotoLibrarySave = false
             recordingOrientationState = nil
+            recordingPhysicalOrientation = nil
+            recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+            recordingDualAspectSourceStartPTS = nil
             recordingDualAspectConfiguration = nil
+            recordingDualAspectAppliedConfiguration = nil
             recordingDualPreviewConfiguration = nil
             recordingCommonEpoch = nil
             updateVideoRotation()
@@ -7138,6 +7217,58 @@ final class CameraCaptureController: ObservableObject {
         }
         recordingFinalizeTask = task
         return task
+    }
+
+    private func recordingDualAspectRotationTimelineSnapshot() -> DualAspectRecordingRotationTimeline? {
+        guard let startPhysicalOrientation = recordingPhysicalOrientation,
+              recordingDualAspectConfiguration?.lensConfiguration.sourcePolicy == .sharedSensorCrop else {
+            return nil
+        }
+        return DualAspectRecordingRotationTimeline(
+            startPhysicalOrientation: startPhysicalOrientation,
+            samples: recordingDualAspectRotationSamples
+        )
+    }
+
+    private func recordDualAspectRotationSample(
+        for physicalOrientation: CameraPhysicalOrientation,
+        sourceTimestamp: CMTime?
+    ) {
+        guard isRecording,
+              settings.mode == .dualAspect,
+              recordingDualAspectConfiguration?.lensConfiguration.sourcePolicy == .sharedSensorCrop,
+              let sourceTimestamp,
+              sourceTimestamp.isNumeric else {
+            return
+        }
+        if recordingDualAspectSourceStartPTS == nil {
+            recordingDualAspectSourceStartPTS = sourceTimestamp
+        }
+        guard let startPTS = recordingDualAspectSourceStartPTS,
+              startPTS.isNumeric else { return }
+        let timeSeconds = CMTimeGetSeconds(CMTimeSubtract(sourceTimestamp, startPTS))
+        guard timeSeconds.isFinite, timeSeconds >= 0 else { return }
+        if let lastSample = recordingDualAspectRotationSamples.last {
+            guard timeSeconds >= lastSample.timeSeconds else { return }
+            if timeSeconds == lastSample.timeSeconds {
+                guard lastSample.physicalOrientation != physicalOrientation else { return }
+                recordingDualAspectRotationSamples[recordingDualAspectRotationSamples.count - 1] =
+                    DualAspectRecordingOrientationSample(
+                        timeSeconds: timeSeconds,
+                        physicalOrientation: physicalOrientation
+                    )
+                return
+            }
+        }
+        recordingDualAspectRotationSamples.append(DualAspectRecordingOrientationSample(
+            timeSeconds: timeSeconds,
+            physicalOrientation: physicalOrientation
+        ))
+        CameraDiagnostics.shared.record("dual_aspect_recording_orientation_sample", fields: [
+            "physical_orientation": physicalOrientation.rawValue,
+            "source_pts_seconds": String(format: "%.6f", CMTimeGetSeconds(sourceTimestamp)),
+            "relative_time_seconds": String(format: "%.6f", timeSeconds)
+        ])
     }
 
     private func startRecordingTimer() {
@@ -8939,11 +9070,16 @@ final class CameraCaptureController: ObservableObject {
                 "physical_orientation": physicalOrientation.rawValue,
                 "mode_text_rotation": String(physicalOrientation.modeTextRotationAngle)
             ])
+            recordDualAspectRotationSample(
+                for: physicalOrientation,
+                sourceTimestamp: dualAspectPreviewSensorDriver.currentPresentationTimestamp()
+            )
         }
         updateVideoRotation(preferredOrientation: captureOrientation)
         if changed,
            settings.mode == .dualAspect,
            dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .independentSensors,
+           !isRecording,
            !isBusy,
            !dualAspectConfigurationMutationBlocked {
             var configuration = dualAspectPreviewConfiguration
@@ -9165,6 +9301,50 @@ final class CameraCaptureController: ObservableObject {
         let fps = applied.applied.frameRate(for: side)
         let format = "Applied: \(resolution.width) × \(resolution.height) · \(Int(fps)) FPS"
         return applied.didFallback ? format + "\nLimited by the active camera combination or available resources." : format
+    }
+
+    func dualAspectAppliedStatus(for pane: DualAspectPreviewPane) -> String? {
+        let configuration = isRecording
+            ? (recordingDualAspectConfiguration ?? dualAspectPreviewConfiguration)
+            : dualAspectPreviewConfiguration
+        guard configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop else {
+            return nil
+        }
+        let applied = isRecording
+            ? (recordingDualAspectAppliedConfiguration ?? dualAspectLensSupport.appliedConfiguration)
+            : dualAspectLensSupport.appliedConfiguration
+        guard let applied else { return nil }
+        let resolution = pane == .vertical
+            ? applied.appliedVerticalResolution
+            : applied.appliedHorizontalResolution
+        guard let resolution else { return nil }
+        let sourceResolution = (applied.verticalFormatID ?? applied.horizontalFormatID)
+            .flatMap { formatID in
+                capability.formats.first(where: { $0.id == formatID })
+            }
+            .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
+            ?? capability.activeVideoResolution
+            ?? resolution
+        let sourceOrientation = recordingPhysicalOrientation ?? physicalDeviceOrientation
+        let sourceIsPortrait = sourceOrientation == .portrait
+            || sourceOrientation == .portraitUpsideDown
+        let fullPane: DualAspectPreviewPane = sourceIsPortrait ? .vertical : .horizontal
+        let framing = pane == fullPane ? "Full" : "Crop"
+        return "Source: Auto · \(framing) · \(resolution.width) × \(resolution.height)"
+    }
+
+    var dualAspectRecordingRotationDegrees: Double? {
+        guard isRecording,
+              recordingDualAspectConfiguration?.lensConfiguration.sourcePolicy == .sharedSensorCrop,
+              let startPhysicalOrientation = recordingPhysicalOrientation else {
+            return nil
+        }
+        return DualAspectRecordingRotation.presentationDegrees(
+            paneOrientation: .portrait,
+            defaultPaneOrientation: .portrait,
+            startPhysicalOrientation: startPhysicalOrientation,
+            currentPhysicalOrientation: physicalDeviceOrientation
+        )
     }
 
     func setDualSensor(_ lensID: String, pane: MultiCamPreviewPane) {
@@ -9760,7 +9940,7 @@ final class CameraCaptureController: ObservableObject {
         [
             AudioWaveformSnapshot(
                 routeID: "front",
-                label: "전면",
+                label: "Front",
                 samples: Array(repeating: 0.12, count: 48),
                 rmsDecibels: -18,
                 peakDecibels: -8,
@@ -9772,7 +9952,7 @@ final class CameraCaptureController: ObservableObject {
             ),
             AudioWaveformSnapshot(
                 routeID: "back",
-                label: "후면",
+                label: "Rear",
                 samples: Array(repeating: 0.07, count: 48),
                 rmsDecibels: -24,
                 peakDecibels: -14,
@@ -9784,7 +9964,7 @@ final class CameraCaptureController: ObservableObject {
             ),
             AudioWaveformSnapshot(
                 routeID: "unused",
-                label: "미사용",
+                label: "Unused",
                 samples: Array(repeating: 0.03, count: 48),
                 rmsDecibels: -32,
                 peakDecibels: -22,

@@ -38,3 +38,11 @@ Apache License 2.0
 OpenCV is used by the panorama stitching bridge for feature matching,
 homography estimation, cylindrical warping, seam estimation, and blending.
 https://github.com/opencv/opencv/blob/4.x/LICENSE
+
+
+Curated LUTs (LUTSET0908)
+Teal Punch — tjtop; Golden Years — jackofalltrades (Jack Wright); Faded Memories — Alex Jordan; Night Glow — maisayantan; Emerald Film — pushpak dsilva.
+Unmodified LUTs from OpenShot / FreshLUTs, CC0 1.0.
+https://github.com/OpenShot/openshot-qt/blob/e8ba8ee612de185e744855869a4e4355a728e7a7/src/colors/AUTHORS.md
+https://freshluts.com/
+https://creativecommons.org/publicdomain/zero/1.0/

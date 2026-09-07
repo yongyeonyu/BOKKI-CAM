@@ -56,14 +56,16 @@ struct RacingHUDMapSurface: View {
     var body: some View {
         ZStack {
             Group {
-                if forceRadar || !mapAvailable {
-                    RacingHUDRadar(track: track)
-                } else {
-                    RacingHUDVectorMap(
-                        location: location,
-                        track: track,
-                        onAvailabilityChange: { mapAvailable = $0 }
-                    )
+                if location != nil {
+                    if forceRadar || !mapAvailable {
+                        RacingHUDRadar(track: track)
+                    } else {
+                        RacingHUDVectorMap(
+                            location: location,
+                            track: track,
+                            onAvailabilityChange: { mapAvailable = $0 }
+                        )
+                    }
                 }
             }
             .mask {

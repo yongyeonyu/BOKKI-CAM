@@ -17,6 +17,21 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+func preferredSensorVideoFrameRate(
+    selectedResolution: CaptureVideoResolution,
+    currentResolution: CaptureVideoResolution,
+    currentFrameRate: Double,
+    options: [DualCaptureVideoOption]
+) -> Double {
+    let rates = options
+        .filter { $0.resolution == selectedResolution }
+        .map(\.frameRate)
+    guard let maximumRate = rates.max() else { return currentFrameRate }
+    return selectedResolution == currentResolution && rates.contains(currentFrameRate)
+        ? currentFrameRate
+        : maximumRate
+}
+
 /// ShotGuide's camera surface. Framing guides and camera aids are preview-only;
 /// captured photo and movie resources come directly from AVFoundation.
 struct GuideEditorView: View {
@@ -311,6 +326,7 @@ struct GuideEditorView: View {
                             lutItem: camera.activeDualPreviewLUT,
                             lutIntensity: camera.lutIntensity,
                             rotationAngle: camera.videoRotationAngle,
+                            recordingRotationDegrees: camera.dualAspectRecordingRotationDegrees.map { CGFloat($0) },
                             configuration: camera.dualAspectPreviewConfiguration,
                             isInteractionEnabled: !camera.isRecording && !camera.isBusy,
                             onConfigurationChanged: camera.updateDualAspectPreviewConfiguration,
@@ -362,7 +378,7 @@ struct GuideEditorView: View {
                             }
                         )
                     } else if camera.activeCaptureGraph == .single {
-                        singleCameraPreview(maximumMenuY: sensorMenuMaximumY)
+                        singleCameraPreview()
                     } else {
                         Color.black
                     }
@@ -414,6 +430,7 @@ struct GuideEditorView: View {
                 .ignoresSafeArea()
 
                 if !camera.settings.mode.usesMultiCamSession,
+                   camera.settings.mode != .dualAspect,
                    camera.settings.mode != .multiPhoto,
                    camera.settings.histogramEnabled
                     || camera.settings.zebraEnabled
@@ -423,6 +440,8 @@ struct GuideEditorView: View {
                     || camera.settings.vectorscopeEnabled {
                     CameraAnalysisOverlay(
                         sensorDriver: camera.sensorDriver,
+                        visibleAspectRatio: activeSinglePreviewAspectRatio ?? 0.75,
+                        rotationAngle: singleSensorPreviewRotation,
                         histogramEnabled: camera.settings.histogramEnabled,
                         zebraEnabled: camera.settings.zebraEnabled,
                         focusPeakingEnabled: camera.settings.focusPeakingEnabled,
@@ -479,8 +498,8 @@ struct GuideEditorView: View {
                         onSetRideHUDOpacity: setRideHUDOpacity
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, cameraLayout.multiCameraBarTop)
-                    .padding(.horizontal, 18)
+                    .padding(.top, 52)
+                    .padding(.horizontal, 8)
                     .zIndex(2)
                 }
 
@@ -497,7 +516,7 @@ struct GuideEditorView: View {
                         .zIndex(3)
                 }
 
-                if camera.settings.mode == .dualCapture,
+                if camera.settings.mode == .dualCapture || camera.settings.mode == .dualAspect,
                    camera.settings.rideHUDEnabled {
                     GeometryReader { hudProxy in
                         if camera.settings.rideHUDStyle == .dashboard {
@@ -603,6 +622,19 @@ struct GuideEditorView: View {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
+                }
+
+                if camera.activeCaptureGraph == .single,
+                   !isCreatorPromptEditing,
+                   editingOverlayGridSlot == nil {
+                    SensorPreviewFrameMenuOverlay(
+                        frame: singlePreviewViewport(in: proxy.size),
+                        menu: AnyView(sensorMenu(for: singleSensorRole)),
+                        maximumY: sensorMenuMaximumY
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    .zIndex(3)
                 }
 
                 if camera.settings.mode.usesMultiCamSession, !isCreatorPromptEditing,
@@ -813,13 +845,9 @@ struct GuideEditorView: View {
         }
     }
 
-    private func singleCameraPreview(maximumMenuY: CGFloat) -> some View {
+    private func singleCameraPreview() -> some View {
         GeometryReader { proxy in
-            let bounds = CGRect(origin: .zero, size: proxy.size)
-            let viewport = AVMakeRect(
-                aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1),
-                insideRect: bounds
-            )
+            let viewport = singlePreviewViewport(in: proxy.size)
             Group {
                 if let lut = camera.activePreviewLUT {
                     LUTCameraPreview(
@@ -871,15 +899,15 @@ struct GuideEditorView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                SensorPreviewFrameMenuOverlay(
-                    frame: CGRect(origin: .zero, size: viewport.size),
-                    menu: AnyView(sensorMenu(for: singleSensorRole)),
-                    maximumY: maximumMenuY - viewport.minY
-                )
-            }
             .position(x: viewport.midX, y: viewport.midY)
         }
+    }
+
+    private func singlePreviewViewport(in size: CGSize) -> CGRect {
+        AVMakeRect(
+            aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1),
+            insideRect: CGRect(origin: .zero, size: size)
+        )
     }
 
     private var singleSensorRole: MultiCameraRole {
@@ -917,6 +945,8 @@ struct GuideEditorView: View {
         }
         let settings = camera.settings
         let deviceID = settings.lensID ?? camera.capability.activeVideoDeviceID
+        guard let deviceID else { return [] }
+        let automaticVideo = settings.mode == .video && settings.lensID == nil
         let rates: [Double] = switch settings.mode {
         case .slowMotion: [120, 240]
         case .spatialVideo, .timeLapse: [30]
@@ -924,7 +954,7 @@ struct GuideEditorView: View {
         default: [24, 25, 30, 48, 50, 60, 120, 240]
         }
         return Array(Set(camera.capability.formats.filter {
-            $0.position == settings.position && (deviceID == nil || $0.deviceID == deviceID)
+            $0.position == settings.position && (automaticVideo || $0.deviceID == deviceID)
                 && (settings.mode != .cinematic || $0.supportsCinematicVideo)
                 && (settings.mode != .spatialVideo || $0.supportsSpatialVideo)
         }.flatMap { format in
@@ -959,8 +989,13 @@ struct GuideEditorView: View {
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
         let resolutions: [SensorPreviewMenuOption] = photo
             ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait)) }
-            : CaptureVideoResolution.sortedUnique(options.map(\.resolution)).map {
-                .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait), group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard)
+            : CaptureVideoResolution.sortedUnique(options.map(\.resolution)).map { resolution in
+                let maximumFPS = options.filter { $0.resolution == resolution }.map(\.frameRate).max() ?? 0
+                return .init(
+                    id: resolution.rawValue,
+                    title: "\(resolution.displayLabel(portrait: portrait)) · Up to \(Int(maximumFPS)) FPS",
+                    group: max(resolution.width, resolution.height) <= 1280 && min(resolution.width, resolution.height) <= 720 ? .low : .standard
+                )
             }
         return SensorPreviewMenuView(
             sensorID: menuID,
@@ -974,7 +1009,8 @@ struct GuideEditorView: View {
             selectedFrameRateID: String(frameRate),
             rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
             selectedRotationID: (multiPane.map { camera.dualPaneRotation(for: $0) } ?? pane.map { camera.dualAspectPaneRotation(for: $0) } ?? camera.sensorRotation(for: role)).rawValue,
-            appliedStatus: multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
+            appliedStatus: pane.flatMap { camera.dualAspectAppliedStatus(for: $0) }
+                ?? multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
             showsFrameRate: !photo,
             onSensorSelected: { id in
                 guard let lens = sensors.first(where: { $0.id == id }) else { return }
@@ -1011,8 +1047,12 @@ struct GuideEditorView: View {
                     if let pane { camera.setDualAspectResolution(resolution, pane: pane) }
                     else {
                         var updated = camera.settings
-                        let rates = options.filter { $0.resolution == resolution }.map(\.frameRate)
-                        let selectedRate = rates.contains(frameRate) ? frameRate : (rates.max() ?? frameRate)
+                        let selectedRate = preferredSensorVideoFrameRate(
+                            selectedResolution: resolution,
+                            currentResolution: videoResolution,
+                            currentFrameRate: frameRate,
+                            options: options
+                        )
                         if dual && multiPane == .front {
                             updated.dualFrontVideoResolution = resolution
                             updated.dualFrontFrameRate = selectedRate
@@ -1191,7 +1231,7 @@ struct GuideEditorView: View {
     ) -> some View {
         let mode = camera.settings.mode
         let orientation = camera.cameraOrientationState.interfaceOrientation
-        let hidesForDashboard = mode == .dualCapture
+        let hidesForDashboard = (mode == .dualCapture || mode == .dualAspect)
             && camera.settings.rideHUDEnabled
             && camera.settings.rideHUDStyle == .dashboard
 
@@ -2325,7 +2365,7 @@ private struct DualPreviewLayoutBar: View {
     @State private var isRideHUDMenuPresented = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             CameraTopLayoutMenu(
                 title: "Layout",
                 selected: selected,
@@ -2337,8 +2377,10 @@ private struct DualPreviewLayoutBar: View {
                 accessibilityIdentifier: "shotguide.camera.dual.layout"
             )
             if let lutStatus {
-                Text(lutStatus)
-                    .font(.caption2)
+                Image(systemName: lutStatus == "LUT paused" ? "pause.circle.fill" : "camera.filters")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(lutStatus == "LUT paused" ? Color.orange : Color.yellow)
+                    .accessibilityLabel(lutStatus)
                     .accessibilityIdentifier("shotguide.camera.dual.lutStatus")
             }
             Divider()
@@ -2346,22 +2388,23 @@ private struct DualPreviewLayoutBar: View {
                 .overlay(.white.opacity(0.35))
             Button(action: onSwap) {
                 Image(systemName: "arrow.triangle.2.circlepath.camera")
-                    .frame(width: 32, height: 30)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel(cameraUIString("camera.dual.swap"))
-            Button(action: onToggleMask) {
-                Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
-                    .frame(width: 32, height: 30)
+            if selected == .pictureInPicture {
+                Button(action: onToggleMask) {
+                    Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(mask == .circle
+                    ? cameraUIString("camera.dual.maskCircle")
+                    : cameraUIString("camera.dual.maskRounded"))
             }
-            .disabled(selected != .pictureInPicture)
-            .accessibilityLabel(mask == .circle
-                ? cameraUIString("camera.dual.maskCircle")
-                : cameraUIString("camera.dual.maskRounded"))
             Button {
                 isRideHUDMenuPresented.toggle()
             } label: {
                 Image(systemName: rideHUDEnabled ? "map.fill" : "map")
-                    .frame(width: 32, height: 30)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .popover(
@@ -2443,11 +2486,11 @@ private struct DualPreviewLayoutBar: View {
             .accessibilityIdentifier("shotguide.ride.hud.menu")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 2)
         .foregroundStyle(.white)
         .dynamicTypeSize(.xSmall ... .large)
         .background(.black.opacity(0.52), in: Capsule())
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private func symbol(for mode: MultiCamPreviewLayoutMode) -> String {
