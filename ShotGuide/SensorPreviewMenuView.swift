@@ -48,8 +48,19 @@ struct SensorPreviewMenuOption: Hashable, Identifiable, Sendable {
     }
 }
 
+enum SensorPreviewMenuPage {
+    case root
+    case sensor
+    case resolution
+    case lowResolution
+    case frameRate
+    case rotation
+}
+
 struct SensorPreviewMenuView: View {
     let sensorID: String
+    let sensorOptions: [SensorPreviewMenuOption]
+    let selectedSensorID: String?
     let resolutionOptions: [SensorPreviewMenuOption]
     let selectedResolutionID: String?
     let frameRateOptions: [SensorPreviewMenuOption]
@@ -57,35 +68,18 @@ struct SensorPreviewMenuView: View {
     let rotationOptions: [SensorPreviewMenuOption]
     let selectedRotationID: String?
     let showsFrameRate: Bool
+    let onSensorSelected: (String) -> Void
     let onResolutionSelected: (String) -> Void
     let onFrameRateSelected: (String) -> Void
     let onRotationSelected: (String) -> Void
 
+    @Binding var isPresented: Bool
+    @Binding var page: SensorPreviewMenuPage
+
     var body: some View {
-        Menu {
-            optionSubmenu(
-                title: cameraUIString("camera.menu.resolution"),
-                identifier: "resolution",
-                options: resolutionOptions,
-                selectedID: selectedResolutionID,
-                action: onResolutionSelected
-            )
-            if showsFrameRate {
-                optionSubmenu(
-                    title: cameraUIString("camera.menu.fps"),
-                    identifier: "fps",
-                    options: frameRateOptions,
-                    selectedID: selectedFrameRateID,
-                    action: onFrameRateSelected
-                )
-            }
-            optionSubmenu(
-                title: "Rotation",
-                identifier: "rotation",
-                options: rotationOptions,
-                selectedID: selectedRotationID,
-                action: onRotationSelected
-            )
+        Button {
+            page = .root
+            isPresented = true
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 15, weight: .semibold))
@@ -97,65 +91,193 @@ struct SensorPreviewMenuView: View {
         .accessibilityLabel("Sensor settings")
         .accessibilityValue(summary)
         .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID)")
+        .popover(
+            isPresented: $isPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .bottom
+        ) {
+            ScrollView {
+                menuPage
+                    .padding(8)
+            }
+            .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).panel")
+            .frame(width: 280, height: popoverHeight)
+            .background(.regularMaterial)
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
-    private func optionSubmenu(
+    @ViewBuilder
+    private var menuPage: some View {
+        switch page {
+        case .root:
+            VStack(spacing: 0) {
+                categoryButton("Sensor", identifier: "sensor", page: .sensor, enabled: !sensorOptions.isEmpty)
+                categoryButton(
+                    cameraUIString("camera.menu.resolution"),
+                    identifier: "resolution",
+                    page: .resolution,
+                    enabled: !resolutionOptions.isEmpty
+                )
+                if showsFrameRate {
+                    categoryButton(
+                        cameraUIString("camera.menu.fps"),
+                        identifier: "fps",
+                        page: .frameRate,
+                        enabled: !frameRateOptions.isEmpty
+                    )
+                }
+                categoryButton("Rotation", identifier: "rotation", page: .rotation, enabled: !rotationOptions.isEmpty)
+            }
+        case .sensor:
+            optionPage(
+                title: "Sensor",
+                identifier: "sensor",
+                options: sensorOptions,
+                selectedID: selectedSensorID,
+                action: onSensorSelected
+            )
+        case .resolution:
+            optionPage(
+                title: cameraUIString("camera.menu.resolution"),
+                identifier: "resolution",
+                options: resolutionOptions.filter { $0.group == .standard },
+                selectedID: selectedResolutionID,
+                showsLowResolutionPage: resolutionOptions.contains { $0.group == .low },
+                action: onResolutionSelected
+            )
+        case .lowResolution:
+            optionPage(
+                title: "Low Resolution",
+                identifier: "resolution.low",
+                options: resolutionOptions.filter { $0.group == .low },
+                selectedID: selectedResolutionID,
+                action: onResolutionSelected
+            )
+        case .frameRate:
+            optionPage(
+                title: cameraUIString("camera.menu.fps"),
+                identifier: "fps",
+                options: frameRateOptions,
+                selectedID: selectedFrameRateID,
+                action: onFrameRateSelected
+            )
+        case .rotation:
+            optionPage(
+                title: "Rotation",
+                identifier: "rotation",
+                options: rotationOptions,
+                selectedID: selectedRotationID,
+                action: onRotationSelected
+            )
+        }
+    }
+
+    private func categoryButton(
+        _ title: String,
+        identifier: String,
+        page destination: SensorPreviewMenuPage,
+        enabled: Bool
+    ) -> some View {
+        Button {
+            page = destination
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier)")
+    }
+
+    private func optionPage(
         title: String,
         identifier: String,
         options: [SensorPreviewMenuOption],
         selectedID: String?,
+        showsLowResolutionPage: Bool = false,
         action: @escaping (String) -> Void
     ) -> some View {
-        let standard = options.filter { $0.group == .standard }
-        let low = options.filter { $0.group == .low }
-        return Menu {
-            ForEach(standard) { option in
-                optionButton(
-                    option,
-                    identifier: "\(identifier).\(option.id)",
-                    selectedID: selectedID,
-                    action: action
-                )
-            }
-            if !low.isEmpty {
-                Menu {
-                    ForEach(low) { option in
-                        optionButton(
-                            option,
-                            identifier: "\(identifier).low.\(option.id)",
-                            selectedID: selectedID,
-                            action: action
-                        )
-                    }
-                } label: {
-                    Text("…")
+        VStack(spacing: 0) {
+            Button {
+                page = identifier == "resolution.low" ? .resolution : .root
+            } label: {
+                HStack {
+                    Image(systemName: "chevron.left")
+                    Text(title).fontWeight(.semibold)
+                    Spacer()
                 }
-                .accessibilityLabel("More resolutions")
-                .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier).low")
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
             }
-        } label: {
-            Text(title)
+            .buttonStyle(.plain)
+
+            Divider()
+
+            ForEach(options) { option in
+                Button {
+                    isPresented = false
+                    action(option.id)
+                } label: {
+                    HStack {
+                        Text(option.title)
+                        Spacer()
+                        if option.id == selectedID {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier).\(option.id)")
+            }
+
+            if showsLowResolutionPage {
+                Button {
+                    page = .lowResolution
+                } label: {
+                    HStack {
+                        Text("More…")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More resolutions")
+                .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).resolution.low")
+            }
         }
-        .disabled(options.isEmpty)
-        .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier)")
     }
 
-    private func optionButton(
-        _ option: SensorPreviewMenuOption,
-        identifier: String,
-        selectedID: String?,
-        action: @escaping (String) -> Void
-    ) -> some View {
-        Button {
-            action(option.id)
-        } label: {
-            Label(option.title, systemImage: option.id == selectedID ? "checkmark" : "")
+    private var popoverHeight: CGFloat {
+        let rowCount = switch page {
+        case .root: 3 + (showsFrameRate ? 1 : 0)
+        case .sensor: sensorOptions.count + 1
+        case .resolution:
+            resolutionOptions.filter { $0.group == .standard }.count
+                + (resolutionOptions.contains { $0.group == .low } ? 2 : 1)
+        case .lowResolution: resolutionOptions.filter { $0.group == .low }.count + 1
+        case .frameRate: frameRateOptions.count + 1
+        case .rotation: rotationOptions.count + 1
         }
-        .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier)")
+        return min(420, CGFloat(rowCount * 44 + 16))
     }
 
     private var summary: String {
-        var values = [selectedTitle(in: resolutionOptions, selectedID: selectedResolutionID)]
+        var values = [selectedTitle(in: sensorOptions, selectedID: selectedSensorID)]
+        values.append(selectedTitle(in: resolutionOptions, selectedID: selectedResolutionID))
         if showsFrameRate {
             values.append(selectedTitle(in: frameRateOptions, selectedID: selectedFrameRateID))
         }

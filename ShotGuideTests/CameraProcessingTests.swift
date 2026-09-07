@@ -1145,6 +1145,85 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
     }
 
+    func testMPLUT9071BMultiPhotoPreviewUsesTaggedInputAndDisplayP3SDROutput() {
+        let profiles = [
+            CameraVideoColorProfile.resolve(
+                colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+                transferFunction: AVVideoTransferFunction_ITU_R_709_2,
+                yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+            ),
+            CameraVideoColorProfile.resolve(
+                colorPrimaries: AVVideoColorPrimaries_P3_D65,
+                transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
+                yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+            ),
+            CameraVideoColorProfile.resolve(
+                colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
+                transferFunction: AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+                yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
+            )
+        ]
+
+        for profile in profiles {
+            let preview = profile.multiPhotoPreviewColorContract
+            XCTAssertEqual(preview.input, profile.colorContract.input)
+            XCTAssertEqual(preview.working, .displayP3SDR8Full)
+            XCTAssertEqual(preview.output, .displayP3SDR8Full)
+        }
+    }
+
+    func testMPLUT9071BPreviewLUTPixelsMatchSavedDerivative() throws {
+        let original = try makePlainJPEG()
+        let cube = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "MPLUT9071B-swap"
+        )
+        let item = CameraLUTItem(cube: cube)
+        let profile = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_P3_D65,
+            transferFunction: AVVideoTransferFunction_ITU_R_709_2,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+        )
+        let source = try XCTUnwrap(CIImage(
+            data: original,
+            options: [.applyOrientationProperty: true]
+        ))
+
+        for intensity in [0.0, 0.5, 1.0] {
+            let preview = try XCTUnwrap(CameraLUTRenderer.filteredImage(
+                source,
+                item: item,
+                intensity: intensity,
+                colorContract: profile.multiPhotoPreviewColorContract
+            ))
+            let saved = try XCTUnwrap(CIImage(data: CameraLUTRenderer.apply(
+                item,
+                intensity: intensity,
+                to: original,
+                codec: .jpeg
+            )))
+            let previewPixel = try pixel(from: preview)
+            let savedPixel = try pixel(from: saved)
+            for channel in 0..<3 {
+                XCTAssertEqual(
+                    Int(previewPixel[channel]),
+                    Int(savedPixel[channel]),
+                    accuracy: 5
+                )
+            }
+        }
+    }
+
     func testLUTVideoProcessorExportsDerivativeAndPreservesSDRColorTags() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideLUTVideoTests-\(UUID().uuidString)", isDirectory: true)

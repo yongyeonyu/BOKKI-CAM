@@ -2557,6 +2557,14 @@ struct CameraVideoColorProfile: Equatable, Sendable {
     let transferFunction: String
     let yCbCrMatrix: String
 
+    var multiPhotoPreviewColorContract: CameraImageColorContract {
+        CameraImageColorContract(
+            input: colorContract.input,
+            working: .displayP3SDR8Full,
+            output: .displayP3SDR8Full
+        )
+    }
+
     static func read(from pixelBuffer: CVPixelBuffer) -> CameraVideoColorProfile {
         resolve(
             colorPrimaries: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String,

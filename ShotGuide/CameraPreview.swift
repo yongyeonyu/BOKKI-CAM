@@ -3804,6 +3804,12 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 }
 
 struct DualAspectPreviewLayout: Equatable {
+    enum ContentVerticalAlignment {
+        case top
+        case center
+        case bottom
+    }
+
     let verticalFrame: CGRect
     let horizontalFrame: CGRect
     var sourceFrame: CGRect? = nil
@@ -3881,6 +3887,26 @@ struct DualAspectPreviewLayout: Equatable {
             size = CGSize(width: bounds.height * ratio, height: bounds.height)
         }
         return size
+    }
+
+    static func contentFrame(
+        in bounds: CGRect,
+        aspectRatio: CGFloat,
+        verticalAlignment: ContentVerticalAlignment
+    ) -> CGRect {
+        let available = bounds.insetBy(dx: 2, dy: 2)
+        let size = aspectFitSize(ratio: aspectRatio, in: available.size)
+        let y: CGFloat = switch verticalAlignment {
+        case .top: available.minY
+        case .center: available.midY - size.height / 2
+        case .bottom: available.maxY - size.height
+        }
+        return CGRect(
+            x: available.midX - size.width / 2,
+            y: y,
+            width: size.width,
+            height: size.height
+        ).integral
     }
 }
 
@@ -4051,7 +4077,7 @@ final class DualAspectPreviewView: UIView {
         isInteractionEnabled: Bool
     ) {
         let horizontalDriver = secondarySensorDriver ?? sensorDriver
-        let newUsesSharedSensor = secondarySensorDriver == nil
+        let newUsesSharedSensor = configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop
         if verticalSensorDriver !== sensorDriver
             || horizontalSensorDriver !== horizontalDriver
             || usesSharedSensor != newUsesSharedSensor {
@@ -4218,6 +4244,12 @@ final class DualAspectPreviewView: UIView {
             verticalCenter: CGPoint(x: configuration.verticalCenter.x, y: configuration.verticalCenter.y),
             horizontalCenter: configuration.appliedHorizontalCenter.point
         )
+        verticalPane.contentVerticalAlignment = usesSharedSensor
+            ? .center
+            : (configuration.verticalPaneFirst ? .bottom : .top)
+        horizontalPane.contentVerticalAlignment = usesSharedSensor
+            ? .center
+            : (configuration.verticalPaneFirst ? .top : .bottom)
         verticalPane.frame = usesSharedSensor ? (layout.sourceFrame ?? bounds) : layout.verticalFrame
         horizontalPane.frame = layout.horizontalFrame
         if !usesSharedSensor, !configuration.verticalPaneFirst {
@@ -4241,9 +4273,15 @@ final class DualAspectPreviewView: UIView {
         horizontalFrameGuide.isHidden = !usesSharedSensor
         verticalPane.setNeedsLayout()
         horizontalPane.setNeedsLayout()
+        verticalPane.layoutIfNeeded()
+        horizontalPane.layoutIfNeeded()
         onLayoutChanged?(DualAspectPreviewLayout(
-            verticalFrame: usesSharedSensor ? layout.verticalFrame : verticalPane.frame,
-            horizontalFrame: horizontalPane.frame,
+            verticalFrame: usesSharedSensor
+                ? layout.verticalFrame
+                : verticalPane.convert(verticalPane.contentFrame, to: self),
+            horizontalFrame: usesSharedSensor
+                ? layout.horizontalFrame
+                : horizontalPane.convert(horizontalPane.contentFrame, to: self),
             sourceFrame: layout.sourceFrame
         ))
     }
@@ -4438,6 +4476,11 @@ final class DualAspectPreviewView: UIView {
         var fillsAvailableBounds = false {
             didSet { setNeedsLayout() }
         }
+        var contentVerticalAlignment = DualAspectPreviewLayout.ContentVerticalAlignment.center {
+            didSet {
+                if oldValue != contentVerticalAlignment { setNeedsLayout() }
+            }
+        }
         var showsContent = true {
             didSet {
                 contentView.isHidden = !showsContent
@@ -4477,6 +4520,8 @@ final class DualAspectPreviewView: UIView {
                 setNeedsLayout()
             }
         }
+
+        var contentFrame: CGRect { contentView.frame }
 
         init(title: String, ratio: CGFloat, renderer: DualAspectMetalRenderer) {
             self.ratio = ratio
@@ -4521,20 +4566,14 @@ final class DualAspectPreviewView: UIView {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            let available = bounds.insetBy(dx: 2, dy: 2)
             if fillsAvailableBounds {
                 contentView.frame = bounds
             } else {
-                var size = CGSize(width: available.width, height: available.width / ratio)
-                if size.height > available.height {
-                    size = CGSize(width: available.height * ratio, height: available.height)
-                }
-                contentView.frame = CGRect(
-                    x: available.midX - size.width / 2,
-                    y: available.midY - size.height / 2,
-                    width: size.width,
-                    height: size.height
-                ).integral
+                contentView.frame = DualAspectPreviewLayout.contentFrame(
+                    in: bounds,
+                    aspectRatio: ratio,
+                    verticalAlignment: contentVerticalAlignment
+                )
             }
             metalView.frame = contentView.bounds
             photoLayer.frame = contentView.bounds

@@ -58,6 +58,9 @@ struct GuideEditorView: View {
     @State private var portraitControlsCanvasSize: CGSize?
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
+    @State private var multiPhotoRoleOrder = CameraCaptureController.multiPhotoProductionRoles
+    @State private var presentedSensorMenuID: String?
+    @State private var sensorMenuPages: [String: SensorPreviewMenuPage] = [:]
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
     @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
@@ -240,9 +243,16 @@ struct GuideEditorView: View {
                 safeBottom: proxy.safeAreaInsets.bottom,
                 keyboardHeight: keyboardHeight
             )
+            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession
+                ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
+                : CameraUIControlMetrics.bottomControlsHeight
             let sensorMenuMaximumY = min(
                 proxy.size.height,
-                cameraLayout.bottomControlsTop + CameraUIControlMetrics.bottomControlsVerticalOffset - 4
+                cameraLayout.bottomControlsTop
+                    + CameraUIControlMetrics.bottomControlsHeight
+                    - activeBottomControlsHeight
+                    + CameraUIControlMetrics.bottomControlsVerticalOffset
+                    - 4
             )
             let isCreatorPromptEditing = camera.settings.mode == .creator
                 && creatorPromptEditing
@@ -262,6 +272,7 @@ struct GuideEditorView: View {
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             roles: camera.multiPhotoRoles,
+                            roleOrder: $multiPhotoRoleOrder,
                             layout: camera.multiPhotoPreviewLayout,
                             thumbnails: camera.multiPhotoThumbnails,
                             compositionPreviewImage: camera.multiPhotoCompositionPreviewImage,
@@ -912,9 +923,12 @@ struct GuideEditorView: View {
     }
 
     private func sensorMenu(for role: MultiCameraRole, pane: DualAspectPreviewPane? = nil) -> some View {
+        let menuID = pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
         let dual = camera.settings.mode.usesMultiCamSession
+        let sensors = previewSensorLenses(for: role, pane: pane)
+        let selectedSensorID = selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
         let portrait = Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
         let options = sensorVideoOptions(for: role, pane: pane)
         let videoResolution = pane.map { camera.dualAspectPreviewConfiguration.resolution(for: $0) }
@@ -929,7 +943,9 @@ struct GuideEditorView: View {
                 .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait), group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard)
             }
         return SensorPreviewMenuView(
-            sensorID: pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue,
+            sensorID: menuID,
+            sensorOptions: sensors.map { .init(id: $0.id, title: sensorTitle($0)) },
+            selectedSensorID: selectedSensorID,
             resolutionOptions: resolutions,
             selectedResolutionID: photo ? photoResolution.rawValue : videoResolution.rawValue,
             frameRateOptions: Array(Set(options.filter { videoResolution.isAutomatic || $0.resolution == videoResolution }.map(\.frameRate))).sorted().map {
@@ -939,6 +955,31 @@ struct GuideEditorView: View {
             rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
             selectedRotationID: camera.sensorRotation(for: role).rawValue,
             showsFrameRate: !photo,
+            onSensorSelected: { id in
+                guard let lens = sensors.first(where: { $0.id == id }) else { return }
+                if let pane {
+                    camera.setDualAspectLens(lens.id, pane: pane)
+                } else if multiPhoto, let targetRole = multiPhotoRole(for: lens) {
+                    var order = multiPhotoRoleOrder.filter(camera.multiPhotoRoles.contains)
+                    order.append(contentsOf: camera.multiPhotoRoles.filter { !order.contains($0) })
+                    guard let sourceIndex = order.firstIndex(of: role),
+                          let targetIndex = order.firstIndex(of: targetRole) else { return }
+                    order.swapAt(sourceIndex, targetIndex)
+                    multiPhotoRoleOrder = order
+                } else if dual {
+                    guard role != .front else { return }
+                    var updated = camera.settings
+                    updated.dualBackLensID = lens.id
+                    updated.zoomFactor = lens.nativeZoomFactor
+                    camera.applySettings(updated)
+                } else {
+                    var updated = camera.settings
+                    updated.position = lens.position
+                    updated.lensID = lens.id
+                    updated.zoomFactor = 1
+                    camera.applySettings(updated)
+                }
+            },
             onResolutionSelected: { id in
                 if photo {
                     guard let resolution = CapturePhotoResolution(rawValue: id) else { return }
@@ -983,9 +1024,103 @@ struct GuideEditorView: View {
             onRotationSelected: { id in
                 guard let rotation = CameraSensorRotation(rawValue: id) else { return }
                 camera.setSensorRotation(rotation, for: role)
-            }
+            },
+            isPresented: Binding(
+                get: { presentedSensorMenuID == menuID },
+                set: { presentedSensorMenuID = $0 ? menuID : nil }
+            ),
+            page: Binding(
+                get: { sensorMenuPages[menuID] ?? .root },
+                set: { sensorMenuPages[menuID] = $0 }
+            )
         )
         .disabled(camera.isRecording || camera.isBusy || camera.isPanoramaCapturing)
+    }
+
+    private func previewSensorLenses(
+        for role: MultiCameraRole,
+        pane: DualAspectPreviewPane?
+    ) -> [CameraLens] {
+        if let pane {
+            let configuration = camera.dualAspectPreviewConfiguration.lensConfiguration
+            let formatCompatible = camera.dualAspectLensOptions.filter { lens in
+                camera.capability.formats.contains { format in
+                    format.deviceID == lens.id
+                        && (configuration.sourcePolicy != .independentSensors || format.supportsMultiCam)
+                }
+            }
+            let candidates = formatCompatible.isEmpty ? camera.dualAspectLensOptions : formatCompatible
+            guard configuration.sourcePolicy == .independentSensors else {
+                return candidates
+            }
+            let selectedID = pane == .vertical
+                ? configuration.verticalLensID
+                : configuration.horizontalLensID
+            let otherID = pane == .vertical
+                ? configuration.horizontalLensID
+                : configuration.verticalLensID
+            return candidates.filter {
+                $0.id == selectedID || $0.id != otherID
+            }
+        }
+        if camera.settings.mode == .multiPhoto {
+            let lenses = camera.capability.lenses.filter { !$0.isVirtualDevice }
+            return camera.multiPhotoRoles.compactMap { sensorRole in
+                lenses.first { multiPhotoRole(for: $0) == sensorRole }
+            }
+        }
+        if camera.settings.mode.usesMultiCamSession, role == .front {
+            let front = camera.capability.lenses.filter {
+                $0.position == .front && !$0.isVirtualDevice
+            }
+            return [front.first(where: { $0.kind == .wide }) ?? front.first].compactMap { $0 }
+        }
+        return camera.availableLenses
+    }
+
+    private func selectedPreviewSensorID(
+        for role: MultiCameraRole,
+        pane: DualAspectPreviewPane?,
+        sensors: [CameraLens]
+    ) -> String? {
+        if let pane {
+            return pane == .vertical
+                ? camera.dualAspectPreviewConfiguration.lensConfiguration.verticalLensID
+                : camera.dualAspectPreviewConfiguration.lensConfiguration.horizontalLensID
+        }
+        if camera.settings.mode == .multiPhoto {
+            return sensors.first(where: { multiPhotoRole(for: $0) == role })?.id
+        }
+        if camera.settings.mode.usesMultiCamSession {
+            return role == .front ? sensors.first?.id : camera.settings.dualBackLensID
+        }
+        return camera.settings.lensID ?? camera.capability.activeVideoDeviceID
+    }
+
+    private func multiPhotoRole(for lens: CameraLens) -> MultiCameraRole? {
+        guard lens.position == .back else { return nil }
+        return switch lens.kind {
+        case .ultraWide: .backUltraWide
+        case .wide: .backWide
+        case .telephoto: .backTelephoto
+        default: nil
+        }
+    }
+
+    private func sensorTitle(_ lens: CameraLens) -> String {
+        let kind = switch lens.kind {
+        case .wide: "Wide"
+        case .ultraWide: "Ultra Wide"
+        case .telephoto: "Telephoto"
+        case .trueDepth: "TrueDepth"
+        case .dual: "Dual Camera"
+        case .dualWide: "Dual Wide"
+        case .triple: "Back Cameras"
+        case .unknown: "Camera"
+        }
+        if lens.position == .front { return "Front \(kind)" }
+        if lens.isVirtualDevice { return "Auto \(kind)" }
+        return "\(lens.title) \(kind)"
     }
 
 
@@ -3811,10 +3946,8 @@ private struct DualAspectRecordingSettingsView: View {
             Form {
                 if !camera.dualAspectLensOptions.isEmpty {
                     DualAspectLensPickerBar(
-                        options: camera.dualAspectLensOptions,
                         configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
                         previewConfiguration: camera.dualAspectPreviewConfiguration,
-                        onSelect: camera.setDualAspectLens,
                         onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
                         onSetMirror: camera.setDualAspectMirror
                     )
@@ -4017,10 +4150,8 @@ private struct CameraBoundedPopoverButton<Label: View, Content: View>: View {
 }
 
 private struct DualAspectLensPickerBar: View {
-    let options: [CameraLens]
     let configuration: DualAspectLensConfiguration
     let previewConfiguration: DualAspectPreviewConfiguration
-    let onSelect: (String, DualAspectPreviewPane) -> Void
     let onSelectSourcePolicy: (DualAspectSourcePolicy) -> Void
     let onSetMirror: (Bool, DualAspectPreviewPane) -> Void
 
@@ -4053,14 +4184,12 @@ private struct DualAspectLensPickerBar: View {
             .accessibilityIdentifier("shotguide.dualAspect.sourcePolicy")
             .accessibilityValue(configuration.sourcePolicy.rawValue)
             HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                picker(
+                mirrorControl(
                     title: cameraUIString("camera.dualAspect.vertical"),
-                    selectedID: configuration.verticalLensID,
                     pane: .vertical
                 )
-                picker(
+                mirrorControl(
                     title: cameraUIString("camera.dualAspect.horizontal"),
-                    selectedID: configuration.horizontalLensID,
                     pane: .horizontal
                 )
             }
@@ -4072,65 +4201,41 @@ private struct DualAspectLensPickerBar: View {
         )
     }
 
-    private func picker(
+    private func mirrorControl(
         title: String,
-        selectedID: String?,
         pane: DualAspectPreviewPane
     ) -> some View {
-        VStack(spacing: CameraSettingsUIStyle.rowSpacing) {
-            Menu {
-                ForEach(options) { lens in
-                    Button {
-                        onSelect(lens.id, pane)
-                    } label: {
-                        Label(lens.localizedName, systemImage: lens.id == selectedID ? "checkmark" : "camera")
-                    }
-                }
+        Menu {
+            Button {
+                onSetMirror(!previewConfiguration.mirror(for: pane), pane)
             } label: {
-                menuLabel(
-                    title: title,
-                    value: options.first(where: { $0.id == selectedID })?.title
-                        ?? cameraUIString("camera.value.select")
+                Label(
+                    previewConfiguration.mirror(for: pane)
+                        ? dualAspectUIString(
+                            "camera.dualAspect.mirror.disable",
+                            fallback: "Mirror Off"
+                        )
+                        : dualAspectUIString(
+                            "camera.dualAspect.mirror.enable",
+                            fallback: "Mirror On"
+                        ),
+                    systemImage: previewConfiguration.mirror(for: pane) ? "checkmark" : "arrow.left.and.right"
                 )
             }
-            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.lens", fallback: "Lens"))")
-            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).lens")
-            .accessibilityValue(selectedID ?? "none")
-
-            Menu {
-                Button {
-                    onSetMirror(!previewConfiguration.mirror(for: pane), pane)
-                } label: {
-                    Label(
-                        previewConfiguration.mirror(for: pane)
-                            ? dualAspectUIString(
-                                "camera.dualAspect.mirror.disable",
-                                fallback: "Mirror Off"
-                            )
-                            : dualAspectUIString(
-                                "camera.dualAspect.mirror.enable",
-                                fallback: "Mirror On"
-                            ),
-                        systemImage: previewConfiguration.mirror(for: pane) ? "checkmark" : "arrow.left.and.right"
-                    )
-                }
-            } label: {
-                menuLabel(
-                    title: dualAspectUIString(
-                        "camera.dualAspect.mirror",
-                        fallback: "Mirror"
-                    ),
-                    value: previewConfiguration.mirror(for: pane)
-                        ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "On")
-                        : cameraUIString("camera.value.off")
-                )
-            }
-            .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.mirror", fallback: "Mirror"))")
-            .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).mirror")
-            .accessibilityValue(previewConfiguration.mirror(for: pane) ? "on" : "off")
-
-
+        } label: {
+            menuLabel(
+                title: dualAspectUIString(
+                    "camera.dualAspect.mirror",
+                    fallback: "Mirror"
+                ),
+                value: previewConfiguration.mirror(for: pane)
+                    ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "On")
+                    : cameraUIString("camera.value.off")
+            )
         }
+        .accessibilityLabel("\(title) \(dualAspectUIString("camera.dualAspect.mirror", fallback: "Mirror"))")
+        .accessibilityIdentifier("shotguide.dualAspect.\(pane.rawValue).mirror")
+        .accessibilityValue(previewConfiguration.mirror(for: pane) ? "on" : "off")
     }
 
     private func menuLabel(title: String, value: String) -> some View {

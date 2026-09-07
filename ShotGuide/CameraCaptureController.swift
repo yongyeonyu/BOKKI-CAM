@@ -4220,6 +4220,9 @@ final class CameraCaptureController: ObservableObject {
                 let videoFormatMenuFixture = ProcessInfo.processInfo.arguments.contains(
                     "-ShotGuideUITestVideoFormatMenus"
                 )
+                let sensorSelectionFixture = ProcessInfo.processInfo.arguments.contains(
+                    "-ShotGuideUITestSensorSelection"
+                )
                 var demoCapability = Self.simulatorDemoCapability
                 demoCapability.supportsMultiPhoto = previewsMultiPhoto
                 if videoFormatMenuFixture {
@@ -4255,13 +4258,86 @@ final class CameraCaptureController: ObservableObject {
                     availableDualVideoOptions = videoOptions
                     availableDualFrontVideoOptions = videoOptions
                     availableDualBackVideoOptions = videoOptions
-                    if dualAspectPreviewConfiguration.lensConfiguration.verticalLensID != "demo-back"
+                    if !sensorSelectionFixture,
+                       dualAspectPreviewConfiguration.lensConfiguration.verticalLensID != "demo-back"
                         || dualAspectPreviewConfiguration.lensConfiguration.horizontalLensID != "demo-back" {
                         dualAspectPreviewConfiguration = DualAspectPreviewConfiguration(
                             lensConfiguration: DualAspectLensConfiguration(
                                 verticalLensID: "demo-back",
                                 horizontalLensID: "demo-back",
                                 sourcePolicy: .sharedSensorCrop
+                            )
+                        )
+                    }
+                }
+                if sensorSelectionFixture {
+                    demoCapability.lenses = demoCapability.lenses.map { lens in
+                        guard lens.id == "demo-back", lens.isVirtualDevice else { return lens }
+                        return CameraLens(
+                            id: lens.id,
+                            position: lens.position,
+                            kind: .wide,
+                            localizedName: lens.localizedName,
+                            minimumZoomFactor: lens.minimumZoomFactor,
+                            maximumZoomFactor: lens.maximumZoomFactor,
+                            supportsFlash: lens.supportsFlash,
+                            supportsTorch: lens.supportsTorch,
+                            supportsDepth: lens.supportsDepth,
+                            nativeZoomFactor: 1,
+                            isVirtualDevice: false,
+                            minimumFocusDistanceMillimeters: lens.minimumFocusDistanceMillimeters
+                        )
+                    }
+                    demoCapability.lenses += [
+                        CameraLens(
+                            id: "demo-ultra",
+                            position: .back,
+                            kind: .ultraWide,
+                            localizedName: "Ultra Wide Camera",
+                            nativeZoomFactor: 0.5
+                        ),
+                        CameraLens(
+                            id: "demo-telephoto",
+                            position: .back,
+                            kind: .telephoto,
+                            localizedName: "Telephoto Camera",
+                            nativeZoomFactor: 3
+                        )
+                    ]
+                    let sensorFormats = demoCapability.formats
+                        .filter { $0.deviceID == "demo-back" }
+                        .flatMap { format in
+                            ["demo-ultra", "demo-telephoto"].map { deviceID in
+                                CameraFormat(
+                                    id: format.id.replacingOccurrences(of: "demo-back", with: deviceID),
+                                    deviceID: deviceID,
+                                    position: .back,
+                                    width: format.width,
+                                    height: format.height,
+                                    minimumFrameRate: format.minimumFrameRate,
+                                    maximumFrameRate: format.maximumFrameRate,
+                                    pixelFormatType: format.pixelFormatType,
+                                    supportsHDR: format.supportsHDR,
+                                    supportsMultiCam: format.supportsMultiCam,
+                                    supportsCinematicVideo: format.supportsCinematicVideo,
+                                    supportsSpatialVideo: format.supportsSpatialVideo
+                                )
+                            }
+                        }
+                    demoCapability.formats += sensorFormats
+                    availableDualBackCameraIDs = ["demo-back", "demo-ultra", "demo-telephoto"]
+                    let fixtureLensIDs = Set(["demo-back", "demo-ultra", "demo-telephoto"])
+                    let fixtureConfiguration = dualAspectPreviewConfiguration.lensConfiguration
+                    if settings.mode == .dualAspect,
+                       fixtureConfiguration.sourcePolicy != .independentSensors
+                        || fixtureConfiguration.verticalLensID == fixtureConfiguration.horizontalLensID
+                        || fixtureConfiguration.verticalLensID.map(fixtureLensIDs.contains) != true
+                        || fixtureConfiguration.horizontalLensID.map(fixtureLensIDs.contains) != true {
+                        dualAspectPreviewConfiguration = DualAspectPreviewConfiguration(
+                            lensConfiguration: DualAspectLensConfiguration(
+                                verticalLensID: "demo-back",
+                                horizontalLensID: "demo-ultra",
+                                sourcePolicy: .independentSensors
                             )
                         )
                     }

@@ -1511,6 +1511,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 maximumBytes: maximumBytes,
                 progress: progress
             )
+            let compositionInputDataByAssetID = Self.compositionInputDataByAssetID(
+                originals: staged.dataByAssetID,
+                derivedAssets: derivativeResult.derivedAssets,
+                derivatives: derivativeResult.dataByDerivedAssetID
+            )
             var errors = derivativeResult.errors
             var compositionAssets: [MultiPhotoCompositionAsset] = []
             var dataByCompositionAssetID: [String: Data] = [:]
@@ -1529,6 +1534,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         role: .backWide,
                         stage: "composition",
                         message: "후면 3개 카메라의 exact simultaneous 촬영 결과가 아니어서 합성하지 않았습니다."
+                    ))
+                } else if lutConfiguration.identifier?.isEmpty == false,
+                          !Self.hasCompleteCompositionLUTInputs(
+                              assets: staged.take.assets,
+                              derivedAssets: derivativeResult.derivedAssets,
+                              derivatives: derivativeResult.dataByDerivedAssetID,
+                              requiredRoles: requiredRoles
+                          ) {
+                    errors.append(MultiPhotoManifestError(
+                        assetID: staged.take.takeID,
+                        role: .backWide,
+                        stage: "composition",
+                        message: "LUT 처리본이 누락되어 원본과 혼합하지 않고 합성을 건너뛰었습니다."
                     ))
                 } else {
                     let capturedCompositionAssets = staged.take.assets.filter {
@@ -1567,7 +1585,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         do {
                             let expansion = try TelephotoPanoramaExpansionCore().process(
                                 take: staged.take,
-                                dataByAssetID: staged.dataByAssetID,
+                                dataByAssetID: compositionInputDataByAssetID,
                                 calibration: compositionRequest.calibration,
                                 outputFormat: outputFormat
                             )
@@ -1617,7 +1635,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         do {
                             let fusion = try RearUltraWideDetailFusionCore().process(
                                 take: staged.take,
-                                dataByAssetID: staged.dataByAssetID,
+                                dataByAssetID: compositionInputDataByAssetID,
                                 calibration: compositionRequest.calibration,
                                 outputFormat: outputFormat
                             )
@@ -1667,7 +1685,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     } else {
                         let dataByRole = Dictionary(
                             uniqueKeysWithValues: capturedCompositionAssets.compactMap { asset -> (MultiCameraRole, Data)? in
-                                guard let data = staged.dataByAssetID[asset.id] else { return nil }
+                                guard let data = compositionInputDataByAssetID[asset.id] else { return nil }
                                 return (asset.role, data)
                             }
                         )
@@ -1721,6 +1739,37 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 fusionProvenance: fusionProvenance
             )
         }.value
+    }
+
+    static func compositionInputDataByAssetID(
+        originals: [String: Data],
+        derivedAssets: [MultiPhotoDerivedAsset],
+        derivatives: [String: Data]
+    ) -> [String: Data] {
+        var result = originals
+        for asset in derivedAssets {
+            guard let data = derivatives[asset.id] else { continue }
+            result[asset.originalAssetID] = data
+        }
+        return result
+    }
+
+    static func hasCompleteCompositionLUTInputs(
+        assets: [MultiPhotoAsset],
+        derivedAssets: [MultiPhotoDerivedAsset],
+        derivatives: [String: Data],
+        requiredRoles: Set<MultiCameraRole>
+    ) -> Bool {
+        let requiredAssetIDs = Set(
+            assets.filter { requiredRoles.contains($0.role) }.map(\.id)
+        )
+        let derivedOriginalIDs = Set(
+            derivedAssets.compactMap { asset in
+                derivatives[asset.id] == nil ? nil : asset.originalAssetID
+            }
+        )
+        return requiredAssetIDs.count == requiredRoles.count
+            && requiredAssetIDs.isSubset(of: derivedOriginalIDs)
     }
 
     private struct DerivativeResult {

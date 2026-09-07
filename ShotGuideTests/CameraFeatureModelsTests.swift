@@ -22,6 +22,7 @@ import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoAsset
+import struct CameraCore.MultiPhotoDerivedAsset
 import struct CameraCore.MultiPhotoTake
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
@@ -33,6 +34,56 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testMPLUT9071BCompositionUsesLUTDerivativeWhenAvailable() {
+        let derivative = MultiPhotoDerivedAsset(
+            id: "take-wide-lut",
+            originalAssetID: "take-wide",
+            role: .backWide,
+            url: URL(string: "memory://take/derived/wide")!,
+            lutIdentifier: "warm",
+            lutIntensity: 0.7,
+            byteCount: 3
+        )
+        let result = MultiPhotoCaptureService.compositionInputDataByAssetID(
+            originals: ["take-wide": Data([0]), "take-tele": Data([1])],
+            derivedAssets: [derivative],
+            derivatives: [derivative.id: Data([2, 3, 4])]
+        )
+
+        XCTAssertEqual(result["take-wide"], Data([2, 3, 4]))
+        XCTAssertEqual(result["take-tele"], Data([1]))
+    }
+
+    func testMPLUT9071BCompositionRejectsPartialLUTInputs() {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let assets = roles.enumerated().map { index, role in
+            MultiPhotoAsset(
+                id: "asset-\(index)",
+                role: role,
+                deviceID: role.rawValue,
+                url: URL(string: "memory://take/\(index)")!,
+                captureTimestamp: CaptureClock(nanoseconds: Int64(index)),
+                timestampDeltaNanoseconds: Int64(index)
+            )
+        }
+        let derivative = MultiPhotoDerivedAsset(
+            id: "asset-0-lut",
+            originalAssetID: "asset-0",
+            role: .backUltraWide,
+            url: URL(string: "memory://take/derived/0")!,
+            lutIdentifier: "warm",
+            lutIntensity: 1,
+            byteCount: 1
+        )
+
+        XCTAssertFalse(MultiPhotoCaptureService.hasCompleteCompositionLUTInputs(
+            assets: assets,
+            derivedAssets: [derivative],
+            derivatives: [derivative.id: Data([1])],
+            requiredRoles: Set(roles)
+        ))
+    }
+
     func testSENUPR0971SensorRotationUsesPortraitAsZeroAndPersistsIndependently() throws {
         XCTAssertNil(CameraSensorRotation.automatic.videoRotationAngle)
         XCTAssertEqual(CameraSensorRotation.zero.videoRotationAngle, 90)
@@ -2474,6 +2525,45 @@ final class CameraFeatureModelsTests: XCTestCase {
         let wide = DualAspectPreviewLayout.resolve(in: CGRect(x: 0, y: 0, width: 800, height: 300), sharedSensor: false)
         XCTAssertLessThan(wide.verticalFrame.maxY, wide.horizontalFrame.minY)
         XCTAssertEqual(wide.verticalFrame.width, 800)
+    }
+
+    func testDASPCT9071IndependentPreviewContentMeetsAtPaneBoundary() {
+        let paneBounds = CGRect(x: 0, y: 0, width: 390, height: 319)
+        let vertical = DualAspectPreviewLayout.contentFrame(
+            in: paneBounds,
+            aspectRatio: 9.0 / 16.0,
+            verticalAlignment: .bottom
+        )
+        let horizontal = DualAspectPreviewLayout.contentFrame(
+            in: paneBounds,
+            aspectRatio: 16.0 / 9.0,
+            verticalAlignment: .top
+        )
+
+        XCTAssertEqual(vertical.maxY, paneBounds.maxY - 2, accuracy: 0.01)
+        XCTAssertEqual(horizontal.minY, paneBounds.minY + 2, accuracy: 0.01)
+        XCTAssertEqual(vertical.width / vertical.height, 9.0 / 16.0, accuracy: 0.01)
+        XCTAssertEqual(horizontal.width / horizontal.height, 16.0 / 9.0, accuracy: 0.01)
+
+        let reversedVertical = DualAspectPreviewLayout.contentFrame(
+            in: paneBounds,
+            aspectRatio: 9.0 / 16.0,
+            verticalAlignment: .top
+        )
+        let reversedHorizontal = DualAspectPreviewLayout.contentFrame(
+            in: paneBounds,
+            aspectRatio: 16.0 / 9.0,
+            verticalAlignment: .bottom
+        )
+        XCTAssertEqual(reversedVertical.minY, paneBounds.minY + 2, accuracy: 0.01)
+        XCTAssertEqual(reversedHorizontal.maxY, paneBounds.maxY - 2, accuracy: 0.01)
+
+        let centered = DualAspectPreviewLayout.contentFrame(
+            in: paneBounds,
+            aspectRatio: 16.0 / 9.0,
+            verticalAlignment: .center
+        )
+        XCTAssertEqual(centered.midY, paneBounds.midY, accuracy: 0.5)
     }
 
     func testDualAspectConfigurationPersistsEachPaneFormatIndependently() throws {

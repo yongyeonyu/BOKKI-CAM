@@ -130,6 +130,10 @@ enum CameraSettingsUIStyle {
     static let boundedPopoverMaximumHeight: CGFloat = 420
 }
 
+enum ShotGuideCameraControlMetrics {
+    static let multiCameraBottomControlsHeight: CGFloat = 152
+}
+
 private struct CameraPopoverButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -950,38 +954,21 @@ struct CameraControlsView: View {
     private var lensStrip: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if mode.usesMultiCamSession, !availableLenses.isEmpty {
-                    ForEach(availableLenses) { lens in
-                        Button {
-                            settings.dualBackLensID = lens.id
-                            settings.zoomFactor = lens.nativeZoomFactor
-                            notifySettingsChanged()
-                        } label: {
-                            Text(zoomPresetTitle(lens.nativeZoomFactor, selected: settings.dualBackLensID == lens.id))
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(settings.dualBackLensID == lens.id ? .yellow : .white.opacity(0.9))
-                                .frame(width: 42, height: 42)
-                        }
-                        .accessibilityLabel(lens.accessibilityTitle)
-                        .accessibilityAddTraits(settings.dualBackLensID == lens.id ? .isSelected : [])
+                ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
+                    Button {
+                        settings.zoomFactor = preset.factor
+                        notifySettingsChanged()
+                    } label: {
+                        Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
+                            .frame(width: 42, height: 42)
                     }
-                } else {
-                    ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
-                        Button {
-                            settings.zoomFactor = preset.factor
-                            notifySettingsChanged()
-                        } label: {
-                            Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(isSelectedZoom(preset.factor) ? .yellow : .white.opacity(0.9))
-                                .frame(width: 42, height: 42)
-                        }
-                        .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
-                        .accessibilityIdentifier(
-                            "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
-                        )
-                        .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
-                    }
+                    .accessibilityLabel("\(preset.factor.formatted(.number.precision(.fractionLength(1))))\(cameraUIString("camera.accessibility.zoom"))")
+                    .accessibilityIdentifier(
+                        "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
+                    )
+                    .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 18)
@@ -1832,7 +1819,9 @@ struct CameraControlsView: View {
 
     private var bottomControls: some View {
         VStack(spacing: 16) {
-            lensStrip
+            if !mode.usesMultiCamSession {
+                lensStrip
+            }
 
             ZStack(alignment: .bottom) {
                 modePicker
@@ -1873,7 +1862,11 @@ struct CameraControlsView: View {
                 )
             }
         }
-        .frame(height: 218)
+        .frame(
+            height: mode.usesMultiCamSession
+                ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
+                : CameraUIControlMetrics.bottomControlsHeight
+        )
         .offset(y: CameraUIControlMetrics.bottomControlsVerticalOffset)
         .contentShape(Rectangle())
     }

@@ -1,5 +1,27 @@
 # ShotGuide physical-device validation ledger
 
+## 2026-09-07 MPLUT9071B Multi Photo LUT and HDR color parity
+
+- Root cause: Multi Photo read every Metal texture through a fixed Display P3 interpretation, while the single-camera and Dual Aspect paths preserve each frame's primaries, transfer function and HDR range. The LUT was invoked, but HLG/PQ frames could therefore look washed out or weakly graded.
+- Multi Photo now reads the pixel-buffer color profile and source color space, explicitly tone-maps HDR input, and renders LUT output through the same Display P3 SDR contract used by saved Multi Photo derivatives. A profile-change diagnostic records the sensor role, input tags, tone-map decision, output contract, LUT and intensity.
+- Multi Photo compositions now consume the LUT derivatives under the original asset IDs. If any required rear derivative is missing, composition is skipped with a manifest error instead of mixing LUT and untreated inputs.
+- Final focused simulator model/color run passed **7 / 7** with **0 failed / 0 skipped**, xcodebuild exit 0: `build/validation/MPLUT9071B/unit-final-4.xcresult`. It covers SDR/HLG/PQ contracts, preview-versus-saved LUT pixels at 0/50/100% intensity, complete/partial composition inputs and existing LUT color declarations.
+- Final simulator UI run passed **3 / 3** with **0 failed / 0 skipped**, xcodebuild exit 0: `build/validation/MPLUT9071B/ui-final-2.xcresult`. LUT selection and Multi Photo sensor menu selection/position persistence passed. Simulator has no physical MultiCam HDR frames, so the iPhone 14 Pro still needs LUT Off/built-in/imported comparison across all rear tiles, saved derivatives and composition, plus `multi_photo_preview_color_contract_changed` readback.
+
+## 2026-09-07 MENUFX9071 selectable preview sensor menu
+
+- Replaced the nested SwiftUI `Menu` with a bounded direct-button popover for Sensor, Resolution, FPS and Rotation; Photo continues to hide FPS and low resolutions remain under `More…`.
+- The first combined run reproduced a second failure mode: camera initialization rebuilt the preview after the popover opened and dismissed it before selection. Presentation and page state now live in the stable camera screen, so preview frame updates no longer close the menu.
+- Swift parsing and `git diff --check` passed. The final iPhone 17 Pro simulator UI run passed **9 / 9** with **0 failed / 0 skipped**, xcodebuild exit 0: `build/validation/MENUFX9071/ui-final.xcresult`. It directly selects sensor, resolution, FPS and rotation across Video, Photo, Dual, Dual Aspect and Multi Photo.
+- The attached iPhone screen is an older installed build because its menu has no Sensor row. The iPhone 14 Pro is currently unavailable, so latest-build installation and physical touch readback remain open.
+
+## 2026-09-07 SENSEL9071 per-preview sensor selection
+
+- Added an English `Sensor` submenu to the lower-right menu of every preview. Single-camera modes switch the active lens, Dual/Creator switch the rear lens while showing the current front sensor, Dual Aspect switches each pane with supported-format filtering, and Multi Photo swaps the selected sensor into the chosen preview position.
+- Removed the duplicate Dual/Creator rear-lens strip and the duplicate Dual Aspect lens rows from global settings; Dual Aspect source policy and per-pane mirror controls remain available.
+- Swift parsing and `git diff --check` passed. The final iPhone 17 Pro simulator UI run passed **9 / 9** with **0 failed / 0 skipped**, xcodebuild exit 0: `build/validation/SENSEL9071/ui-final.xcresult`. It covers all four sensor-selection paths plus existing resolution disclosure, FPS, independent rotation, Dual Aspect menu, and Multi Photo position-swap regressions.
+- Physical-device sensor switching, focus continuity, and saved photo/video sensor metadata remain a separate gate; this request did not include an iPhone installation.
+
 ## 2026-09-06 IPHINS9062 developer installation
 
 - Source `main@c1a913a` (SLOORI9061 included), signed Debug build `1.0.0 (90612)`: xcodebuild exit 0 and strict deep codesign verification passed.
@@ -526,3 +548,12 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - App Store Connect API build `b2dc5d80-291e-4d1c-9cd0-b6e232af426b`는 `VALID`; `ShotGuide Internal` 연결 POST는 **204**였다. API readback은 그룹 **71 builds / 1 tester**, 브라우저는 build `1.0.0 (90701)`을 `테스트 중`으로 표시하고 테스터 화면도 `설치됨 1.0.0 (90701)`로 갱신했다.
 - iPhone 14 Pro TestFlight에서 build 90701 설치 버튼을 실행하고 “열기” 전환을 확인했다. `devicectl` 설치 readback은 `ShotGuide 1.0.0 (90701)`, TestFlight 실행 후 앱 process PID **3880**이다. 첫 실행은 Photos 접근 선택 화면까지 진입했으며 개인정보 권한은 임의 승인하지 않았다.
 - `iphone-r2.xcresult`: 잠금 해제 후 재시도했지만 UI runner가 ScreenSharingKit 인증 승인 오류로 초기화되지 못했다. **0 성공/1 runner 실패/0 건너뜀**, test body **0건**, xcodebuild exit **65**다. XCTest 뒤 Xcode host app을 제거하고 TestFlight build 90701을 다시 설치해 최종 기기 상태를 복원했다.
+
+## DASPCT9071 / PVCTL9071A — 2026-09-07
+
+- Dual Aspect 독립 센서 화면은 선택된 위·아래 순서에 맞춰 두 영상의 실제 content frame을 중앙 경계에 밀착했다. 각 센서 설정 버튼은 pane의 검정 여백이 아닌 해당 영상 우하단 44pt 영역을 따른다. 보조 센서 준비 전에도 독립 센서 구성이 공용 센서 crop으로 되돌아가지 않도록 source policy를 레이아웃 기준으로 사용한다.
+- Multi Photo는 각 타일의 위치/센서 이름, 촬영 선택, 센서 설정을 한 개의 컴팩트 컨트롤 행으로 묶었다. 위쪽 두 타일은 하단 여백, 아래 큰 타일은 좌상단 영역에 놓고 상태 오버레이는 터치를 가로채지 않는다. 사진 모드 메뉴에는 FPS를 숨기며 Resolution·Rotation 하위 선택을 실제 탭으로 확인했다.
+- 현재 소스 Simulator XCTest: `ui-daspct-r3.xcresult` **1 실행 / 1 성공 / 0 실패 / 0 건너뜀**, exit **0**. `ui-dual-regression.xcresult` **2 실행 / 2 성공 / 0 실패 / 0 건너뜀**, exit **0**. `ui-r6.xcresult`의 Multi Photo 메뉴 검증은 **1 실행 / 1 성공 / 0 실패 / 0 건너뜀**, exit **0**이다. 통합 전 범위 `ui-final-f1.xcresult`도 **6 실행 / 6 성공 / 0 실패 / 0 건너뜀**, exit **0**이었다.
+- `REL907TF02` fresh release-candidate regression: `build/validation/REL907TF02/models-r1.xcresult`는 LUT preview/save 색상·Multi Photo LUT·Dual Aspect layout 모델을 **8 실행 / 8 성공 / 0 실패 / 0 건너뜀**, xcodebuild exit **0**으로 확인했다. `ui-r1.xcresult`는 센서별 메뉴·Resolution/FPS/Rotation·HD 이하 More·Dual Aspect·Multi Photo 위치/센서 선택·LUT picker를 **12 실행 / 12 성공 / 0 실패 / 0 건너뜀**, exit **0**으로 확인했다.
+- 모델 XCTest는 Simulator test host 주입 단계의 `testmanagerd` XPC `Operation not permitted`로 테스트 본문이 실행되지 않았다. 일반 앱 실행과 UI XCTest는 정상이며 이 결과를 모델 테스트 성공으로 판정하지 않는다.
+- 실기기 잔여 확인: 실제 센서 선택 후 영상·라벨 일치, 촬영 포함 토글, 센서 교환 후 초점 좌표, 세로·양쪽 가로, 저장 사진의 LUT·HDR 색상 및 구도 일치. Simulator에는 물리 MultiCam 센서 capability가 없어 대표님 수동 검증 대상으로 남긴다.

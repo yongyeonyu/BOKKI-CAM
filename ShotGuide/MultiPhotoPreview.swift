@@ -33,6 +33,7 @@ struct MultiPhotoPreview: View {
 
     let service: MultiPhotoCaptureService
     let roles: [MultiCameraRole]
+    @Binding var roleOrder: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
     let thumbnails: [MultiCameraRole: UIImage]
     let compositionPreviewImage: UIImage?
@@ -56,12 +57,12 @@ struct MultiPhotoPreview: View {
 
     @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
     @State private var previewInstanceID = UUID()
-    @State private var roleOrder: [MultiCameraRole] = []
     @State private var repositioningRole: MultiCameraRole?
 
     init(
         service: MultiPhotoCaptureService,
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
+        roleOrder: Binding<[MultiCameraRole]>,
         layout: MultiPhotoPreviewLayout = .rearThree,
         thumbnails: [MultiCameraRole: UIImage] = [:],
         compositionPreviewImage: UIImage? = nil,
@@ -87,6 +88,7 @@ struct MultiPhotoPreview: View {
         self.roles = Self.orderedUnique(roles).filter {
             CameraCaptureController.multiPhotoProductionRoles.contains($0)
         }
+        self._roleOrder = roleOrder
         self.layout = layout
         self.thumbnails = thumbnails
         self.compositionPreviewImage = compositionPreviewImage
@@ -299,13 +301,13 @@ struct MultiPhotoPreview: View {
             VStack(spacing: spacing) {
                 HStack(spacing: spacing) {
                     ForEach(Array(displayedRoles.prefix(2)), id: \.self) { role in
-                        tile(for: role)
+                        tile(for: role, controlPlacement: .bottomLeading)
                             .frame(width: columnWidth, height: rowHeight)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 if displayedRoles.count > 2 {
-                    tile(for: displayedRoles[2])
+                    tile(for: displayedRoles[2], controlPlacement: .topLeading)
                         .frame(maxWidth: .infinity, maxHeight: rowHeight)
                 }
             }
@@ -325,12 +327,12 @@ struct MultiPhotoPreview: View {
             if isPortrait, visibleRoles.count == 3 {
                 VStack(spacing: spacing) {
                     HStack(spacing: spacing) {
-                        tile(for: visibleRoles[0])
+                        tile(for: visibleRoles[0], controlPlacement: .bottomLeading)
                             .frame(width: tileWidth, height: tileHeight)
-                        tile(for: visibleRoles[1])
+                        tile(for: visibleRoles[1], controlPlacement: .bottomLeading)
                             .frame(width: tileWidth, height: tileHeight)
                     }
-                    tile(for: visibleRoles[2])
+                    tile(for: visibleRoles[2], controlPlacement: .topLeading)
                         .frame(maxWidth: .infinity, maxHeight: tileHeight)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -419,7 +421,10 @@ struct MultiPhotoPreview: View {
     }
 
     @ViewBuilder
-    private func tile(for role: MultiCameraRole) -> some View {
+    private func tile(
+        for role: MultiCameraRole,
+        controlPlacement: TileControlPlacement = .bottomLeading
+    ) -> some View {
         let availability = previewAvailability(for: role)
         let hasSurface = surfaces.availableRoles.contains(role)
         let sourceAspectRatio = surfaces.sourceAspectRatios[role]
@@ -438,7 +443,7 @@ struct MultiPhotoPreview: View {
                 max(0, $0 - tileFrame.minY)
             } ?? 0
 
-            ZStack(alignment: .topLeading) {
+            ZStack(alignment: controlPlacement.alignment) {
             MultiPhotoTextureView(
                 role: role,
                 coordinator: surfaces
@@ -486,49 +491,16 @@ struct MultiPhotoPreview: View {
                 .allowsHitTesting(false)
             }
 
-            Button {
-                repositioningRole = role
-            } label: {
-            HStack(spacing: 5) {
-                Text(role.zoomTitle)
-                    .font(.caption.weight(.bold).monospacedDigit())
-                Text(role.displayName)
-                    .font(.caption2.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(.black.opacity(0.62), in: Capsule())
-            .padding(8)
-            }
-            .buttonStyle(.plain)
-            .offset(y: topInset)
-            .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
-            .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
-
-            Button {
-                recordRoleInteraction("selection_toggle", role: role)
-                onToggleSelection(role)
-            } label: {
-                Image(systemName: isSelected ? "checkmark" : "circle")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.black : Color.white)
-                    .frame(width: 36, height: 36)
-                    .background(selectionFill, in: Circle())
-                    .overlay {
-                        Circle()
-                            .stroke(selectionStroke, lineWidth: 1)
-                    }
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            tileControlRow(
+                for: role,
+                isSelected: isSelected,
+                selectionFill: selectionFill,
+                selectionStroke: selectionStroke,
+                sensorMenu: sensorMenus[role]
+            )
             .padding(6)
-            .offset(y: topInset)
-            .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
-            .accessibilityLabel("Select \(role.displayName) for capture")
-            .accessibilityValue(selectedRoles.contains(role) ? "Selected" : "Not selected")
+            .offset(y: controlPlacement == .topLeading ? topInset : 0)
+            .zIndex(1)
 
             if availability.showsStatus || appliedPhotoDimensions[role] != nil {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -547,13 +519,10 @@ struct MultiPhotoPreview: View {
                     .frame(
                         maxWidth: .infinity,
                         maxHeight: .infinity,
-                        alignment: sensorMenus[role] == nil ? .bottomTrailing : .bottomLeading
+                        alignment: controlPlacement.statusAlignment
                     )
                     .padding(8)
-            }
-
-            if let sensorMenu = sensorMenus[role] {
-                SensorPreviewMenuOverlay(aspectRatio: sourceAspectRatio, menu: sensorMenu)
+                    .allowsHitTesting(false)
             }
             }
             .background(Color(white: 0.08))
@@ -584,6 +553,65 @@ struct MultiPhotoPreview: View {
             }
             .animation(.easeOut(duration: 0.12), value: availability)
         }
+    }
+
+    @ViewBuilder
+    private func tileControlRow(
+        for role: MultiCameraRole,
+        isSelected: Bool,
+        selectionFill: Color,
+        selectionStroke: Color,
+        sensorMenu: AnyView?
+    ) -> some View {
+        HStack(spacing: 2) {
+            Button {
+                repositioningRole = role
+            } label: {
+                VStack(spacing: 0) {
+                    Text(role.zoomTitle)
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                    Text(role.displayName)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .foregroundStyle(.white)
+                .frame(minWidth: 72, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
+            .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
+
+            Button {
+                recordRoleInteraction("selection_toggle", role: role)
+                onToggleSelection(role)
+            } label: {
+                Image(systemName: isSelected ? "checkmark" : "circle")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.black : Color.white)
+                    .frame(width: 36, height: 36)
+                    .background(selectionFill, in: Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(selectionStroke, lineWidth: 1)
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
+            .accessibilityLabel("Select \(role.displayName) for capture")
+            .accessibilityValue(isSelected ? "Selected" : "Not selected")
+
+            if let sensorMenu {
+                sensorMenu
+            }
+        }
+        .padding(.horizontal, 4)
+        .background(.black.opacity(0.68), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.multi-photo.controls.\(role.rawValue)")
     }
 
     private func tileAccessibilityValue(
@@ -736,6 +764,25 @@ private enum PreviewAvailability: Equatable {
     }
 }
 
+private enum TileControlPlacement {
+    case topLeading
+    case bottomLeading
+
+    var alignment: Alignment {
+        switch self {
+        case .topLeading: .topLeading
+        case .bottomLeading: .bottomLeading
+        }
+    }
+
+    var statusAlignment: Alignment {
+        switch self {
+        case .topLeading: .bottomTrailing
+        case .bottomLeading: .topTrailing
+        }
+    }
+}
+
 struct MultiPhotoPreviewLayoutBar: View {
     let selected: MultiPhotoPreviewLayout
     let onSelect: (MultiPhotoPreviewLayout) -> Void
@@ -781,6 +828,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         let metalTexture: CVMetalTexture
         let texture: MTLTexture
         let sourceColorSpace: CGColorSpace
+        let colorProfile: CameraVideoColorProfile
         let identity: MultiPhotoPreviewFrameIdentity
         let receivedUptimeNanoseconds: UInt64
         let orientationResolution: CameraOrientationResolution
@@ -791,12 +839,16 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             texture: MTLTexture,
             identity: MultiPhotoPreviewFrameIdentity,
             receivedUptimeNanoseconds: UInt64,
-            orientationResolution: CameraOrientationResolution
+            orientationResolution: CameraOrientationResolution,
+            fallbackColorSpace: CGColorSpace
         ) {
             self.pixelBuffer = pixelBuffer
             self.metalTexture = metalTexture
             self.texture = texture
-            self.sourceColorSpace = CIImage(cvPixelBuffer: pixelBuffer).colorSpace ?? CGColorSpaceCreateDeviceRGB()
+            let colorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
+            self.colorProfile = colorProfile
+            self.sourceColorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+                ?? fallbackColorSpace
             self.identity = identity
             self.receivedUptimeNanoseconds = receivedUptimeNanoseconds
             self.orientationResolution = orientationResolution
@@ -994,7 +1046,10 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.delegate = self
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm_srgb
-        (view.layer as? CAMetalLayer)?.colorspace = colorSpace
+        if let layer = view.layer as? CAMetalLayer {
+            layer.colorspace = colorSpace
+            layer.wantsExtendedDynamicRangeContent = false
+        }
         view.enableSetNeedsDisplay = false
         view.isPaused = true
         view.autoResizeDrawable = true
@@ -1073,9 +1128,11 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 presentationTimestampNanoseconds: frame.presentationTimestamp.nanoseconds
             ),
             receivedUptimeNanoseconds: frame.receivedUptimeNanoseconds,
-            orientationResolution: frame.orientationResolution
+            orientationResolution: frame.orientationResolution,
+            fallbackColorSpace: colorSpace
         )
         var accepted = false
+        var colorProfileReport: [String: String]?
         stateLock.withLock {
             var slot = slots[role] ?? SurfaceSlot()
             if let latestSourceGeneration = slot.latestSourceGeneration,
@@ -1106,8 +1163,29 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 .decision(for: candidate.identity)
             switch decision {
             case .accept:
+                let previousProfile = slot.back?.colorProfile ?? slot.front?.colorProfile
                 slot.back = candidate
                 accepted = true
+                if previousProfile != candidate.colorProfile {
+                    let input = candidate.colorProfile.colorContract.input
+                    let output = candidate.colorProfile.multiPhotoPreviewColorContract.output
+                    colorProfileReport = [
+                        "role": role.rawValue,
+                        "color_primaries": candidate.colorProfile.colorPrimaries,
+                        "transfer_function": candidate.colorProfile.transferFunction,
+                        "ycbcr_matrix": candidate.colorProfile.yCbCrMatrix,
+                        "input_gamut": input.gamut.rawValue,
+                        "input_dynamic_range": input.dynamicRange.rawValue,
+                        "input_bit_depth": String(input.bitDepth.rawValue),
+                        "source_color_space": candidate.sourceColorSpace.name
+                            .map(String.init(describing:)) ?? "display_p3_fallback",
+                        "tone_map_hdr_to_sdr": String(input.dynamicRange == .hdr),
+                        "output_gamut": output.gamut.rawValue,
+                        "output_dynamic_range": output.dynamicRange.rawValue,
+                        "lut": lutItem?.id ?? "none",
+                        "lut_intensity": String(format: "%.3f", lutIntensity)
+                    ]
+                }
             case .repeatedFrame:
                 slot.repeatedFrameCount += 1
             case .presentationTimestampRegressed:
@@ -1119,6 +1197,12 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         }
         if accepted {
             service?.clearPreviewJPEGFallback(for: role)
+        }
+        if let colorProfileReport {
+            CameraDiagnostics.shared.record(
+                "multi_photo_preview_color_contract_changed",
+                fields: colorProfileReport
+            )
         }
     }
 
@@ -1335,6 +1419,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         }
         guard let renderState else { return }
         let frame = renderState.0
+        let colorContract = frame.colorProfile.multiPhotoPreviewColorContract
         guard let imageContext,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -1343,7 +1428,11 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
               view.drawableSize.height > 0,
               let textureImage = CIImage(
                   mtlTexture: frame.texture,
-                  options: [.colorSpace: frame.sourceColorSpace]
+                  options: [
+                      .colorSpace: frame.sourceColorSpace,
+                      .toneMapHDRtoSDR:
+                          frame.colorProfile.colorContract.input.dynamicRange == .hdr
+                  ]
               ) else {
             stateLock.withLock {
                 guard let role = views[ObjectIdentifier(view)]?.role else { return }
@@ -1367,7 +1456,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 oriented,
                 item: item,
                 intensity: renderState.3,
-                colorSpace: colorSpace,
+                colorContract: colorContract,
                 preparedCubeData: renderState.2
             ) ?? oriented
         } ?? oriented

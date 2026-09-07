@@ -139,12 +139,17 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(sensor.waitForExistence(timeout: 10))
         sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
+        let panel = app.scrollViews["shotguide.sensorMenu.backWide.panel"]
         let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
         let fps = app.buttons["shotguide.sensorMenu.backWide.fps"]
         let rotation = app.buttons["shotguide.sensorMenu.backWide.rotation"]
+        let sensorSelection = app.buttons["shotguide.sensorMenu.backWide.sensor"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertTrue(panel.isHittable)
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
         XCTAssertTrue(fps.exists)
         XCTAssertTrue(rotation.exists)
+        XCTAssertTrue(sensorSelection.exists)
 
         fps.tap()
         let fpsOption = app.buttons.matching(
@@ -232,6 +237,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideInitialMode",
             "dualAspect",
             "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSensorSelection",
             "-ShotGuideUITestSkipPhotoSave"
         ]
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
@@ -266,6 +272,222 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("SENMENU971-dual-aspect-independent-menus")
     }
 
+    func testDASPCT9071DualAspectPreviewsMeetAndMenusFollowVisibleContent() throws {
+        try XCTSkipUnless(isSimulator, "Dual Aspect 레이아웃은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSensorSelection",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let verticalPreview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.dualAspect.preview.vertical").firstMatch
+        let horizontalPreview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.dualAspect.preview.horizontal").firstMatch
+        let verticalMenu = app.buttons["shotguide.sensorMenu.dualAspect.vertical"]
+        let horizontalMenu = app.buttons["shotguide.sensorMenu.dualAspect.horizontal"]
+        XCTAssertTrue(verticalPreview.waitForExistence(timeout: 15))
+        XCTAssertTrue(horizontalPreview.waitForExistence(timeout: 15))
+        XCTAssertTrue(verticalMenu.waitForExistence(timeout: 15))
+        XCTAssertTrue(horizontalMenu.waitForExistence(timeout: 15))
+
+        func assertMenu(_ menu: XCUIElement, inside preview: XCUIElement) {
+            XCTAssertTrue(menu.isHittable)
+            XCTAssertGreaterThanOrEqual(menu.frame.width, 43)
+            XCTAssertGreaterThanOrEqual(menu.frame.height, 43)
+            XCTAssertTrue(preview.frame.insetBy(dx: -1, dy: -1).contains(menu.frame))
+        }
+
+        assertMenu(verticalMenu, inside: verticalPreview)
+        assertMenu(horizontalMenu, inside: horizontalPreview)
+        XCTAssertLessThan(verticalMenu.frame.midY, horizontalMenu.frame.midY)
+        XCTAssertGreaterThan(
+            horizontalMenu.frame.midY,
+            horizontalPreview.frame.minY + horizontalMenu.frame.height
+        )
+        keepScreenshot("DASPCT9071-dual-aspect-content-menus")
+    }
+
+    func testSENSEL9071SinglePreviewSensorSubmenuSelectsSupportedOption() throws {
+        try XCTSkipUnless(isSimulator, "미리보기 센서 선택은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSensorSelection",
+            "-camera.position",
+            "back"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let viewport = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.single.viewport")
+            .firstMatch
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertTrue(viewport.frame.contains(menu.frame))
+        XCTAssertGreaterThanOrEqual(menu.frame.midX, viewport.frame.midX)
+        XCTAssertGreaterThanOrEqual(menu.frame.midY, viewport.frame.midY)
+
+        let before = menu.value as? String ?? ""
+        let after = selectAlternativeSensorOption(for: menu, from: before)
+        XCTAssertNotNil(after)
+        XCTAssertNotEqual(after, before)
+        keepScreenshot("SENSEL9071-single-preview-sensor-selection")
+    }
+
+    func testSENSEL9071DualPreviewSensorSubmenusStayScoped() throws {
+        try XCTSkipUnless(isSimulator, "듀얼 미리보기 센서 선택은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "dualCapture",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSensorSelection",
+            "-ShotGuideUITestSkipPhotoSave",
+            "-camera.video.dual.back.lensID",
+            "demo-back"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let front = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 15))
+        let menus = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+        ).allElementsBoundByIndex
+        guard let back = menus.first(where: { $0.identifier != front.identifier }) else {
+            XCTFail("두 번째 센서 미리보기 메뉴가 표시되지 않았습니다.")
+            return
+        }
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        front.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let frontSensor = app.buttons["shotguide.sensorMenu.front.sensor"]
+        XCTAssertTrue(frontSensor.waitForExistence(timeout: 5))
+        frontSensor.tap()
+        let frontOption = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.front.sensor.")
+        ).firstMatch
+        XCTAssertTrue(frontOption.waitForExistence(timeout: 5))
+        frontOption.tap()
+
+        let frontBefore = front.value as? String ?? ""
+        let backBefore = back.value as? String ?? ""
+        let backAfter = selectAlternativeSensorOption(for: back, from: backBefore)
+        XCTAssertNotNil(backAfter)
+        XCTAssertNotEqual(backAfter, backBefore)
+        XCTAssertEqual(front.value as? String, frontBefore)
+        keepScreenshot("SENSEL9071-dual-preview-sensor-selection")
+    }
+
+    func testSENSEL9071DualAspectPaneSensorSubmenusStayScopedWhenIndependent() throws {
+        try XCTSkipUnless(isSimulator, "Dual Aspect 센서 선택은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "dualAspect",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideUITestSensorSelection",
+            "-ShotGuideUITestSkipPhotoSave"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let region = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.dualAspect.previewRegion")
+            .firstMatch
+        guard region.waitForExistence(timeout: 10) else {
+            throw XCTSkip("Dual Aspect sensor fixture is unavailable.")
+        }
+        let settings = app.buttons["shotguide.camera.settings"]
+        guard settings.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Dual Aspect settings fixture is unavailable.")
+        }
+        settings.tap()
+        let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
+        guard recordingSettings.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Dual Aspect lens fixture is unavailable.")
+        }
+        recordingSettings.tap()
+        let sourcePolicy = app.buttons["shotguide.dualAspect.sourcePolicy"]
+        guard sourcePolicy.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Dual Aspect source policy fixture is unavailable.")
+        }
+        let policy = sourcePolicy.value as? String
+        app.buttons["Done"].tap()
+        if policy == "sharedSensorCrop" {
+            throw XCTSkip("Dual Aspect fixture uses one shared sensor.")
+        }
+
+        let vertical = app.buttons["shotguide.sensorMenu.dualAspect.vertical"]
+        let horizontal = app.buttons["shotguide.sensorMenu.dualAspect.horizontal"]
+        guard vertical.waitForExistence(timeout: 10), horizontal.waitForExistence(timeout: 10) else {
+            throw XCTSkip("Dual Aspect pane sensor menus are unavailable in this fixture.")
+        }
+        let verticalBefore = vertical.value as? String ?? ""
+        let horizontalBefore = horizontal.value as? String ?? ""
+        let verticalAfter = selectAlternativeSensorOption(for: vertical, from: verticalBefore)
+        XCTAssertNotNil(verticalAfter)
+        XCTAssertNotEqual(verticalAfter, verticalBefore)
+        XCTAssertEqual(horizontal.value as? String, horizontalBefore)
+
+        let horizontalAfter = selectAlternativeSensorOption(for: horizontal, from: horizontalBefore)
+        XCTAssertNotNil(horizontalAfter)
+        XCTAssertNotEqual(horizontalAfter, horizontalBefore)
+        XCTAssertEqual(vertical.value as? String, verticalAfter)
+        keepScreenshot("SENSEL9071-dual-aspect-pane-sensor-selection")
+    }
+
+    func testSENSEL9071MultiPhotoSensorSubmenuSwapsPreviewSensor() throws {
+        try XCTSkipUnless(isSimulator, "Multi Photo 센서 선택은 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideUITestMultiPhotoReliability",
+            "-ShotGuideUITestSensorSelection"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let wide = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.tile.backWide").firstMatch
+        let ultra = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.tile.backUltraWide").firstMatch
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(wide.waitForExistence(timeout: 15))
+        XCTAssertTrue(ultra.waitForExistence(timeout: 10))
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let wideFrame = wide.frame
+        let ultraFrame = ultra.frame
+
+        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let sensor = app.buttons["shotguide.sensorMenu.backWide.sensor"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 5))
+        sensor.tap()
+        let ultraOption = app.buttons["shotguide.sensorMenu.backWide.sensor.demo-ultra"]
+        XCTAssertTrue(ultraOption.waitForExistence(timeout: 5))
+        ultraOption.tap()
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                abs(wide.frame.midX - ultraFrame.midX) <= 2
+                    && abs(wide.frame.midY - ultraFrame.midY) <= 2
+                    && abs(ultra.frame.midX - wideFrame.midX) <= 2
+                    && abs(ultra.frame.midY - wideFrame.midY) <= 2
+            }, object: nil
+        )], timeout: 5), .completed)
+        keepScreenshot("SENSEL9071-multi-photo-sensor-selection")
+    }
+
     func testCAM906B001MultiPhotoSensorPositionSwapPreservesSelection() throws {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestMultiPhotoReliability"]
         launchAndAssertSurface()
@@ -294,6 +516,61 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(ultra.frame.midY, wideFrame.midY, accuracy: 2)
         XCTAssertEqual(selection.value as? String, selectedValue)
         keepScreenshot("CAM906B001-multi-photo-swap")
+    }
+
+    func testPVCTL9071AMultiPhotoControlsAreGroupedInRequestedRegions() throws {
+        try XCTSkipUnless(isSimulator, "Multi Photo 컨트롤 배치는 simulator demo에서 검증합니다.")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "multiPhoto",
+            "-ShotGuideUITestMultiPhotoReliability",
+            "-ShotGuideUITestSensorSelection"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let roles = ["backUltraWide", "backWide", "backTelephoto"]
+        for (index, role) in roles.enumerated() {
+            let tile = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.tile.\(role)").firstMatch
+            let row = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.controls.\(role)").firstMatch
+            let position = app.buttons["shotguide.multi-photo.position.\(role)"]
+            let selection = app.buttons["shotguide.multi-photo.selection.\(role)"]
+            let settings = app.buttons["shotguide.sensorMenu.\(role)"]
+            XCTAssertTrue(tile.waitForExistence(timeout: 15))
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            XCTAssertTrue(position.waitForExistence(timeout: 10))
+            XCTAssertTrue(selection.waitForExistence(timeout: 10))
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            XCTAssertTrue(tile.frame.insetBy(dx: -1, dy: -1).contains(row.frame))
+            XCTAssertEqual(index < 2, row.frame.midY > tile.frame.midY)
+            for control in [position, selection, settings] {
+                XCTAssertGreaterThanOrEqual(control.frame.height, 43)
+                XCTAssertTrue(row.frame.insetBy(dx: -1, dy: -1).contains(control.frame))
+            }
+            settings.tap()
+            let panel = app.scrollViews["shotguide.sensorMenu.\(role).panel"]
+            XCTAssertTrue(panel.waitForExistence(timeout: 5))
+            let resolution = app.buttons["shotguide.sensorMenu.\(role).resolution"]
+            let rotation = app.buttons["shotguide.sensorMenu.\(role).rotation"]
+            XCTAssertTrue(resolution.exists)
+            XCTAssertTrue(rotation.exists)
+            XCTAssertFalse(app.buttons["shotguide.sensorMenu.\(role).fps"].exists)
+            rotation.tap()
+            let option = app.buttons.matching(
+                NSPredicate(
+                    format: "identifier BEGINSWITH %@",
+                    "shotguide.sensorMenu.\(role).rotation."
+                )
+            ).firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            XCTAssertFalse(panel.waitForExistence(timeout: 2))
+        }
+
+        keepScreenshot("PVCTL9071A-multi-photo-grouped-controls")
     }
 
     func testSmokeLaunchShowsCameraSurface() throws {
@@ -2981,9 +3258,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(source.waitForExistence(timeout: 10))
 
         let accessibilityLabels = [
-            "shotguide.dualAspect.vertical.lens": "Vertical Lens",
             "shotguide.dualAspect.vertical.mirror": "Vertical Mirror",
-            "shotguide.dualAspect.horizontal.lens": "Horizontal Lens",
             "shotguide.dualAspect.horizontal.mirror": "Horizontal Mirror"
         ]
         for (identifier, expectedLabel) in accessibilityLabels {
@@ -4564,6 +4839,47 @@ final class ShotGuideUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if let current = element.value as? String, current != previousValue { return current }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return nil
+    }
+
+    private func selectAlternativeSensorOption(
+        for menu: XCUIElement,
+        from previousSummary: String
+    ) -> String? {
+        let menuFrame = menu.frame
+        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let submenu = app.buttons["\(menu.identifier).sensor"]
+        XCTAssertTrue(submenu.waitForExistence(timeout: 5), "센서 하위 메뉴 누락: \(menu.identifier)")
+        submenu.tap()
+
+        let options = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "\(menu.identifier).sensor.")
+        )
+        XCTAssertTrue(
+            waitForElementCount(options, minimum: 2, timeout: 5),
+            "선택 가능한 센서가 2개 미만입니다: \(menu.identifier)"
+        )
+        guard let option = options.allElementsBoundByIndex.first(where: {
+            !$0.label.isEmpty && !previousSummary.contains($0.label)
+        }) else {
+            XCTFail("현재 선택과 다른 센서 옵션이 없습니다: \(menu.identifier)")
+            return nil
+        }
+        option.tap()
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if let replacement = app.buttons.matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+            ).allElementsBoundByIndex.first(where: {
+                $0.frame.width >= 40
+                    && abs($0.frame.midX - menuFrame.midX) <= 3
+                    && abs($0.frame.midY - menuFrame.midY) <= 3
+                    && ($0.value as? String) != previousSummary
+            }) {
+                return replacement.value as? String
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         } while Date() < deadline
         return nil
