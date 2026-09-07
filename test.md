@@ -591,3 +591,16 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Final rerun covers five unified layouts/shared sensor menus, complete overlay document edit/save/restore/remove, and independent pane rotation. Creator keyboard/input and photo-overlay persistence passed ui-r4.
 - Evidence: build/validation/ALLRUN9072/{models-r8,ui-r3,ui-r4,ui-r5}.xcresult and corresponding summary JSON/exit logs.
 - Simulator results do not establish physical sensor capability, color, orientation, focus, saved framing, ProRAW DNG, 5-run performance or 600-second audio/Photos acceptance. The 0.35-second tolerance remains unchanged; no silence insertion. Physical and iPad gates remain in temp.md.
+
+## ALLRUN9072 TestFlight 90703 readback — 2026-09-07 KST
+
+- Source: c3eeed68751e12a8491f3d7ccf13b0880e6e331f, pushed main before archive.
+- Signed archive: ShotGuide 1.0.0 (90703), com.taption.shotguide. Archive, strict/deep codesign, export/upload each exit 0.
+- ASC build: 1600dbb4-ccb7-44f7-9b9d-8adf50b7fd97, VALID / READY_FOR_BETA_TESTING.
+- ShotGuide Internal association HTTP 204; API 73 builds including 90703, one tester.
+- Browser group /groups/6a07ae25-4122-4f8d-b215-16874a39683b/builds visibly shows 1.0.0 (90703), 테스트 중, iOS.
+- Browser group tester page visibly shows one tester and installed 1.0.0 (90702), iPhone 14 Pro and one other device. This is not evidence of 90703 TestFlight-client installation or launch.
+- Group URL: https://appstoreconnect.apple.com/teams/229c124e-7477-462c-b3f0-3180eb81ff25/apps/6804921457/testflight/groups/6a07ae25-4122-4f8d-b215-16874a39683b
+- Known MapLibre/OpenCV missing dSYM warnings are retained in upload.log; upload and ASC processing succeeded.
+- Removed only this run's unused 8.5 GiB DerivedData after no active build/lock/open files. xcresults, logs, release archive, export/distribution evidence and failed recordings retained.
+- Physical sensor/crop/color/focus/max-format/ProRAW, five-run performance, 600-second audio/sync/Photos and iPad gates remain in temp.md.
