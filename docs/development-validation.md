@@ -10,7 +10,9 @@ Requests: `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, 
 - Preview panes maximize the selected output aspect without extra crop. MultiPhoto preserves role-aware sensor exchange, focus and selected format. Preview/output color-space handling and recording interruption recovery use the saved-output path as the contract.
 - `models-r4.xcresult`: 141 passed, 0 failed, 0 skipped, exit 0. `ui-r7.xcresult`: 9 passed, 0 failed, 0 skipped, exit 0.
 - iPhone XCTest `iphone-r1.xcresult` stopped at device preflight because the iPhone 14 Pro was locked: 0 passed, 1 runner failure, 0 skipped, test body 0, exit 73. This does not establish physical orientation, color, focus, 600-second recording, or TestFlight-client installation.
-- The TestFlight release, `ShotGuide Internal` association, browser tester readback, and iPhone client installation are performed only after the validated source is committed and pushed. Their final evidence is appended to `test.md` and this snapshot after live readback.
+- Release source `main@a927ecf94c871030f9c344d132b172d797eb0d9f` produced `ShotGuide 1.0.0 (90701)` at `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-07/ShotGuide-build90701-REL907TF01.xcarchive`. Archive and deep strict code signing passed; Xcode reported upload and export success. MapLibre/OpenCV dSYM upload warnings remain non-blocking for this processed build.
+- ASC build `b2dc5d80-291e-4d1c-9cd0-b6e232af426b` is `VALID`. `ShotGuide Internal` association returned 204; API and browser readback show 71 group builds, build 90701 in testing, and one tester installed on 90701.
+- The iPhone 14 Pro TestFlight client installed `ShotGuide 1.0.0 (90701)` and launched PID 3880 to the Photos access screen. Privacy access was not granted automatically. The separate physical XCTest retry failed before all test bodies because ScreenSharingKit could not approve UI-test authentication: 0 passed, 1 runner failure, 0 skipped, exit 65.
 
 ## Canonical handoff snapshot — HAND905A01
 

@@ -1,7 +1,7 @@
 # ShotGuide 새 채팅 인계 프로토콜
 
-- 인계 ID: `HAND905A01`
-- 갱신일: 2026-09-05 KST
+- 인계 ID: `REL907TF01`
+- 갱신일: 2026-09-07 KST
 - 작업 위치: `/Users/u_mo_c/Documents/taption cam`
 - 목적: 새 채팅이 오래된 문서 상태를 추정하지 않고 현재 `main`, 구현 큐, 실기기 gate, TestFlight 상태를 안전하게 이어받는다.
 
@@ -27,15 +27,14 @@
 
 ## 2. 현재 기준선
 
-- 이 인계 문서 작성 직전 `main == origin/main == 0e2543a5e7286f400bc2ecf6c1e87434800b24fd`, 단일 worktree, clean이었다.
+- release source는 `main == origin/main == a927ecf94c871030f9c344d132b172d797eb0d9f`, 단일 worktree였다. 이 문서 evidence commit은 live readback으로 확인한다.
 - 이 문서의 최종 커밋 SHA는 문서 안에 자기 자신을 기록할 수 없으므로 새 채팅에서 반드시 live readback한다.
-- build 72의 archive source는 `7369932d448debec7a3099505041546b72f26d36`이고, 통합 구현 commit은 `a16aa07`이다.
-- 현재 릴리스는 `ShotGuide 1.0.0 (72)`이다.
-- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-05/ShotGuide-build72-TFREL90514.xcarchive`
-- ASC build/delivery ID: `a939050d-6a0b-4768-838c-271d0df8539c`
-- 처리 상태: `VALID`, `APP_STORE_ELIGIBLE`, `READY_FOR_BETA_TESTING`
-- `ShotGuide Internal`: association POST `204`; API·브라우저에서 build 72 `테스트 중`, 그룹 빌드 `66`, 내부 테스터 `1` 확인.
-- 테스터 화면의 실제 설치본은 build 70이었다. build 72 TestFlight-client 설치·launch·touch·render는 완료로 주장하지 않는다.
+- build 90701의 archive source와 통합 구현 commit은 `a927ecf94c871030f9c344d132b172d797eb0d9f`이다.
+- 현재 릴리스는 `ShotGuide 1.0.0 (90701)`이다.
+- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-07/ShotGuide-build90701-REL907TF01.xcarchive`
+- ASC build ID: `b2dc5d80-291e-4d1c-9cd0-b6e232af426b`; 처리 상태 `VALID`.
+- `ShotGuide Internal`: association POST `204`; API·브라우저에서 build 90701 `테스트 중`, 그룹 빌드 `71`, 내부 테스터 `1` 확인.
+- 테스터 화면과 iPhone readback 모두 설치본 `1.0.0 (90701)`을 확인했고 앱 PID 3880 실행까지 통과했다. Photos 권한과 카메라 실물 검증은 별도 gate다.
 - MapLibre/OpenCV dSYM 경고가 있었지만 Xcode upload와 export는 성공했고 ASC processing은 `VALID`이다.
 
 ## 3. 진실의 원본
@@ -46,6 +45,8 @@
 - `NEXT_CHAT_PROMPT.md`: 작업 재개 절차다. 구체적인 pass/fail 수치가 충돌하면 `test.md`와 live readback을 우선한다.
 
 ## 4. 현재 구현 큐
+
+`temp.md`의 live queue에는 `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`의 실기기 방향·색상·저장·성능·600초 녹화 gate가 남아 있다. 아래 iPad·UI Automation gate도 그대로 보존한다.
 
 ### `DUSET90501`
 
@@ -60,9 +61,12 @@
 - iPhone을 유선 연결하고 잠금 해제·승인 상태에서 smoke부터 실행한 뒤 sensor, whole-mode, LUT, orientation, save matrix를 순서대로 재실행한다.
 - 기기 암호는 원격으로 요청하거나 대신 입력하지 않는다.
 
-우선순위는 `DUSET90501` iPad 재검증 후 `XCURE90501` iPhone 유선 matrix다. 대표님의 새 요청이 들어오면 같은 규칙으로 `temp.md`에 새 10자리 ID를 먼저 추가한다.
+우선순위는 iPhone 유선 UI Automation 복구, 실제 방향·색상·저장·600초 검증, `DUSET90501` iPad 재검증 순이다. 대표님의 새 요청이 들어오면 같은 규칙으로 `temp.md`에 새 10자리 ID를 먼저 추가한다.
 
 ## 5. 최근 구현 범위
+
+- 센서 미리보기별 Resolution/FPS/Rotation 메뉴, HD 이하 펼치기, 저장 출력과 동일한 센서 회전·색공간, 선택 비율 최대 내접 미리보기.
+- MultiPhoto 역할 기반 위치 교환·포맷 저장, Dual Aspect 실제 pane 메뉴, Time-lapse 잔여 회전과 중단 녹화 Photos journal 복구.
 
 - 전체화면 preview·영문 mode rail·셔터 내부 선택 모드 표시와 time-lapse/slow-motion ruler 분리.
 - Creator 편집 포커스·키보드 복귀, 마이크 준비·waveform, 앱 버전·빌드 번호 로그.
