@@ -1,5 +1,12 @@
 # ShotGuide physical-device validation ledger
 
+## 2026-09-07 REL907TF02 main integration and TestFlight 90702
+
+- Release source `main@5f79a4b6d234e2a09d0619b7c0719f8d2b53aa47` was pushed before archiving. Fresh iPhone 17 Pro Simulator model regressions passed **8 / 8** and UI regressions passed **12 / 12**, each with **0 failed / 0 skipped** and xcodebuild exit **0**; retained results are `build/validation/REL907TF02/models-r1.xcresult` and `ui-r1.xcresult`.
+- Release archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-07/ShotGuide-build90702-REL907TF02.xcarchive` reads back `ShotGuide 1.0.0 (90702)` and passed deep strict code-sign verification. Export and TestFlight upload succeeded; MapLibre/OpenCV dSYM warnings did not block processing.
+- ASC build `c1260dbf-54fc-4f37-b5ad-21813b6f23d9` reached `VALID`. `ShotGuide Internal` association returned HTTP **204**; API readback shows **72** group builds and **1** tester.
+- ASC browser readback shows build 90702 as `제출 준비 완료` in the iOS build list and `1.0.0 (90702)` as `테스트 중` in the Internal group build tab. The tester screen exposes the group and one tester, whose installed TestFlight client remains build 90701 on iPhone 14 Pro. Therefore build 90702 client installation/launch and physical sensor, focus, color and saved-output checks remain separate gates.
+
 ## 2026-09-07 MPLUT9071B Multi Photo LUT and HDR color parity
 
 - Root cause: Multi Photo read every Metal texture through a fixed Display P3 interpretation, while the single-camera and Dual Aspect paths preserve each frame's primaries, transfer function and HDR range. The LUT was invoked, but HLG/PQ frames could therefore look washed out or weakly graded.

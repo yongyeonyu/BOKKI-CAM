@@ -1,7 +1,15 @@
 # ShotGuide development validation
 
 Updated: 2026-09-07 KST
-Requests: `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF01`, `DUSET90501`, `XCURE90501`
+Requests: `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`, `REL907TF02`, `REL907TF01`, `DUSET90501`, `XCURE90501`
+
+## Current integration snapshot — REL907TF02
+
+- Release source `main@5f79a4b6d234e2a09d0619b7c0719f8d2b53aa47` contains the integrated per-preview sensor controls and was pushed to `origin/main` before archiving.
+- Fresh release-candidate Simulator regressions passed with xcodebuild exit 0: `models-r1.xcresult` executed 8 tests with 8 passed, 0 failed and 0 skipped; `ui-r1.xcresult` executed 12 tests with 12 passed, 0 failed and 0 skipped.
+- The Release archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-07/ShotGuide-build90702-REL907TF02.xcarchive` reads back `ShotGuide 1.0.0 (90702)` and passed `codesign --verify --deep --strict`. Xcode export/upload succeeded. MapLibre/OpenCV dSYM upload warnings remain non-blocking for this processed build.
+- ASC build `c1260dbf-54fc-4f37-b5ad-21813b6f23d9` reached `VALID`; association with `ShotGuide Internal` returned HTTP 204. API readback shows 72 group builds and one tester.
+- ASC browser readback shows build 90702 as `제출 준비 완료` in the iOS build list and `1.0.0 (90702)` as `테스트 중` in the Internal group build tab. The tester page shows one tester, while that tester's installed client remains `1.0.0 (90701)` on iPhone 14 Pro; 90702 TestFlight-client installation, launch, touch and physical sensor/save validation are not claimed.
 
 ## Current integration snapshot — REL907TF01
 
