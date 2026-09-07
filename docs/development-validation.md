@@ -234,3 +234,8 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 - Model coverage: immediate transition stop and background cancellation, restart, LUT selection, zoom and mode acceptance; actual service angle selection with nil/0/90/180/270 overrides and locked orientation; residual transforms, mirrored buffers, asymmetric LUT pixels and focus mapping. Controller lifecycle test runs with -ShotGuideCameraDemo in generated xctestrun TestTargets.CommandLineArguments; without that argument it explicitly skips. No production test hook added.
 - UI coverage: warm LUT and identity, home/resume, capture idle, 1x/2x selected state, Photo/Portrait mode readback. Simulator UI does not validate physical sensor pixels or actual lens switching.
 - Device follow-up: verify Photo LUT on/off with blue object above/yellow below, portrait/both landscapes, manual rotation, focus and saved photo; background during mode transition then mode/zoom taps. Separate Photos permission failures in the log remain outside this defect. No new TestFlight upload or device installation was performed for this fix.
+## PHLUT9071A iPhone developer install — 2026-09-07
+
+- `main@a2c4c2046454a0c18e4abe20f600c991f784e3c1` was signed and installed directly on the paired iPhone 14 Pro as `ShotGuide 1.0.0 (90704)`.
+- Code signing, install and launch exited 0. CoreDevice readback returned `builtByDeveloper=true`; the running ShotGuide process was PID `7097`.
+- This is a developer install, not a TestFlight-client install. Physical LUT orientation and touch behavior remain separate user checks.

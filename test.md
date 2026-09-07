@@ -615,3 +615,9 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Model coverage: immediate transition stop and background cancellation, restart, LUT selection, zoom and mode acceptance; actual service angle selection with nil/0/90/180/270 overrides and locked orientation; residual transforms, mirrored buffers, asymmetric LUT pixels and focus mapping. Controller lifecycle test runs with -ShotGuideCameraDemo in generated xctestrun TestTargets.CommandLineArguments; without that argument it explicitly skips. No production test hook added.
 - UI coverage: warm LUT and identity, home/resume, capture idle, 1x/2x selected state, Photo/Portrait mode readback. Simulator UI does not validate physical sensor pixels or actual lens switching.
 - Device follow-up: verify Photo LUT on/off with blue object above/yellow below, portrait/both landscapes, manual rotation, focus and saved photo; background during mode transition then mode/zoom taps. Separate Photos permission failures in the log remain outside this defect. No new TestFlight upload or device installation was performed for this fix.
+## PHLUT9071A iPhone developer install — 2026-09-07
+
+- Source `main@a2c4c2046454a0c18e4abe20f600c991f784e3c1` built successfully for iPhone 14 Pro as `ShotGuide 1.0.0 (90704)`.
+- Deep/strict code-sign verification, CoreDevice install, installed-app readback and launch all exited 0.
+- Device readback: `com.taption.shotguide`, build `90704`, `builtByDeveloper=true`; launched app PID `7097` and controls extension PID `7088`.
+- Evidence: `build/validation/PHLUT9071A/device-90704/`. This proves developer installation and launch only; physical LUT orientation, zoom touch, mode switching and saved-photo comparison still require on-device interaction.
