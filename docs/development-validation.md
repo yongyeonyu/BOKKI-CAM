@@ -287,3 +287,9 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 - PANFIX0908: only successfully appended panorama frames enter retained stitching state; the single-frame fallback is rejected. Real sweep/stitch quality remains a physical gate.
 - Bottom capture bar and zoom strip moved down 6 pt; Layout/GPS bar positions retained. HUD single/double tap recognition uses exclusive ordering so double tap enters edit mode.
 - Validation and delivery evidence are recorded in test.md under ALLNEW0908. Long-duration recording/performance, iPad and TestFlight are excluded from this delivery.
+
+### ALLNEW0908 developer delivery
+- Source main ca8c2ec9dd92508e3a440160428b04e6bbda31a2 pushed before final Debug build; final-build.exit=0, strict/deep codesign exit 0.
+- iPhone 14 Pro developer install exit 0; installed-app readback com.taption.shotguide, 1.0.0 (90802), builtByDeveloper=true. Normal launch with no test arguments succeeded, PID 11431. Evidence: build/validation/ALLNEW0908/{install-source.txt,final-build.log,codesign.log,built-app.json,install.json,apps.json,launch.json}.
+- Delivery record is a documentation-only follow-up commit; installed executable source remains ca8c2ec. TestFlight not uploaded. Simulator model skips are physical 4K60 capability and a lifecycle test requiring a separate demo-host argument; neither is reported as passed in this run.
+- Failed captures, logs, xcresult and validation media preserved. Shared DerivedData retained because it is used by the common build/test workflow; no unrelated files or user Trash removed.

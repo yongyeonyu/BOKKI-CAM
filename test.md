@@ -731,3 +731,9 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - All xcresult bundles, original failure logs and screenshots retained under build/validation/ALLNEW0908.
 - Final models-delivery.xcresult: total 223 / passed 221 / failed 0 / skipped 2, exit 0. Includes shared portrait depth-mask pixel comparison after all production edits. Two environment-dependent tests explicitly skipped; not counted as passes.
 - Final physical device-menu-final.xcresult: total 1 / passed 1 / failed 0 / skipped 0, exit 0. Verifies HD under More…, FHD/intermediate/native maximum choices, HD selected readback and restoring the prior resolution. Combined final selected physical checks: four distinct tests passed, zero outstanding failures; initial failed bundle preserved separately.
+
+### ALLNEW0908 developer delivery
+- Source main ca8c2ec9dd92508e3a440160428b04e6bbda31a2 pushed before final Debug build; final-build.exit=0, strict/deep codesign exit 0.
+- iPhone 14 Pro developer install exit 0; installed-app readback com.taption.shotguide, 1.0.0 (90802), builtByDeveloper=true. Normal launch with no test arguments succeeded, PID 11431. Evidence: build/validation/ALLNEW0908/{install-source.txt,final-build.log,codesign.log,built-app.json,install.json,apps.json,launch.json}.
+- Delivery record is a documentation-only follow-up commit; installed executable source remains ca8c2ec. TestFlight not uploaded. Simulator model skips are physical 4K60 capability and a lifecycle test requiring a separate demo-host argument; neither is reported as passed in this run.
+- Failed captures, logs, xcresult and validation media preserved. Shared DerivedData retained because it is used by the common build/test workflow; no unrelated files or user Trash removed.
