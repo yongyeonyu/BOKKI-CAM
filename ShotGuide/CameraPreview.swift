@@ -24,6 +24,13 @@ struct CameraPreviewProcessingCadence: Equatable {
     let maximumFramesPerSecond: Double
     let analysisSampleStride: Int
     let segmentationSampleStride: Int
+    var maximumDrawableDimension: CGFloat? = nil
+
+    func drawableSize(bounds: CGSize, scale: CGFloat) -> CGSize {
+        let native = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let factor = min(1, (maximumDrawableDimension ?? max(native.width, native.height)) / max(1, max(native.width, native.height)))
+        return CGSize(width: max(1, (native.width * factor).rounded(.down)), height: max(1, (native.height * factor).rounded(.down)))
+    }
 
     var minimumFrameInterval: TimeInterval {
         1 / max(1, maximumFramesPerSecond)
@@ -56,26 +63,26 @@ struct CameraPreviewProcessingCadence: Equatable {
             CameraPreviewProcessingCadence(
                 maximumFramesPerSecond: 10,
                 analysisSampleStride: 10,
-                segmentationSampleStride: 20
+                segmentationSampleStride: 20, maximumDrawableDimension: 720
             )
         case .serious:
             CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 15,
-                analysisSampleStride: 6,
-                segmentationSampleStride: 15
+                maximumFramesPerSecond: 24,
+                analysisSampleStride: 12,
+                segmentationSampleStride: 24, maximumDrawableDimension: 960
             )
         case .fair:
             CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 20,
-                analysisSampleStride: 5,
-                segmentationSampleStride: 10
+                maximumFramesPerSecond: 30,
+                analysisSampleStride: 8,
+                segmentationSampleStride: 15, maximumDrawableDimension: 1440
             )
         case .nominal:
             lowPowerMode
                 ? CameraPreviewProcessingCadence(
                     maximumFramesPerSecond: 20,
                     analysisSampleStride: 5,
-                    segmentationSampleStride: 10
+                    segmentationSampleStride: 10, maximumDrawableDimension: 1280
                 )
                 : CameraPreviewProcessingCadence(
                     maximumFramesPerSecond: 30,
@@ -2120,7 +2127,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         (metalView.layer as? CAMetalLayer)?.colorspace = colorSpace
         metalView.enableSetNeedsDisplay = true
         metalView.isPaused = true
-        metalView.autoResizeDrawable = true
+        metalView.autoResizeDrawable = false
         metalView.delegate = self
         addSubview(metalView)
     }
@@ -2134,6 +2141,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         metalView.frame = bounds
+        metalView.setNeedsDisplay()
     }
 
     func configure(
@@ -2464,6 +2472,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             (view.layer as? CAMetalLayer)?.colorspace = isHDR ? hdrColorSpace : colorSpace
             (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = isHDR
         }
+        let cadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        let drawableSize = cadence.drawableSize(bounds: view.bounds.size, scale: view.contentScaleFactor)
+        if view.drawableSize != drawableSize { view.drawableSize = drawableSize }
         let drawable = view.currentDrawable
         let commandBuffer = commandQueue?.makeCommandBuffer()
         guard let source,
@@ -2887,6 +2901,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         metalView.colorPixelFormat = .bgra8Unorm_srgb
         metalView.enableSetNeedsDisplay = true
         metalView.isPaused = true
+        metalView.autoResizeDrawable = false
         metalView.delegate = self
         addSubview(metalView)
 
@@ -2930,6 +2945,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         metalView.frame = AVMakeRect(aspectRatio: CGSize(width: visibleAspectRatio, height: 1), insideRect: bounds)
+        metalView.setNeedsDisplay()
         metalView.clipsToBounds = true
         let histogramFrame = CGRect(x: 18, y: 106, width: 144, height: 64)
         histogramBackdrop.frame = histogramFrame
@@ -3111,6 +3127,12 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         let zebraEnabled = zebraEnabled
         let focusPeakingEnabled = focusPeakingEnabled
         stateLock.unlock()
+        let cadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        let drawableSize = cadence.drawableSize(bounds: view.bounds.size, scale: view.contentScaleFactor)
+        if view.drawableSize != drawableSize { view.drawableSize = drawableSize }
         guard zebraEnabled || focusPeakingEnabled,
               let context,
               let commandQueue,

@@ -1553,8 +1553,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applyPreviewFrameDeliveryPolicy(for configuration: ShotGuideCaptureSettings) {
-        let compositionPreviewEnabled = configuration.mode == .multiPhoto
-            && configuration.multiCamProcessingMode == .softwareAndHardware
+        // No composition card is displayed; per-sensor previews and capture remain active.
+        let compositionPreviewEnabled = false
         multiPhotoCaptureService.setCompositionPreviewEnabled(compositionPreviewEnabled)
         if !compositionPreviewEnabled,
            (multiPhotoCompositionPreviewState != "disabled"

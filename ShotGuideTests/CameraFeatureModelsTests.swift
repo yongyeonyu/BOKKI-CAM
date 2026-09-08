@@ -709,10 +709,19 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
 
         XCTAssertEqual(nominal.maximumFramesPerSecond, 30)
-        XCTAssertEqual(lowPower, fair)
-        XCTAssertEqual(fair.maximumFramesPerSecond, 20)
-        XCTAssertEqual(serious.maximumFramesPerSecond, 15)
+        XCTAssertEqual(lowPower.maximumFramesPerSecond, 20)
+        XCTAssertEqual(fair.maximumFramesPerSecond, 30)
+        XCTAssertEqual(serious.maximumFramesPerSecond, 24)
         XCTAssertEqual(critical.maximumFramesPerSecond, 10)
+        let bounds = CGSize(width: 393, height: 852)
+        let hotSize = serious.drawableSize(bounds: bounds, scale: 3)
+        XCTAssertEqual(hotSize.height, 960)
+        XCTAssertEqual(hotSize.width / hotSize.height, bounds.width / bounds.height, accuracy: 0.002)
+        let normalSize = nominal.drawableSize(bounds: bounds, scale: 3)
+        XCTAssertLessThan(hotSize.width * hotSize.height * serious.maximumFramesPerSecond,
+                          normalSize.width * normalSize.height * nominal.maximumFramesPerSecond)
+        XCTAssertLessThanOrEqual(serious.maximumFramesPerSecond / Double(serious.segmentationSampleStride), 1)
+
         XCTAssertGreaterThan(critical.analysisSampleStride, nominal.analysisSampleStride)
         XCTAssertGreaterThan(critical.segmentationSampleStride, nominal.segmentationSampleStride)
         var nextEligibleUptime: TimeInterval?
@@ -738,7 +747,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 count += 1
             }
         }
-        XCTAssertTrue((20...21).contains(acceptedAtThirtyFPS))
+        XCTAssertTrue((30...31).contains(acceptedAtThirtyFPS))
     }
 
     func testIdlePreviewFrameRateCapsHighSpeedCaptureUntilRecordingStarts() {

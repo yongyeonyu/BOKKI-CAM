@@ -757,3 +757,12 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Device build, strict codesign, install and normal launch succeeded; installed 1.0.0 (90805) read back. On-device visual spacing remains user confirmation.
 - Follow-up geometry review identified possible flip touch-target overlap at 72 pt. Final bottom margin is 104 pt (76 pt lower than original), preserving clearance; supersedes interim 90805 placement. Final version 90806.
 - Final 90806 device build, strict codesign, install, installed-version readback and normal launch passed; final-*.log/json retained.
+
+## THMPRE0908 — thermal preview workload
+- Evidence: prior 90803 physical log (MCROT0908A/camera-latest.jsonl), 220 serious-state LUT samples: GPU median1.19ms/worst2.22ms, CPU encode median0.12ms/worst0.49ms, policy cap15fps, input-to-completion median64.08ms/worst125.76ms. This is not a controlled before/after benchmark. Current fresh log transfer failed with CoreDevice socket timeout; partial before.jsonl is not used as evidence.
+- Removed continued generation of the invisible MultiPhoto supplementary composition preview. Sensor previews and captured composition stay active.
+- LUT drawable now uses an aspect-preserving pixel budget before rendering: fair1440px/30fps, serious960px/24fps, critical720px/10fps; nominal full display resolution/30fps, low-power1280px/20fps. Export dimensions unchanged. Analysis and segmentation work per second do not increase; critical resource protection and backpressure remain. Reduced display pixel count is the quality tradeoff.
+- Regression checks cadence thresholds, drawable aspect ratio and hot pixel-per-second budget. Actual sustained thermal smoothness and battery/temperature comparison require physical measurement; no claim of matching Apple's private camera pipeline or zero thermal slowdown.
+- Evidence: build/validation/THMPRE0908.
+- Analysis (zebra/focus) overlay also uses the same bounded drawable. Full sensor-buffer copying remains a known cost shared with other consumers; not changed without separate capture-consumer validation.
+- Initial model test failed because an older assertion still required fair cadence20fps; updated to the new30fps target. Final models-final.xcresult: total1/passed1/failed0/skipped0, exit0. No sustained thermal performance PASS inferred from this model test.
