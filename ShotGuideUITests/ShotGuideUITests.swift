@@ -264,6 +264,12 @@ final class ShotGuideUITests: XCTestCase {
             predicate: NSPredicate(format: "value ENDSWITH %@", "90°"), object: sensor
         )], timeout: 5), .completed)
         keepScreenshot("APPREF0908-photo-completion-rotation")
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation.auto"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value ENDSWITH %@", "Auto"), object: sensor
+        )], timeout: 5), .completed)
     }
 
     func testSENMENU971PhotoHidesFPSAndRotationChangesPreviewAspect() throws {
