@@ -1944,7 +1944,7 @@ struct CameraControlsView: View {
     }
 
     private var bottomControlsVerticalOffset: CGFloat {
-        CameraUIControlMetrics.bottomControlsVerticalOffset + 6
+        CameraUIControlMetrics.bottomControlsVerticalOffset + 14
     }
 
     private var bottomBar: some View {

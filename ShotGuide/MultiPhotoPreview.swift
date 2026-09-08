@@ -203,10 +203,6 @@ struct MultiPhotoPreview: View {
             }
         }
         .background(Color.black)
-        .overlay(alignment: .bottomTrailing) {
-            compositionPreviewCard
-                .padding(14)
-        }
         .onAppear {
             previewInstanceID = UUID()
             recordPreviewEvent("multi_photo_ui_preview_appeared")
@@ -233,65 +229,6 @@ struct MultiPhotoPreview: View {
             .map(\.rawValue)
             .joined(separator: ",")
         return "\(policy);live=\(live);cached=\(cached);rotating=\(rotating);refreshing=\(refreshing);composition=\(compositionPreviewState);surfaces=\(persistent);\(surfaces.reliabilityValue)"
-    }
-
-    @ViewBuilder
-    private var compositionPreviewCard: some View {
-        if compositionPreviewState != "disabled" {
-            ZStack(alignment: .topLeading) {
-                if let compositionPreviewImage {
-                    Image(uiImage: compositionPreviewImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 176, height: 118)
-                        .clipped()
-                } else {
-                    Color.black.opacity(0.82)
-                        .frame(width: 176, height: 118)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(compositionFOVTitle)
-                        .font(.caption2.weight(.bold))
-                    Text(compositionPreviewStateTitle)
-                        .font(.caption2)
-                        .lineLimit(2)
-                }
-                .foregroundStyle(.white)
-                .padding(8)
-                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-                .padding(6)
-            }
-            .frame(width: 176, height: 118)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(.white.opacity(0.36), lineWidth: 1)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Multi-camera composition preview")
-            .accessibilityValue("\(compositionFOVTitle), \(compositionPreviewStateTitle)")
-        }
-    }
-
-    private var compositionFOVTitle: String {
-        switch compositionFOV {
-        case .ultraWide: "0.5x composition"
-        case .wide: "1x composition"
-        case .telephoto: "3x composition"
-        }
-    }
-
-    private var compositionPreviewStateTitle: String {
-        switch compositionPreviewState {
-        case "ready": "Live composition"
-        case "processing": "Updating composition"
-        case "cached_or_rotating": "Waiting: camera switching"
-        case "stale_pts": "Waiting: timestamp expired"
-        case "generation_mismatch": "Waiting: generation mismatch"
-        case "throttled_thermal_or_memory": "Limited: device protection"
-        case "composition_failed": "Composition failed: keeping original"
-        default: "Waiting for composition"
-        }
     }
 
     private var displayedRoles: [MultiCameraRole] {

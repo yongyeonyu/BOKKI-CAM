@@ -737,3 +737,9 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - iPhone 14 Pro developer install exit 0; installed-app readback com.taption.shotguide, 1.0.0 (90802), builtByDeveloper=true. Normal launch with no test arguments succeeded, PID 11431. Evidence: build/validation/ALLNEW0908/{install-source.txt,final-build.log,codesign.log,built-app.json,install.json,apps.json,launch.json}.
 - Delivery record is a documentation-only follow-up commit; installed executable source remains ca8c2ec. TestFlight not uploaded. Simulator model skips are physical 4K60 capability and a lifecycle test requiring a separate demo-host argument; neither is reported as passed in this run.
 - Failed captures, logs, xcresult and validation media preserved. Shared DerivedData retained because it is used by the common build/test workflow; no unrelated files or user Trash removed.
+
+## BOTUI0908A — remove overlapping composition card and lower capture bar
+- The bottom-right Live composition card was an additional MultiPhoto software-composition preview, not a fourth physical sensor. Removed its visual overlay and dead card view; composition generation, capture/save and diagnostic state remain unchanged. Custom Layout control remains available.
+- Lowered the complete capture/album/mode/flip bar and zoom group by another 8 pt (+14 relative to shared metric, previously +6), preserving relative button positions and touch sizes. Version 1.0.0 (90803).
+- Validation: device build and installation evidence in build/validation/BOTUI0908A. This small visual change does not add new XCTest claims; final layout perception on device remains user confirmation.
+- Device build exit 0, strict/deep codesign exit 0, developer install exit 0; installed 1.0.0 (90803) read back and normal launch succeeded. No TestFlight upload.
