@@ -296,6 +296,8 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 
 ## MPFIX0909A — MultiPhoto resolution and preview
 
+Released through TestFlight Internal as 1.0.0 (90901), source main 2e995be. Archive/signature/upload succeeded; ASC VALID and ShotGuide Internal API plus browser build/tester readback completed. Client installed version observed on the tester page remains 90703. Detailed evidence and residual physical color gate are in test.md (TFREL0909A).
+
 MultiPhoto capability choices come from eligible MultiCam formats, rather than the currently active preview format. Capture selects an original photo size with enough pixels and a matching aspect ratio; a warmed capture graph is reused only when its active format can satisfy the new request. Unsupported saved selections are reconciled and persisted. Composition output uses its reference sensor's selection.
 
 The preview receives each sensor's selected photo aspect ratio; its Metal content, framing grid and focus coordinates share the same fitted bounds. Pixel-count changes within one aspect ratio do not change the field of view. Core Image imports the original pixel buffer using its attachments, then applies the sensor display transform once. LUT processing retains the Display-P3 SDR output contract. Physical photo/preview color comparison remains distinct from synthetic pixel regression.

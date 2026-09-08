@@ -869,6 +869,14 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - iPhone 14 Pro XCTest: **2 executed / 2 passed / 0 failed / 0 skipped**, exit **0** (`device-r2.xcresult`, `device-r2.log`, `device-r2.exit`, `device-summary.json`). The selected 1920×1440 and 2560×1920 both matched actual Photos asset readback; five layouts retained settings/sensor menu interaction. Test configuration is named Simulator Smoke, but xcresult device platform is iOS and model is iPhone 14 Pro, with no demo argument on device. Physical visual color/field-of-view equivalence across all sensors remains pending.
 - Current source was installed by the device test run; normal launch without test arguments succeeded afterward (devicectl exit 0, PID 17173, `launch.json`). No commit/push or TestFlight upload in this repair run.
 
+## TFREL0909A — TestFlight Internal 90901
+
+- Source main `2e995be744766e9ac1925606b51f37dae77db3ac` pushed and clean before archive. Existing focused regression: 6 simulator and 2 iPhone tests passed; Luna xHigh review found no confirmed high-severity regression after checking sequential budget fallback.
+- Release `1.0.0 (90901)` archive, strict/deep codesign and export/upload all exit **0**. Archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-09/ShotGuide-build90901-TFREL0909A.xcarchive`. Existing MapLibre/OpenCV missing dSYM warnings retained in upload.log.
+- ASC build `267c73db-bdfb-4ddf-bcc7-5b5e297c44e0`: **VALID / READY_FOR_BETA_TESTING**. ShotGuide Internal association POST **204**; API readback **74 builds**, including 90901, **1 tester**.
+- Browser group page showed **1.0.0 (90901), 테스트 중**; tester page showed one internal tester with installed **90703**. 90901 TestFlight-client installation was not performed. All-sensor physical visual color comparison remains in temp.md.
+- Evidence preserved in `build/validation/TFREL0909A/`; archive, prior xcresults, logs and shared DerivedData retained. No unrelated files deleted. Delivery documentation is a separate follow-up commit; binary source remains 2e995be.
+
 ## MCCOL0910A — Multi Camera preview/photo color contract
 
 - Cause: video profile HDR output was selected for live preview while still-photo LUT processing uses SDR Display-P3.
