@@ -294,6 +294,12 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 - Delivery record is a documentation-only follow-up commit; installed executable source remains ca8c2ec. TestFlight not uploaded. Simulator model skips are physical 4K60 capability and a lifecycle test requiring a separate demo-host argument; neither is reported as passed in this run.
 - Failed captures, logs, xcresult and validation media preserved. Shared DerivedData retained because it is used by the common build/test workflow; no unrelated files or user Trash removed.
 
+## MPFIX0909A — MultiPhoto resolution and preview
+
+MultiPhoto capability choices come from eligible MultiCam formats, rather than the currently active preview format. Capture selects an original photo size with enough pixels and a matching aspect ratio; a warmed capture graph is reused only when its active format can satisfy the new request. Unsupported saved selections are reconciled and persisted. Composition output uses its reference sensor's selection.
+
+The preview receives each sensor's selected photo aspect ratio; its Metal content, framing grid and focus coordinates share the same fitted bounds. Pixel-count changes within one aspect ratio do not change the field of view. Core Image imports the original pixel buffer using its attachments, then applies the sensor display transform once. LUT processing retains the Display-P3 SDR output contract. Physical photo/preview color comparison remains distinct from synthetic pixel regression.
+
 ## TMPRUN0908 queue reconciliation
 The September 8 full-queue run treats previous implementation drafts as history and tracks only remaining verification. Full View/Landscape Source and preview-only Custom remain authoritative. Long recording and repeated thermal/performance measurements were explicitly deferred by the user. Simulator menu checks cover interaction state, not physical sensor/color/Photos recovery quality. Evidence and final test counts are in test.md under TMPRUN0908.
 

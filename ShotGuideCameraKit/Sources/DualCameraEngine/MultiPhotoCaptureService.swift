@@ -417,12 +417,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     public func supportedPhotoDimensions(for role: MultiCameraRole) -> [MultiPhotoDimensions] {
         var dimensions: [MultiPhotoDimensions] = []
         for device in makeDiscoverySession().devices where self.role(for: device) == role {
-            for dimension in device.activeFormat.supportedMaxPhotoDimensions
-                where dimension.width > 0 && dimension.height > 0 {
-                dimensions.append(MultiPhotoDimensions(
-                    width: Int(dimension.width),
-                    height: Int(dimension.height)
-                ))
+            for format in sustainableFormats(for: device) {
+                for dimension in format.supportedMaxPhotoDimensions
+                    where dimension.width > 0 && dimension.height > 0 {
+                    dimensions.append(MultiPhotoDimensions(
+                        width: Int(dimension.width),
+                        height: Int(dimension.height)
+                    ))
+                }
             }
         }
         return Self.photoOutputDimensions(native: dimensions)
@@ -4023,7 +4025,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                 deviceID: deviceID
                             )
                         }
-                        try self.setSustainableFormat(on: device, preferLowestCost: false)
+                        try self.setSustainableFormat(
+                            on: device,
+                            role: role,
+                            preferLowestCost: false,
+                            requested: self.previewRequestedPhotoDimensions
+                        )
                         let input = try AVCaptureDeviceInput(device: device)
                         guard self.session.canAddInput(input) else {
                             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
@@ -4117,6 +4124,14 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
                 let matches = zip(self.configuredOutputs.indices, self.configuredOutputs).allSatisfy {
                     index, configured in
+                    if let requested = self.requestedPhotoDimensionsByRole[configured.role]
+                        ?? self.previewRequestedPhotoDimensions,
+                       !configured.device.activeFormat.supportedMaxPhotoDimensions.contains(where: {
+                           Int($0.width) >= requested.width && Int($0.height) >= requested.height
+                               && self.photoAspectMatches($0, requested: requested)
+                       }) {
+                        return false
+                    }
                     guard configured.role == phase.roles[index],
                           configured.deviceID == phase.deviceIDs[index],
                           self.session.inputs.contains(where: { $0 === configured.input }),
@@ -4593,11 +4608,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func setSustainableFormat(
-        on device: AVCaptureDevice,
-        preferLowestCost: Bool
-    ) throws {
-        let candidates = device.formats.filter { format in
+    private func sustainableFormats(for device: AVCaptureDevice) -> [AVCaptureDevice.Format] {
+        device.formats.filter { format in
             format.isMultiCamSupported
                 && format.videoSupportedFrameRateRanges.contains {
                     $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
@@ -4607,17 +4619,37 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
             return Int64(left.width) * Int64(left.height) < Int64(right.width) * Int64(right.height)
         }
+    }
+
+    private func setSustainableFormat(
+        on device: AVCaptureDevice,
+        role: MultiCameraRole? = nil,
+        preferLowestCost: Bool,
+        requested: MultiPhotoDimensions? = nil
+    ) throws {
+        let candidates = sustainableFormats(for: device)
         guard !candidates.isEmpty else {
             throw MultiPhotoCaptureError.noSupportedFormat(device.uniqueID)
         }
+        let requested = role.flatMap { requestedPhotoDimensionsByRole[$0] } ?? requested
+        let requestMatchingCandidates = requested.map { requested in
+            candidates.filter { format in
+                format.supportedMaxPhotoDimensions.contains {
+                    Int($0.width) >= requested.width
+                        && Int($0.height) >= requested.height
+                        && photoAspectMatches($0, requested: requested)
+                }
+            }
+        } ?? []
+        let eligibleCandidates = requestMatchingCandidates.isEmpty ? candidates : requestMatchingCandidates
         let target: AVCaptureDevice.Format
         if preferLowestCost {
-            target = candidates[0]
+            target = eligibleCandidates[0]
         } else {
-            target = candidates.last(where: {
+            target = eligibleCandidates.last(where: {
                 let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
                 return Int64(dimensions.width) * Int64(dimensions.height) <= 1_920 * 1_080
-            }) ?? candidates[0]
+            }) ?? eligibleCandidates[0]
         }
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
@@ -4637,7 +4669,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let dimensions = device.activeFormat.supportedMaxPhotoDimensions.sorted {
             Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
         }
-        if preferLowestCost { return dimensions.first }
         let requested = role.flatMap { requestedPhotoDimensionsByRole[$0] } ?? requested
         if let requested,
            let exact = dimensions.first(where: {
@@ -4646,8 +4677,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             return exact
         }
         if let requested, let larger = dimensions.first(where: {
-            Int($0.width) >= requested.width && Int($0.height) >= requested.height
+            Int($0.width) >= requested.width
+                && Int($0.height) >= requested.height
+                && photoAspectMatches($0, requested: requested)
         }) { return larger }
+        if preferLowestCost { return dimensions.first }
         let maximumPixelCount = role.flatMap { maximumPhotoPixelCountsByRole[$0] } ?? maximumPixelCount
         guard let maximumPixelCount else { return dimensions.last }
         return dimensions.last(where: {
@@ -4655,11 +4689,27 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }) ?? dimensions.first
     }
 
+    private func photoAspectMatches(
+        _ dimensions: CMVideoDimensions,
+        requested: MultiPhotoDimensions
+    ) -> Bool {
+        guard dimensions.width > 0, dimensions.height > 0,
+              requested.width > 0, requested.height > 0 else { return false }
+        let actual = Double(dimensions.width) / Double(dimensions.height)
+        let target = Double(requested.width) / Double(requested.height)
+        return abs(actual - target) < 0.01
+    }
+
     private func reduceHardwareCost(maximumPhotoPixelCount: Int?) throws {
         session.beginConfiguration()
         do {
             for configured in configuredOutputs {
-                try setSustainableFormat(on: configured.device, preferLowestCost: true)
+                try setSustainableFormat(
+                    on: configured.device,
+                    role: configured.role,
+                    preferLowestCost: true,
+                    requested: previewRequestedPhotoDimensions
+                )
                 if let dimensions = preferredPhotoDimensions(
                     for: configured.device,
                     role: configured.role,

@@ -42,6 +42,7 @@ struct MultiPhotoPreview: View {
     let compositionPreviewState: String
     let compositionFOV: MultiPhotoCompositionFOV
     let photoResolutionLabels: [MultiCameraRole: String]
+    let photoResolutions: [MultiCameraRole: CapturePhotoResolution]
     let previewPlan: MultiPhotoPreviewPlan?
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
@@ -61,6 +62,19 @@ struct MultiPhotoPreview: View {
     @State private var previewInstanceID = UUID()
     @State private var repositioningRole: MultiCameraRole?
 
+    static func previewImage(
+        from pixelBuffer: CVPixelBuffer,
+        colorProfile: CameraVideoColorProfile
+    ) -> CIImage {
+        return CIImage(
+            cvPixelBuffer: pixelBuffer,
+            options: [
+                .toneMapHDRtoSDR:
+                    colorProfile.colorContract.input.dynamicRange == .hdr
+            ]
+        )
+    }
+
     init(
         service: MultiPhotoCaptureService,
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
@@ -71,6 +85,7 @@ struct MultiPhotoPreview: View {
         compositionPreviewState: String = "disabled",
         compositionFOV: MultiPhotoCompositionFOV = .ultraWide,
         photoResolutionLabels: [MultiCameraRole: String] = [:],
+        photoResolutions: [MultiCameraRole: CapturePhotoResolution] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
         selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
@@ -97,6 +112,7 @@ struct MultiPhotoPreview: View {
         self.compositionPreviewState = compositionPreviewState
         self.compositionFOV = compositionFOV
         self.photoResolutionLabels = photoResolutionLabels
+        self.photoResolutions = photoResolutions
         self.previewPlan = previewPlan
         self.selectedRoles = selectedRoles.intersection(
             Set(CameraCaptureController.multiPhotoProductionRoles)
@@ -309,8 +325,18 @@ struct MultiPhotoPreview: View {
                                           y: proxy.size.height * CGFloat(index) * 0.22,
                                           width: proxy.size.width * 0.65,
                                           height: proxy.size.height * 0.5)
-                    let frame = customization.frame(role.rawValue, key: "photo", fallback: fallback,
-                                                    bounds: bounds, aspect: surfaces.sourceAspectRatios[role] ?? 0.75)
+                    let frame = customization.frame(
+                        role.rawValue,
+                        key: "photo",
+                        fallback: fallback,
+                        bounds: bounds,
+                        aspect: photoAspectRatio(
+                            for: role,
+                            orientation: surfaces.orientationResolutions[role]
+                        )
+                            ?? surfaces.sourceAspectRatios[role]
+                            ?? 0.75
+                    )
                     ZStack {
                         tile(for: role)
                             .frame(width: frame.width, height: frame.height)
@@ -406,6 +432,8 @@ struct MultiPhotoPreview: View {
                 return image.size.width / image.size.height
             }
         let surfaceOrientation = surfaces.orientationResolutions[role]
+        let targetAspectRatio = photoAspectRatio(for: role, orientation: surfaceOrientation)
+        let contentAspectRatio = targetAspectRatio ?? sourceAspectRatio
         let isSelected = selectedRoles.contains(role)
         let selectionFill = isSelected ? Color.yellow : Color.black.opacity(0.62)
         let selectionStroke = isSelected ? Color.yellow : Color.white.opacity(0.74)
@@ -420,7 +448,8 @@ struct MultiPhotoPreview: View {
             ZStack(alignment: controlPlacement.alignment) {
             MultiPhotoTextureView(
                 role: role,
-                coordinator: surfaces
+                coordinator: surfaces,
+                targetAspectRatio: targetAspectRatio
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .opacity(hasSurface ? 1 : 0)
@@ -430,8 +459,9 @@ struct MultiPhotoPreview: View {
                 .allowsHitTesting(false)
 
             GeometryReader { proxy in
-                let content = multiPhotoAspectFitRect(
-                    aspectRatio: sourceAspectRatio,
+                let content = multiPhotoContentRect(
+                    sourceAspectRatio: sourceAspectRatio,
+                    targetAspectRatio: targetAspectRatio,
                     in: CGRect(origin: .zero, size: proxy.size)
                 )
                 CameraFramingOverlay(
@@ -447,6 +477,7 @@ struct MultiPhotoPreview: View {
 
             MultiPhotoInteractionView(
                 sourceAspectRatio: sourceAspectRatio,
+                targetAspectRatio: targetAspectRatio,
                 onTap: { point in
                     recordRoleInteraction("focus_tap", role: role, point: point)
                     onFocus(role, point)
@@ -460,7 +491,8 @@ struct MultiPhotoPreview: View {
             if let focusState = focusStates[role], focusState.phase != .idle {
                 MultiPhotoFocusReticleOverlay(
                     state: focusState,
-                    sourceAspectRatio: sourceAspectRatio
+                    sourceAspectRatio: sourceAspectRatio,
+                    targetAspectRatio: targetAspectRatio
                 )
                 .allowsHitTesting(false)
             }
@@ -518,7 +550,7 @@ struct MultiPhotoPreview: View {
             .accessibilityValue(tileAccessibilityValue(
                 for: role,
                 availability: availability,
-                sourceAspectRatio: sourceAspectRatio,
+                sourceAspectRatio: contentAspectRatio,
                 surfaceOrientation: surfaceOrientation
             ))
             .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
@@ -530,6 +562,22 @@ struct MultiPhotoPreview: View {
             }
             .animation(.easeOut(duration: 0.12), value: availability)
         }
+    }
+
+    private func photoAspectRatio(
+        for role: MultiCameraRole,
+        orientation: CameraOrientationResolution? = nil
+    ) -> CGFloat? {
+        guard let resolution = photoResolutions[role] else { return nil }
+        let rotation = orientation?.previewRotationDegrees ?? videoRotationAngle
+        let isPortrait = Int(rotation.rounded()) % 180 != 0
+        let width = isPortrait
+            ? min(resolution.width, resolution.height)
+            : max(resolution.width, resolution.height)
+        let height = isPortrait
+            ? max(resolution.width, resolution.height)
+            : min(resolution.width, resolution.height)
+        return CGFloat(width) / CGFloat(height)
     }
 
     @ViewBuilder
@@ -829,6 +877,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             let colorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
             self.colorProfile = colorProfile
             self.sourceColorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+                ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: colorProfile.colorContract.input))
                 ?? fallbackColorSpace
             self.identity = identity
             self.receivedUptimeNanoseconds = receivedUptimeNanoseconds
@@ -856,10 +905,12 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     private final class WeakMetalView {
         weak var view: MTKView?
         let role: MultiCameraRole
+        var targetAspectRatio: CGFloat?
 
-        init(view: MTKView, role: MultiCameraRole) {
+        init(view: MTKView, role: MultiCameraRole, targetAspectRatio: CGFloat?) {
             self.view = view
             self.role = role
+            self.targetAspectRatio = targetAspectRatio
         }
     }
 
@@ -1021,7 +1072,8 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
 
     func register(
         _ view: MTKView,
-        for role: MultiCameraRole
+        for role: MultiCameraRole,
+        targetAspectRatio: CGFloat?
     ) {
         view.device = device
         view.delegate = self
@@ -1036,7 +1088,15 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.autoResizeDrawable = true
         view.backgroundColor = .black
         stateLock.withLock {
-            views[ObjectIdentifier(view)] = WeakMetalView(view: view, role: role)
+            if let reference = views[ObjectIdentifier(view)] {
+                reference.targetAspectRatio = targetAspectRatio
+            } else {
+                views[ObjectIdentifier(view)] = WeakMetalView(
+                    view: view,
+                    role: role,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }
             var slot = slots[role] ?? SurfaceSlot()
             slot.needsDraw = slot.front != nil
             slots[role] = slot
@@ -1393,10 +1453,10 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
     }
 
     func draw(in view: MTKView) {
-        let renderState: (SurfaceFrame, CameraLUTItem?, CameraPreparedLUTCube?, Double)? = stateLock.withLock {
-            guard let role = views[ObjectIdentifier(view)]?.role else { return nil }
-            guard let frame = slots[role]?.front else { return nil }
-            return (frame, lutItem, preparedLUTCubeData, lutIntensity)
+        let renderState: (SurfaceFrame, CameraLUTItem?, CameraPreparedLUTCube?, Double, CGFloat?)? = stateLock.withLock {
+            guard let metalView = views[ObjectIdentifier(view)],
+                  let frame = slots[metalView.role]?.front else { return nil }
+            return (frame, lutItem, preparedLUTCubeData, lutIntensity, metalView.targetAspectRatio)
         }
         guard let renderState else { return }
         let frame = renderState.0
@@ -1406,15 +1466,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let drawable = view.currentDrawable,
               view.drawableSize.width > 0,
-              view.drawableSize.height > 0,
-              let textureImage = CIImage(
-                  mtlTexture: frame.texture,
-                  options: [
-                      .colorSpace: frame.sourceColorSpace,
-                      .toneMapHDRtoSDR:
-                          frame.colorProfile.colorContract.input.dynamicRange == .hdr
-                  ]
-              ) else {
+              view.drawableSize.height > 0 else {
             stateLock.withLock {
                 guard let role = views[ObjectIdentifier(view)]?.role else { return }
                 var slot = slots[role] ?? SurfaceSlot()
@@ -1424,11 +1476,14 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             }
             return
         }
-        // Frame delivery stays in each sensor's native orientation. Metal
-        // texture coordinates are reconciled first, then the immutable
-        // role-specific display transform is applied once.
+        let textureImage = MultiPhotoPreview.previewImage(
+            from: frame.pixelBuffer,
+            colorProfile: frame.colorProfile
+        )
+        // Core Image imports the pixel buffer in canonical image coordinates;
+        // only the immutable role-specific display transform remains.
         let oriented = Self.orientedImage(
-            textureImage.oriented(.downMirrored),
+            textureImage,
             transform: frame.orientationResolution.previewTransform
         )
         let source = renderState.1.flatMap { item in
@@ -1442,18 +1497,22 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             ) ?? oriented
         } ?? oriented
         let destination = CGRect(origin: .zero, size: view.drawableSize)
+        let contentBounds = multiPhotoAspectFitRect(
+            aspectRatio: renderState.4,
+            in: destination
+        )
         let normalized = source.transformed(by: CGAffineTransform(
             translationX: -source.extent.minX,
             y: -source.extent.minY
         ))
         let scale = min(
-            destination.width / max(normalized.extent.width, 1),
-            destination.height / max(normalized.extent.height, 1)
+            contentBounds.width / max(normalized.extent.width, 1),
+            contentBounds.height / max(normalized.extent.height, 1)
         )
         let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let centered = scaled.transformed(by: CGAffineTransform(
-            translationX: (destination.width - scaled.extent.width) / 2 - scaled.extent.minX,
-            y: (destination.height - scaled.extent.height) / 2 - scaled.extent.minY
+            translationX: contentBounds.midX - scaled.extent.width / 2 - scaled.extent.minX,
+            y: contentBounds.midY - scaled.extent.height / 2 - scaled.extent.minY
         ))
         let composed = centered.composited(
             over: CIImage(color: .black).cropped(to: destination)
@@ -1513,16 +1572,17 @@ private final class MultiPhotoMetalView: MTKView {
 private struct MultiPhotoTextureView: UIViewRepresentable {
     let role: MultiCameraRole
     let coordinator: MultiPhotoPreviewSurfaceCoordinator
+    let targetAspectRatio: CGFloat?
 
     func makeUIView(context: Context) -> MultiPhotoMetalView {
         let view = MultiPhotoMetalView()
         view.surfaceCoordinator = coordinator
-        coordinator.register(view, for: role)
+        coordinator.register(view, for: role, targetAspectRatio: targetAspectRatio)
         return view
     }
 
     func updateUIView(_ view: MultiPhotoMetalView, context: Context) {
-        coordinator.register(view, for: role)
+        coordinator.register(view, for: role, targetAspectRatio: targetAspectRatio)
     }
 
     static func dismantleUIView(_ view: MultiPhotoMetalView, coordinator: ()) {
@@ -1533,6 +1593,7 @@ private struct MultiPhotoTextureView: UIViewRepresentable {
 
 private struct MultiPhotoInteractionView: UIViewRepresentable {
     let sourceAspectRatio: CGFloat?
+    let targetAspectRatio: CGFloat?
     let onTap: (CGPoint) -> Void
     let onLongPress: (CGPoint) -> Void
 
@@ -1578,8 +1639,9 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
         }
 
         private func normalizedPoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {
-            let content = multiPhotoAspectFitRect(
-                aspectRatio: parent.sourceAspectRatio,
+            let content = multiPhotoContentRect(
+                sourceAspectRatio: parent.sourceAspectRatio,
+                targetAspectRatio: parent.targetAspectRatio,
                 in: bounds
             )
             return CGPoint(
@@ -1593,11 +1655,13 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
 private struct MultiPhotoFocusReticleOverlay: View {
     let state: MultiPhotoFocusState
     let sourceAspectRatio: CGFloat?
+    let targetAspectRatio: CGFloat?
 
     var body: some View {
         GeometryReader { proxy in
-            let content = multiPhotoAspectFitRect(
-                aspectRatio: sourceAspectRatio,
+            let content = multiPhotoContentRect(
+                sourceAspectRatio: sourceAspectRatio,
+                targetAspectRatio: targetAspectRatio,
                 in: CGRect(origin: .zero, size: proxy.size)
             )
             VStack(spacing: 3) {
@@ -1661,6 +1725,15 @@ private func multiPhotoAspectFitRect(
         width: width,
         height: bounds.height
     )
+}
+
+private func multiPhotoContentRect(
+    sourceAspectRatio: CGFloat?,
+    targetAspectRatio: CGFloat?,
+    in bounds: CGRect
+) -> CGRect {
+    let target = multiPhotoAspectFitRect(aspectRatio: targetAspectRatio, in: bounds)
+    return multiPhotoAspectFitRect(aspectRatio: sourceAspectRatio, in: target)
 }
 
 private extension MultiCameraRole {

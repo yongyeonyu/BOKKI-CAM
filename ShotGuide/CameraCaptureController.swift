@@ -1016,9 +1016,10 @@ final class CameraCaptureController: ObservableObject {
 
     private var multiPhotoCompositionRequest: MultiPhotoCompositionRequest? {
         guard let calibration = multiPhotoCalibrationProfile else { return nil }
+        let resolution = multiPhotoResolution(for: multiPhotoCompositionFOV.referenceRole)
         return MultiPhotoCompositionRequest(
             targetFOV: multiPhotoCompositionFOV,
-            outputDimensions: multiPhotoRequestedPhotoDimensions,
+            outputDimensions: MultiPhotoDimensions(width: resolution.width, height: resolution.height),
             calibration: calibration
         )
     }
@@ -3523,6 +3524,7 @@ final class CameraCaptureController: ObservableObject {
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let colorEffectLibrary = LUTLibrary(availableLUTs.map(\.cube))
+        refreshMultiPhotoSupportedResolutions()
         let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
         let captureGeneration = captureTaskGeneration
@@ -9487,6 +9489,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applyMultiPhotoResolutionOverrides() async {
+        refreshMultiPhotoSupportedResolutions()
         let dimensions = Dictionary(uniqueKeysWithValues: multiPhotoResolutions.map { role, resolution in
             (role, MultiPhotoDimensions(width: resolution.width, height: resolution.height))
         })
@@ -9506,6 +9509,19 @@ final class CameraCaptureController: ObservableObject {
                 .map { CapturePhotoResolution(width: $0.width, height: $0.height) }
             return (role, CapturePhotoResolution.sortedUnique(resolutions))
         })
+        var updated = multiPhotoResolutions
+        for role in multiPhotoRoles {
+            guard let supported = multiPhotoSupportedResolutions[role],
+                  let maximum = supported.last else { continue }
+            let requested = updated[role] ?? settings.photoResolution
+            guard !supported.contains(requested) else { continue }
+            updated[role] = maximum
+            UserDefaults.standard.set(maximum.rawValue, forKey: Self.multiPhotoResolutionDefaultsKey(for: role))
+            CameraDiagnostics.shared.record("multi_photo_resolution_reconciled", fields: [
+                "role": role.rawValue, "requested": requested.rawValue, "applied": maximum.rawValue
+            ])
+        }
+        if updated != multiPhotoResolutions { multiPhotoResolutions = updated }
     }
 
     private func isCurrentOrientationApplication(

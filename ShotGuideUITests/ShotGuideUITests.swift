@@ -4032,6 +4032,50 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
+    func testMPFIX0909ASelectedResolutionChangesSavedPhotoPixels() throws {
+        try XCTSkipIf(isSimulator, "Requires a physical sensor and Photos readback.")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles", "-ShotGuideUITestMultiPhotoReliability"]
+        launchAndAssertSurface()
+        try skipUnsupportedMultiPhotoIfNeeded()
+        for role in ["backUltraWide", "backTelephoto"] {
+            let selection = app.buttons["shotguide.multi-photo.selection.\(role)"]
+            XCTAssertTrue(selection.waitForExistence(timeout: 10))
+            selection.tap()
+        }
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.captureReadback").firstMatch
+        for size in ["1920x1440", "2560x1920"] {
+            let menu = app.buttons["shotguide.sensorMenu.backWide"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            menu.tap()
+            app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
+            let option = app.buttons["shotguide.sensorMenu.backWide.resolution.\(size)"]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            let previous = readback.value as? String ?? ""
+            capture.tap()
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+            guard let value = waitForMultiPhotoCaptureReadback(in: readback, previousValue: previous, timeout: 60) else {
+                XCTFail("No completed capture for \(size)")
+                continue
+            }
+            XCTAssertEqual(multiPhotoIntegerField("failures", in: value), 0)
+            let pixels = multiPhotoCSVField("photoAssets", in: value)
+                .filter { $0.hasPrefix("backWide:") }
+            XCTAssertEqual(pixels.count, 1, "Missing Photos asset: \(value)")
+            let expected = size.split(separator: "x").compactMap { Int($0) }.sorted()
+            for asset in pixels {
+                let fields = asset.split(separator: ":")
+                guard fields.count > 1 else { XCTFail("Invalid Photos readback: \(asset)"); continue }
+                XCTAssertEqual(fields[1].split(separator: "x").compactMap { Int($0) }.sorted(), expected)
+            }
+            keepScreenshot("MPFIX0909A-saved-\(size)")
+        }
+    }
+
     func testMultiPhotoCaptureReturnsToReadyOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "실제 멀티센서 촬영은 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait

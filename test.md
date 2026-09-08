@@ -860,6 +860,15 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 안정성/성능 리뷰: MultiCam preview driver 연결, 초점·회전·LUT 동시성에서 추가 확정 결함 없음. `git diff --check` 통과.
 - UI/저장 리뷰: MultiPhoto 미지원 해상도 fallback 시 요청값 라벨과 실제 적용값이 달라질 수 있음(P1), MultiPhoto 하단 컨트롤의 고정 높이 회귀 가능성(P1), UI 테스트의 실기기 의존성(P2)을 기록.
 - 해상도 fallback·Panorama·Spatial Video 등 기존 `RESOUT0910` 미해결 항목은 이번 배포 범위에서 수정하지 않고 temp.md에 유지.
+## MPFIX0909A — MultiPhoto selected resolution and preview color
+
+- Fixed capability enumeration using all eligible MultiCam formats, requested-aspect/native-size selection, and warmed capture graph invalidation when the selected resolution needs a different format. Unsupported persisted selections are reconciled; composition uses its reference sensor's resolution.
+- Preview now receives sensor photo dimensions for fitted content/grid/focus geometry. CIImage imports the original pixel buffer with its color attachments and applies the display orientation once; HDR-only tone mapping and existing LUT SDR output remain.
+- Focused simulator XCTest: **6 executed / 6 passed / 0 failed / 0 skipped**, exit **0**. Evidence: `build/validation/MPFIX0909A/processing.xcresult`, `processing.log`, `processing.exit`. Covers encoded JPEG/HEIC dimensions and EXIF, no upscale, photo size lists, asymmetric tagged pixel positions/color, and LUT saved-derivative comparison.
+- Physical capture test added to select 1920×1440 then 2560×1920 and compare actual Photos asset dimensions. Initial invocation used the model scheme, which excludes UI tests (exit 70); rerun uses ShotGuideUITests. Device outcome is recorded separately below. Synthetic pixels do not prove physical preview/photo visual equivalence.
+- iPhone 14 Pro XCTest: **2 executed / 2 passed / 0 failed / 0 skipped**, exit **0** (`device-r2.xcresult`, `device-r2.log`, `device-r2.exit`, `device-summary.json`). The selected 1920×1440 and 2560×1920 both matched actual Photos asset readback; five layouts retained settings/sensor menu interaction. Test configuration is named Simulator Smoke, but xcresult device platform is iOS and model is iPhone 14 Pro, with no demo argument on device. Physical visual color/field-of-view equivalence across all sensors remains pending.
+- Current source was installed by the device test run; normal launch without test arguments succeeded afterward (devicectl exit 0, PID 17173, `launch.json`). No commit/push or TestFlight upload in this repair run.
+
 ## MCCOL0910A — Multi Camera preview/photo color contract
 
 - Cause: video profile HDR output was selected for live preview while still-photo LUT processing uses SDR Display-P3.

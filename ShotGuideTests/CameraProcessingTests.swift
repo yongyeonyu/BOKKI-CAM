@@ -1579,6 +1579,39 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testMPFIX0909ATaggedPreviewPreservesColorAndPixelPositions() throws {
+        let buffer = try makePixelBuffer(width: 8, height: 8)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<8 {
+            for x in 0..<8 {
+                let offset = y * stride + x * 4
+                base[offset] = y < 4 ? 32 : 190
+                base[offset + 1] = x < 4 ? 90 : 160
+                base[offset + 2] = y < 4 ? 210 : 45
+                base[offset + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        let taggedSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, taggedSpace, .shouldPropagate)
+        let profile = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            transferFunction: AVVideoTransferFunction_ITU_R_709_2,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+        )
+        let preview = MultiPhotoPreview.previewImage(from: buffer, colorProfile: profile)
+        let canonical = CIImage(cvPixelBuffer: buffer)
+        XCTAssertEqual(preview.extent, canonical.extent)
+        for point in [CGPoint(x: 1, y: 1), CGPoint(x: 6, y: 1), CGPoint(x: 1, y: 6), CGPoint(x: 6, y: 6)] {
+            XCTAssertEqual(try pixel(from: preview, at: point), try pixel(from: canonical, at: point))
+        }
+        XCTAssertNotEqual(try pixel(from: preview, at: CGPoint(x: 1, y: 1)),
+                          try pixel(from: preview, at: CGPoint(x: 1, y: 6)))
+    }
+
     func testMPLUT9071BPreviewLUTPixelsMatchSavedDerivative() throws {
         let original = try makePlainJPEG()
         let cube = try CubeLUTParser().parse(

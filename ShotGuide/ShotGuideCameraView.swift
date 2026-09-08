@@ -299,6 +299,9 @@ struct GuideEditorView: View {
                                     portrait: Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
                                 ))
                             }),
+                            photoResolutions: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map {
+                                ($0, camera.multiPhotoResolution(for: $0))
+                            }),
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,

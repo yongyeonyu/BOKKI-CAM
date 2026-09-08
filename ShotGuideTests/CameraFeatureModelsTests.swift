@@ -96,6 +96,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(sizes.map { "\($0.width)x\($0.height)" },
                        ["640x480", "1280x960", "1920x1440", "2560x1920", "4032x3024"])
         XCTAssertEqual(MultiPhotoCaptureService.photoOutputDimensions(native: [native[0]]), [native[0]])
+        XCTAssertEqual(
+            MultiPhotoCaptureService.photoOutputDimensions(
+                native: [MultiPhotoDimensions(width: 4224, height: 2376)]
+            ).map { "\($0.width)x\($0.height)" },
+            ["1280x720", "1920x1080", "2560x1440", "4224x2376"]
+        )
     }
 
     func testMPHRES0908EncodedPhotoResizesAndPreservesOrientation() throws {
@@ -122,6 +128,58 @@ final class CameraFeatureModelsTests: XCTestCase {
             XCTAssertEqual(try MultiPhotoCaptureService.resizedPhotoData(original,
                 requested: .init(width: 2560, height: 1920)).data, original)
         }
+    }
+
+    func testMPHRES0910EncodedPhotoKeepsSourceAspectAndDoesNotUpscale() throws {
+        let image = CIImage(color: CIColor(red: 0.6, green: 0.4, blue: 0.2))
+            .cropped(to: CGRect(x: 0, y: 0, width: 2400, height: 1600))
+        let cgImage = try XCTUnwrap(CIContext().createCGImage(image, from: image.extent))
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+        )
+        let exif: [String: Any] = [
+            kCGImagePropertyExifPixelXDimension as String: 2400,
+            kCGImagePropertyExifPixelYDimension as String: 1600
+        ]
+        CGImageDestinationAddImage(destination, cgImage, [
+            kCGImagePropertyOrientation as String: 6,
+            kCGImagePropertyExifDictionary as String: exif
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        let source = data as Data
+        let resized = try MultiPhotoCaptureService.resizedPhotoData(
+            source,
+            requested: MultiPhotoDimensions(width: 1200, height: 900)
+        )
+        XCTAssertEqual(resized.dimensions, MultiPhotoDimensions(width: 1200, height: 800))
+        let resizedSource = try XCTUnwrap(CGImageSourceCreateWithData(resized.data as CFData, nil))
+        let resizedImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(resizedSource, 0, nil))
+        XCTAssertEqual(resizedImage.width, 1200)
+        XCTAssertEqual(resizedImage.height, 800)
+        let resizedProperties = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(resizedSource, 0, nil) as? [String: Any]
+        )
+        XCTAssertEqual(resizedProperties[kCGImagePropertyOrientation as String] as? Int, 6)
+        let resizedExif = try XCTUnwrap(
+            resizedProperties[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        )
+        XCTAssertEqual(
+            (resizedExif[kCGImagePropertyExifPixelXDimension as String] as? NSNumber)?.intValue,
+            1200
+        )
+        XCTAssertEqual(
+            (resizedExif[kCGImagePropertyExifPixelYDimension as String] as? NSNumber)?.intValue,
+            800
+        )
+
+        let noUpscale = try MultiPhotoCaptureService.resizedPhotoData(
+            source,
+            requested: MultiPhotoDimensions(width: 3000, height: 2000)
+        )
+        XCTAssertEqual(noUpscale.data, source)
+        XCTAssertEqual(noUpscale.dimensions, MultiPhotoDimensions(width: 2400, height: 1600))
     }
 
     @MainActor
