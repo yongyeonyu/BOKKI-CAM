@@ -235,6 +235,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testAPPREF0908PhotoCompletionReleasesSensorRotation() throws {
+        XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestSkipPhotoSave",
                                "-ShotGuideUITestCaptureReliability", "-camera.sensor.rotation.backWide", "auto"]
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
@@ -242,7 +243,7 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
         // Simulator has no capture device; exercise the same task cleanup on failure.
