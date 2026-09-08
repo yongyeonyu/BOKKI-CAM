@@ -750,3 +750,8 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - iPhone 14 Pro device.xcresult: total1/passed1/failed0/skipped0, exit0. Short dual recording and waveform/finalization regression passed. New 90804 session AFFC29CB-1044-4065-8353-22549FDD5E96: both panes target/buffer/residual 0/0/0 before and after recording start, independently checked from device log. This proves angle continuity for persisted manual settings, not all possible scene orientations or image quality.
 - Evidence and runnable log comparison: build/validation/MCROT0908A/{camera-latest.jsonl,camera-after.jsonl,check_rotation.py,rotation-check.txt,device.xcresult,device-summary.json,device.exit}. No TestFlight.
 - Delivery: source 460ed6a pushed, final device build and strict codesign passed; iPhone installed 1.0.0 (90804) read back, normal launch succeeded. install.json/apps.json/launch.json preserved. Documentation-only follow-up commit does not change installed source.
+
+## CUSPOS0908 — Custom Layout control below preview
+- Moved the shared Custom Layout menu to the lower-right empty space above camera flip: bottom padding 180→72 pt. Retains existing horizontal margin, label, touch area and Custom editing/storage behavior. No camera pipeline changes.
+- Version 1.0.0 (90805); build/install evidence retained in build/validation/CUSPOS0908. This position-only change does not introduce new XCTest claims.
+- Device build, strict codesign, install and normal launch succeeded; installed 1.0.0 (90805) read back. On-device visual spacing remains user confirmation.

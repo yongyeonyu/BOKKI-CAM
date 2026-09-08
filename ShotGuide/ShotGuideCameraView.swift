@@ -708,7 +708,7 @@ struct GuideEditorView: View {
                             .accessibilityIdentifier("shotguide.preview.custom.menu")
                         }
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 180)
+                        .padding(.bottom, 72)
                     }.zIndex(5)
                     if previewCustomization.editing && camera.settings.mode != .multiPhoto {
                         let frames = customPreviewFrames
