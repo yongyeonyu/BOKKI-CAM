@@ -3241,7 +3241,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "enabled == true"), object: capture
         )], timeout: 30), .completed)
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         allowPhotoLibraryPromptIfNeeded()
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
@@ -3254,8 +3254,15 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(value.contains("appleProRAW=true"))
         XCTAssertFalse(value.contains("rawPhotoDimensions=0x0"))
         XCTAssertTrue(value.contains("errorCount=0"))
-        let review = app.otherElements["shotguide.sensorRAW.review"]
-        XCTAssertTrue(review.waitForExistence(timeout: 30))
+        let review = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.sensorRAW.review").firstMatch
+        let reviewPresented = review.waitForExistence(timeout: 30)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "Apple ProRAW review hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        keepScreenshot("Apple ProRAW review presentation")
+        XCTAssertTrue(reviewPresented)
         XCTAssertTrue(app.images["shotguide.sensorRAW.review.image"].exists)
         let done = app.buttons["shotguide.sensorRAW.review.done"]
         XCTAssertTrue(done.exists)
@@ -4721,10 +4728,10 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(modePicker.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
 
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
         RunLoop.current.run(until: Date().addingTimeInterval(3))
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         allowPhotoLibraryPromptIfNeeded(timeout: 5)
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 180))
         allowPhotoLibraryPromptIfNeeded(timeout: 5)
@@ -5597,8 +5604,9 @@ final class ShotGuideUITests: XCTestCase {
     ) {
         let expected = target
         let targetButton = app.buttons["shotguide.camera.mode.\(target)"]
-        if targetButton.waitForExistence(timeout: 2), targetButton.isHittable {
-            targetButton.tap()
+        if targetButton.waitForExistence(timeout: 2),
+           picker.frame.contains(targetButton.frame), targetButton.isEnabled {
+            targetButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(
                 waitForAccessibilityValue(expected, in: picker, timeout: 45),
                 "\(target) 모드 버튼 선택 후 mode rail readback이 갱신되지 않았습니다."

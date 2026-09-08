@@ -77,6 +77,11 @@ struct MultiPhotoWorkProgress: Equatable, Sendable {
     }
 }
 
+struct MultiPhotoProcessingIdentity: Equatable, Sendable {
+    let lifecycleGeneration: Int
+    let sequence: UInt64
+}
+
 enum CameraResourceHealthLevel: String, CaseIterable, Sendable {
     case stable
     case attention
@@ -510,6 +515,15 @@ final class CameraCaptureController: ObservableObject {
             && Set(capturedRoles) == requested
     }
 
+    nonisolated static func isCurrentMultiPhotoProcessing(
+        _ identity: MultiPhotoProcessingIdentity,
+        activeIdentity: MultiPhotoProcessingIdentity?,
+        lifecycleGeneration: Int
+    ) -> Bool {
+        identity.lifecycleGeneration == lifecycleGeneration
+            && activeIdentity == identity
+    }
+
     nonisolated static func shouldRetainAudioWaveforms(
         duringModeTransition: Bool,
         targetMode: CameraMode,
@@ -839,6 +853,9 @@ final class CameraCaptureController: ObservableObject {
     private var captureTaskGeneration: UInt64 = 0
     private var sensorRAWReviewTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
+    private var multiPhotoProcessingTaskIdentity: MultiPhotoProcessingIdentity?
+    private var activeMultiPhotoProcessingIdentity: MultiPhotoProcessingIdentity?
+    private var multiPhotoProcessingSequence: UInt64 = 0
     private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
     private var simulatedApertureTask: Task<Void, Never>?
     private var simulatedApertureUpdateGeneration: UInt64 = 0
@@ -1751,6 +1768,31 @@ final class CameraCaptureController: ObservableObject {
         return true
     }
 
+    private func beginMultiPhotoProcessing() -> MultiPhotoProcessingIdentity {
+        multiPhotoProcessingSequence &+= 1
+        let identity = MultiPhotoProcessingIdentity(
+            lifecycleGeneration: lifecycleGeneration,
+            sequence: multiPhotoProcessingSequence
+        )
+        activeMultiPhotoProcessingIdentity = identity
+        return identity
+    }
+
+    private func ownsMultiPhotoProcessing(_ identity: MultiPhotoProcessingIdentity) -> Bool {
+        Self.isCurrentMultiPhotoProcessing(
+            identity,
+            activeIdentity: activeMultiPhotoProcessingIdentity,
+            lifecycleGeneration: lifecycleGeneration
+        )
+    }
+
+    private func invalidateMultiPhotoProcessingPresentation() {
+        activeMultiPhotoProcessingIdentity = nil
+        countdown = nil
+        multiPhotoProgress = nil
+        multiPhotoCaptureReadbackValue = "state=idle"
+    }
+
     func start() {
         CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
@@ -1806,6 +1848,7 @@ final class CameraCaptureController: ObservableObject {
         activeCaptureGraph = .none
         lifecycleGeneration &+= 1
         invalidateCaptureTask(resetBusy: true)
+        invalidateMultiPhotoProcessingPresentation()
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         exposureTask?.cancel()
@@ -1865,6 +1908,7 @@ final class CameraCaptureController: ObservableObject {
         pendingStartup?.cancel()
         startupTask = nil
         invalidateCaptureTask(resetBusy: true)
+        invalidateMultiPhotoProcessingPresentation()
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         deferredControlTask?.cancel()
@@ -3566,6 +3610,8 @@ final class CameraCaptureController: ObservableObject {
 
                 let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
                 let outputStoragePolicy = CaptureOutputStoragePolicy.processedOnly
+                let processingIdentity = beginMultiPhotoProcessing()
+                multiPhotoProcessingTaskIdentity = processingIdentity
                 multiPhotoProcessingTask = Task { [weak self] in
                     await self?.finishMultiPhotoProcessing(
                         staged,
@@ -3576,7 +3622,8 @@ final class CameraCaptureController: ObservableObject {
                         saveToPhotos: shouldSaveToPhotos,
                         outputStoragePolicy: outputStoragePolicy,
                         metadataSnapshot: metadataSnapshot,
-                        requestedRoles: captureRoles
+                        requestedRoles: captureRoles,
+                        processingIdentity: processingIdentity
                     )
                 }
                 Task { [weak self] in
@@ -3631,9 +3678,9 @@ final class CameraCaptureController: ObservableObject {
                     maximumPhotoPixelCount: maximumPixelCount
                 )
             }
+            try validateMultiPhotoCapture(generation: generation)
             multiPhotoPlan = preparation.capturePlan
             multiPhotoPreviewPlan = preparation.previewPlan
-            try validateMultiPhotoCapture(generation: generation)
             multiPhotoPreviewGeneration &+= 1
             try await finishStartup(graph: .multiPhoto, generation: generation)
             CameraDiagnostics.shared.record("multi_photo_preview_restored")
@@ -3658,7 +3705,8 @@ final class CameraCaptureController: ObservableObject {
         requestedRoles: [MultiCameraRole]? = nil,
         existingStagingDirectory: URL? = nil,
         existingPhotoLibraryIdentifiers: [String: String] = [:],
-        existingPhotoLibraryFailures: [String: String] = [:]
+        existingPhotoLibraryFailures: [String: String] = [:],
+        processingIdentity: MultiPhotoProcessingIdentity
     ) async {
         let backgroundTask = UIApplication.shared.beginBackgroundTask(
             withName: "ShotGuide Multi Photo"
@@ -3669,10 +3717,16 @@ final class CameraCaptureController: ObservableObject {
         }
         var stagingDirectory = existingStagingDirectory
         defer {
-            countdown = nil
-            multiPhotoProgress = nil
-            isBusy = false
-            multiPhotoProcessingTask = nil
+            if ownsMultiPhotoProcessing(processingIdentity) {
+                countdown = nil
+                multiPhotoProgress = nil
+                isBusy = false
+                activeMultiPhotoProcessingIdentity = nil
+            }
+            if multiPhotoProcessingTaskIdentity == processingIdentity {
+                multiPhotoProcessingTask = nil
+                multiPhotoProcessingTaskIdentity = nil
+            }
             if backgroundTask != .invalid {
                 UIApplication.shared.endBackgroundTask(backgroundTask)
             }
@@ -3690,11 +3744,13 @@ final class CameraCaptureController: ObservableObject {
                     metadataSnapshot: metadataSnapshot
                 )
             }
-            multiPhotoProgress = MultiPhotoWorkProgress(
-                stage: .processing,
-                completed: 0,
-                total: staged.take.assets.count
-            )
+            if ownsMultiPhotoProcessing(processingIdentity) {
+                multiPhotoProgress = MultiPhotoWorkProgress(
+                    stage: .processing,
+                    completed: 0,
+                    total: staged.take.assets.count
+                )
+            }
             let memoryResult = await multiPhotoCaptureService.processStagedOriginals(
                 staged,
                 lutConfiguration: lutConfiguration,
@@ -3703,7 +3759,9 @@ final class CameraCaptureController: ObservableObject {
                 compositionRequest: compositionRequest
             ) { [weak self] progress in
                 Task { @MainActor [weak self] in
-                    self?.multiPhotoProgress = MultiPhotoWorkProgress(
+                    guard let self,
+                          self.ownsMultiPhotoProcessing(processingIdentity) else { return }
+                    self.multiPhotoProgress = MultiPhotoWorkProgress(
                         stage: .processing,
                         completed: progress.completed,
                         total: progress.total
@@ -3712,11 +3770,13 @@ final class CameraCaptureController: ObservableObject {
             }
             let assetCount = memoryResult.take.assets.count
             let compositionCount = memoryResult.manifest.compositionAssets?.count ?? 0
-            multiPhotoProgress = MultiPhotoWorkProgress(
-                stage: .saving,
-                completed: 0,
-                total: assetCount + compositionCount
-            )
+            if ownsMultiPhotoProcessing(processingIdentity) {
+                multiPhotoProgress = MultiPhotoWorkProgress(
+                    stage: .saving,
+                    completed: 0,
+                    total: assetCount + compositionCount
+                )
+            }
             let saveSummary = saveToPhotos
                 ? await saveMultiPhotoToPhotoLibrary(
                     memoryResult,
@@ -3727,7 +3787,9 @@ final class CameraCaptureController: ObservableObject {
                     compositionRequested: compositionRequest != nil,
                     metadataSnapshot: metadataSnapshot
                 ) { [weak self] completed, total in
-                    self?.multiPhotoProgress = MultiPhotoWorkProgress(
+                    guard let self,
+                          self.ownsMultiPhotoProcessing(processingIdentity) else { return }
+                    self.multiPhotoProgress = MultiPhotoWorkProgress(
                         stage: .saving,
                         completed: completed,
                         total: total
@@ -3757,6 +3819,12 @@ final class CameraCaptureController: ObservableObject {
                 outputStoragePolicy: outputStoragePolicy,
                 metadataSnapshot: metadataSnapshot
             )
+            if let stagingDirectory,
+               !saveToPhotos || (saveSummary.failures.isEmpty
+                    && saveSummary.identifiers.count == saveSummary.expectedCount) {
+                try? FileManager.default.removeItem(at: stagingDirectory)
+            }
+            guard ownsMultiPhotoProcessing(processingIdentity) else { return }
             let thumbnails = makeMultiPhotoThumbnails(memoryResult)
             multiPhotoThumbnails = thumbnails
             multiPhotoPlan = memoryResult.take.plan
@@ -3812,11 +3880,6 @@ final class CameraCaptureController: ObservableObject {
                 ?? thumbnails[.backWide]
                 ?? thumbnails.values.first
             photoLibrarySync.refresh()
-            if let stagingDirectory,
-               !saveToPhotos || (saveSummary.failures.isEmpty
-                    && saveSummary.identifiers.count == saveSummary.expectedCount) {
-                try? FileManager.default.removeItem(at: stagingDirectory)
-            }
             let stagedRoles = staged.take.assets.map(\.role)
             let selectedRoles = requestedRoles ?? staged.take.plan.phases
                 .flatMap(\.roles)
@@ -3872,14 +3935,18 @@ final class CameraCaptureController: ObservableObject {
                 "photo_library_failure_count": String(saveSummary.failures.count)
             ])
         } catch is CancellationError {
-            multiPhotoCaptureReadbackValue = "state=cancelled"
-            CameraDiagnostics.shared.record("multi_photo_processing_cancelled", fields: [
-                "take_id": staged.take.takeID
-            ])
+            if ownsMultiPhotoProcessing(processingIdentity) {
+                multiPhotoCaptureReadbackValue = "state=cancelled"
+                CameraDiagnostics.shared.record("multi_photo_processing_cancelled", fields: [
+                    "take_id": staged.take.takeID
+                ])
+            }
         } catch {
-            multiPhotoCaptureReadbackValue = "state=failed"
-            CameraDiagnostics.shared.record(error: error, event: "multi_photo_processing_failed")
-            publishError(error)
+            if ownsMultiPhotoProcessing(processingIdentity) {
+                multiPhotoCaptureReadbackValue = "state=failed"
+                CameraDiagnostics.shared.record(error: error, event: "multi_photo_processing_failed")
+                publishError(error)
+            }
         }
     }
 
@@ -3971,9 +4038,18 @@ final class CameraCaptureController: ObservableObject {
 
     private func resumePendingMultiPhotoProcessingIfNeeded() async {
         guard multiPhotoProcessingTask == nil else { return }
+        let generation = lifecycleGeneration
         do {
             guard let job = try await loadPendingMultiPhotoJob() else { return }
+            guard !Task.isCancelled,
+                  lifecycleGeneration == generation,
+                  multiPhotoProcessingTask == nil else { return }
             try await recordMultiPhotoRecoveryAttempt(at: job.directory)
+            guard !Task.isCancelled,
+                  lifecycleGeneration == generation,
+                  multiPhotoProcessingTask == nil else { return }
+            let processingIdentity = beginMultiPhotoProcessing()
+            multiPhotoProcessingTaskIdentity = processingIdentity
             isBusy = true
             multiPhotoProgress = MultiPhotoWorkProgress(
                 stage: .processing,
@@ -3998,7 +4074,8 @@ final class CameraCaptureController: ObservableObject {
                     metadataSnapshot: job.metadataSnapshot,
                     existingStagingDirectory: job.directory,
                     existingPhotoLibraryIdentifiers: job.photoLibraryIdentifiers,
-                    existingPhotoLibraryFailures: job.photoLibraryFailures
+                    existingPhotoLibraryFailures: job.photoLibraryFailures,
+                    processingIdentity: processingIdentity
                 )
             }
         } catch {

@@ -887,6 +887,32 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
+    func testMultiPhotoProcessingIdentityRejectsStaleLifecycleOrReplacement() {
+        let previous = MultiPhotoProcessingIdentity(lifecycleGeneration: 4, sequence: 1)
+        let current = MultiPhotoProcessingIdentity(lifecycleGeneration: 5, sequence: 2)
+
+        XCTAssertTrue(CameraCaptureController.isCurrentMultiPhotoProcessing(
+            previous,
+            activeIdentity: previous,
+            lifecycleGeneration: 4
+        ))
+        XCTAssertFalse(CameraCaptureController.isCurrentMultiPhotoProcessing(
+            previous,
+            activeIdentity: previous,
+            lifecycleGeneration: 5
+        ))
+        XCTAssertFalse(CameraCaptureController.isCurrentMultiPhotoProcessing(
+            previous,
+            activeIdentity: current,
+            lifecycleGeneration: 5
+        ))
+        XCTAssertTrue(CameraCaptureController.isCurrentMultiPhotoProcessing(
+            current,
+            activeIdentity: current,
+            lifecycleGeneration: 5
+        ))
+    }
+
     func testGridPresetsProvideStablePreviewGeometry() {
         XCTAssertEqual(CameraGridPreset.off.normalizedSegments.count, 0)
         XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)

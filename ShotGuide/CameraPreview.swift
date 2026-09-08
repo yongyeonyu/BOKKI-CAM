@@ -2037,6 +2037,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var latestBackgroundMaskSource = "unavailable"
     private var segmentationInFlight = false
     private var segmentationGeneration: UInt64 = 0
+    private var liveFrameGeneration: UInt64 = 0
     private var fillsBounds = false
     private var displayRequestPending = false
     private var renderInFlight = false
@@ -2128,8 +2129,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             NSLayoutConstraint.activate([lightingStatusLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
                 lightingStatusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)])
         }
-        let driverChanged = self.sensorDriver !== sensorDriver
         renderLock.lock()
+        let driverChanged = self.sensorDriver !== sensorDriver
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
         let transformChanged = self.rotationAngle != rotationAngle
             || self.usesHorizonLevelRotation != usesHorizonLevelRotation
@@ -2165,6 +2166,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             segmentationInFlight = false
         }
         if driverChanged {
+            liveFrameGeneration &+= 1
             latestImage = nil
             acceptedFrameCount = 0
             latestImageUptime = ProcessInfo.processInfo.systemUptime
@@ -2197,11 +2199,26 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         if driverChanged {
             removeLiveFrameHandler()
+            renderLock.lock()
             self.sensorDriver = sensorDriver
+            let generation = liveFrameGeneration
             reportedFirstFrame = false
-            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                self?.receive(pixelBuffer, timestamp: timestamp)
+            renderLock.unlock()
+            let sourceDriver = sensorDriver
+            let handlerID = sourceDriver.addLiveFrameHandler { [weak self, weak sourceDriver] pixelBuffer, timestamp in
+                guard let sourceDriver else { return }
+                self?.receive(
+                    pixelBuffer,
+                    timestamp: timestamp,
+                    from: sourceDriver,
+                    generation: generation
+                )
             }
+            renderLock.lock()
+            let registrationAccepted = liveFrameGeneration == generation && self.sensorDriver === sourceDriver
+            if registrationAccepted { liveFrameHandlerID = handlerID }
+            renderLock.unlock()
+            if !registrationAccepted { sourceDriver.removeLiveFrameHandler(handlerID) }
         }
         startWatchdogIfNeeded()
         if visualConfigurationChanged || driverChanged {
@@ -2214,9 +2231,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         coordinateConverter = nil
         watchdogTimer?.invalidate()
         watchdogTimer = nil
-        removeLiveFrameHandler()
-        sensorDriver = nil
         renderLock.lock()
+        liveFrameGeneration &+= 1
+        renderLock.unlock()
+        removeLiveFrameHandler()
+        renderLock.lock()
+        sensorDriver = nil
         segmentationGeneration &+= 1
         latestImage = nil
         latestBackgroundMask = nil
@@ -2237,9 +2257,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     private func removeLiveFrameHandler() {
-        guard let liveFrameHandlerID else { return }
-        sensorDriver?.removeLiveFrameHandler(liveFrameHandlerID)
-        self.liveFrameHandlerID = nil
+        renderLock.lock()
+        let handlerID = liveFrameHandlerID
+        let driver = sensorDriver
+        liveFrameHandlerID = nil
+        renderLock.unlock()
+        guard let handlerID else { return }
+        driver?.removeLiveFrameHandler(handlerID)
     }
 
     func captureDevicePoint(fromLayerPoint point: CGPoint) -> CGPoint? {
@@ -2306,7 +2330,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         )
     }
 
-    private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+    private func receive(
+        _ pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        from sourceDriver: CameraSensorDriver,
+        generation: UInt64
+    ) {
         let processInfo = ProcessInfo.processInfo
         let cadence = CameraPreviewProcessingCadence.resolve(
             thermalState: processInfo.thermalState,
@@ -2314,6 +2343,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         )
         let now = processInfo.systemUptime
         renderLock.lock()
+        guard liveFrameGeneration == generation, sensorDriver === sourceDriver else {
+            renderLock.unlock()
+            return
+        }
         receivedFrameCount += 1
         lastInputTimestamp = timestamp
         lastInputUptime = now
@@ -2331,7 +2364,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         acceptedFrameCount += 1
-        let frameOrientation = sensorDriver?.orientationResolutionSnapshot
+        let frameOrientation = sourceDriver.orientationResolutionSnapshot
         if latestOrientation?.orientationEpoch != frameOrientation?.orientationEpoch {
             segmentationGeneration &+= 1
             latestBackgroundMask = nil
@@ -2346,7 +2379,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             && !segmentationInFlight
         let segmentationSource = shouldSegment ? latestImage : nil
         let segmentationDepth = shouldSegment
-            ? sensorDriver?.currentDepthFrame(
+            ? sourceDriver.currentDepthFrame(
                 matching: timestamp
               )?.pixelBuffer
             : nil
@@ -2828,6 +2861,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private let vectorscopeLayer = CAShapeLayer()
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
+    private var liveFrameGeneration: UInt64 = 0
     private var latestImage: CIImage?
     private var histogramEnabled = false
     private var zebraEnabled = false
@@ -2964,8 +2998,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         rgbParadeEnabled: Bool,
         vectorscopeEnabled: Bool
     ) {
-        let driverChanged = self.sensorDriver !== sensorDriver
         stateLock.lock()
+        let driverChanged = self.sensorDriver !== sensorDriver
         let geometryChanged = self.visibleAspectRatio != visibleAspectRatio || self.rotationAngle != rotationAngle
         self.visibleAspectRatio = visibleAspectRatio
         self.rotationAngle = rotationAngle
@@ -2988,6 +3022,9 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             nextEligibleFrameUptime = nil
             displayRequestPending = false
         }
+        if driverChanged {
+            liveFrameGeneration &+= 1
+        }
         stateLock.unlock()
         histogramBackdrop.isHidden = !histogramEnabled
         histogramLayer.isHidden = !histogramEnabled
@@ -2995,10 +3032,25 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         setNeedsLayout()
         if driverChanged {
             removeLiveFrameHandler()
+            stateLock.lock()
             self.sensorDriver = sensorDriver
-            liveFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                self?.receive(pixelBuffer, timestamp: timestamp)
+            let generation = liveFrameGeneration
+            stateLock.unlock()
+            let sourceDriver = sensorDriver
+            let handlerID = sourceDriver.addLiveFrameHandler { [weak self, weak sourceDriver] pixelBuffer, timestamp in
+                guard let sourceDriver else { return }
+                self?.receive(
+                    pixelBuffer,
+                    timestamp: timestamp,
+                    from: sourceDriver,
+                    generation: generation
+                )
             }
+            stateLock.lock()
+            let registrationAccepted = liveFrameGeneration == generation && self.sensorDriver === sourceDriver
+            if registrationAccepted { liveFrameHandlerID = handlerID }
+            stateLock.unlock()
+            if !registrationAccepted { sourceDriver.removeLiveFrameHandler(handlerID) }
         }
         if configurationChanged || driverChanged {
             metalView.setNeedsDisplay()
@@ -3006,9 +3058,12 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     }
 
     func disconnect() {
-        removeLiveFrameHandler()
-        sensorDriver = nil
         stateLock.lock()
+        liveFrameGeneration &+= 1
+        stateLock.unlock()
+        removeLiveFrameHandler()
+        stateLock.lock()
+        sensorDriver = nil
         latestImage = nil
         acceptedFrameIndex = 0
         nextEligibleFrameUptime = nil
@@ -3022,12 +3077,21 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     }
 
     private func removeLiveFrameHandler() {
-        guard let liveFrameHandlerID else { return }
-        sensorDriver?.removeLiveFrameHandler(liveFrameHandlerID)
-        self.liveFrameHandlerID = nil
+        stateLock.lock()
+        let handlerID = liveFrameHandlerID
+        let driver = sensorDriver
+        liveFrameHandlerID = nil
+        stateLock.unlock()
+        guard let handlerID else { return }
+        driver?.removeLiveFrameHandler(handlerID)
     }
 
-    private func receive(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+    private func receive(
+        _ pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        from sourceDriver: CameraSensorDriver,
+        generation: UInt64
+    ) {
         let processInfo = ProcessInfo.processInfo
         let cadence = CameraPreviewProcessingCadence.resolve(
             thermalState: processInfo.thermalState,
@@ -3035,6 +3099,10 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         )
         let now = processInfo.systemUptime
         stateLock.lock()
+        guard liveFrameGeneration == generation, sensorDriver === sourceDriver else {
+            stateLock.unlock()
+            return
+        }
         if processingCadence != cadence {
             processingCadence = cadence
             nextEligibleFrameUptime = nil
@@ -3053,7 +3121,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
         let shouldDraw = zebraEnabled || focusPeakingEnabled
         if shouldDraw {
-            latestOrientation = sensorDriver?.orientationResolutionSnapshot
+            latestOrientation = sourceDriver.orientationResolutionSnapshot
             latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         }
         let shouldScheduleDisplay: Bool
@@ -3070,12 +3138,16 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         guard histogram != nil || scopes != nil || shouldScheduleDisplay else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            stateLock.lock()
+            let isCurrentDriver = liveFrameGeneration == generation && sensorDriver === sourceDriver
+            if isCurrentDriver, shouldScheduleDisplay {
+                displayRequestPending = false
+            }
+            stateLock.unlock()
+            guard isCurrentDriver else { return }
             if let histogram { updateHistogram(histogram) }
             if let scopes { updateScopes(scopes) }
             if shouldScheduleDisplay {
-                stateLock.lock()
-                displayRequestPending = false
-                stateLock.unlock()
                 metalView.setNeedsDisplay()
             }
         }
@@ -4136,6 +4208,7 @@ final class DualAspectPreviewView: UIView {
     var customization: CameraPreviewCustomization?
 
     private let renderer: DualAspectMetalRenderer
+    private let driverLock = NSLock()
     private let verticalPane: AspectPreviewPane
     private let horizontalPane: AspectPreviewPane
     private let sharedDimmingView = CropDimmingView()
@@ -4145,6 +4218,7 @@ final class DualAspectPreviewView: UIView {
     private weak var horizontalSensorDriver: CameraSensorDriver?
     private var verticalFrameHandlerID: UUID?
     private var horizontalFrameHandlerID: UUID?
+    private var frameDriverGeneration: UInt64 = 0
     private var reportedFirstFrame = false
     private var rotationAngle: CGFloat = 90
     private var sourceFramesNeedOrientation = false
@@ -4199,28 +4273,26 @@ final class DualAspectPreviewView: UIView {
     ) {
         let horizontalDriver = secondarySensorDriver ?? sensorDriver
         let newUsesSharedSensor = configuration.lensConfiguration.sourcePolicy == .sharedSensorCrop
-        if verticalSensorDriver !== sensorDriver
+        let newSourceFramesNeedOrientation = secondarySensorDriver != nil
+        driverLock.lock()
+        let driverChanged = verticalSensorDriver !== sensorDriver
             || horizontalSensorDriver !== horizontalDriver
-            || usesSharedSensor != newUsesSharedSensor {
+            || usesSharedSensor != newUsesSharedSensor
+            || sourceFramesNeedOrientation != newSourceFramesNeedOrientation
+        var generation: UInt64 = 0
+        if driverChanged {
+            frameDriverGeneration &+= 1
+            generation = frameDriverGeneration
+        }
+        driverLock.unlock()
+        if driverChanged {
             removeLiveFrameHandlers()
+            driverLock.lock()
             verticalSensorDriver = sensorDriver
             horizontalSensorDriver = horizontalDriver
             usesSharedSensor = newUsesSharedSensor
             sharedSourceSize = nil
-            reportedFirstFrame = false
-            if let secondarySensorDriver {
-                verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                    self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
-                }
-                horizontalFrameHandlerID = secondarySensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                    self?.display(pixelBuffer, timestamp: timestamp, in: .horizontal)
-                }
-            } else {
-                verticalFrameHandlerID = sensorDriver.addLiveFrameHandler { [weak self] pixelBuffer, timestamp in
-                    self?.display(pixelBuffer, timestamp: timestamp, in: .vertical)
-                }
-                horizontalFrameHandlerID = nil
-            }
+            driverLock.unlock()
         }
         verticalPane.gridLayers = gridLayers
         horizontalPane.gridLayers = gridLayers
@@ -4230,11 +4302,52 @@ final class DualAspectPreviewView: UIView {
         horizontalPane.overlayPhoto = overlayPhoto
         verticalPane.configureLUT(item: lutItem, intensity: lutIntensity)
         horizontalPane.configureLUT(item: lutItem, intensity: lutIntensity)
+        driverLock.lock()
         self.rotationAngle = rotationAngle
         self.recordingRotationDegrees = recordingRotationDegrees
         self.isInteractionEnabled = isInteractionEnabled
-        sourceFramesNeedOrientation = secondarySensorDriver != nil
+        sourceFramesNeedOrientation = newSourceFramesNeedOrientation
         self.configuration = configuration
+        if driverChanged { reportedFirstFrame = false }
+        driverLock.unlock()
+        if driverChanged {
+            let sourceDriver = sensorDriver
+            let verticalHandlerID = sourceDriver.addLiveFrameHandler { [weak self, weak sourceDriver] pixelBuffer, timestamp in
+                guard let sourceDriver else { return }
+                self?.display(
+                    pixelBuffer,
+                    timestamp: timestamp,
+                    from: sourceDriver,
+                    generation: generation,
+                    in: .vertical
+                )
+            }
+            driverLock.lock()
+            let verticalAccepted = frameDriverGeneration == generation && verticalSensorDriver === sourceDriver
+            if verticalAccepted { verticalFrameHandlerID = verticalHandlerID }
+            driverLock.unlock()
+            if !verticalAccepted { sourceDriver.removeLiveFrameHandler(verticalHandlerID) }
+
+            if let secondarySensorDriver {
+                let secondarySourceDriver = secondarySensorDriver
+                let horizontalHandlerID = secondarySourceDriver.addLiveFrameHandler { [weak self, weak secondarySourceDriver] pixelBuffer, timestamp in
+                    guard let secondarySourceDriver else { return }
+                    self?.display(
+                        pixelBuffer,
+                        timestamp: timestamp,
+                        from: secondarySourceDriver,
+                        generation: generation,
+                        in: .horizontal
+                    )
+                }
+                driverLock.lock()
+                let horizontalAccepted = frameDriverGeneration == generation
+                    && horizontalSensorDriver === secondarySourceDriver
+                if horizontalAccepted { horizontalFrameHandlerID = horizontalHandlerID }
+                driverLock.unlock()
+                if !horizontalAccepted { secondarySourceDriver.removeLiveFrameHandler(horizontalHandlerID) }
+            }
+        }
         verticalPane.isInteractionEnabled = isInteractionEnabled && configuration.sourceFraming != .fullView
         horizontalPane.isInteractionEnabled = isInteractionEnabled && configuration.sourceFraming != .fullView
         verticalPane.isFocusInteractionEnabled = isInteractionEnabled
@@ -4288,9 +4401,14 @@ final class DualAspectPreviewView: UIView {
     }
 
     func disconnect() {
+        driverLock.lock()
+        frameDriverGeneration &+= 1
+        driverLock.unlock()
         removeLiveFrameHandlers()
+        driverLock.lock()
         verticalSensorDriver = nil
         horizontalSensorDriver = nil
+        driverLock.unlock()
         verticalPane.flush()
         horizontalPane.flush()
     }
@@ -4300,45 +4418,71 @@ final class DualAspectPreviewView: UIView {
     }
 
     private func removeLiveFrameHandlers() {
-        if let verticalFrameHandlerID {
-            verticalSensorDriver?.removeLiveFrameHandler(verticalFrameHandlerID)
-        }
-        if let horizontalFrameHandlerID,
-           horizontalFrameHandlerID != verticalFrameHandlerID {
-            horizontalSensorDriver?.removeLiveFrameHandler(horizontalFrameHandlerID)
-        }
+        driverLock.lock()
+        let verticalDriver = verticalSensorDriver
+        let horizontalDriver = horizontalSensorDriver
+        let verticalHandlerID = verticalFrameHandlerID
+        let horizontalHandlerID = horizontalFrameHandlerID
         verticalFrameHandlerID = nil
         horizontalFrameHandlerID = nil
+        driverLock.unlock()
+        if let verticalHandlerID {
+            verticalDriver?.removeLiveFrameHandler(verticalHandlerID)
+        }
+        if let horizontalHandlerID,
+           horizontalHandlerID != verticalHandlerID {
+            horizontalDriver?.removeLiveFrameHandler(horizontalHandlerID)
+        }
     }
 
     private enum PreviewPane: Equatable { case vertical, horizontal }
 
-    private func display(_ pixelBuffer: CVPixelBuffer, timestamp: CMTime, in pane: PreviewPane) {
+    private func display(
+        _ pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        from sourceDriver: CameraSensorDriver,
+        generation: UInt64,
+        in pane: PreviewPane
+    ) {
+        driverLock.lock()
+        let driverMatchesPane: Bool
+        switch pane {
+        case .vertical:
+            driverMatchesPane = verticalSensorDriver === sourceDriver
+        case .horizontal:
+            driverMatchesPane = horizontalSensorDriver === sourceDriver
+        }
+        let isCurrentDriver = frameDriverGeneration == generation && driverMatchesPane
+        guard isCurrentDriver else {
+            driverLock.unlock()
+            return
+        }
+        let currentSourceFramesNeedOrientation = sourceFramesNeedOrientation
+        let currentRotationAngle = rotationAngle
+        let currentUsesSharedSensor = usesSharedSensor
+        let currentRecordingRotationDegrees = recordingRotationDegrees
+        let currentConfiguration = configuration
+        driverLock.unlock()
+
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         let colorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
-        let sensorRotationAngle: CGFloat = switch pane {
-        case .vertical:
-            CGFloat(
-                verticalSensorDriver?.orientationResolutionSnapshot?.previewRotationDegrees
-                    ?? Double(rotationAngle)
+        let sensorRotationAngle = currentSourceFramesNeedOrientation
+            ? CGFloat(
+                sourceDriver.orientationResolutionSnapshot?.previewRotationDegrees
+                    ?? Double(currentRotationAngle)
             )
-        case .horizontal:
-            CGFloat(
-                horizontalSensorDriver?.orientationResolutionSnapshot?.previewRotationDegrees
-                    ?? Double(rotationAngle)
-            )
-        }
-        var displayedImage = sourceFramesNeedOrientation
+            : currentRotationAngle
+        var displayedImage = currentSourceFramesNeedOrientation
             ? Self.orientedImage(image, rotationAngle: sensorRotationAngle)
             : image
         let configurationPane: DualAspectPreviewPane = pane == .vertical ? .vertical : .horizontal
         let defaultOrientation: CameraPhysicalOrientation = pane == .vertical
             ? .portrait
             : .landscapeRight
-        let orientationOffset = configuration.orientation(for: configurationPane).modeTextRotationAngle
+        let orientationOffset = currentConfiguration.orientation(for: configurationPane).modeTextRotationAngle
             - defaultOrientation.modeTextRotationAngle
-        let recordingRotationDegrees = usesSharedSensor
-            ? self.recordingRotationDegrees.map {
+        let recordingRotationDegrees = currentUsesSharedSensor
+            ? currentRecordingRotationDegrees.map {
                 CGFloat($0) + CGFloat(orientationOffset)
             }
             : nil
@@ -4348,12 +4492,25 @@ final class DualAspectPreviewView: UIView {
                 rotationAngle: CGFloat(orientationOffset)
             )
         }
-        if configuration.mirror(for: configurationPane) {
+        if currentConfiguration.mirror(for: configurationPane) {
             displayedImage = Self.mirroredImage(displayedImage)
         }
-        let focusRotationDegrees = (sourceFramesNeedOrientation ? sensorRotationAngle : 0)
+        let focusRotationDegrees = (currentSourceFramesNeedOrientation ? sensorRotationAngle : 0)
             + (recordingRotationDegrees == nil ? CGFloat(orientationOffset) : 0)
-        let focusMirrored = configuration.mirror(for: configurationPane)
+        let focusMirrored = currentConfiguration.mirror(for: configurationPane)
+        driverLock.lock()
+        let stillMatchesPane: Bool
+        switch pane {
+        case .vertical:
+            stillMatchesPane = verticalSensorDriver === sourceDriver
+        case .horizontal:
+            stillMatchesPane = horizontalSensorDriver === sourceDriver
+        }
+        let stillCurrentDriver = frameDriverGeneration == generation && stillMatchesPane
+        guard stillCurrentDriver else {
+            driverLock.unlock()
+            return
+        }
         switch pane {
         case .vertical:
             verticalPane.display(
@@ -4374,8 +4531,12 @@ final class DualAspectPreviewView: UIView {
                 focusMirrored: focusMirrored
             )
         }
-        guard !reportedFirstFrame else { return }
+        guard !reportedFirstFrame else {
+            driverLock.unlock()
+            return
+        }
         reportedFirstFrame = true
+        driverLock.unlock()
         CameraDiagnostics.shared.record("dual_aspect_preview_first_frame", fields: [
             "pts_seconds": String(CMTimeGetSeconds(timestamp)),
             "width": String(CVPixelBufferGetWidth(pixelBuffer)),

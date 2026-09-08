@@ -6,12 +6,93 @@ import CameraQualityCore
 import ImageIO
 import LUTKit
 import PanoramaOpenCVBridge
+import QuartzCore
 import SensorEngine
 import UniformTypeIdentifiers
 import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    @MainActor
+    func testAPPREF0908AnalysisRejectsQueuedFrameFromPreviousDriver() throws {
+        let driverA = CameraSensorDriver()
+        let driverB = CameraSensorDriver()
+        let view = CameraAnalysisOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        view.configure(
+            sensorDriver: driverA,
+            visibleAspectRatio: 0.75,
+            rotationAngle: 90,
+            histogramEnabled: true,
+            zebraEnabled: false,
+            focusPeakingEnabled: false,
+            waveformEnabled: false,
+            rgbParadeEnabled: false,
+            vectorscopeEnabled: false
+        )
+        view.layoutIfNeeded()
+        let histogramLayer = try XCTUnwrap(
+            view.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.dropFirst().first
+        )
+        XCTAssertNil(histogramLayer.path)
+
+        let source = try makePixelBuffer(width: 16, height: 16)
+        var formatDescription: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: source,
+            formatDescriptionOut: &formatDescription
+        ), noErr)
+        let format = try XCTUnwrap(formatDescription)
+        let output = AVCaptureVideoDataOutput()
+        let connection = AVCaptureConnection(inputPorts: [], output: output)
+        let cadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+
+        func send(_ driver: CameraSensorDriver, index: Int) throws {
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30),
+                decodeTimeStamp: .invalid
+            )
+            var sample: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: source,
+                formatDescription: format,
+                sampleTiming: &timing,
+                sampleBufferOut: &sample
+            ), noErr)
+            driver.captureOutput(output, didOutput: try XCTUnwrap(sample), from: connection)
+            Thread.sleep(forTimeInterval: cadence.minimumFrameInterval + 0.01)
+        }
+
+        for index in 0...cadence.analysisSampleStride {
+            try send(driverA, index: index)
+        }
+        view.configure(
+            sensorDriver: driverB,
+            visibleAspectRatio: 0.75,
+            rotationAngle: 90,
+            histogramEnabled: true,
+            zebraEnabled: false,
+            focusPeakingEnabled: false,
+            waveformEnabled: false,
+            rgbParadeEnabled: false,
+            vectorscopeEnabled: false
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(histogramLayer.path, "A's queued analysis must not publish after switching to B")
+
+        for index in 0...cadence.analysisSampleStride {
+            try send(driverB, index: index)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNotNil(histogramLayer.path, "B's analysis must still publish")
+        view.disconnect()
+    }
+
     func testAPPREF0908PreviewPoolBoundsRetentionAndRecovers() throws {
         let driver = CameraSensorDriver(bufferLimit: 6)
         driver.prepareBufferPool(width: 16, height: 16, pixelFormatType: kCVPixelFormatType_32BGRA)
