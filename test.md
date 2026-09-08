@@ -743,3 +743,9 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Lowered the complete capture/album/mode/flip bar and zoom group by another 8 pt (+14 relative to shared metric, previously +6), preserving relative button positions and touch sizes. Version 1.0.0 (90803).
 - Validation: device build and installation evidence in build/validation/BOTUI0908A. This small visual change does not add new XCTest claims; final layout perception on device remains user confirmation.
 - Device build exit 0, strict/deep codesign exit 0, developer install exit 0; installed 1.0.0 (90803) read back and normal launch succeeded. No TestFlight upload.
+
+## MCROT0908A — Multi Camera turns when recording starts
+- Actual 90803 session CB7FE2AE-EBB2-4C19-B84F-7DE13E3F8719: preview target/buffer/residual 90/0/90 at seq38/40 changed to 0/0/0 at seq87/88 after recording orientation application. Physical orientation stayed portrait. Rebuilt graph cleared pane overrides; startup did not restore persisted pane rotation, while recording preparation did.
+- Fix: restore the controller's same orientation contract during MultiCam startup/readiness after graph reconstruction, before accepting preview frames. Existing manual/Auto settings and capture rotation behavior are preserved; stale lifecycle/cancellation checks remain.
+- iPhone 14 Pro device.xcresult: total1/passed1/failed0/skipped0, exit0. Short dual recording and waveform/finalization regression passed. New 90804 session AFFC29CB-1044-4065-8353-22549FDD5E96: both panes target/buffer/residual 0/0/0 before and after recording start, independently checked from device log. This proves angle continuity for persisted manual settings, not all possible scene orientations or image quality.
+- Evidence and runnable log comparison: build/validation/MCROT0908A/{camera-latest.jsonl,camera-after.jsonl,check_rotation.py,rotation-check.txt,device.xcresult,device-summary.json,device.exit}. No TestFlight.

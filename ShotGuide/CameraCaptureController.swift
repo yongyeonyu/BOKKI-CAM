@@ -5103,6 +5103,16 @@ final class CameraCaptureController: ObservableObject {
                 ready = previewSession.isRunning
             }
         case .multiCam:
+            // A rebuilt graph clears pane overrides. Restore them before accepting
+            // preview frames, using the same orientation contract as recording.
+            await applyVideoRotation(
+                for: cameraOrientationState,
+                physicalOrientation: appliedPhysicalDeviceOrientation
+            )
+            try Task.checkCancellation()
+            guard isLifecycleActive, lifecycleGeneration == generation else {
+                throw CancellationError()
+            }
             if multiCamPreviewFrameDeliveryRequired(for: settings) {
                 prepareSensorBufferPool(for: dualFrontSensorDriver, resolution: settings.dualFrontVideoResolution)
                 prepareSensorBufferPool(for: dualBackSensorDriver, resolution: settings.dualBackVideoResolution)
