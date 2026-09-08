@@ -64,6 +64,8 @@ enum SensorPreviewMenuPage {
     case lowResolution
     case frameRate
     case rotation
+    case interval
+    case sourceFraming
 }
 
 struct SensorPreviewMenuView: View {
@@ -89,6 +91,11 @@ struct SensorPreviewMenuView: View {
     let onResolutionSelected: (String) -> Void
     let onFrameRateSelected: (String) -> Void
     let onRotationSelected: (String) -> Void
+
+    var sourceFraming: DualAspectSourceFraming? = nil
+    var onSourceFramingSelected: ((DualAspectSourceFraming) -> Void)? = nil
+    var interval: Double? = nil
+    var onIntervalSelected: ((Double) -> Void)? = nil
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
@@ -162,6 +169,13 @@ struct SensorPreviewMenuView: View {
                         enabled: !frameRateOptions.isEmpty
                     )
                 }
+                if let sourceFraming {
+                    categoryButton("Source", value: sourceFraming.title, identifier: "source", page: .sourceFraming, enabled: true)
+                }
+                if let interval {
+                    categoryButton("Interval", value: "\(interval.formatted()) s",
+                        identifier: "interval", page: .interval, enabled: true)
+                }
                 categoryButton(
                     "Rotation",
                     value: selectedValue(in: rotationOptions, selectedID: selectedRotationID),
@@ -170,6 +184,12 @@ struct SensorPreviewMenuView: View {
                     enabled: !rotationOptions.isEmpty
                 )
             }
+        case .sourceFraming:
+            optionPage(title: "Source", identifier: "source",
+                options: DualAspectSourceFraming.allCases.map { .init(id: $0.rawValue, title: $0.title) },
+                selectedID: sourceFraming?.rawValue, action: { id in
+                    if let value = DualAspectSourceFraming(rawValue: id) { onSourceFramingSelected?(value) }
+                })
         case .sensor:
             optionPage(
                 title: "Sensor",
@@ -203,6 +223,11 @@ struct SensorPreviewMenuView: View {
                 selectedID: selectedFrameRateID,
                 action: onFrameRateSelected
             )
+        case .interval:
+            optionPage(title: "Interval", identifier: "interval",
+                options: [0.5, 1, 2, 5, 10].map { .init(id: String($0), title: "\($0.formatted()) s") },
+                selectedID: interval.map { String($0) },
+                action: { if let value = Double($0) { onIntervalSelected?(value) } })
         case .rotation:
             optionPage(
                 title: "Rotation",
@@ -323,7 +348,7 @@ struct SensorPreviewMenuView: View {
 
     private var popoverHeight: CGFloat {
         let rowCount = switch page {
-        case .root: 3 + (showsFrameRate ? 1 : 0)
+        case .root: 3 + (showsFrameRate ? 1 : 0) + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1)
         case .sensor: sensorOptions.count + 1
         case .resolution:
             resolutionOptions.filter { $0.group == .standard }.count
@@ -331,6 +356,8 @@ struct SensorPreviewMenuView: View {
         case .lowResolution: resolutionOptions.filter { $0.group == .low }.count + 1
         case .frameRate: frameRateOptions.count + 1
         case .rotation: rotationOptions.count + 1
+        case .sourceFraming: 3
+        case .interval: 6
         }
         let statusRows: Int
         switch page {
@@ -397,5 +424,109 @@ struct SensorPreviewFrameMenuOverlay: View {
                 .position(center)
                 .zIndex(20)
         }
+    }
+}
+
+// Preview positions never enter capture or export configuration.
+@MainActor
+final class CameraPreviewCustomization: ObservableObject {
+    @Published var editing = false
+    @Published private(set) var enabled: Set<String>
+    @Published private(set) var rectangles: [String: CGRect]
+    @Published private(set) var order: [String: [String]]
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        enabled = Set(defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? [])
+        rectangles = defaults.data(forKey: "camera.preview.custom.rectangles")
+            .flatMap { try? JSONDecoder().decode([String: CGRect].self, from: $0) } ?? [:]
+        order = defaults.dictionary(forKey: "camera.preview.custom.order") as? [String: [String]] ?? [:]
+    }
+
+    func select(_ key: String, custom: Bool) {
+        if custom { enabled.insert(key) } else { enabled.remove(key); editing = false }
+        save()
+    }
+
+    func reset(_ key: String) {
+        rectangles = rectangles.filter { !$0.key.hasPrefix(key + ".") }
+        order[key] = nil
+        save()
+    }
+
+    func frame(_ pane: String, key: String, fallback: CGRect, bounds: CGRect, aspect: CGFloat) -> CGRect {
+        guard enabled.contains(key), bounds.width > 0, bounds.height > 0 else { return fallback }
+        let normalized = rectangles[key + "." + pane]
+        let proposed = normalized.map { CGRect(x: $0.minX * bounds.width, y: $0.minY * bounds.height,
+                                               width: $0.width * bounds.width, height: $0.height * bounds.height) } ?? fallback
+        let width = min(bounds.width, max(88, 44 * aspect, proposed.width))
+        let size = AVMakeRect(aspectRatio: CGSize(width: max(0.01, aspect), height: 1),
+                             insideRect: CGRect(x: 0, y: 0, width: width, height: bounds.height)).size
+        return CGRect(x: min(max(proposed.midX - size.width / 2, bounds.minX), bounds.maxX - size.width),
+                      y: min(max(proposed.midY - size.height / 2, bounds.minY), bounds.maxY - size.height),
+                      width: size.width, height: size.height)
+    }
+
+    func update(_ pane: String, key: String, frame: CGRect, bounds: CGRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let scale = min(1, bounds.width / max(frame.width, 1), bounds.height / max(frame.height, 1))
+        let width = frame.width * scale
+        let height = frame.height * scale
+        let bounded = CGRect(x: min(max(frame.midX - width / 2, bounds.minX), bounds.maxX - width),
+                             y: min(max(frame.midY - height / 2, bounds.minY), bounds.maxY - height),
+                             width: width, height: height)
+        rectangles[key + "." + pane] = CGRect(x: bounded.minX / bounds.width, y: bounded.minY / bounds.height,
+                                               width: bounded.width / bounds.width, height: bounded.height / bounds.height)
+        var panes = order[key] ?? []
+        panes.removeAll { $0 == pane }; panes.append(pane); order[key] = panes
+    }
+
+    func zIndex(_ pane: String, key: String) -> Double { Double(order[key]?.firstIndex(of: pane) ?? -1) }
+    func finish() { editing = false; save() }
+    private func save() {
+        defaults.set(Array(enabled), forKey: "camera.preview.custom.enabled")
+        defaults.set(try? JSONEncoder().encode(rectangles), forKey: "camera.preview.custom.rectangles")
+        defaults.set(order, forKey: "camera.preview.custom.order")
+    }
+}
+
+struct CameraPreviewPaneEditor: View {
+    @ObservedObject var customization: CameraPreviewCustomization
+    let key: String
+    let pane: String
+    let frame: CGRect
+    let bounds: CGRect
+    @State private var dragStart: CGRect?
+    @State private var scaleStart: CGRect?
+
+    var body: some View {
+        Rectangle().fill(.clear)
+            .overlay { RoundedRectangle(cornerRadius: 12).stroke(.yellow, lineWidth: 2) }
+            .overlay(alignment: .topLeading) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").padding(8)
+                    .foregroundStyle(.yellow).background(.black.opacity(0.6), in: Capsule())
+            }
+            .contentShape(Rectangle())
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
+            .gesture(DragGesture().onChanged { value in
+                if dragStart == nil { dragStart = frame }
+                guard let start = dragStart else { return }
+                customization.update(pane, key: key,
+                    frame: start.offsetBy(dx: value.translation.width, dy: value.translation.height), bounds: bounds)
+            }.onEnded { _ in dragStart = nil })
+            .simultaneousGesture(MagnifyGesture().onChanged { value in
+                if scaleStart == nil { scaleStart = frame }
+                guard let start = scaleStart else { return }
+                let factor = max(88 / max(start.width, 1), 44 / max(start.height, 1), min(max(value.magnification, 0.25), 4))
+                let size = CGSize(width: start.width * factor, height: start.height * factor)
+                customization.update(pane, key: key,
+                    frame: CGRect(x: start.midX - size.width / 2, y: start.midY - size.height / 2,
+                                  width: size.width, height: size.height), bounds: bounds)
+            }.onEnded { _ in scaleStart = nil })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Move and resize preview")
+            .accessibilityIdentifier("shotguide.preview.editor.\(pane)")
     }
 }

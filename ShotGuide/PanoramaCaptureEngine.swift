@@ -165,8 +165,8 @@ actor PanoramaCaptureEngine {
         }
 
         if shouldAppend, frames.count < maximumFrameCount,
-           let image = copiedStrip(from: pixelBuffer, isFirst: frames.isEmpty) {
-            let nativeAppendSucceeded = sgPanoramaAppend(nativeHandle.rawValue, pixelBuffer, true)
+           let image = copiedStrip(from: pixelBuffer, isFirst: frames.isEmpty),
+           sgPanoramaAppend(nativeHandle.rawValue, pixelBuffer, true) {
             nextFrameID += 1
             frames.append(Frame(
                 id: nextFrameID,
@@ -180,7 +180,7 @@ actor PanoramaCaptureEngine {
             if frames.count == maximumFrameCount {
                 maximumTravel = max(maximumTravel, .pi / 2)
             }
-            if nativeAppendSucceeded, let preview = sgPanoramaPreviewJPEG(nativeHandle.rawValue) {
+            if let preview = sgPanoramaPreviewJPEG(nativeHandle.rawValue) {
                 latestPreviewJPEG = Data(preview)
             }
         }
@@ -226,6 +226,7 @@ actor PanoramaCaptureEngine {
         try Task.checkCancellation()
 
         let orderedFrames = frames
+        guard orderedFrames.count >= 2 else { throw PanoramaCaptureError.insufficientFrames }
         guard let first = orderedFrames.first else { throw PanoramaCaptureError.insufficientFrames }
         let sourceExtent = first.image.extent.integral
         let stripWidth = orderedFrames.dropFirst().first?.image.extent.width ?? sourceExtent.width

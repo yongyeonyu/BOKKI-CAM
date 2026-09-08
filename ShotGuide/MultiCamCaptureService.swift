@@ -6588,6 +6588,39 @@ actor DualAspectLensCaptureService {
         )
     }
 
+    func focusAndExpose(at devicePoint: CGPoint, pane: DualAspectPreviewPane) throws {
+        let device = pane == .vertical ? verticalInput?.device : horizontalInput?.device
+        guard let device else { throw CaptureError.notConfigured }
+        let point = CGPoint(
+            x: min(max(devicePoint.x, 0), 1),
+            y: min(max(devicePoint.y, 0), 1)
+        )
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = point
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            } else if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = point
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            } else if device.isExposureModeSupported(.autoExpose) {
+                device.exposureMode = .autoExpose
+            }
+        }
+        CameraDiagnostics.shared.record("dual_aspect_focus_exposure_requested", fields: [
+            "pane": pane.rawValue,
+            "lens_id": device.uniqueID,
+            "x": String(describing: point.x),
+            "y": String(describing: point.y)
+        ])
+    }
+
     func supportReport(
         verticalLensID: String?,
         horizontalLensID: String?,

@@ -839,6 +839,8 @@ final class CameraCaptureController: ObservableObject {
     private var sensorRAWReviewTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
     private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
+    private var simulatedApertureTask: Task<Void, Never>?
+    private var simulatedApertureUpdateGeneration: UInt64 = 0
     private var exposureTask: Task<Void, Never>?
     private var zoomTask: Task<Void, Never>?
     private var cinematicSubjectTask: Task<Void, Never>?
@@ -931,6 +933,7 @@ final class CameraCaptureController: ObservableObject {
         let generation: UInt64
     }
     private var latestMultiPhotoCompositionSamples: [MultiCameraRole: MultiPhotoPreviewSample] = [:]
+    private var latestMultiPhotoCompositionGenerationByRole: [MultiCameraRole: UInt64] = [:]
     private var multiPhotoCompositionPreviewSequence: UInt64 = 0
     private var lastMultiPhotoCompositionPreviewScheduledUptime: UInt64 = 0
     private var multiPhotoCalibrationProfile: MultiPhotoCalibrationProfile?
@@ -1369,6 +1372,12 @@ final class CameraCaptureController: ObservableObject {
                       self.settings.mode == .multiPhoto,
                       sequence > self.latestMultiPhotoPreviewPlanSequence else { return }
                 self.latestMultiPhotoPreviewPlanSequence = sequence
+                if self.multiPhotoPreviewPlan != plan {
+                    self.resetMultiPhotoCompositionPreview(
+                        state: "waiting_for_three_live_frames",
+                        reason: "preview_plan_changed"
+                    )
+                }
                 self.multiPhotoPreviewPlan = plan
                 self.updateMultiPhotoCompositionPreviewState(for: plan)
             }
@@ -1431,6 +1440,7 @@ final class CameraCaptureController: ObservableObject {
         sensorRAWReviewTask?.cancel()
         multiPhotoProcessingTask?.cancel()
         multiPhotoCompositionPreviewTask?.cancel()
+        simulatedApertureTask?.cancel()
         multiPhotoCaptureService.previewCompositionFrameHandler = nil
         multiPhotoCaptureService.setCompositionPreviewEnabled(false)
         exposureTask?.cancel()
@@ -1524,10 +1534,14 @@ final class CameraCaptureController: ObservableObject {
             || configuration.waveformEnabled
             || configuration.rgbParadeEnabled
             || configuration.vectorscopeEnabled
+        let portraitLightingEnabled = configuration.mode == .portrait
+            && configuration.portraitLightingEffect != .natural
+            && configuration.portraitLightingIntensity > 0
         return configuration.mode == .pano
             || selectedLUTRequiresPreviewFrames
             || qualityLabEnabled
             || analysisEnabled
+            || portraitLightingEnabled
     }
 
     private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
@@ -1542,12 +1556,12 @@ final class CameraCaptureController: ObservableObject {
         let compositionPreviewEnabled = configuration.mode == .multiPhoto
             && configuration.multiCamProcessingMode == .softwareAndHardware
         multiPhotoCaptureService.setCompositionPreviewEnabled(compositionPreviewEnabled)
-        if !compositionPreviewEnabled {
-            multiPhotoCompositionPreviewTask?.cancel()
-            latestMultiPhotoCompositionSamples.removeAll(keepingCapacity: true)
-            lastMultiPhotoCompositionPreviewScheduledUptime = 0
-            multiPhotoCompositionPreviewImage = nil
-            multiPhotoCompositionPreviewState = "disabled"
+        if !compositionPreviewEnabled,
+           (multiPhotoCompositionPreviewState != "disabled"
+                || multiPhotoCompositionPreviewTask != nil
+                || !latestMultiPhotoCompositionSamples.isEmpty
+                || multiPhotoCompositionPreviewImage != nil) {
+            resetMultiPhotoCompositionPreview(state: "disabled", reason: "composition_disabled")
         }
         let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
         let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
@@ -2139,7 +2153,6 @@ final class CameraCaptureController: ObservableObject {
             || previous.photoCodec != updated.photoCodec
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
-            || previous.simulatedAperture != updated.simulatedAperture
             || previous.includeAudio != updated.includeAudio
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
@@ -2152,6 +2165,47 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         applySettings(updated, requiresReconfiguration: needsReconfiguration)
+
+        if previous.simulatedAperture != updated.simulatedAperture,
+           updated.mode == .cinematic,
+           !needsReconfiguration,
+           hasActiveCaptureSession,
+           activeCaptureGraph == .single,
+           !isBusy,
+           !isModeTransitioning {
+            simulatedApertureUpdateGeneration &+= 1
+            let updateGeneration = simulatedApertureUpdateGeneration
+            simulatedApertureTask?.cancel()
+            simulatedApertureTask = Task { [weak self] in
+                defer {
+                    if let self,
+                       self.simulatedApertureUpdateGeneration == updateGeneration {
+                        self.simulatedApertureTask = nil
+                    }
+                }
+                do {
+                    guard let self, !Task.isCancelled else { return }
+                    let appliedCapability = try await self.captureService.setSimulatedAperture(
+                        updated.simulatedAperture
+                    )
+                    guard !Task.isCancelled,
+                          self.simulatedApertureUpdateGeneration == updateGeneration else { return }
+                    self.capability = appliedCapability
+                    let applied = appliedCapability.cinematicStatus.appliedAperture
+                    if applied > 0,
+                       abs(self.settings.simulatedAperture - applied) > 0.001 {
+                        self.settings.simulatedAperture = applied
+                        Self.saveSettings(self.settings)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self,
+                          self.simulatedApertureUpdateGeneration == updateGeneration else { return }
+                    self.publishError(error)
+                }
+            }
+        }
 
         if previous.zoomFactor != updated.zoomFactor, !needsReconfiguration {
             zoomTask?.cancel()
@@ -2374,13 +2428,28 @@ final class CameraCaptureController: ObservableObject {
     func setMultiPhotoCompositionFOV(_ fov: MultiPhotoCompositionFOV) {
         guard !isBusy else { return }
         multiPhotoCompositionFOV = fov
-        multiPhotoCompositionPreviewSequence &+= 1
-        multiPhotoCompositionPreviewImage = nil
         if settings.multiCamProcessingMode == .softwareAndHardware {
-            multiPhotoCompositionPreviewState = "waiting_for_three_live_frames"
+            resetMultiPhotoCompositionPreview(
+                state: "waiting_for_three_live_frames",
+                reason: "fov_changed"
+            )
         }
         CameraDiagnostics.shared.record("multi_photo_composition_fov_changed", fields: [
             "target_fov": fov.rawValue
+        ])
+    }
+
+    private func resetMultiPhotoCompositionPreview(state: String, reason: String) {
+        multiPhotoCompositionPreviewTask?.cancel()
+        multiPhotoCompositionPreviewTask = nil
+        latestMultiPhotoCompositionSamples.removeAll(keepingCapacity: true)
+        lastMultiPhotoCompositionPreviewScheduledUptime = 0
+        multiPhotoCompositionPreviewSequence &+= 1
+        multiPhotoCompositionPreviewImage = nil
+        multiPhotoCompositionPreviewState = state
+        CameraDiagnostics.shared.record("multi_photo_composition_preview_reset", fields: [
+            "reason": reason,
+            "state": state
         ])
     }
 
@@ -2407,8 +2476,17 @@ final class CameraCaptureController: ObservableObject {
         timestamp: CaptureClock,
         generation: UInt64
     ) {
-        guard settings.mode == .multiPhoto,
-              settings.multiCamProcessingMode == .softwareAndHardware else { return }
+        guard isLifecycleActive,
+              !isModeTransitioning,
+              hasActiveCaptureSession,
+              activeCaptureGraph == .multiPhoto,
+              settings.mode == .multiPhoto,
+              settings.multiCamProcessingMode == .softwareAndHardware,
+              let plan = multiPhotoPreviewPlan else { return }
+        let requiredRoles = Self.multiPhotoProductionRoles
+        guard Set(plan.requestedRoles) == Set(requiredRoles),
+              Set(plan.liveRoles) == Set(requiredRoles),
+              requiredRoles.contains(role) else { return }
         if resourceHealth.thermalState == "serious"
             || resourceHealth.thermalState == "critical"
             || resourceHealth.memoryPressure.lowercased() == "critical" {
@@ -2419,26 +2497,30 @@ final class CameraCaptureController: ObservableObject {
             ])
             return
         }
+        if let latestGeneration = latestMultiPhotoCompositionGenerationByRole[role],
+           generation < latestGeneration {
+            CameraDiagnostics.shared.record("multi_photo_composition_preview_stale_callback", fields: [
+                "role": role.rawValue,
+                "generation": String(generation),
+                "latest_generation": String(latestGeneration)
+            ])
+            return
+        }
+        latestMultiPhotoCompositionGenerationByRole[role] = generation
         latestMultiPhotoCompositionSamples[role] = MultiPhotoPreviewSample(
             data: data,
             timestampNanoseconds: timestamp.nanoseconds,
             generation: generation
         )
-        guard let plan = multiPhotoPreviewPlan, plan.isExactAllLive else {
+        guard plan.isExactAllLive else {
             multiPhotoCompositionPreviewState = "cached_or_rotating"
             return
         }
-        let requiredRoles = Self.multiPhotoProductionRoles
         guard requiredRoles.allSatisfy({ latestMultiPhotoCompositionSamples[$0] != nil }) else {
             multiPhotoCompositionPreviewState = "waiting_for_three_live_frames"
             return
         }
         let samples = requiredRoles.compactMap { latestMultiPhotoCompositionSamples[$0] }
-        let generations = Set(samples.map(\.generation))
-        guard generations.count == 1 else {
-            multiPhotoCompositionPreviewState = "generation_mismatch"
-            return
-        }
         let minimumTimestamp = samples.map(\.timestampNanoseconds).min() ?? 0
         let maximumTimestamp = samples.map(\.timestampNanoseconds).max() ?? 0
         guard maximumTimestamp - minimumTimestamp <= 2 * 33_333_333 else {
@@ -2468,7 +2550,12 @@ final class CameraCaptureController: ObservableObject {
         lastMultiPhotoCompositionPreviewScheduledUptime = now
         multiPhotoCompositionPreviewState = "processing"
         multiPhotoCompositionPreviewTask = Task { [weak self] in
-            defer { self?.multiPhotoCompositionPreviewTask = nil }
+            defer {
+                if let self,
+                   self.multiPhotoCompositionPreviewSequence == sequence {
+                    self.multiPhotoCompositionPreviewTask = nil
+                }
+            }
             let data = await Task.detached(priority: .utility) { () -> Data? in
                 do {
                     return try MultiPhotoCompositionProcessor.shared.process(
@@ -2486,7 +2573,13 @@ final class CameraCaptureController: ObservableObject {
                 }
             }.value
             guard let self, !Task.isCancelled,
-                  self.multiPhotoCompositionPreviewSequence == sequence else { return }
+                  self.multiPhotoCompositionPreviewSequence == sequence,
+                  self.isLifecycleActive,
+                  !self.isModeTransitioning,
+                  self.hasActiveCaptureSession,
+                  self.activeCaptureGraph == .multiPhoto,
+                  self.settings.mode == .multiPhoto,
+                  self.settings.multiCamProcessingMode == .softwareAndHardware else { return }
             guard let data, let image = UIImage(data: data) else {
                 self.multiPhotoCompositionPreviewState = "composition_failed"
                 CameraDiagnostics.shared.record("multi_photo_composition_preview_failed")
@@ -2512,6 +2605,12 @@ final class CameraCaptureController: ObservableObject {
             updated.insert(role)
         }
         selectedMultiPhotoRoles = updated
+        if settings.multiCamProcessingMode == .softwareAndHardware {
+            resetMultiPhotoCompositionPreview(
+                state: "waiting_for_three_live_frames",
+                reason: "capture_roles_changed"
+            )
+        }
         UserDefaults.standard.set(
             multiPhotoRoles.filter(updated.contains).map(\.rawValue),
             forKey: "camera.multiPhoto.selectedRoles"
@@ -2591,13 +2690,14 @@ final class CameraCaptureController: ObservableObject {
             || configuration.horizontalResolution != dualAspectPreviewConfiguration.horizontalResolution
             || configuration.verticalFrameRate != dualAspectPreviewConfiguration.verticalFrameRate
             || configuration.horizontalFrameRate != dualAspectPreviewConfiguration.horizontalFrameRate
-        let presentationConfigurationChanged = configuration.verticalMirror
-                != currentConfiguration.verticalMirror
+        let presentationConfigurationChanged = configuration.sourceFraming
+                != currentConfiguration.sourceFraming
+            || configuration.verticalMirror != currentConfiguration.verticalMirror
             || configuration.horizontalMirror != currentConfiguration.horizontalMirror
             || configuration.verticalOrientation != currentConfiguration.verticalOrientation
             || configuration.horizontalOrientation != currentConfiguration.horizontalOrientation
-        if dualAspectConfigurationMutationBlocked
-            && (graphConfigurationChanged || presentationConfigurationChanged) {
+        guard !dualAspectConfigurationMutationBlocked
+                || (!graphConfigurationChanged && !presentationConfigurationChanged) else {
             return
         }
         dualAspectPreviewConfiguration = configuration
@@ -2957,6 +3057,29 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    func focusAndExpose(at devicePoint: CGPoint, pane: DualAspectPreviewPane) {
+        guard settings.mode == .dualAspect,
+              activeCaptureGraph == .dualAspect,
+              !isBusy,
+              !isRecording,
+              !isModeTransitioning,
+              !isPanoramaCapturing else { return }
+        guard dualAspectIndependentGraphActive else {
+            focusAndExpose(atDevicePoint: devicePoint)
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await self?.dualAspectLensService.focusAndExpose(
+                    at: devicePoint,
+                    pane: pane
+                )
+            } catch {
+                self?.publishError(error)
+            }
+        }
+    }
+
     func focusAndExpose(at normalizedPoint: CGPoint) {
         focusAndExpose(atDevicePoint: captureDevicePoint(from: normalizedPoint))
     }
@@ -3179,11 +3302,13 @@ final class CameraCaptureController: ObservableObject {
                             && derivative != data
                         if shouldPreserveNativeOriginal {
                             let originalResult = try await captureService.saveProcessedPhoto(
-                                data,
+                                nativeResult.photoPayload?.imageData ?? data,
                                 mode: request.mode,
                                 metadata: nativeResult.metadata.merging([
                                     "outputRole": "original",
-                                    "nativeOriginalPreserved": "true"
+                                    "nativeOriginalPreserved": "true",
+                                    "portraitLightingApplied": "false",
+                                    "portraitLightingEffect": "natural"
                                 ]) { _, new in new },
                                 saveToPhotos: true,
                                 codec: request.photoCodec,
@@ -5155,6 +5280,13 @@ final class CameraCaptureController: ObservableObject {
         dualBackSensorDriver.discardBufferedFrames()
         multiPhotoThumbnails.removeAll(keepingCapacity: false)
         multiPhotoFocusStates.removeAll(keepingCapacity: false)
+        resetMultiPhotoCompositionPreview(
+            state: settings.mode == .multiPhoto
+                && settings.multiCamProcessingMode == .softwareAndHardware
+                ? "waiting_for_three_live_frames"
+                : "disabled",
+            reason: "capture_resources_reset"
+        )
         multiPhotoPreviewPlan = nil
         multiPhotoTransitionReadbackValue = "state=idle"
         cinematicSubjects = []
@@ -5339,6 +5471,9 @@ final class CameraCaptureController: ObservableObject {
         }
         if requiresReconfiguration {
             appliedDualVideoConfiguration = nil
+            simulatedApertureUpdateGeneration &+= 1
+            simulatedApertureTask?.cancel()
+            simulatedApertureTask = nil
         }
         settings = updated
         Self.saveSettings(updated)
@@ -6868,6 +7003,7 @@ final class CameraCaptureController: ObservableObject {
                                 horizontalFrameRate: captureConfiguration.horizontalFrameRate,
                                 verticalCenter: captureConfiguration.verticalCenter.point,
                                 horizontalCenter: captureConfiguration.appliedHorizontalCenter.point,
+                                sourceFraming: captureConfiguration.sourceFraming,
                                 verticalMirrored: captureConfiguration.verticalMirror,
                                 horizontalMirrored: captureConfiguration.horizontalMirror,
                                 verticalOrientation: captureConfiguration.verticalOrientation,
@@ -8960,8 +9096,10 @@ final class CameraCaptureController: ObservableObject {
             ])
             if settings.multiCamProcessingMode == .softwareAndHardware,
                shouldThrottlePreview || resourceHealth.thermalState == "serious" {
-                multiPhotoCompositionPreviewTask?.cancel()
-                multiPhotoCompositionPreviewState = "throttled_thermal_or_memory"
+                resetMultiPhotoCompositionPreview(
+                    state: "throttled_thermal_or_memory",
+                    reason: "resource_throttled"
+                )
             }
             Task { [weak self] in
                 guard let self else { return }
@@ -9325,12 +9463,20 @@ final class CameraCaptureController: ObservableObject {
             .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
             ?? capability.activeVideoResolution
             ?? resolution
-        let sourceOrientation = recordingPhysicalOrientation ?? physicalDeviceOrientation
-        let sourceIsPortrait = sourceOrientation == .portrait
-            || sourceOrientation == .portraitUpsideDown
-        let fullPane: DualAspectPreviewPane = sourceIsPortrait ? .vertical : .horizontal
-        let framing = pane == fullPane ? "Full" : "Crop"
-        return "Source: Auto · \(framing) · \(resolution.width) × \(resolution.height)"
+        let sourceOrientation = recordingPhysicalOrientation ?? appliedPhysicalDeviceOrientation
+        let sourceIsPortrait = sourceOrientation == .portrait || sourceOrientation == .portraitUpsideDown
+        let sourceSize = CGSize(width: sourceIsPortrait ? min(sourceResolution.width, sourceResolution.height) : max(sourceResolution.width, sourceResolution.height),
+                                height: sourceIsPortrait ? max(sourceResolution.width, sourceResolution.height) : min(sourceResolution.width, sourceResolution.height))
+        let requested = DualAspectVideoProcessor.outputDescriptor(resolution: configuration.resolution(for: pane), portrait: pane == .vertical)
+        let crop = DualAspectVideoProcessor.framedCropRect(source: CGRect(origin: .zero, size: sourceSize),
+            targetRatio: requested.ratio, center: pane == .vertical ? configuration.verticalCenter.point : configuration.horizontalCenter.point,
+            framing: configuration.sourceFraming)
+        let file = DualAspectVideoProcessor.outputSize(crop: crop, preferred: requested.size, maximum: sourceSize,
+            preserveRequestedSize: configuration.sourceFraming == .fullView)
+        let image = AVMakeRect(aspectRatio: crop.size, insideRect: CGRect(origin: .zero, size: file)).size
+        let role = configuration.sourceFraming == .fullView ? "Full" : (pane == .horizontal ? "Landscape" : "Crop")
+        return "\(configuration.sourceFraming.title) · \(role)\nFile: \(Int(file.width)) × \(Int(file.height)) · Image: \(Int(image.width)) × \(Int(image.height))"
+
     }
 
     var dualAspectRecordingRotationDegrees: Double? {
@@ -9678,6 +9824,8 @@ final class CameraCaptureController: ObservableObject {
         settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
         settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
         settings.autoMacroEnabled = defaults.object(forKey: "camera.autoMacro") as? Bool ?? settings.autoMacroEnabled
+        settings.portraitLightingEffect = defaults.string(forKey: "camera.portrait.lighting.effect").flatMap(PortraitLightingEffect.init(rawValue:)) ?? .natural
+        settings.portraitLightingIntensity = min(max((defaults.object(forKey: "camera.portrait.lighting.intensity") as? NSNumber)?.floatValue ?? 1, 0), 1)
         settings.simulatedAperture = (defaults.object(forKey: "camera.cinematic.aperture") as? NSNumber)?.floatValue
             ?? settings.simulatedAperture
         if let focusBehavior = defaults.string(forKey: "camera.cinematic.focusBehavior")
@@ -9813,6 +9961,8 @@ final class CameraCaptureController: ObservableObject {
         defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")
         defaults.set(settings.focusExposureLocked, forKey: "camera.focusExposureLocked")
         defaults.set(settings.autoMacroEnabled, forKey: "camera.autoMacro")
+        defaults.set(settings.portraitLightingEffect.rawValue, forKey: "camera.portrait.lighting.effect")
+        defaults.set(settings.portraitLightingIntensity, forKey: "camera.portrait.lighting.intensity")
         defaults.set(settings.simulatedAperture, forKey: "camera.cinematic.aperture")
         defaults.set(settings.cinematicFocusBehavior.rawValue, forKey: "camera.cinematic.focusBehavior")
         defaults.set(settings.exposureControlMode.rawValue, forKey: "camera.pro.exposureMode")

@@ -28,6 +28,7 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
 /// surface while the AVFoundation graph rolls through three-sensor windows.
 /// JPEG thumbnails remain a final fallback and are never the normal swap path.
 struct MultiPhotoPreview: View {
+    @EnvironmentObject private var customization: CameraPreviewCustomization
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.sensorPreviewMenuMinimumY) private var sensorPreviewMenuMinimumY
 
@@ -182,6 +183,9 @@ struct MultiPhotoPreview: View {
 
     private var lifecyclePreview: some View {
         Group {
+            if customization.enabled.contains("photo") {
+                customPreview
+            } else {
             switch layout {
             case .grid2x2:
                 grid2x2
@@ -195,6 +199,7 @@ struct MultiPhotoPreview: View {
                 horizontalFilmstrip
             case .carousel:
                 carousel
+            }
             }
         }
         .background(Color.black)
@@ -357,6 +362,35 @@ struct MultiPhotoPreview: View {
         }
     }
 
+    private var customPreview: some View {
+        GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(displayedRoles.enumerated()), id: \.element) { index, role in
+                    let fallback = CGRect(x: proxy.size.width * CGFloat(index) * 0.16,
+                                          y: proxy.size.height * CGFloat(index) * 0.22,
+                                          width: proxy.size.width * 0.65,
+                                          height: proxy.size.height * 0.5)
+                    let frame = customization.frame(role.rawValue, key: "photo", fallback: fallback,
+                                                    bounds: bounds, aspect: surfaces.sourceAspectRatios[role] ?? 0.75)
+                    ZStack {
+                        tile(for: role)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                            .allowsHitTesting(!customization.editing)
+                        if customization.editing {
+                            CameraPreviewPaneEditor(customization: customization, key: "photo", pane: role.rawValue,
+                                                    frame: frame, bounds: bounds)
+                        }
+                    }
+                    .zIndex(customization.zIndex(role.rawValue, key: "photo"))
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+        }
+    }
+
     private var verticalFilmstrip: some View {
         GeometryReader { proxy in
             let spacing: CGFloat = 2
@@ -364,7 +398,7 @@ struct MultiPhotoPreview: View {
             HStack(spacing: spacing) {
                 if let hero = displayedRoles.first {
                     tile(for: hero)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: max(1, proxy.size.width - sideWidth - spacing), height: proxy.size.height)
                 }
                 if displayedRoles.count > 1 {
                     VStack(spacing: spacing) {
@@ -376,7 +410,8 @@ struct MultiPhotoPreview: View {
                     .frame(width: sideWidth)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
         }
         .padding(2)
     }
@@ -496,7 +531,8 @@ struct MultiPhotoPreview: View {
                 isSelected: isSelected,
                 selectionFill: selectionFill,
                 selectionStroke: selectionStroke,
-                sensorMenu: sensorMenus[role]
+                sensorMenu: sensorMenus[role],
+                compact: tileProxy.size.width < 164
             )
             .padding(6)
             .offset(y: controlPlacement == .topLeading ? topInset : 0)
@@ -561,9 +597,11 @@ struct MultiPhotoPreview: View {
         isSelected: Bool,
         selectionFill: Color,
         selectionStroke: Color,
-        sensorMenu: AnyView?
+        sensorMenu: AnyView?,
+        compact: Bool
     ) -> some View {
-        HStack(spacing: 2) {
+        let controlsLayout = compact ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        controlsLayout {
             Button {
                 repositioningRole = role
             } label: {
@@ -576,7 +614,7 @@ struct MultiPhotoPreview: View {
                         .minimumScaleFactor(0.7)
                 }
                 .foregroundStyle(.white)
-                .frame(minWidth: 72, minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

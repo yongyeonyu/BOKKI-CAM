@@ -398,6 +398,7 @@ struct CaptureCapability: Equatable, Sendable {
     var hasFrontCamera = false
     var hasBackCamera = false
     var supportsDepth = false
+    var supportsPortraitLighting = false
     var supportsRAW = false
     var supportsLivePhoto = false
     var supportsProRes = false
@@ -429,6 +430,7 @@ struct CaptureCapability: Equatable, Sendable {
     var cinematicMaximumZoomFactor: Double = 0
     var cinematicMinimumFrameRate: Double = 0
     var cinematicMaximumFrameRate: Double = 0
+    var cinematicStatus = CinematicCapabilityStatus.unavailable
     var minimumISO: Float = 0
     var maximumISO: Float = 0
     var minimumExposureDurationSeconds: Double = 0
@@ -779,6 +781,108 @@ enum CaptureCinematicFocusBehavior: String, CaseIterable, Hashable, Sendable {
     case automatic
     case tracking
     case fixed
+}
+
+/// Portrait Lighting is an app-owned approximation backed by public depth,
+/// portrait-matte, or Vision person-segmentation data. It does not claim to
+/// reproduce Apple's private Portrait Lighting renderer.
+enum PortraitLightingEffect: String, Codable, CaseIterable, Hashable, Sendable {
+    case natural
+    case studio
+    case contour
+    case stage
+    case stageMono
+    case highKeyMono
+
+    var title: String {
+        switch self {
+        case .natural: "Natural"
+        case .studio: "Studio"
+        case .contour: "Contour"
+        case .stage: "Stage"
+        case .stageMono: "Stage Mono"
+        case .highKeyMono: "High-Key Mono"
+        }
+    }
+}
+
+enum PortraitLightingMaskSource: String, Codable, Hashable, Sendable {
+    case depth = "avdepthdata"
+    case portraitEffectsMatte = "portrait_effects_matte"
+    case personSegmentation = "vision_person_segmentation"
+    case unavailable
+}
+
+enum PortraitLightingUnavailableReason: String, Codable, Hashable, Sendable {
+    case depthUnavailable = "depth_unavailable"
+    case personMaskUnavailable = "person_mask_unavailable"
+    case invalidSource = "invalid_source"
+    case renderFailed = "render_failed"
+    case unsupportedCodec = "unsupported_codec"
+}
+
+/// Readback shared by preview and saved-photo processing. `fallbackReason`
+/// records why the preferred depth source was bypassed even when a Vision or
+/// portrait-matte fallback made the effect usable.
+struct PortraitLightingStatus: Codable, Equatable, Sendable {
+    let effect: PortraitLightingEffect
+    let intensity: Double
+    let maskSource: PortraitLightingMaskSource
+    let applied: Bool
+    let fallbackReason: PortraitLightingUnavailableReason?
+    let unavailableReason: PortraitLightingUnavailableReason?
+
+    static func unavailable(
+        effect: PortraitLightingEffect,
+        intensity: Double,
+        reason: PortraitLightingUnavailableReason
+    ) -> Self {
+        Self(
+            effect: effect,
+            intensity: min(max(intensity, 0), 1),
+            maskSource: .unavailable,
+            applied: false,
+            fallbackReason: nil,
+            unavailableReason: reason
+        )
+    }
+
+    var readbackValue: String {
+        [
+            "effect=\(effect.rawValue)",
+            "intensity=\(String(format: "%.3f", intensity))",
+            "mask=\(maskSource.rawValue)",
+            "applied=\(applied)",
+            "fallback=\(fallbackReason?.rawValue ?? "none")",
+            "unavailable=\(unavailableReason?.rawValue ?? "none")"
+        ].joined(separator: ";")
+    }
+}
+
+/// Public AVFoundation cinematic capability/readback. The values are
+/// observations of documented format/input properties only.
+struct CinematicCapabilityStatus: Codable, Equatable, Sendable {
+    var isSupported = false
+    var isActive = false
+    var minimumAperture: Float = 0
+    var maximumAperture: Float = 0
+    var defaultAperture: Float = 0
+    var requestedAperture: Float = 0
+    var appliedAperture: Float = 0
+    var minimumFrameRate: Double = 0
+    var maximumFrameRate: Double = 0
+
+    static let unavailable = Self()
+
+    var readbackValue: String {
+        [
+            "supported=\(isSupported)",
+            "active=\(isActive)",
+            "aperture=\(String(format: "%.2f", appliedAperture))",
+            "range=\(String(format: "%.2f", minimumAperture))-\(String(format: "%.2f", maximumAperture))",
+            "fps=\(String(format: "%.2f", minimumFrameRate))-\(String(format: "%.2f", maximumFrameRate))"
+        ].joined(separator: ";")
+    }
 }
 
 enum CaptureExposureControlMode: String, CaseIterable, Hashable, Sendable {
@@ -1509,6 +1613,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var multiCamProcessingMode: MultiCamProcessingMode
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
+    var portraitLightingEffect: PortraitLightingEffect = .natural
+    var portraitLightingIntensity: Float = 1
     var cinematicFocusBehavior: CaptureCinematicFocusBehavior
     var exposureControlMode: CaptureExposureControlMode
     var manualISO: Float

@@ -378,6 +378,9 @@ actor CameraCaptureService {
         result.supportsDualCapture = false
         result.supportsDualAspect = result.hasBackCamera || result.hasFrontCamera
         result.supportsCreator = result.hasBackCamera || result.hasFrontCamera
+        result.supportsPortraitLighting = result.supportsDepth
+            || result.hasBackCamera
+            || result.hasFrontCamera
         result.supportsPano = false
         result.supportsSpatialPhoto = false
         result.supportsPauseResume = true
@@ -443,6 +446,11 @@ actor CameraCaptureService {
         }
         result.supportedVideoCodecs = [.h264, .hevc]
         if result.supportsProRes { result.supportedVideoCodecs.append(.proRes422) }
+        result.cinematicStatus = cinematicCapabilityStatus(
+            for: result,
+            device: currentVideoInput?.device,
+            input: currentVideoInput
+        )
         capability = result
         sensorRegistryGeneration &+= 1
         let supportedSets = discovery.supportedMultiCamDeviceSets.map { deviceSet in
@@ -686,8 +694,59 @@ actor CameraCaptureService {
                 settings: currentSettings
             )
         }
+        result.cinematicStatus = cinematicCapabilityStatus(
+            for: result,
+            device: currentVideoInput?.device,
+            input: currentVideoInput
+        )
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
         capability = result
+        return result
+    }
+
+    /// Returns documented cinematic format/input readback without requiring a
+    /// session reconfiguration. This is also used after fast aperture changes.
+    func cinematicCapabilityStatus() -> CinematicCapabilityStatus {
+        let status = cinematicCapabilityStatus(
+            for: capability,
+            device: currentVideoInput?.device,
+            input: currentVideoInput
+        )
+        capability.cinematicStatus = status
+        return status
+    }
+
+    private func cinematicCapabilityStatus(
+        for capability: CaptureCapability,
+        device: AVCaptureDevice?,
+        input: AVCaptureDeviceInput?
+    ) -> CinematicCapabilityStatus {
+        var result = CinematicCapabilityStatus(
+            isSupported: capability.supportsCinematic,
+            isActive: false,
+            minimumAperture: capability.cinematicMinimumAperture,
+            maximumAperture: capability.cinematicMaximumAperture,
+            defaultAperture: capability.cinematicDefaultAperture,
+            requestedAperture: currentSettings.simulatedAperture,
+            appliedAperture: input?.simulatedAperture ?? 0,
+            minimumFrameRate: capability.cinematicMinimumFrameRate,
+            maximumFrameRate: capability.cinematicMaximumFrameRate
+        )
+        guard let device,
+              device.activeFormat.isCinematicVideoCaptureSupported else {
+            return result
+        }
+        result.isSupported = true
+        result.isActive = currentSettings.mode == .cinematic
+            && input?.isCinematicVideoCaptureEnabled == true
+        result.minimumAperture = device.activeFormat.minSimulatedAperture
+        result.maximumAperture = device.activeFormat.maxSimulatedAperture
+        result.defaultAperture = device.activeFormat.defaultSimulatedAperture
+        result.appliedAperture = input?.simulatedAperture ?? currentSettings.simulatedAperture
+        if let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
+            result.minimumFrameRate = range.minFrameRate
+            result.maximumFrameRate = range.maxFrameRate
+        }
         return result
     }
 
@@ -834,6 +893,7 @@ actor CameraCaptureService {
         var savedResult = result
         let hasProcessedDerivative = result.metadata["focusStackCaptureExecuted"] == "true"
             || result.metadata["shotguideDepthBokehApplied"] == "true"
+            || result.metadata["portraitLightingApplied"] == "true"
             || result.metadata["shotguideAspectRatio"] != nil
         if requested.outputStoragePolicy == .originalAndProcessed,
            hasProcessedDerivative,
@@ -1066,6 +1126,7 @@ actor CameraCaptureService {
     ) -> CaptureResult {
         var transformed = transformedPhotoResult(result, settings: settings)
         transformed = portraitProcessedResult(transformed, settings: settings)
+        transformed = portraitLightingProcessedResult(transformed, settings: settings)
         if settings.photoCodec == .raw,
            let data = transformed.data,
            let profile = CameraDNGMetadataReader.profile(
@@ -1088,6 +1149,44 @@ actor CameraCaptureService {
             )
         }
         return transformed
+    }
+
+    private func portraitLightingProcessedResult(
+        _ result: CaptureResult,
+        settings: ShotGuideCaptureSettings
+    ) -> CaptureResult {
+        guard settings.mode == .portrait,
+              let payload = result.photoPayload else {
+            return result
+        }
+        let sourceData = result.data ?? payload.imageData
+        let rendered = PortraitLightingRenderer.render(
+            imageData: sourceData,
+            effect: settings.portraitLightingEffect,
+            intensity: Double(settings.portraitLightingIntensity),
+            depthData: payload.depthData,
+            portraitEffectsMatteData: payload.portraitEffectsMatte,
+            codec: settings.photoCodec
+        )
+        var metadata = result.metadata
+        metadata["portraitLightingEffect"] = rendered.status.effect.rawValue
+        metadata["portraitLightingIntensity"] = String(rendered.status.intensity)
+        metadata["portraitLightingApplied"] = String(rendered.status.applied)
+        metadata["portraitLightingMaskSource"] = rendered.status.maskSource.rawValue
+        metadata["portraitLightingFallbackReason"] = rendered.status.fallbackReason?.rawValue ?? "none"
+        metadata["portraitLightingUnavailableReason"] = rendered.status.unavailableReason?.rawValue ?? "none"
+        metadata["portraitLightingStatus"] = rendered.status.readbackValue
+        return CaptureResult(
+            kind: result.kind,
+            data: rendered.status.applied ? rendered.data : sourceData,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            photoPayload: payload,
+            savedToPhotos: result.savedToPhotos
+        )
     }
 
     private func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
@@ -2117,6 +2216,48 @@ actor CameraCaptureService {
             }
         }
         currentSettings.focusExposureLocked = locked
+    }
+
+    /// Applies the cinematic simulated aperture in place so the slider does
+    /// not rebuild the capture graph on every drag.
+    @discardableResult
+    func setSimulatedAperture(_ aperture: Float) throws -> CaptureCapability {
+        guard aperture.isFinite else {
+            throw CaptureError.unsupported("시네마틱 조리개")
+        }
+        guard currentSettings.mode == .cinematic,
+              let input = currentVideoInput,
+              input.isCinematicVideoCaptureEnabled,
+              let device = currentVideoInput?.device,
+              device.activeFormat.isCinematicVideoCaptureSupported else {
+            throw CaptureError.unsupported("시네마틱 조리개")
+        }
+        let minimum = device.activeFormat.minSimulatedAperture
+        let maximum = device.activeFormat.maxSimulatedAperture
+        guard minimum.isFinite, maximum.isFinite, minimum <= maximum else {
+            throw CaptureError.unsupported("시네마틱 조리개 범위")
+        }
+        let applied = min(max(aperture, minimum), maximum)
+        try device.lockForConfiguration()
+        input.simulatedAperture = applied
+        device.unlockForConfiguration()
+        currentSettings.simulatedAperture = applied
+        var refreshed = refreshedActiveCapability()
+        refreshed.cinematicStatus = cinematicCapabilityStatus(
+            for: refreshed,
+            device: device,
+            input: input
+        )
+        capability = refreshed
+        CameraDiagnostics.shared.record("cinematic_aperture_applied", fields: [
+            "requested": String(aperture),
+            "applied": String(applied),
+            "minimum": String(minimum),
+            "maximum": String(maximum),
+            "device": device.uniqueID,
+            "status": refreshed.cinematicStatus.readbackValue
+        ])
+        return refreshed
     }
 
     func applyManualControls(_ settings: ShotGuideCaptureSettings) throws {

@@ -57,6 +57,7 @@ struct GuideEditorView: View {
     @State private var showingDualRecordingSettings = false
     @State private var controlsExpanded = false
     @State private var focusPoint: CGPoint?
+    @StateObject private var previewCustomization = CameraPreviewCustomization()
     @State private var showingCreatorSettings = false
     @State private var showingCreatorResultHub = false
     @State private var showingLUTPicker = false
@@ -334,7 +335,8 @@ struct GuideEditorView: View {
                                 DispatchQueue.main.async {
                                     if dualAspectMenuLayout != layout { dualAspectMenuLayout = layout }
                                 }
-                            }
+                            },
+                            onFocusRequested: { pane, point in camera.focusAndExpose(at: point, pane: pane) }
                         )
                         .accessibilityIdentifier("shotguide.dualAspect.previewRegion")
                         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -345,6 +347,7 @@ struct GuideEditorView: View {
                     } else if camera.activeCaptureGraph == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
+                            allowsCustomization: camera.settings.mode != .creator,
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
@@ -481,7 +484,11 @@ struct GuideEditorView: View {
                         lutStatus: camera.activePreviewLUT == nil ? nil
                             : (camera.activeDualPreviewLUT == nil ? "LUT paused" : "LUT preview on"),
                         mask: camera.dualPreviewConfiguration.pipMask ?? .roundedRectangle,
-                        onSelect: camera.setMultiCameraLayout,
+                        onSelect: { layout in
+                            previewCustomization.select("multi", custom: false)
+                            previewCustomization.select("aspect", custom: false)
+                            camera.setMultiCameraLayout(layout)
+                        },
                         onSwap: camera.flipCamera,
                         onToggleMask: camera.toggleDualPreviewMask,
                         rideHUDEnabled: camera.settings.rideHUDEnabled,
@@ -595,7 +602,8 @@ struct GuideEditorView: View {
                             : Color(storedHex: creatorBackgroundColor, fallback: .black),
                         isRecording: camera.isRecording,
                         isEditing: $creatorPromptEditing,
-                        editorFocused: $creatorEditorFocused
+                        editorFocused: $creatorEditorFocused,
+                        onSettings: { showingCreatorSettings = true }
                     )
                     .modifier(
                         CreatorPromptLayout(
@@ -622,6 +630,7 @@ struct GuideEditorView: View {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
+                    .allowsHitTesting(!previewCustomization.editing)
                 }
 
                 if camera.activeCaptureGraph == .single,
@@ -675,6 +684,46 @@ struct GuideEditorView: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     .zIndex(3)
+                }
+
+                if camera.settings.mode != .creator && (camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect || camera.settings.mode == .multiPhoto) {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Menu {
+                                Button("Custom") { previewCustomization.select(customPreviewKey, custom: true) }
+                                Button(previewCustomization.editing ? "Done" : "Edit Layout") {
+                                    if previewCustomization.editing { previewCustomization.finish() }
+                                    else { previewCustomization.select(customPreviewKey, custom: true); previewCustomization.editing = true }
+                                }
+                                Button("Reset Layout") { previewCustomization.reset(customPreviewKey) }
+                                Button("Use Preset") { previewCustomization.select(customPreviewKey, custom: false) }
+                            } label: {
+                                Label(previewCustomization.editing ? "Done / Layout" : "Custom Layout", systemImage: "rectangle.3.group")
+                                    .font(.caption.weight(.semibold)).padding(10)
+                                    .background(.black.opacity(0.6), in: Capsule())
+                            }
+                            .disabled(camera.isRecording || camera.isBusy)
+                            .accessibilityIdentifier("shotguide.preview.custom.menu")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 180)
+                    }.zIndex(5)
+                    if previewCustomization.editing && camera.settings.mode != .multiPhoto {
+                        let frames = customPreviewFrames
+                        ZStack {
+                            ForEach(frames.keys.sorted(), id: \.self) { pane in
+                                if let frame = frames[pane] {
+                                    CameraPreviewPaneEditor(customization: previewCustomization, key: customPreviewKey,
+                                        pane: pane, frame: frame, bounds: CGRect(origin: .zero, size: proxy.size))
+                                        .zIndex(previewCustomization.zIndex(pane, key: customPreviewKey))
+                                }
+                            }
+                        }
+                        .ignoresSafeArea(edges: camera.activeCaptureGraph == .multiCam ? .all : [])
+                        .zIndex(4)
+                    }
                 }
 
                 if let editingOverlayGridSlot {
@@ -831,6 +880,7 @@ struct GuideEditorView: View {
                     .zIndex(10)
                 }
             }
+            .environmentObject(previewCustomization)
             .coordinateSpace(name: SensorPreviewMenuLayout.coordinateSpace)
             .environment(\.sensorPreviewMenuMaximumY, sensorMenuMaximumY)
             .environment(\.sensorPreviewMenuMinimumY, cameraLayout.previewTop + 4)
@@ -855,10 +905,12 @@ struct GuideEditorView: View {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
             Group {
-                if let lut = camera.activePreviewLUT {
+                if camera.activePreviewLUT != nil || (camera.settings.mode == .portrait && camera.settings.portraitLightingEffect != .natural && camera.settings.portraitLightingIntensity > 0) {
                     LUTCameraPreview(
                         sensorDriver: camera.sensorDriver,
-                        item: lut,
+                        item: camera.activePreviewLUT,
+                        portraitLighting: camera.settings.mode == .portrait ? camera.settings.portraitLightingEffect : .natural,
+                        portraitLightingIntensity: Double(camera.settings.portraitLightingIntensity),
                         intensity: camera.lutIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
@@ -918,6 +970,17 @@ struct GuideEditorView: View {
 
     private var singleSensorRole: MultiCameraRole {
         camera.activeSensorRole
+    }
+
+    private var customPreviewKey: String {
+        camera.settings.mode == .multiPhoto ? "photo" : (camera.activeCaptureGraph == .dualAspect ? "aspect" : "multi")
+    }
+
+    private var customPreviewFrames: [String: CGRect] {
+        if camera.activeCaptureGraph == .dualAspect, let layout = dualAspectMenuLayout {
+            return ["vertical": layout.verticalFrame, "horizontal": layout.horizontalFrame]
+        }
+        return Dictionary(uniqueKeysWithValues: dualMenuFrames.map { ($0.key.rawValue, dualMenuFrame($0.value, pane: $0.key)) })
     }
 
     private func dualMenuFrame(_ frame: CGRect, pane: MultiCamPreviewPane) -> CGRect {
@@ -993,10 +1056,17 @@ struct GuideEditorView: View {
                 ?? (multiPane == .front ? camera.settings.dualFrontFrameRate : camera.settings.dualBackFrameRate)) : camera.settings.frameRate)
         let photoResolution = multiPhoto ? camera.multiPhotoResolution(for: role) : camera.settings.photoResolution
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
+        let resolutionGroups = Dictionary(grouping: options) { option in
+            "\(max(option.resolution.width, option.resolution.height))x\(min(option.resolution.width, option.resolution.height))"
+        }
+        let menuVideoResolutions = resolutionGroups.values.compactMap { group in
+            group.max { $0.frameRate < $1.frameRate }?.resolution
+        }
         let resolutions: [SensorPreviewMenuOption] = photo
-            ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait)) }
-            : CaptureVideoResolution.sortedUnique(options.map(\.resolution)).map { resolution in
-                let maximumFPS = options.filter { $0.resolution == resolution }.map(\.frameRate).max() ?? 0
+            ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
+                group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard) }
+            : CaptureVideoResolution.sortedUnique(menuVideoResolutions).map { resolution in
+                let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
                 return .init(
                     id: resolution.rawValue,
                     title: "\(resolution.displayLabel(portrait: portrait)) · Up to \(Int(maximumFPS)) FPS",
@@ -1008,7 +1078,7 @@ struct GuideEditorView: View {
             sensorOptions: sensors.map { .init(id: $0.id, title: sensorTitle($0)) },
             selectedSensorID: selectedSensorID,
             resolutionOptions: resolutions,
-            selectedResolutionID: photo ? photoResolution.rawValue : videoResolution.rawValue,
+            selectedResolutionID: photo ? photoResolution.rawValue : (menuVideoResolutions.first { max($0.width, $0.height) == max(videoResolution.width, videoResolution.height) && min($0.width, $0.height) == min(videoResolution.width, videoResolution.height) } ?? videoResolution).rawValue,
             frameRateOptions: Array(Set(options.filter { videoResolution.isAutomatic || $0.resolution == videoResolution }.map(\.frameRate))).sorted().map {
                 .init(id: String($0), title: "\(Int($0)) FPS")
             },
@@ -1089,6 +1159,18 @@ struct GuideEditorView: View {
                 if let multiPane { camera.setDualPaneRotation(rotation, pane: multiPane) }
                 else if let pane { camera.setDualAspectPaneRotation(rotation, pane: pane) }
                 else { camera.setSensorRotation(rotation, for: role) }
+            },
+            sourceFraming: pane != nil && camera.dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .sharedSensorCrop ? camera.dualAspectPreviewConfiguration.sourceFraming : nil,
+            onSourceFramingSelected: { value in
+                var configuration = camera.dualAspectPreviewConfiguration
+                configuration.sourceFraming = value
+                camera.updateDualAspectPreviewConfiguration(configuration)
+            },
+            interval: camera.settings.mode == .timeLapse ? camera.settings.timeLapseIntervalSeconds : nil,
+            onIntervalSelected: { interval in
+                var updated = camera.settings
+                updated.timeLapseIntervalSeconds = interval
+                camera.applySettings(updated)
             },
             isPresented: Binding(
                 get: { presentedSensorMenuID == menuID },
@@ -1692,7 +1774,10 @@ struct GuideEditorView: View {
                 optionTitle: { $0.localizedTitle },
                 optionSymbol: { $0.symbol },
                 optionIdentifier: { $0.rawValue },
-                onSelect: camera.setMultiPhotoPreviewLayout,
+                onSelect: { layout in
+                    previewCustomization.select("photo", custom: false)
+                    camera.setMultiPhotoPreviewLayout(layout)
+                },
                 accessibilityIdentifier: "shotguide.camera.multiPhotoLayout"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2232,7 +2317,7 @@ private struct CameraLUTPickerView: View {
             }
             .padding(.top, 20)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button(cameraUIString("camera.action.import")) { importing = true }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -2590,18 +2675,25 @@ private struct CreatorScriptTextView: UIViewRepresentable {
             self.parent = parent
         }
 
-        func makeInputAccessoryView(for textView: UITextView) -> UIToolbar {
-            let toolbar = UIToolbar()
-            toolbar.sizeToFit()
-            let dismiss = UIBarButtonItem(
-                title: "Hide Keyboard",
-                style: .done,
-                target: self,
-                action: #selector(dismissKeyboard)
-            )
+        func makeInputAccessoryView(for textView: UITextView) -> UIView {
+            let accessory = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 56))
+            let dismiss = UIButton(type: .system)
+            dismiss.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+            dismiss.tintColor = .white
+            dismiss.backgroundColor = .secondaryLabel
+            dismiss.layer.cornerRadius = 24
+            dismiss.accessibilityLabel = "Hide Keyboard"
             dismiss.accessibilityIdentifier = "shotguide.creator.keyboardDismiss"
-            toolbar.items = [.flexibleSpace(), dismiss]
-            return toolbar
+            dismiss.addTarget(self, action: #selector(dismissKeyboard), for: .touchUpInside)
+            dismiss.translatesAutoresizingMaskIntoConstraints = false
+            accessory.addSubview(dismiss)
+            NSLayoutConstraint.activate([
+                dismiss.widthAnchor.constraint(equalToConstant: 48),
+                dismiss.heightAnchor.constraint(equalToConstant: 48),
+                dismiss.trailingAnchor.constraint(equalTo: accessory.trailingAnchor, constant: -12),
+                dismiss.centerYAnchor.constraint(equalTo: accessory.centerYAnchor)
+            ])
+            return accessory
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -2632,6 +2724,7 @@ private struct CreatorTeleprompterOverlay: View {
     let isRecording: Bool
     @Binding var isEditing: Bool
     @Binding var editorFocused: Bool
+    let onSettings: () -> Void
     @State private var startedAt = Date()
 
     var body: some View {
@@ -2646,6 +2739,18 @@ private struct CreatorTeleprompterOverlay: View {
                 }
             } else {
                 creatorContent(size: proxy.size, travel: 0)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isEditing {
+                Button(action: onSettings) {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                }
+                .accessibilityLabel("Prompter Settings")
+                .accessibilityIdentifier("shotguide.creator.editor.settings")
+                .padding(8)
             }
         }
         .allowsHitTesting(!isRecording)
@@ -4394,8 +4499,7 @@ private struct RideDashboardHUD: View {
                             .monospacedDigit()
                     }
                     .padding(.bottom, 30)
-                    .simultaneousGesture(beginEditingGesture())
-                    .simultaneousGesture(consumeEditingTapGesture())
+                    .highPriorityGesture(beginEditingGesture().exclusively(before: consumeEditingTapGesture()))
                     dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit)
                     dashboardMetric("Grade", value: gradeValue, unit: "%")
                     dashboardMetric(
@@ -4430,8 +4534,7 @@ private struct RideDashboardHUD: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.84))
                         }
-                        .simultaneousGesture(beginEditingGesture())
-                        .simultaneousGesture(consumeEditingTapGesture())
+                        .highPriorityGesture(beginEditingGesture().exclusively(before: consumeEditingTapGesture()))
                     }
                     Spacer()
                 }
@@ -4453,8 +4556,7 @@ private struct RideDashboardHUD: View {
                                 .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                         }
                     }
-                    .simultaneousGesture(beginEditingGesture())
-                    .simultaneousGesture(consumeEditingTapGesture())
+                    .highPriorityGesture(beginEditingGesture().exclusively(before: consumeEditingTapGesture()))
                     .simultaneousGesture(dashboardMapDragGesture(in: proxy.size, mapSize: mapSize))
                     .simultaneousGesture(dashboardMapMagnificationGesture())
                     .allowsHitTesting(true)
@@ -4563,8 +4665,8 @@ private struct RideDashboardHUD: View {
                     .font(.caption2.weight(.bold))
             }
         }
-        .simultaneousGesture(beginEditingGesture())
-        .simultaneousGesture(consumeEditingTapGesture())
+        .contentShape(Rectangle())
+        .highPriorityGesture(beginEditingGesture().exclusively(before: consumeEditingTapGesture()))
     }
 
     private var speedValue: String {

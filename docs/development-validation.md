@@ -272,3 +272,18 @@ No external AV1 runtime is bundled. Before adding libaom, SVT-AV1, or another en
 ## GPSPOP0908 — GPS HUD popover opens downward
 - Changed only GPS HUD popover arrowEdge to top, matching Layout dropdown. Focused simulator UI test checks first GPS option below trigger: executed1/passed1/failed0/skipped0, exit0 (ui-r2.xcresult). Device Debug build and strict codesign passed.
 - Existing HUD double-tap fixture regression failed before opening this menu: executed1/passed0/failed1/skipped0, exit65 (ui-r1.xcresult). Tracked HUDREG0908 for separate investigation; not counted as pass. Evidence: build/validation/GPSPOP0908.
+
+
+## ALLNEW0908 — integrated camera refinements (2026-09-08)
+
+- FREEPV0908: normalized, persisted preview-only Custom geometry for Multi Camera and Multi Photo; drag/pinch in Edit Layout, Done persistence, Reset and preset restoration, aspect/bounds and frontmost ordering. Captured composition is unchanged by Custom geometry. Narrow filmstrip sensor controls stack to preserve touch targets.
+- ASPRES0908: old same-sensor preferences migrate to Full View. Both outputs aspect-fit the complete source, with a fixed requested file canvas and black bars. Landscape Source first obtains a 16:9 region and crops portrait from that region. Landscape Source output never upscales native crop pixels. Sensor menu distinguishes file raster and actual image area; policy changes are blocked during recording/start/finalization. Existing sensor/crop/rotation preferences remain.
+- MPHGEN0908: composition inputs use per-role generation floors plus current plan/graph/lifecycle validity, instead of requiring distinct rotating camera windows to have identical generation numbers. Invalidation clears pending composition work and prevents obsolete completion publication.
+- PHMORE0908/TIMINT0908: photo sizes with long edge <=1280 and short edge <=720 are under More…; video choices are orientation-normalized to avoid duplicate displayed sizes. Timelapse Interval reuses persisted capture cadence.
+- CREKEY0908/CREPRM0908: circular keyboard dismissal accessory at upper right of keyboard; prompt editor settings button and TXT/Markdown import use existing settings and editor commit/cancel flow.
+- CRELUT0908: controller log audit found Creator frame delivery enabled; recorded fallback was a stalled sensor, not evidence of an HDR configuration bug. Existing LUT and color-contract paths retained. Actual Creator live/stored color matching is a physical gate.
+- FSTOPS0908/CINEFX0908: simulated aperture updates bypass graph rebuild, coalesce obsolete readback, and expose the format's aperture/FPS range. Existing auto/tracking/fixed/tap-subject controls remain, with capability status. Public API scope checked against https://developer.apple.com/videos/play/wwdc2025/319/ ; no post-capture focus editor added.
+- PORLIT0908: six app-defined lighting looks plus intensity; depth/matte/person-mask processing shared between preview/save. Preview reuses cadence-controlled segmentation rather than launching Vision every frame. Missing mask is shown; RAW remains native; encoded SDR image preserves orientation-normalized properties and Display P3. These are not claimed to reproduce Apple's proprietary Portrait Lighting.
+- PANFIX0908: only successfully appended panorama frames enter retained stitching state; the single-frame fallback is rejected. Real sweep/stitch quality remains a physical gate.
+- Bottom capture bar and zoom strip moved down 6 pt; Layout/GPS bar positions retained. HUD single/double tap recognition uses exclusive ordering so double tap enters edit mode.
+- Validation and delivery evidence are recorded in test.md under ALLNEW0908. Long-duration recording/performance, iPad and TestFlight are excluded from this delivery.

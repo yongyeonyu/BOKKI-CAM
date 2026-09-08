@@ -1744,6 +1744,7 @@ actor DualAspectVideoProcessor {
         horizontalFrameRate: Double = 0,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        sourceFraming: DualAspectSourceFraming = .fullView,
         verticalMirrored: Bool = false,
         horizontalMirrored: Bool = false,
         verticalOrientation: CameraPhysicalOrientation = .portrait,
@@ -1773,6 +1774,7 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: verticalOutput.size,
             expectsPortrait: true,
             center: verticalCenter,
+            sourceFraming: sourceFraming,
             presentationRotationDegrees: verticalOrientation.modeTextRotationAngle
                 - CameraPhysicalOrientation.portrait.modeTextRotationAngle,
             mirrored: verticalMirrored,
@@ -1790,6 +1792,7 @@ actor DualAspectVideoProcessor {
             preferredOutputSize: horizontalOutput.size,
             expectsPortrait: false,
             center: horizontalCenter,
+            sourceFraming: sourceFraming,
             presentationRotationDegrees: horizontalOrientation.modeTextRotationAngle
                 - CameraPhysicalOrientation.landscapeRight.modeTextRotationAngle,
             mirrored: horizontalMirrored,
@@ -1871,6 +1874,7 @@ actor DualAspectVideoProcessor {
         preferredOutputSize: CGSize?,
         expectsPortrait: Bool?,
         center: CGPoint,
+        sourceFraming: DualAspectSourceFraming? = nil,
         presentationRotationDegrees: Double = 0,
         mirrored: Bool = false,
         outputFrameRate: Double = 0,
@@ -1894,10 +1898,11 @@ actor DualAspectVideoProcessor {
         guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
             throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
         }
-        let crop = Self.cropRect(
+        let crop = Self.framedCropRect(
             source: displayRect,
             targetRatio: targetRatio,
-            center: center
+            center: center,
+            framing: sourceFraming
         )
         let maximumOutput = displayRect.size
         let composition = AVMutableComposition()
@@ -1926,7 +1931,8 @@ actor DualAspectVideoProcessor {
         let outputSize = Self.outputSize(
             crop: crop,
             preferred: preferredOutputSize,
-            maximum: maximumOutput
+            maximum: maximumOutput,
+            preserveRequestedSize: sourceFraming == .fullView
         )
         let sourceFPS = max(1, Double(nominalFrameRate))
         let exportFPS = outputFrameRate > 0 ? min(outputFrameRate, sourceFPS) : sourceFPS
@@ -1981,8 +1987,13 @@ actor DualAspectVideoProcessor {
             )
             let scale = outputSize.width / crop.width
             let scaledCrop = cropped.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            let scaledCropSize = CGSize(
+                width: crop.width * scale,
+                height: crop.height * scale
+            )
             let presentation = Self.presentationTransform(
                 outputSize: outputSize,
+                sourceSize: scaledCropSize,
                 rotationDegrees: presentationRotationDegrees,
                 mirrored: mirrored
             )
@@ -2073,10 +2084,13 @@ actor DualAspectVideoProcessor {
 
     nonisolated static func presentationTransform(
         outputSize: CGSize,
+        sourceSize: CGSize? = nil,
         rotationDegrees: Double,
         mirrored: Bool
     ) -> CGAffineTransform {
         guard outputSize.width > 0, outputSize.height > 0 else { return .identity }
+        let inputSize = sourceSize ?? outputSize
+        guard inputSize.width > 0, inputSize.height > 0 else { return .identity }
         let radians = rotationDegrees * .pi / 180
         let cosine = CGFloat(cos(radians))
         let sine = CGFloat(sin(radians))
@@ -2084,8 +2098,8 @@ actor DualAspectVideoProcessor {
         var b = mirrored ? -sine : sine
         var c = -sine
         var d = cosine
-        let rotatedWidth = abs(a) * outputSize.width + abs(c) * outputSize.height
-        let rotatedHeight = abs(b) * outputSize.width + abs(d) * outputSize.height
+        let rotatedWidth = abs(a) * inputSize.width + abs(c) * inputSize.height
+        let rotatedHeight = abs(b) * inputSize.width + abs(d) * inputSize.height
         let fillScale = min(
             outputSize.width / max(rotatedWidth, 1),
             outputSize.height / max(rotatedHeight, 1)
@@ -2094,15 +2108,17 @@ actor DualAspectVideoProcessor {
         b *= fillScale
         c *= fillScale
         d *= fillScale
-        let centerX = outputSize.width / 2
-        let centerY = outputSize.height / 2
+        let centerX = inputSize.width / 2
+        let centerY = inputSize.height / 2
+        let destinationCenterX = outputSize.width / 2
+        let destinationCenterY = outputSize.height / 2
         return CGAffineTransform(
             a: a,
             b: b,
             c: c,
             d: d,
-            tx: centerX - a * centerX - c * centerY,
-            ty: centerY - b * centerX - d * centerY
+            tx: destinationCenterX - a * centerX - c * centerY,
+            ty: destinationCenterY - b * centerX - d * centerY
         )
     }
 
@@ -2168,22 +2184,42 @@ actor DualAspectVideoProcessor {
         ])
     }
 
-    private static func outputSize(
+    nonisolated static func outputSize(
         crop: CGRect,
         preferred: CGSize?,
-        maximum: CGSize
+        maximum: CGSize,
+        preserveRequestedSize: Bool = false
     ) -> CGSize {
         let requested = preferred ?? crop.size
-        let scale = min(
-            1,
-            crop.width / max(requested.width, 1),
-            crop.height / max(requested.height, 1),
-            maximum.width / max(requested.width, 1),
-            maximum.height / max(requested.height, 1)
-        )
+        let scale = preserveRequestedSize
+            ? 1
+            : min(
+                1,
+                crop.width / max(requested.width, 1),
+                crop.height / max(requested.height, 1),
+                maximum.width / max(requested.width, 1),
+                maximum.height / max(requested.height, 1)
+            )
         let width = max(2, Int((requested.width * scale).rounded(.down)) & ~1)
         let height = max(2, Int((requested.height * scale).rounded(.down)) & ~1)
         return CGSize(width: width, height: height)
+    }
+
+    nonisolated static func framedCropRect(
+        source: CGRect,
+        targetRatio: CGFloat,
+        center: CGPoint,
+        framing: DualAspectSourceFraming?
+    ) -> CGRect {
+        switch framing {
+        case .fullView:
+            return source.integral
+        case .landscapeSource:
+            let landscape = cropRect(source: source, targetRatio: 16.0 / 9.0, center: CGPoint(x: 0.5, y: 0.5))
+            return cropRect(source: landscape, targetRatio: targetRatio, center: center)
+        case nil:
+            return cropRect(source: source, targetRatio: targetRatio, center: center)
+        }
     }
 
     private static func cropRect(
@@ -2209,7 +2245,7 @@ actor DualAspectVideoProcessor {
         ).integral
     }
 
-    private static func outputDescriptor(
+    nonisolated static func outputDescriptor(
         resolution: CaptureVideoResolution,
         portrait: Bool
     ) -> (size: CGSize, ratio: CGFloat, label: String) {

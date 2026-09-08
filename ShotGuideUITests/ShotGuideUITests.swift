@@ -4,6 +4,64 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testALLNEW0908CustomPreviewEditsAndRestores() throws {
+        try XCTSkipUnless(isSimulator, "Preview interaction fixture")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestMultiPhotoReliability"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Reset Layout"].tap()
+        menu.tap()
+        app.buttons["Edit Layout"].tap()
+        let editors = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.preview.editor."))
+        XCTAssertTrue(editors.firstMatch.waitForExistence(timeout: 5))
+        let editorID = editors.firstMatch.identifier
+        let editor = app.descendants(matching: .any).matching(identifier: editorID).firstMatch
+        let start = editor.frame
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.25)))
+        XCTAssertNotEqual(editor.frame.origin, start.origin)
+        editor.pinch(withScale: 0.8, velocity: -1)
+        let editedFrame = editor.frame
+        XCTAssertLessThan(editedFrame.width, start.width)
+        menu.tap()
+        app.buttons["Done"].tap()
+        XCTAssertFalse(editor.exists)
+        app.terminate()
+        launchAndAssertSurface()
+        menu.tap()
+        app.buttons["Edit Layout"].tap()
+        let restored = app.descendants(matching: .any).matching(identifier: editorID).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        XCTAssertEqual(restored.frame.width, editedFrame.width, accuracy: 3)
+        XCTAssertEqual(restored.frame.midX, editedFrame.midX, accuracy: 3)
+        keepScreenshot("ALLNEW0908-custom-restored")
+        menu.tap()
+        app.buttons["Use Preset"].tap()
+    }
+
+    func testALLNEW0908TimeLapseIntervalInSensorMenu() throws {
+        try XCTSkipUnless(isSimulator, "Menu fixture")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "timeLapse"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let sensor = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")).firstMatch
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        let prefix = sensor.identifier
+        sensor.tap()
+        let interval = app.buttons["\(prefix).interval"]
+        XCTAssertTrue(interval.waitForExistence(timeout: 5))
+        interval.tap()
+        let five = app.buttons["\(prefix).interval.5.0"]
+        XCTAssertTrue(five.waitForExistence(timeout: 5))
+        five.tap()
+        sensor.tap()
+        XCTAssertTrue((interval.value as? String ?? "").contains("5"))
+        keepScreenshot("ALLNEW0908-timelapse-interval")
+    }
+
     func testCAPMAX0908PhotoMaximumResolutionIsSelectable() throws {
         try XCTSkipIf(isSimulator, "Physical photo dimensions required")
         app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestSkipPhotoSave"]
@@ -306,8 +364,7 @@ final class ShotGuideUITests: XCTestCase {
         let prefix = "shotguide.sensorMenu.backWide.resolution."
         let original = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND value == %@", prefix, "Selected")).firstMatch
         let originalID = original.exists ? original.identifier : nil
-        let hdOptions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix + "1280x"))
-        XCTAssertTrue(hdOptions.firstMatch.waitForExistence(timeout: 5))
+        let hdOptions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ OR identifier BEGINSWITH %@", prefix + "1280x", prefix + "low.1280x"))
         for edge in [1920, 2560] {
             XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix + "\(edge)x")).firstMatch.exists)
         }
@@ -316,13 +373,21 @@ final class ShotGuideUITests: XCTestCase {
             let raw = option.identifier.replacingOccurrences(of: prefix, with: "")
             return (Int(raw.split(separator: "x").first ?? "") ?? 0) > 2560
         })
+        if !hdOptions.firstMatch.exists {
+            app.buttons[prefix + "low"].tap()
+        }
+        XCTAssertTrue(hdOptions.firstMatch.waitForExistence(timeout: 5))
         let hdID = hdOptions.firstMatch.identifier
         app.buttons[hdID].tap()
         menu.tap()
         app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
+        if !app.buttons[hdID].exists { app.buttons[prefix + "low"].tap() }
         XCTAssertEqual(app.buttons[hdID].value as? String, "Selected")
         keepScreenshot("MPHRES0908-photo-resolution-options")
-        if let originalID { app.buttons[originalID].tap() }
+        if let originalID {
+            if !app.buttons[originalID].exists { app.buttons["shotguide.sensorMenu.backWide.back"].tap() }
+            if app.buttons[originalID].exists { app.buttons[originalID].tap() }
+        }
     }
 
     func testCAPMAX0908NormalVideoRecords4K60() throws {

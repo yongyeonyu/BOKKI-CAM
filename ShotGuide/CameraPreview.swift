@@ -1949,7 +1949,9 @@ final class CameraPreviewView: UIView {
 /// front-camera mirroring.
 struct LUTCameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver
-    let item: CameraLUTItem
+    let item: CameraLUTItem?
+    let portraitLighting: PortraitLightingEffect
+    let portraitLightingIntensity: Double
     let intensity: Double
     let usesVideoColorProfile: Bool
     let rotationAngle: CGFloat
@@ -1962,7 +1964,9 @@ struct LUTCameraPreview: UIViewRepresentable {
 
     init(
         sensorDriver: CameraSensorDriver,
-        item: CameraLUTItem,
+        item: CameraLUTItem?,
+        portraitLighting: PortraitLightingEffect = .natural,
+        portraitLightingIntensity: Double = 1,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat,
@@ -1974,6 +1978,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         onRendererFailure: (() -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
+        self.portraitLighting = portraitLighting
+        self.portraitLightingIntensity = portraitLightingIntensity
         self.item = item
         self.intensity = intensity
         self.usesVideoColorProfile = usesVideoColorProfile
@@ -1991,6 +1997,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         view.configure(
             sensorDriver: sensorDriver,
             item: item,
+            portraitLighting: portraitLighting,
+            portraitLightingIntensity: portraitLightingIntensity,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
@@ -2009,6 +2017,8 @@ struct LUTCameraPreview: UIViewRepresentable {
         uiView.configure(
             sensorDriver: sensorDriver,
             item: item,
+            portraitLighting: portraitLighting,
+            portraitLightingIntensity: portraitLightingIntensity,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
@@ -2028,6 +2038,9 @@ struct LUTCameraPreview: UIViewRepresentable {
 }
 
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
+    private var portraitLighting: PortraitLightingEffect = .natural
+    private var portraitLightingIntensity: Double = 1
+    private let lightingStatusLabel = UILabel()
     private var usesVideoColorProfile = true
     private var latestColorProfile = CameraVideoColorProfile.resolve(
         colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
@@ -2126,6 +2139,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     func configure(
         sensorDriver: CameraSensorDriver,
         item: CameraLUTItem?,
+        portraitLighting: PortraitLightingEffect = .natural,
+        portraitLightingIntensity: Double = 1,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat = 0,
@@ -2135,6 +2150,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         fillsBounds: Bool = false,
         onRendererFailure: (() -> Void)? = nil
     ) {
+        if lightingStatusLabel.superview == nil {
+            lightingStatusLabel.textColor = .white
+            lightingStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+            lightingStatusLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+            lightingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+            lightingStatusLabel.accessibilityIdentifier = "shotguide.portrait.lighting.status"
+            addSubview(lightingStatusLabel)
+            NSLayoutConstraint.activate([lightingStatusLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+                lightingStatusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)])
+        }
         let driverChanged = self.sensorDriver !== sensorDriver
         renderLock.lock()
         let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
@@ -2153,6 +2178,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || intensityChanged
             || fillChanged
             || colorProfileChanged
+        self.portraitLighting = portraitLighting
+        self.portraitLightingIntensity = portraitLightingIntensity
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
@@ -2449,8 +2476,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             finishRender(commandBuffer: nil)
             return
         }
-        let oriented = Self.orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
-        let filtered: CIImage
+        var oriented = Self.orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
+        if portraitLighting != .natural, portraitLightingIntensity > 0 {
+            if let backgroundMask {
+                let result = PortraitLightingRenderer.render(image: oriented, effect: portraitLighting,
+                    intensity: portraitLightingIntensity, personMask: backgroundMask.applyingFilter("CIColorInvert"))
+                oriented = result.image
+                lightingStatusLabel.text = result.status.unavailableReason == nil ? nil : "Portrait lighting unavailable"
+            } else { lightingStatusLabel.text = "Portrait lighting: person not detected" }
+        } else { lightingStatusLabel.text = nil }
+
+        var filtered: CIImage
         if let item,
            let lutImage = CameraLUTRenderer.filteredImage(
                 oriented,
@@ -3719,7 +3755,15 @@ struct DualAspectCommonEpochManifest: Codable, Equatable, Sendable {
     }
 }
 
+enum DualAspectSourceFraming: String, Codable, CaseIterable, Sendable {
+    case fullView
+    case landscapeSource
+
+    var title: String { self == .fullView ? "Full View" : "Landscape Source" }
+}
+
 struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
+    var sourceFraming: DualAspectSourceFraming = .fullView
     var verticalPaneFirst = true
     var verticalCenter: DualAspectCropCenter = .center
     var horizontalCenter: DualAspectCropCenter = .center
@@ -3738,6 +3782,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case sourceFraming
         case verticalPaneFirst
         case verticalCenter
         case horizontalCenter
@@ -3753,6 +3798,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     }
 
     init(
+        sourceFraming: DualAspectSourceFraming = .fullView,
         verticalPaneFirst: Bool = true,
         verticalCenter: DualAspectCropCenter = .center,
         horizontalCenter: DualAspectCropCenter = .center,
@@ -3766,6 +3812,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         verticalOrientation: CameraPhysicalOrientation = .portrait,
         horizontalOrientation: CameraPhysicalOrientation = .landscapeRight
     ) {
+        self.sourceFraming = sourceFraming
         self.verticalPaneFirst = verticalPaneFirst
         self.verticalCenter = verticalCenter
         self.horizontalCenter = horizontalCenter
@@ -3782,6 +3829,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        sourceFraming = try container.decodeIfPresent(DualAspectSourceFraming.self, forKey: .sourceFraming) ?? .fullView
         verticalPaneFirst = try container.decodeIfPresent(Bool.self, forKey: .verticalPaneFirst) ?? true
         verticalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .verticalCenter) ?? .center
         horizontalCenter = try container.decodeIfPresent(DualAspectCropCenter.self, forKey: .horizontalCenter) ?? .center
@@ -3937,6 +3985,7 @@ struct DualAspectPreviewLayout: Equatable {
 }
 
 struct DualAspectPreview: UIViewRepresentable {
+    @EnvironmentObject private var customization: CameraPreviewCustomization
     let sensorDriver: CameraSensorDriver
     let secondarySensorDriver: CameraSensorDriver?
     let gridLayers: [CameraGridLayer]
@@ -3950,6 +3999,7 @@ struct DualAspectPreview: UIViewRepresentable {
     let isInteractionEnabled: Bool
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
     let onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
+    let onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)?
 
     init(
         sensorDriver: CameraSensorDriver,
@@ -3965,7 +4015,8 @@ struct DualAspectPreview: UIViewRepresentable {
         configuration: DualAspectPreviewConfiguration,
         isInteractionEnabled: Bool = true,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void,
-        onLayoutChanged: ((DualAspectPreviewLayout) -> Void)? = nil
+        onLayoutChanged: ((DualAspectPreviewLayout) -> Void)? = nil,
+        onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)? = nil
     ) {
         self.sensorDriver = sensorDriver
         self.secondarySensorDriver = secondarySensorDriver
@@ -3982,6 +4033,7 @@ struct DualAspectPreview: UIViewRepresentable {
         self.isInteractionEnabled = isInteractionEnabled
         self.onConfigurationChanged = onConfigurationChanged
         self.onLayoutChanged = onLayoutChanged
+        self.onFocusRequested = onFocusRequested
     }
 
     init(
@@ -4009,8 +4061,10 @@ struct DualAspectPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> DualAspectPreviewView {
         let view = DualAspectPreviewView(frame: .zero)
+        view.customization = customization
         view.onConfigurationChanged = onConfigurationChanged
         view.onLayoutChanged = onLayoutChanged
+        view.onFocusRequested = onFocusRequested
         view.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
@@ -4028,8 +4082,11 @@ struct DualAspectPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: DualAspectPreviewView, context: Context) {
+        uiView.customization = customization
+        uiView.setNeedsLayout()
         uiView.onConfigurationChanged = onConfigurationChanged
         uiView.onLayoutChanged = onLayoutChanged
+        uiView.onFocusRequested = onFocusRequested
         uiView.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
@@ -4051,6 +4108,8 @@ struct DualAspectPreview: UIViewRepresentable {
 }
 
 final class DualAspectPreviewView: UIView {
+    var customization: CameraPreviewCustomization?
+
     private let renderer: DualAspectMetalRenderer
     private let verticalPane: AspectPreviewPane
     private let horizontalPane: AspectPreviewPane
@@ -4067,9 +4126,11 @@ final class DualAspectPreviewView: UIView {
     private var usesSharedSensor = true
     private var sharedSourceSize: CGSize?
     private var recordingRotationDegrees: CGFloat?
+    private var isInteractionEnabled = true
     private var configuration = DualAspectPreviewConfiguration()
     var onConfigurationChanged: ((DualAspectPreviewConfiguration) -> Void)?
     var onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
+    var onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)?
 
     override init(frame: CGRect) {
         let renderer = DualAspectMetalRenderer()
@@ -4146,14 +4207,19 @@ final class DualAspectPreviewView: UIView {
         horizontalPane.configureLUT(item: lutItem, intensity: lutIntensity)
         self.rotationAngle = rotationAngle
         self.recordingRotationDegrees = recordingRotationDegrees
+        self.isInteractionEnabled = isInteractionEnabled
         sourceFramesNeedOrientation = secondarySensorDriver != nil
         self.configuration = configuration
-        verticalPane.isInteractionEnabled = isInteractionEnabled
-        horizontalPane.isInteractionEnabled = isInteractionEnabled
+        verticalPane.isInteractionEnabled = isInteractionEnabled && configuration.sourceFraming != .fullView
+        horizontalPane.isInteractionEnabled = isInteractionEnabled && configuration.sourceFraming != .fullView
+        verticalPane.isFocusInteractionEnabled = isInteractionEnabled
+        horizontalPane.isFocusInteractionEnabled = isInteractionEnabled
         verticalPane.showsTitle = !usesSharedSensor
         horizontalPane.showsTitle = !usesSharedSensor
-        verticalPane.fillsAvailableBounds = usesSharedSensor && recordingRotationDegrees == nil
-        horizontalPane.showsContent = !usesSharedSensor || recordingRotationDegrees != nil
+        verticalPane.fillsAvailableBounds = false
+        horizontalPane.showsContent = true
+        verticalPane.sourceFraming = usesSharedSensor ? configuration.sourceFraming : nil
+        horizontalPane.sourceFraming = usesSharedSensor ? configuration.sourceFraming : nil
         verticalPane.cropCenter = configuration.verticalCenter
         horizontalPane.cropCenter = configuration.appliedHorizontalCenter
         setNeedsLayout()
@@ -4172,6 +4238,28 @@ final class DualAspectPreviewView: UIView {
             setNeedsLayout()
             onConfigurationChanged?(configuration)
         }
+        verticalPane.onFocusRequested = { [weak self] point in
+            self?.handleFocusTap(point, in: .vertical)
+        }
+        horizontalPane.onFocusRequested = { [weak self] point in
+            self?.handleFocusTap(point, in: .horizontal)
+        }
+    }
+
+    private func handleFocusTap(_ point: CGPoint, in pane: PreviewPane) {
+        guard isInteractionEnabled, customization?.editing != true else { return }
+        let focusPoint: CGPoint?
+        let publicPane: DualAspectPreviewPane
+        switch pane {
+        case .vertical:
+            focusPoint = verticalPane.focusDevicePoint(from: point)
+            publicPane = .vertical
+        case .horizontal:
+            focusPoint = horizontalPane.focusDevicePoint(from: point)
+            publicPane = .horizontal
+        }
+        guard let focusPoint else { return }
+        onFocusRequested?(publicPane, focusPoint)
     }
 
     func disconnect() {
@@ -4238,20 +4326,27 @@ final class DualAspectPreviewView: UIView {
         if configuration.mirror(for: configurationPane) {
             displayedImage = Self.mirroredImage(displayedImage)
         }
+        let focusRotationDegrees = (sourceFramesNeedOrientation ? sensorRotationAngle : 0)
+            + (recordingRotationDegrees == nil ? CGFloat(orientationOffset) : 0)
+        let focusMirrored = configuration.mirror(for: configurationPane)
         switch pane {
         case .vertical:
             verticalPane.display(
                 displayedImage,
                 timestamp: timestamp,
                 colorProfile: colorProfile,
-                presentationRotationDegrees: recordingRotationDegrees
+                presentationRotationDegrees: recordingRotationDegrees,
+                focusRotationDegrees: focusRotationDegrees,
+                focusMirrored: focusMirrored
             )
         case .horizontal:
             horizontalPane.display(
                 displayedImage,
                 timestamp: timestamp,
                 colorProfile: colorProfile,
-                presentationRotationDegrees: recordingRotationDegrees
+                presentationRotationDegrees: recordingRotationDegrees,
+                focusRotationDegrees: focusRotationDegrees,
+                focusMirrored: focusMirrored
             )
         }
         guard !reportedFirstFrame else { return }
@@ -4290,7 +4385,27 @@ final class DualAspectPreviewView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let usesRecordingFixedAspect = usesSharedSensor && recordingRotationDegrees != nil
+        if let customization, customization.enabled.contains("aspect") {
+            let base = DualAspectPreviewLayout.resolve(in: bounds, sharedSensor: false,
+                                                       verticalPaneFirst: configuration.verticalPaneFirst)
+            verticalPane.frame = customization.frame("vertical", key: "aspect", fallback: base.verticalFrame,
+                bounds: bounds, aspect: 9.0 / 16.0)
+            horizontalPane.frame = customization.frame("horizontal", key: "aspect", fallback: base.horizontalFrame,
+                bounds: bounds, aspect: 16.0 / 9.0)
+            verticalPane.contentVerticalAlignment = .center
+            horizontalPane.contentVerticalAlignment = .center
+            sharedDimmingView.isHidden = true
+            verticalFrameGuide.isHidden = true
+            horizontalFrameGuide.isHidden = true
+            verticalPane.setNeedsLayout(); horizontalPane.setNeedsLayout()
+            verticalPane.layoutIfNeeded(); horizontalPane.layoutIfNeeded()
+            if customization.zIndex("vertical", key: "aspect") > customization.zIndex("horizontal", key: "aspect") {
+                bringSubviewToFront(verticalPane)
+            } else { bringSubviewToFront(horizontalPane) }
+            onLayoutChanged?(DualAspectPreviewLayout(verticalFrame: verticalPane.frame, horizontalFrame: horizontalPane.frame))
+            return
+        }
+        let usesRecordingFixedAspect = usesSharedSensor
         let layout = DualAspectPreviewLayout.resolve(
             in: bounds, sharedSensor: usesSharedSensor && !usesRecordingFixedAspect,
             verticalPaneFirst: configuration.verticalPaneFirst, sourceSize: sharedSourceSize,
@@ -4427,6 +4542,7 @@ final class DualAspectPreviewView: UIView {
             lutIntensity: Double,
             preparedLUTCube: CameraPreparedLUTCube?,
             cropCenter: DualAspectCropCenter,
+            sourceFraming: DualAspectSourceFraming?,
             presentationRotationDegrees: CGFloat?,
             in view: MTKView
         ) -> Bool {
@@ -4473,17 +4589,21 @@ final class DualAspectPreviewView: UIView {
                 width: cropSize.width,
                 height: cropSize.height
             ).integral
-            let cropped = filtered.cropped(to: cropRect)
+            let preservesFullView = sourceFraming == .fullView
+            let renderRect = sourceFraming.map { framing in
+                DualAspectVideoProcessor.framedCropRect(source: sourceExtent, targetRatio: targetRatio, center: cropCenter.point, framing: framing)
+            } ?? cropRect
+            let cropped = filtered.cropped(to: renderRect)
             let normalized = cropped.transformed(by: CGAffineTransform(
-                translationX: -cropRect.minX,
-                y: -cropRect.minY
+                translationX: -renderRect.minX,
+                y: -renderRect.minY
             ))
-            if let presentationRotationDegrees {
+            if preservesFullView || presentationRotationDegrees != nil {
                 let fitted = DualAspectVideoProcessor.aspectFitFrame(
                     normalized,
-                    sourceSize: cropRect.size,
+                    sourceSize: renderRect.size,
                     canvasSize: destination.size,
-                    rotationDegrees: Double(presentationRotationDegrees),
+                    rotationDegrees: Double(presentationRotationDegrees ?? 0),
                     mirrored: false
                 )
                 context.render(
@@ -4498,8 +4618,8 @@ final class DualAspectPreviewView: UIView {
                 return true
             }
             let scaled = normalized.transformed(by: CGAffineTransform(
-                scaleX: destination.width / max(cropRect.width, 1),
-                y: destination.height / max(cropRect.height, 1)
+                scaleX: destination.width / max(renderRect.width, 1),
+                y: destination.height / max(renderRect.height, 1)
             ))
             context.render(
                 scaled,
@@ -4532,6 +4652,8 @@ final class DualAspectPreviewView: UIView {
         )
         private var latestTimestamp = CMTime.invalid
         private var latestPresentationRotationDegrees: CGFloat?
+        private var latestFocusRotationDegrees: CGFloat = 0
+        private var latestFocusMirrored = false
         private var drawRequestPending = false
         private var didReportFirstRenderedFrame = false
         private var inputFrameCount = 0
@@ -4542,6 +4664,7 @@ final class DualAspectPreviewView: UIView {
         private var preparedLUTCube: CameraPreparedLUTCube?
         private var panStartCenter: DualAspectCropCenter?
         private var panGestureRecognizer: UIPanGestureRecognizer!
+        private var focusTapGestureRecognizer: UITapGestureRecognizer!
         var showsTitle = true {
             didSet { titleLayer.isHidden = !showsTitle }
         }
@@ -4560,9 +4683,14 @@ final class DualAspectPreviewView: UIView {
             }
         }
         var onCropCenterChanged: ((DualAspectCropCenter) -> Void)?
+        var onFocusRequested: ((CGPoint) -> Void)?
         var isInteractionEnabled = true {
             didSet { panGestureRecognizer?.isEnabled = isInteractionEnabled }
         }
+        var isFocusInteractionEnabled = true {
+            didSet { focusTapGestureRecognizer?.isEnabled = isFocusInteractionEnabled }
+        }
+        var sourceFraming: DualAspectSourceFraming?
         var cropCenter = DualAspectCropCenter.center {
             didSet {
                 accessibilityValue = "Center horizontal \(Int(cropCenter.x * 100))%, vertical \(Int(cropCenter.y * 100))%"
@@ -4632,6 +4760,8 @@ final class DualAspectPreviewView: UIView {
             accessibilityLabel = "\(title) capture result preview"
             panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             addGestureRecognizer(panGestureRecognizer)
+            focusTapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap(_:)))
+            addGestureRecognizer(focusTapGestureRecognizer)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -4672,13 +4802,17 @@ final class DualAspectPreviewView: UIView {
             _ image: CIImage,
             timestamp: CMTime,
             colorProfile: CameraVideoColorProfile,
-            presentationRotationDegrees: CGFloat? = nil
+            presentationRotationDegrees: CGFloat? = nil,
+            focusRotationDegrees: CGFloat = 0,
+            focusMirrored: Bool = false
         ) {
             stateLock.lock()
             latestImage = image
             latestColorProfile = colorProfile
             latestTimestamp = timestamp
             latestPresentationRotationDegrees = presentationRotationDegrees
+            latestFocusRotationDegrees = focusRotationDegrees
+            latestFocusMirrored = focusMirrored
             inputFrameCount += 1
             let shouldRequestDraw = !drawRequestPending
             drawRequestPending = true
@@ -4731,6 +4865,7 @@ final class DualAspectPreviewView: UIView {
                       lutIntensity: lutIntensity,
                       preparedLUTCube: preparedLUTCube,
                       cropCenter: cropCenter,
+                      sourceFraming: sourceFraming,
                       presentationRotationDegrees: presentationRotationDegrees,
                       in: view
                   ) else { return }
@@ -4762,6 +4897,71 @@ final class DualAspectPreviewView: UIView {
             stateLock.unlock()
             renderedFrameCount = 0
             lastMetricsDate = now
+        }
+
+        func focusDevicePoint(from point: CGPoint) -> CGPoint? {
+            stateLock.lock()
+            let image = latestImage
+            let presentationRotationDegrees = latestPresentationRotationDegrees
+            let focusRotationDegrees = latestFocusRotationDegrees
+            let focusMirrored = latestFocusMirrored
+            stateLock.unlock()
+            guard let image, contentView.bounds.width > 0, contentView.bounds.height > 0 else {
+                return nil
+            }
+            let contentPoint = convert(point, to: contentView)
+            let sourceExtent = image.extent.integral.standardized
+            guard sourceExtent.width > 0, sourceExtent.height > 0 else { return nil }
+            let renderRect = DualAspectVideoProcessor.framedCropRect(
+                source: sourceExtent,
+                targetRatio: ratio,
+                center: cropCenter.point,
+                framing: sourceFraming
+            )
+            let imageFrame: CGRect
+            if sourceFraming == .fullView || presentationRotationDegrees != nil {
+                let radians = CGFloat((presentationRotationDegrees ?? 0) * .pi / 180)
+                let rotatedSize = CGSize(
+                    width: abs(cos(radians)) * renderRect.width + abs(sin(radians)) * renderRect.height,
+                    height: abs(sin(radians)) * renderRect.width + abs(cos(radians)) * renderRect.height
+                )
+                let scale = min(
+                    contentView.bounds.width / max(rotatedSize.width, 1),
+                    contentView.bounds.height / max(rotatedSize.height, 1)
+                )
+                let fittedSize = CGSize(width: rotatedSize.width * scale, height: rotatedSize.height * scale)
+                imageFrame = CGRect(
+                    x: (contentView.bounds.width - fittedSize.width) / 2,
+                    y: (contentView.bounds.height - fittedSize.height) / 2,
+                    width: fittedSize.width,
+                    height: fittedSize.height
+                )
+            } else {
+                imageFrame = contentView.bounds
+            }
+            guard imageFrame.contains(contentPoint), imageFrame.width > 0, imageFrame.height > 0 else {
+                return nil
+            }
+            let displayPoint = CGPoint(
+                x: (contentPoint.x - imageFrame.minX) / imageFrame.width,
+                y: (contentPoint.y - imageFrame.minY) / imageFrame.height
+            )
+            let sourcePoint = CGPoint(
+                x: (renderRect.minX + displayPoint.x * renderRect.width - sourceExtent.minX)
+                    / sourceExtent.width,
+                y: 1 - (renderRect.maxY - displayPoint.y * renderRect.height - sourceExtent.minY)
+                    / sourceExtent.height
+            )
+            return MultiPhotoFocusPointMapper.devicePoint(
+                fromDisplayPoint: sourcePoint,
+                videoRotationDegrees: Double(focusRotationDegrees),
+                isMirrored: focusMirrored
+            )
+        }
+
+        @objc private func handleFocusTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, isFocusInteractionEnabled else { return }
+            onFocusRequested?(recognizer.location(in: self))
         }
 
         @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -5085,6 +5285,8 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
 /// Preview-only compositor for a configured AVCaptureMultiCamSession. The
 /// service owns all capture graph mutations; this view lays out the two previews.
 struct MultiCamPreview: UIViewRepresentable {
+    @EnvironmentObject private var customization: CameraPreviewCustomization
+    let allowsCustomization: Bool
     let session: AVCaptureMultiCamSession
     let previewService: MultiCamCaptureService
     let graphGeneration: Int
@@ -5110,6 +5312,7 @@ struct MultiCamPreview: UIViewRepresentable {
 
     init(
         session: AVCaptureMultiCamSession,
+        allowsCustomization: Bool = true,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
@@ -5132,6 +5335,7 @@ struct MultiCamPreview: UIViewRepresentable {
         onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil,
         onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
     ) {
+        self.allowsCustomization = allowsCustomization
         self.session = session
         self.previewService = previewService
         self.graphGeneration = graphGeneration
@@ -5159,6 +5363,7 @@ struct MultiCamPreview: UIViewRepresentable {
     func makeUIView(context: Context) -> MultiCamPreviewView {
         let view = MultiCamPreviewView(frame: .zero, previewService: previewService)
         view.onActivePaneChanged = onActivePaneChanged
+        view.customization = allowsCustomization ? customization : nil
         view.onConfigurationChanged = onConfigurationChanged
         view.onFocusRequested = onFocusRequested
         view.onPaneFramesChanged = onPaneFramesChanged
@@ -5186,6 +5391,8 @@ struct MultiCamPreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: MultiCamPreviewView, context: Context) {
         uiView.onActivePaneChanged = onActivePaneChanged
+        uiView.customization = allowsCustomization ? customization : nil
+        uiView.setNeedsLayout()
         uiView.onConfigurationChanged = onConfigurationChanged
         uiView.onFocusRequested = onFocusRequested
         uiView.onPaneFramesChanged = onPaneFramesChanged
@@ -5216,6 +5423,8 @@ struct MultiCamPreview: UIViewRepresentable {
 }
 
 final class MultiCamPreviewView: UIView {
+    var customization: CameraPreviewCustomization?
+
     private enum PreviewConnectionState: Equatable {
         case cannotAdd
         case connected
@@ -5494,6 +5703,10 @@ final class MultiCamPreviewView: UIView {
         backLayerView.accessibilityLabel = "Back camera preview"
         frontLayerView.accessibilityValue = activePane == .front ? "Main" : "Secondary"
         backLayerView.accessibilityValue = activePane == .back ? "Main" : "Secondary"
+        if let customization, customization.enabled.contains("multi") {
+            let frontFirst = customization.zIndex("front", key: "multi") > customization.zIndex("back", key: "multi")
+            bringSubviewToFront(container(for: frontFirst ? .front : .back))
+        }
         onPaneFramesChanged?(frames)
     }
 
@@ -5543,6 +5756,14 @@ final class MultiCamPreviewView: UIView {
 
     private func paneFrames(in bounds: CGRect) -> [MultiCamPreviewPane: CGRect] {
         guard !bounds.isEmpty else { return [.front: .zero, .back: .zero] }
+        if let customization, customization.enabled.contains("multi") {
+            return Dictionary(uniqueKeysWithValues: [MultiCamPreviewPane.front, .back].enumerated().map { index, pane in
+                let fallback = CGRect(x: bounds.width * CGFloat(index) * 0.35, y: bounds.height * CGFloat(index) * 0.25,
+                                      width: bounds.width * 0.65, height: bounds.height * 0.65)
+                return (pane, customization.frame(pane.rawValue, key: "multi", fallback: fallback,
+                    bounds: bounds, aspect: outputAspectRatio(for: pane) ?? 9.0 / 16.0))
+            })
+        }
         switch configuration.mode {
         case .pictureInPicture:
             let mainFrame = bounds
@@ -5654,7 +5875,12 @@ final class MultiCamPreviewView: UIView {
         let location = recognizer.location(in: self)
         let frames = paneFrames(in: bounds)
         let pane: MultiCamPreviewPane?
-        if configuration.mode == .pictureInPicture,
+        if let customization, customization.enabled.contains("multi") {
+            guard !customization.editing else { return }
+            pane = [MultiCamPreviewPane.front, .back].sorted {
+                customization.zIndex($0.rawValue, key: "multi") > customization.zIndex($1.rawValue, key: "multi")
+            }.first { frames[$0]?.contains(location) == true }
+        } else if configuration.mode == .pictureInPicture,
            frames[configuration.mainPane.opposite]?.contains(location) == true {
             pane = pipContains(location) ? configuration.mainPane.opposite : configuration.mainPane
         } else if frames[configuration.mainPane]?.contains(location) == true {
@@ -6030,6 +6256,7 @@ extension MultiCamPreviewView: UIGestureRecognizerDelegate {
             return gestureRecognizer === paneTapRecognizer
         }
         if gestureRecognizer === pipPanRecognizer || gestureRecognizer === pipPinchRecognizer {
+            if customization?.enabled.contains("multi") == true { return false }
             return pipContains(touch.location(in: self))
         }
         return true

@@ -950,7 +950,65 @@ struct CameraControlsView: View {
                     .accessibilityLabel(cameraUIString("camera.control.exposure"))
             }
             .disabled(settings.exposureControlMode == .manual)
+
+            if mode == .portrait {
+                portraitLightingControls
+            }
         }
+    }
+
+    private var portraitLightingControls: some View {
+        VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
+            settingMenu(
+                title: "Portrait Lighting",
+                value: settings.portraitLightingEffect.title
+            ) {
+                ForEach(PortraitLightingEffect.allCases, id: \.self) { effect in
+                    Button {
+                        settings.portraitLightingEffect = effect
+                        notifySettingsChanged()
+                    } label: {
+                        Label(
+                            effect.title,
+                            systemImage: settings.portraitLightingEffect == effect
+                                ? "checkmark"
+                                : "lightbulb"
+                        )
+                    }
+                    .accessibilityIdentifier(
+                        "shotguide.camera.portraitLighting.effect.\(effect.rawValue)"
+                    )
+                    .accessibilityAddTraits(
+                        settings.portraitLightingEffect == effect ? .isSelected : []
+                    )
+                }
+            }
+            .accessibilityIdentifier("shotguide.camera.portraitLighting.effect")
+
+            adjustmentTile(
+                title: "Lighting Intensity",
+                value: portraitLightingIntensityTitle,
+                symbol: "sun.max",
+                action: {
+                    settings.portraitLightingIntensity = 1
+                    notifySettingsChanged()
+                }
+            ) {
+                Slider(value: portraitLightingIntensityBinding, in: 0...1, step: 0.05)
+                    .tint(.white)
+                    .accessibilityLabel("Portrait lighting intensity")
+                    .accessibilityIdentifier("shotguide.camera.portraitLighting.intensity")
+            }
+
+            Text(portraitLightingStatusTitle)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Portrait lighting status")
+                .accessibilityValue(portraitLightingStatusTitle)
+                .accessibilityIdentifier("shotguide.camera.portraitLighting.status")
+        }
+        .accessibilityIdentifier("shotguide.camera.portraitLighting")
     }
 
     private var lensStrip: some View {
@@ -993,6 +1051,7 @@ struct CameraControlsView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .offset(y: 6)
         .disabled(isRecording)
     }
 
@@ -1081,12 +1140,10 @@ struct CameraControlsView: View {
         VStack(spacing: 10) {
             adjustmentTile(
                 title: cameraUIString("camera.control.aperture"),
-                value: "f/\(Double(settings.simulatedAperture).formatted(.number.precision(.fractionLength(1))))",
+                value: cinematicApertureTitle,
                 symbol: "camera.aperture",
                 action: {
-                    settings.simulatedAperture = capability.cinematicDefaultAperture > 0
-                        ? capability.cinematicDefaultAperture
-                        : 4.5
+                    settings.simulatedAperture = cinematicDefaultAperture
                     notifySettingsChanged()
                 }
             ) {
@@ -1095,6 +1152,14 @@ struct CameraControlsView: View {
                     .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
             }
             .disabled(isRecording)
+
+            Text(cinematicCapabilityReadbackTitle)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.72))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Cinematic capability status")
+                .accessibilityValue(capability.cinematicStatus.readbackValue)
+                .accessibilityIdentifier("shotguide.camera.cinematic.capabilityStatus")
 
             settingMenu(
                 title: cameraUIString("camera.control.focus"),
@@ -1874,8 +1939,12 @@ struct CameraControlsView: View {
                 ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
                 : CameraUIControlMetrics.bottomControlsHeight
         )
-        .offset(y: CameraUIControlMetrics.bottomControlsVerticalOffset)
+        .offset(y: bottomControlsVerticalOffset)
         .contentShape(Rectangle())
+    }
+
+    private var bottomControlsVerticalOffset: CGFloat {
+        CameraUIControlMetrics.bottomControlsVerticalOffset + 6
     }
 
     private var bottomBar: some View {
@@ -2323,11 +2392,74 @@ struct CameraControlsView: View {
     }
 
     private var cinematicApertureRange: ClosedRange<Double> {
-        let minimum = Double(capability.cinematicMinimumAperture)
-        let maximum = Double(capability.cinematicMaximumAperture)
+        let minimum = cinematicApertureMinimum
+        let maximum = cinematicApertureMaximum
         return minimum.isFinite && maximum.isFinite && minimum > 0 && maximum >= minimum
             ? minimum...max(minimum + 0.1, maximum)
             : 1.4...16
+    }
+
+    private var cinematicApertureMinimum: Double {
+        let statusMinimum = Double(capability.cinematicStatus.minimumAperture)
+        return statusMinimum.isFinite && statusMinimum > 0
+            ? statusMinimum
+            : Double(capability.cinematicMinimumAperture)
+    }
+
+    private var cinematicApertureMaximum: Double {
+        let statusMaximum = Double(capability.cinematicStatus.maximumAperture)
+        return statusMaximum.isFinite && statusMaximum > 0
+            ? statusMaximum
+            : Double(capability.cinematicMaximumAperture)
+    }
+
+    private var cinematicDefaultAperture: Float {
+        let statusDefault = capability.cinematicStatus.defaultAperture
+        return statusDefault.isFinite && statusDefault > 0
+            ? statusDefault
+            : (capability.cinematicDefaultAperture > 0 ? capability.cinematicDefaultAperture : 4.5)
+    }
+
+    private var cinematicApertureTitle: String {
+        let requested = cinematicRequestedAperture
+        let applied = cinematicAppliedAperture
+        let requestedTitle = Double(requested).formatted(.number.precision(.fractionLength(1)))
+        guard applied > 0, abs(Double(applied) - Double(requested)) > 0.05 else {
+            return "f/\(requestedTitle)"
+        }
+        let appliedTitle = Double(applied).formatted(.number.precision(.fractionLength(1)))
+        return "f/\(requestedTitle) → f/\(appliedTitle)"
+    }
+
+    private var cinematicRequestedAperture: Float {
+        let requested = capability.cinematicStatus.requestedAperture
+        return requested.isFinite && requested > 0 ? requested : settings.simulatedAperture
+    }
+
+    private var cinematicAppliedAperture: Float {
+        let applied = capability.cinematicStatus.appliedAperture
+        return applied.isFinite && applied > 0 ? applied : settings.simulatedAperture
+    }
+
+    private var cinematicCapabilityReadbackTitle: String {
+        let status = capability.cinematicStatus
+        guard capability.supportsCinematic || status.isSupported else {
+            return "Cinematic unavailable"
+        }
+        let aperture = cinematicAppliedAperture.formatted(.number.precision(.fractionLength(1)))
+        let minimumFPS = status.minimumFrameRate > 0
+            ? status.minimumFrameRate
+            : capability.cinematicMinimumFrameRate
+        let maximumFPS = status.maximumFrameRate > 0
+            ? status.maximumFrameRate
+            : capability.cinematicMaximumFrameRate
+        guard status.isActive else {
+            return "Cinematic ready · f/\(aperture)"
+        }
+        if minimumFPS > 0, maximumFPS >= minimumFPS {
+            return "Cinematic active · f/\(aperture) · \(Int(minimumFPS.rounded()))–\(Int(maximumFPS.rounded())) FPS"
+        }
+        return "Cinematic active · f/\(aperture)"
     }
 
     private var cinematicApertureBinding: Binding<Double> {
@@ -2339,7 +2471,9 @@ struct CameraControlsView: View {
                 )
             },
             set: {
-                settings.simulatedAperture = Float($0)
+                settings.simulatedAperture = Float(
+                    min(max($0, cinematicApertureRange.lowerBound), cinematicApertureRange.upperBound)
+                )
                 notifySettingsChanged()
             }
         )
@@ -2454,6 +2588,77 @@ struct CameraControlsView: View {
                 ? "camera.output.movAndWAV"
                 : "camera.output.movOnly"
         )
+    }
+
+    private var portraitLightingIntensityValue: Double {
+        min(max(Double(settings.portraitLightingIntensity), 0), 1)
+    }
+
+    private var portraitLightingIntensityTitle: String {
+        "\(Int((portraitLightingIntensityValue * 100).rounded()))%"
+    }
+
+    private var portraitLightingIntensityBinding: Binding<Double> {
+        Binding(
+            get: { portraitLightingIntensityValue },
+            set: {
+                settings.portraitLightingIntensity = Float(min(max($0, 0), 1))
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var portraitLightingStatusTitle: String {
+        let effect = settings.portraitLightingEffect
+        guard effect != .natural else { return "Natural · native capture" }
+        guard capability.supportsPortraitLighting else {
+            return "Unavailable · person mask unavailable"
+        }
+        if let recentResult, recentResult.mode == .portrait {
+            let resultEffect = recentResult.metadata["portraitLightingEffect"]
+                .flatMap(PortraitLightingEffect.init(rawValue:)) ?? effect
+            if recentResult.metadata["portraitLightingApplied"] == "true" {
+                let source = portraitLightingMaskTitle(
+                    recentResult.metadata["portraitLightingMaskSource"]
+                )
+                return "\(resultEffect.title) · \(source)"
+            }
+            if let reason = recentResult.metadata["portraitLightingUnavailableReason"],
+               reason != "none" {
+                return "\(resultEffect.title) · \(portraitLightingReasonTitle(reason))"
+            }
+        }
+        return capability.supportsDepth
+            ? "Depth preferred · person mask fallback"
+            : "Person mask fallback"
+    }
+
+    private func portraitLightingMaskTitle(_ rawValue: String?) -> String {
+        switch rawValue {
+        case PortraitLightingMaskSource.depth.rawValue:
+            return "Depth"
+        case PortraitLightingMaskSource.portraitEffectsMatte.rawValue:
+            return "Portrait matte"
+        case PortraitLightingMaskSource.personSegmentation.rawValue:
+            return "Person mask"
+        default:
+            return "Unavailable"
+        }
+    }
+
+    private func portraitLightingReasonTitle(_ rawValue: String) -> String {
+        switch rawValue {
+        case PortraitLightingUnavailableReason.depthUnavailable.rawValue:
+            return "Depth unavailable"
+        case PortraitLightingUnavailableReason.personMaskUnavailable.rawValue:
+            return "Person mask unavailable"
+        case PortraitLightingUnavailableReason.invalidSource.rawValue:
+            return "Invalid source"
+        case PortraitLightingUnavailableReason.unsupportedCodec.rawValue:
+            return "Unsupported codec"
+        default:
+            return rawValue.replacingOccurrences(of: "_", with: " ")
+        }
     }
 
     private var photoCodecTitle: String {
@@ -2610,7 +2815,10 @@ struct CameraControlsView: View {
             "hdr": String(settings.hdrEnabled),
             "multicam_processing_mode": settings.multiCamProcessingMode.rawValue,
             "stabilization": settings.stabilization.rawValue,
-            "include_audio": String(settings.includeAudio)
+            "include_audio": String(settings.includeAudio),
+            "portrait_lighting_effect": settings.portraitLightingEffect.rawValue,
+            "portrait_lighting_intensity": String(format: "%.3f", portraitLightingIntensityValue),
+            "cinematic_status": capability.cinematicStatus.readbackValue
         ])
         onSettingsChanged(settings)
     }

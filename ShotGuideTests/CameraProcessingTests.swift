@@ -38,6 +38,79 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testPORLIT0908PortraitLightingEffectsUseDepthAndIntensity() throws {
+        let left = CIImage(color: CIColor(red: 0.75, green: 0.16, blue: 0.10))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let right = CIImage(color: CIColor(red: 0.10, green: 0.20, blue: 0.75))
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: 32))
+        let source = right.composited(over: left)
+        let depth = try makePortraitDepthBuffer(width: 64, height: 32)
+
+        let zero = PortraitLightingRenderer.render(
+            image: source,
+            effect: .stage,
+            intensity: 0,
+            depthPixelBuffer: depth
+        )
+        XCTAssertFalse(zero.status.applied)
+        XCTAssertEqual(try pixel(from: zero.image, at: CGPoint(x: 8, y: 8)),
+                       try pixel(from: source, at: CGPoint(x: 8, y: 8)))
+
+        for effect in PortraitLightingEffect.allCases.dropFirst() {
+            let result = PortraitLightingRenderer.render(
+                image: source,
+                effect: effect,
+                intensity: 1,
+                depthPixelBuffer: depth
+            )
+            XCTAssertTrue(result.status.applied, effect.rawValue)
+            XCTAssertEqual(result.status.maskSource, .depth)
+            XCTAssertNil(result.status.unavailableReason)
+            XCTAssertNotEqual(
+                try pixel(from: result.image, at: CGPoint(x: 8, y: 8)),
+                try pixel(from: source, at: CGPoint(x: 8, y: 8)),
+                effect.rawValue
+            )
+        }
+    }
+
+    func testPORLIT0908PreviewAndSaveShareDepthMask() throws {
+        let source = CIImage(color: CIColor(red: 0.6, green: 0.3, blue: 0.2))
+            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
+        let depth = try makePortraitDepthBuffer(width: 64, height: 32)
+        let background = try XCTUnwrap(CinematicBackgroundLUTRenderer.depthBackgroundMask(
+            CIImage(cvPixelBuffer: depth), threshold: 0.5, isDisparity: false, to: source.extent))
+        for effect in PortraitLightingEffect.allCases {
+            let saved = PortraitLightingRenderer.render(image: source, effect: effect, intensity: 0.7, depthPixelBuffer: depth)
+            let preview = PortraitLightingRenderer.render(image: source, effect: effect, intensity: 0.7,
+                personMask: background.applyingFilter("CIColorInvert"))
+            for x in [8, 30, 34, 56] {
+                XCTAssertEqual(try pixel(from: saved.image, at: CGPoint(x: x, y: 16)),
+                               try pixel(from: preview.image, at: CGPoint(x: x, y: 16)), effect.rawValue)
+            }
+        }
+    }
+
+    func testPORLIT0908NativeFallbackReportsUnavailableReason() throws {
+        let invalid = PortraitLightingRenderer.render(
+            image: CIImage.empty(),
+            effect: .studio,
+            intensity: 1
+        )
+        XCTAssertFalse(invalid.status.applied)
+        XCTAssertEqual(invalid.status.unavailableReason, .invalidSource)
+
+        let sourceData = try makePlainJPEG()
+        let raw = PortraitLightingRenderer.render(
+            imageData: sourceData,
+            effect: .studio,
+            intensity: 1,
+            codec: .raw
+        )
+        XCTAssertEqual(raw.data, sourceData)
+        XCTAssertEqual(raw.status.unavailableReason, .unsupportedCodec)
+    }
+
     func testMultiCamStopRejectsLateFrames() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("VALALL9061-\(UUID().uuidString)")
@@ -1599,6 +1672,105 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(horizontalFPS, 24.0, accuracy: 0.5)
     }
 
+    func testASPRES0908FullViewSharedProcessorLetterboxesBothOutputsAtRequestedRaster() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideASPRES0908FullView-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { if testRun?.failureCount == 0 { try? FileManager.default.removeItem(at: rootURL) } }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeTimelineVideo(
+            at: sourceURL,
+            width: 320,
+            height: 240,
+            transform: .identity,
+            frameCount: 3
+        )
+        let result = try await DualAspectVideoProcessor().process(
+            sourceURL: sourceURL,
+            verticalResolution: CaptureVideoResolution(width: 160, height: 90),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90),
+            sourceFraming: .fullView
+        )
+        defer { if testRun?.failureCount == 0 { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) } }
+
+        XCTAssertEqual(result.vertical.outputWidth, 90)
+        XCTAssertEqual(result.vertical.outputHeight, 160)
+        XCTAssertEqual(result.horizontal.outputWidth, 160)
+        XCTAssertEqual(result.horizontal.outputHeight, 90)
+        XCTAssertEqual(result.vertical.cropX, 0, accuracy: 0.001)
+        XCTAssertEqual(result.vertical.cropY, 0, accuracy: 0.001)
+        XCTAssertEqual(result.vertical.cropWidth, 320, accuracy: 0.001)
+        XCTAssertEqual(result.vertical.cropHeight, 240, accuracy: 0.001)
+        XCTAssertEqual(result.horizontal.cropX, 0, accuracy: 0.001)
+        XCTAssertEqual(result.horizontal.cropY, 0, accuracy: 0.001)
+        XCTAssertEqual(result.horizontal.cropWidth, 320, accuracy: 0.001)
+        XCTAssertEqual(result.horizontal.cropHeight, 240, accuracy: 0.001)
+        try await assertIdentityVideo(at: result.vertical.fileURL, expectedWidth: 90, expectedHeight: 160)
+        try await assertIdentityVideo(at: result.horizontal.fileURL, expectedWidth: 160, expectedHeight: 90)
+
+        let verticalTop = try await lumaInFirstFrame(at: result.vertical.fileURL, x: 45, y: 8)
+        let verticalCenter = try await lumaInFirstFrame(at: result.vertical.fileURL, x: 45, y: 80)
+        let horizontalLeft = try await lumaInFirstFrame(at: result.horizontal.fileURL, x: 8, y: 45)
+        let horizontalCenter = try await lumaInFirstFrame(at: result.horizontal.fileURL, x: 80, y: 45)
+        XCTAssertLessThan(verticalTop, 24)
+        XCTAssertGreaterThan(verticalCenter, 30)
+        XCTAssertLessThan(horizontalLeft, 24)
+        XCTAssertGreaterThan(horizontalCenter, 30)
+    }
+
+    func testASPRES0908LandscapeSourceCropsVerticalFromLandscapeRegionAtFixedRaster() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideASPRES0908Landscape-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { if testRun?.failureCount == 0 { try? FileManager.default.removeItem(at: rootURL) } }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        try makeTimelineVideo(
+            at: sourceURL,
+            width: 240,
+            height: 320,
+            transform: .identity,
+            frameCount: 3
+        )
+        let result = try await DualAspectVideoProcessor().process(
+            sourceURL: sourceURL,
+            verticalResolution: CaptureVideoResolution(width: 160, height: 90),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90),
+            sourceFraming: .landscapeSource
+        )
+        defer { if testRun?.failureCount == 0 { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) } }
+
+        let verticalCrop = CGRect(
+            x: result.vertical.cropX,
+            y: result.vertical.cropY,
+            width: result.vertical.cropWidth,
+            height: result.vertical.cropHeight
+        )
+        let horizontalCrop = CGRect(
+            x: result.horizontal.cropX,
+            y: result.horizontal.cropY,
+            width: result.horizontal.cropWidth,
+            height: result.horizontal.cropHeight
+        )
+        let native = CGRect(x: 0, y: 0, width: 240, height: 320)
+        let tolerance: CGFloat = 1
+        XCTAssertGreaterThanOrEqual(horizontalCrop.minX, native.minX - tolerance)
+        XCTAssertGreaterThanOrEqual(horizontalCrop.minY, native.minY - tolerance)
+        XCTAssertLessThanOrEqual(horizontalCrop.maxX, native.maxX + tolerance)
+        XCTAssertLessThanOrEqual(horizontalCrop.maxY, native.maxY + tolerance)
+        XCTAssertTrue(horizontalCrop.width <= native.width)
+        XCTAssertTrue(horizontalCrop.height <= native.height)
+        XCTAssertGreaterThanOrEqual(verticalCrop.minX, horizontalCrop.minX - tolerance)
+        XCTAssertGreaterThanOrEqual(verticalCrop.minY, horizontalCrop.minY - tolerance)
+        XCTAssertLessThanOrEqual(verticalCrop.maxX, horizontalCrop.maxX + tolerance)
+        XCTAssertLessThanOrEqual(verticalCrop.maxY, horizontalCrop.maxY + tolerance)
+        XCTAssertLessThanOrEqual(verticalCrop.width, horizontalCrop.width)
+        XCTAssertLessThanOrEqual(verticalCrop.height, horizontalCrop.height)
+        try await assertIdentityVideo(at: result.vertical.fileURL, expectedWidth: 76, expectedHeight: 136)
+        try await assertIdentityVideo(at: result.horizontal.fileURL, expectedWidth: 160, expectedHeight: 90)
+    }
+
     func testALLRUN0908SharedSourceSelectionFollowsPhysicalOrientation() {
         let formats = [
             CameraFormat(
@@ -1731,6 +1903,7 @@ final class CameraProcessingTests: XCTestCase {
             horizontalResolution: CaptureVideoResolution(width: 160, height: 90),
             verticalFrameRate: 30,
             horizontalFrameRate: 30,
+            sourceFraming: .fullView,
             rotationTimeline: timeline
         )
         defer { try? FileManager.default.removeItem(at: result.masterURL.deletingLastPathComponent()) }
@@ -1760,9 +1933,10 @@ final class CameraProcessingTests: XCTestCase {
 
         let firstBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(samples[0]))
         let lastBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(samples.last!))
-        XCTAssertGreaterThan(try luma(at: firstBuffer, x: 45, y: 4), 30)
-        XCTAssertLessThan(try luma(at: lastBuffer, x: 45, y: 4), 16)
-        XCTAssertLessThan(try luma(at: lastBuffer, x: 45, y: 155), 16)
+        XCTAssertLessThan(try luma(at: firstBuffer, x: 45, y: 4), 16)
+        XCTAssertGreaterThan(try luma(at: firstBuffer, x: 45, y: 80), 30)
+        XCTAssertGreaterThan(try luma(at: lastBuffer, x: 45, y: 4), 30)
+        XCTAssertGreaterThan(try luma(at: lastBuffer, x: 45, y: 155), 30)
     }
 
     func testUnusedAudioCompanionMovieContainsBlackVideoAndLosslessPCM() async throws {
@@ -2407,6 +2581,31 @@ final class CameraProcessingTests: XCTestCase {
         return buffer
     }
 
+    private func makePortraitDepthBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_OneComponent8,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pixelBuffer)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            .assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            for x in 0..<width {
+                base[y * bytesPerRow + x] = x < width / 2 ? 0 : 255
+            }
+        }
+        return buffer
+    }
+
     private func makeWAV(
         at url: URL,
         duration: TimeInterval,
@@ -2676,6 +2875,22 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(transform.d, 1, accuracy: 0.001)
         XCTAssertEqual(transform.tx, 0, accuracy: 0.001)
         XCTAssertEqual(transform.ty, 0, accuracy: 0.001)
+    }
+
+    private func lumaInFirstFrame(at url: URL, x: Int, y: Int) async throws -> UInt8 {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+        let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        return try luma(at: buffer, x: x, y: y)
     }
 
     private func makePatternedPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {

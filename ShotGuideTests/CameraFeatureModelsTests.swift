@@ -2716,8 +2716,21 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded.verticalCenter.x, 0.2)
         XCTAssertNil(decoded.lensConfiguration.verticalLensID)
         XCTAssertNil(decoded.lensConfiguration.horizontalLensID)
+        XCTAssertEqual(decoded.sourceFraming, .fullView)
         XCTAssertEqual(decoded.verticalOrientation, .portrait)
         XCTAssertEqual(decoded.horizontalOrientation, .landscapeRight)
+    }
+
+    func testDualAspectPreviewConfigurationRoundTripsSourceFraming() throws {
+        let configuration = DualAspectPreviewConfiguration(sourceFraming: .landscapeSource)
+
+        let decoded = try JSONDecoder().decode(
+            DualAspectPreviewConfiguration.self,
+            from: JSONEncoder().encode(configuration)
+        )
+
+        XCTAssertEqual(decoded.sourceFraming, .landscapeSource)
+        XCTAssertEqual(decoded, configuration)
     }
 
     func testDualAspectPreviewConfigurationPreservesUprightOrientationDefaults() throws {
@@ -2974,6 +2987,120 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(decoded, configuration)
         XCTAssertTrue(decoded.mirror(for: .vertical))
         XCTAssertEqual(decoded.orientation(for: .horizontal), .landscapeLeft)
+    }
+
+    @MainActor
+    func testCameraPreviewCustomizationPersistsAspectBoundsAndPaneZOrder() throws {
+        let suiteName = "CameraFeatureModelsTests.previewCustomization.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let customization = CameraPreviewCustomization(defaults: defaults)
+        customization.select("aspect", custom: true)
+        customization.update(
+            "vertical",
+            key: "aspect",
+            frame: CGRect(x: 40, y: 120, width: 120, height: 240),
+            bounds: bounds
+        )
+        customization.update(
+            "horizontal",
+            key: "aspect",
+            frame: CGRect(x: 180, y: 400, width: 160, height: 90),
+            bounds: bounds
+        )
+        customization.finish()
+
+        let restored = CameraPreviewCustomization(defaults: defaults)
+        XCTAssertTrue(restored.enabled.contains("aspect"))
+        XCTAssertEqual(restored.zIndex("vertical", key: "aspect"), 0)
+        XCTAssertEqual(restored.zIndex("horizontal", key: "aspect"), 1)
+        let verticalRect = try XCTUnwrap(restored.rectangles["aspect.vertical"])
+        XCTAssertEqual(verticalRect.minX, 0.1, accuracy: 0.001)
+        XCTAssertEqual(verticalRect.minY, 0.15, accuracy: 0.001)
+
+        let portrait = restored.frame(
+            "vertical",
+            key: "aspect",
+            fallback: .zero,
+            bounds: bounds,
+            aspect: 9.0 / 16.0
+        )
+        let landscape = restored.frame(
+            "horizontal",
+            key: "aspect",
+            fallback: .zero,
+            bounds: bounds,
+            aspect: 16.0 / 9.0
+        )
+        XCTAssertEqual(portrait.width / portrait.height, 9.0 / 16.0, accuracy: 0.001)
+        XCTAssertEqual(landscape.width / landscape.height, 16.0 / 9.0, accuracy: 0.001)
+        XCTAssertEqual(portrait.midX, 100, accuracy: 0.001)
+        XCTAssertEqual(portrait.midY, 240, accuracy: 0.001)
+        XCTAssertTrue(bounds.contains(portrait))
+        XCTAssertTrue(bounds.contains(landscape))
+    }
+
+    @MainActor
+    func testCameraPreviewCustomizationPresetToggleKeepsOtherKeyAndResetClearsBounds() throws {
+        let suiteName = "CameraFeatureModelsTests.previewCustomization.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let fallback = CGRect(x: 20, y: 30, width: 200, height: 300)
+        let customization = CameraPreviewCustomization(defaults: defaults)
+        customization.select("aspect", custom: true)
+        customization.update(
+            "vertical",
+            key: "aspect",
+            frame: CGRect(x: 60, y: 180, width: 140, height: 250),
+            bounds: bounds
+        )
+        customization.select("multi", custom: true)
+        customization.update(
+            "front",
+            key: "multi",
+            frame: CGRect(x: 220, y: 420, width: 140, height: 100),
+            bounds: bounds
+        )
+        customization.finish()
+
+        let preset = CameraPreviewCustomization(defaults: defaults)
+        preset.select("aspect", custom: false)
+        let presetState = CameraPreviewCustomization(defaults: defaults)
+        XCTAssertFalse(presetState.enabled.contains("aspect"))
+        XCTAssertTrue(presetState.enabled.contains("multi"))
+        XCTAssertEqual(
+            presetState.frame("vertical", key: "aspect", fallback: fallback, bounds: bounds, aspect: 9.0 / 16.0),
+            fallback
+        )
+
+        presetState.select("aspect", custom: true)
+        let reapplied = presetState.frame(
+            "vertical",
+            key: "aspect",
+            fallback: fallback,
+            bounds: bounds,
+            aspect: 9.0 / 16.0
+        )
+        XCTAssertNotEqual(reapplied, fallback)
+        presetState.reset("aspect")
+        presetState.select("aspect", custom: false)
+        presetState.finish()
+
+        let cleared = CameraPreviewCustomization(defaults: defaults)
+        XCTAssertFalse(cleared.enabled.contains("aspect"))
+        XCTAssertFalse(cleared.rectangles.keys.contains { $0.hasPrefix("aspect.") })
+        XCTAssertEqual(
+            cleared.frame("vertical", key: "aspect", fallback: fallback, bounds: bounds, aspect: 9.0 / 16.0),
+            fallback
+        )
+        XCTAssertTrue(cleared.enabled.contains("multi"))
+        XCTAssertGreaterThanOrEqual(cleared.zIndex("front", key: "multi"), 0)
     }
 
     func testDualAspectSharedSourcePresentationTransformKeepsCenterAndAppliesMirror() {
