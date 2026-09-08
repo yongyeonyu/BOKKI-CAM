@@ -766,3 +766,4 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Evidence: build/validation/THMPRE0908.
 - Analysis (zebra/focus) overlay also uses the same bounded drawable. Full sensor-buffer copying remains a known cost shared with other consumers; not changed without separate capture-consumer validation.
 - Initial model test failed because an older assertion still required fair cadence20fps; updated to the new30fps target. Final models-final.xcresult: total1/passed1/failed0/skipped0, exit0. No sustained thermal performance PASS inferred from this model test.
+- Developer delivery: build and strict codesign passed; iPhone installed 1.0.0 (90807) read back. First normal launch was denied because device is locked; launch.json/log retain the failure. Launch confirmation pending unlock.
