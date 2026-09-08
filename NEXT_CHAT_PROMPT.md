@@ -1,122 +1,66 @@
-# ShotGuide 새 채팅 인계 프로토콜
+# ShotGuide 새 채팅 인계 — HAND0909A1
 
-- 인계 ID: `REL907TF01`
-- 갱신일: 2026-09-07 KST
-- 작업 위치: `/Users/u_mo_c/Documents/taption cam`
-- 목적: 새 채팅이 오래된 문서 상태를 추정하지 않고 현재 `main`, 구현 큐, 실기기 gate, TestFlight 상태를 안전하게 이어받는다.
+갱신: 2026-09-09 KST. 아래 내용을 새 채팅에 전달하세요.
 
-## 새 채팅 첫 지시문
+---
 
-> `/Users/u_mo_c/Documents/taption cam`에서 ShotGuide 작업을 이어가세요. 루트 `AGENTS.md`, `NEXT_CHAT_PROMPT.md`, `temp.md`, `test.md`, `docs/development-validation.md`를 먼저 읽고, Git·기기·App Store Connect 상태는 live readback으로 다시 확인하세요. 임시 브랜치나 기존 dirty 변경 폐기 없이 `temp.md`의 미완료 항목만 우선순위대로 처리하고, 각 build/test는 전역 빌드 잠금을 사용하세요.
+`/Users/u_mo_c/Documents/taption cam`의 ShotGuide 작업을 이어가세요. 먼저 `AGENTS.md`, `NEXT_CHAT_PROMPT.md`, `temp.md`, `test.md`, `docs/development-validation.md`를 읽고 Git·기기 상태를 확인하세요. 이 인계만으로 temp.md 전체 실행이나 추가 배포를 시작하지 말고, 다음 사용자 요청 범위에 맞춰 진행하세요.
 
-## 1. 시작 절차
+## 현재 완료 상태
 
-1. 루트 `AGENTS.md`와 위 다섯 문서를 읽는다.
-2. `git fetch origin main` 후 아래 상태를 확인한다.
+- 앱 소스 커밋: `2e995be744766e9ac1925606b51f37dae77db3ac` — MultiPhoto 해상도/색상 수정, 빌드 90901.
+- 배포 기록 커밋: `23360c6da85e81e6ec71bb774be3aa3ee6ceacc7`. 이후 인계 문서 커밋이 있으므로 최종 HEAD는 직접 읽으세요.
+- main 단일 워크트리. 인계 전 main push 및 원격 일치·clean 확인. 새 채팅에서도 `git status --short --branch`, `git rev-parse HEAD origin/main`, `git worktree list`, 필요 시 fetch로 재확인하세요.
+- TestFlight **1.0.0 (90901)**: 업로드/처리 완료, 최신 API 재확인 **VALID / IN_BETA_TESTING**, `ShotGuide Internal` 연결 완료.
+- ASC app `6804921457`, build `267c73db-bdfb-4ddf-bcc7-5b5e297c44e0`, internal group `6a07ae25-4122-4f8d-b215-16874a39683b`.
+- API와 브라우저에서 그룹 74개 빌드 중 90901 `테스트 중`, 내부 테스터 1명 확인. 테스터 화면의 설치 버전은 당시 **90703**. 90901의 아이폰 TestFlight 설치/실행은 아직 확인하지 않았습니다.
+- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-09/ShotGuide-build90901-TFREL0909A.xcarchive`.
+- 배포 근거: `build/validation/TFREL0909A/`. archive·서명·upload 종료 코드 모두 0. MapLibre/OpenCV 공급 프레임워크 dSYM 누락 경고는 로그에 보존.
 
-   ```zsh
-   git status --short --branch
-   git rev-parse HEAD
-   git rev-parse origin/main
-   git worktree list --porcelain
-   ```
+## 직전 MultiPhoto 수정 MPFIX0909A
 
-3. `HEAD != origin/main`, 예상하지 않은 worktree, tracked dirty 파일이 있으면 덮어쓰지 말고 원인과 소유권부터 확인한다.
-4. 연결 기기·잠금·Developer Mode·DDI·transport와 설치 앱 버전은 `devicectl`로 다시 읽는다. 이 문서의 과거 장치 ID를 재사용하지 않는다.
-5. App Store Connect 상태는 API와 브라우저에서 필요 시 다시 읽는다. 문서보다 live 결과가 우선한다.
+- 활성 미리보기 포맷만 보던 해상도 목록을 지원 MultiCam 포맷 기준으로 수정.
+- 요청 크기와 비율을 만족하는 촬영 포맷 선택, 이전 촬영 그래프 재사용 시 새 해상도 지원 여부 확인.
+- 유효하지 않은 저장 설정 보정, 합성 출력은 기준 센서의 선택 해상도 사용.
+- 센서별 선택 비율을 미리보기·그리드·초점 영역에 전달. 같은 비율에서 픽셀 수만 바뀌면 구도가 같은 것은 정상.
+- 원본 CVPixelBuffer의 색상 태그로 Core Image 입력 구성, 불필요한 추가 flip 제거. HDR이 실제 원인이라고 확정하지 않음.
+- XCTest: 시뮬레이터 **6 실행/6 성공/0 실패/0 건너뜀**, iPhone 14 Pro **2 실행/2 성공/0 실패/0 건너뜀**, 각각 종료 코드 0.
+- 실기기에서 1920×1440 및 2560×1920 선택 후 Photos 실제 픽셀 일치, 다섯 레이아웃의 설정/센서 메뉴 검증 통과.
+- 근거 `build/validation/MPFIX0909A/processing.xcresult`, `device-r2.xcresult`. 첫 UI 실행은 잘못된 모델 scheme으로 exit 70; 올바른 ShotGuideUITests scheme 재실행이 최종 결과.
+- 실기기 테스트로 개발 빌드 설치 후 일반 실행 PID 17173 확인. 이는 TestFlight 90901 설치 증거가 아님.
+- Luna xHigh 리뷰: 예산 초과는 순차 촬영 fallback으로 재시도함을 확인. 확정 고심각도 회귀 없음. 최대 해상도 동시 촬영 가능성을 보장하지 않음.
 
-## 2. 현재 기준선
+## 남은 우선 항목
 
-- release source는 `main == origin/main == a927ecf94c871030f9c344d132b172d797eb0d9f`, 단일 worktree였다. 이 문서 evidence commit은 live readback으로 확인한다.
-- 이 문서의 최종 커밋 SHA는 문서 안에 자기 자신을 기록할 수 없으므로 새 채팅에서 반드시 live readback한다.
-- build 90701의 archive source와 통합 구현 commit은 `a927ecf94c871030f9c344d132b172d797eb0d9f`이다.
-- 현재 릴리스는 `ShotGuide 1.0.0 (90701)`이다.
-- archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-07/ShotGuide-build90701-REL907TF01.xcarchive`
-- ASC build ID: `b2dc5d80-291e-4d1c-9cd0-b6e232af426b`; 처리 상태 `VALID`.
-- `ShotGuide Internal`: association POST `204`; API·브라우저에서 build 90701 `테스트 중`, 그룹 빌드 `71`, 내부 테스터 `1` 확인.
-- 테스터 화면과 iPhone readback 모두 설치본 `1.0.0 (90701)`을 확인했고 앱 PID 3880 실행까지 통과했다. Photos 권한과 카메라 실물 검증은 별도 gate다.
-- MapLibre/OpenCV dSYM 경고가 있었지만 Xcode upload와 export는 성공했고 ASC processing은 `VALID`이다.
+1. `MPFIX0909A` / `COLMATCH71`: 모든 센서에서 실제 미리보기·저장 구도/색상, Apple 기본 및 LUT 선택·강도·해제 비교. 합성 픽셀 테스트를 육안 실기기 PASS로 대체하지 마세요.
+2. `RESOUT0910`: 동일 센서 지연 저장에서 변환 계획 미적용, Panorama/Spatial Video 선택 해상도 경로, 일부 모드 fallback 후 실제 적용값 표시. 기존 감사 결과이며 모두 수정됐다고 말하지 마세요. MultiPhoto의 이전 설정 불일치/합성 크기는 MPFIX0909A에서 수정됐습니다.
+3. 촬영 후 재진입/백그라운드 복귀, MultiPhoto 실제 연속 AF, Multi Camera 프레임 유지/LUT 녹화 전후, ProRAW 리뷰, Photos 권한 거절 후 복구 등은 temp.md와 test.md의 개별 근거를 대조하세요.
+4. temp.md의 과거 “아이폰 연결 대기”는 당시 상태입니다. 최신 2개 테스트가 닫은 범위와 남은 범위를 구분하세요. 다섯 레이아웃 메뉴 및 두 해상도 실제 저장은 완료입니다.
+5. **600초 녹화·동일 조건 성능 5회·장시간 발열 측정은 사용자가 보류**했습니다. 임의 재개하지 마세요. iPad `DUSET90501`/`XCURE90501`도 유지하세요.
 
-## 3. 진실의 원본
+## 사용자 계약과 작업 규칙
 
-- `temp.md`: 아직 끝나지 않은 요청만 둔다. 원인·해결·완료 기준을 유지한다.
-- `test.md`: 실행된 테스트, 실기기, 저장물, 발열, 로그, 배포 gate의 근거 원본이다.
-- `docs/development-validation.md`: 개발·검증 요약과 역사적 근거다.
-- `NEXT_CHAT_PROMPT.md`: 작업 재개 절차다. 구체적인 pass/fail 수치가 충돌하면 `test.md`와 live readback을 우선한다.
+- 대표님으로 호칭하고 간단한 한국어로 보고. 요청 ID는 영문+숫자 10자리.
+- 새 요청은 temp.md에 원인/해결안을 기록. ㄱㄱ 또는 전체 진행 시 해당 범위를 실행하고, 실질적 모호함만 객관식 인터뷰. 완료 항목만 제거하고 test.md에 근거 보존.
+- 추가 브랜치·워크트리 금지. dirty 변경과 다른 작업 소유권을 먼저 확인. 공유 파일은 순차 통합.
+- 병렬 작업이 필요하면 Luna xHigh, SOL/고속 모델 금지. 커밋·push는 주 담당자만.
+- 빌드/XCTest/기기 사용은 `/tmp/.taption-build.lock` 아래 직렬 실행. 기존 helper: `/Users/u_mo_c/Documents/taption studio/ios/Scripts/build_lock.sh`. 살아 있는 owner를 중단하거나 lock을 삭제하지 마세요.
+- 사진 FPS 숨김, 낮은 해상도 More…, 영어 메뉴, 센서 메뉴 실제 적용값, 미리보기 저장 구도 보존.
+- Custom 레이아웃은 미리보기 전용이며 저장 구도를 바꾸지 않음. 동일 센서 정책은 Full View / Landscape Source; 과거 Auto-only 초안보다 최신 계약 우선.
+- 녹화 시작 파일 크기 고정, 방향 보정과 필요한 검은 여백 허용. 작은 crop 확대를 네이티브 4K로 표시하지 않음. 오디오 0.35초 허용 오차 완화/무음 삽입 금지.
+- 외부 API와 불필요한 UI를 임의 변경하지 마세요. 확인되지 않은 색상 문제를 임의 대비/채도 보정으로 숨기지 마세요.
+- 실패 촬영 원본·로그·xcresult·archive는 보존. 공유 DerivedData와 다른 작업 파일을 정리 대상으로 삼지 마세요.
+- 배포 시 새 앱 소스가 있을 때 main push 후 해당 커밋 archive/upload. 완료된 동일 소스를 중복 빌드하지 마세요. TestFlight는 처리 완료 + ShotGuide Internal 연결 + API/브라우저 빌드/테스터 노출을 확인.
+- 개발 설치, TestFlight 그룹 공개, TestFlight 클라이언트 설치, 일반 실행, 실제 촬영 품질은 각각 별도 완료 기준.
+- 자격증명은 기존 환경에서 재사용하되 값 출력/문서 기록 금지.
 
-## 4. 현재 구현 큐
+## 재개 명령 참고
 
-`temp.md`의 live queue에는 `CAMSHIP971`, `SENMENU971`, `SENUPR0971`, `VIEWMAX971`, `COLMATCH71`, `UIENGL0971`의 실기기 방향·색상·저장·성능·600초 녹화 gate가 남아 있다. 아래 iPad·UI Automation gate도 그대로 보존한다.
+```sh
+git status --short --branch
+git rev-parse HEAD origin/main
+git worktree list
+xcrun devicectl list devices
+```
 
-### `DUSET90501`
-
-- 부모 접근성 identifier가 자식 듀얼 설정 버튼 identifier를 덮어쓰던 문제는 소스에서 제거됐다.
-- 남은 일은 잠금 해제된 iPad 실기기에서 동일 selector를 재실행해 preview 비중첩, 독립/공통 센서 정책, 세로·가로 10개 pane control을 확인하는 것이다.
-- 직전 `r12`는 앱 실행 직전 iPad가 다시 잠겨 test body 전에 중단됐다. 앱 실패로 계산하지 않는다.
-
-### `XCURE90501`
-
-- iPad는 UI Automation 승인 후 test body 진입 이력이 있다.
-- iPhone은 `localNetwork` transport에서 automation-mode 활성화 timeout이 반복됐다.
-- iPhone을 유선 연결하고 잠금 해제·승인 상태에서 smoke부터 실행한 뒤 sensor, whole-mode, LUT, orientation, save matrix를 순서대로 재실행한다.
-- 기기 암호는 원격으로 요청하거나 대신 입력하지 않는다.
-
-우선순위는 iPhone 유선 UI Automation 복구, 실제 방향·색상·저장·600초 검증, `DUSET90501` iPad 재검증 순이다. 대표님의 새 요청이 들어오면 같은 규칙으로 `temp.md`에 새 10자리 ID를 먼저 추가한다.
-
-## 5. 최근 구현 범위
-
-- 센서 미리보기별 Resolution/FPS/Rotation 메뉴, HD 이하 펼치기, 저장 출력과 동일한 센서 회전·색공간, 선택 비율 최대 내접 미리보기.
-- MultiPhoto 역할 기반 위치 교환·포맷 저장, Dual Aspect 실제 pane 메뉴, Time-lapse 잔여 회전과 중단 녹화 Photos journal 복구.
-
-- 전체화면 preview·영문 mode rail·셔터 내부 선택 모드 표시와 time-lapse/slow-motion ruler 분리.
-- Creator 편집 포커스·키보드 복귀, 마이크 준비·waveform, 앱 버전·빌드 번호 로그.
-- cinematic graph crash·preview 교착·렌즈/FPS, LUT preview/still/video/dual 방향 처리.
-- Dual Capture 방향·pane preview·설정 이동, PiP 합성·Creator 결과 허브.
-- MultiPhoto 2+1 전체영역 layout, 15fps preview·background pause, rear-three sensor 유지.
-- temporal video/audio denoise, RAW burst 계산사진, time-lapse 저조도·안정화 metadata.
-
-정확한 commit과 테스트 경로는 `test.md`를 사용하고 이 목록만으로 완료를 재판정하지 않는다.
-
-## 6. 실행 규칙
-
-- 모든 새 요청에 영문+숫자 10자리 ID를 부여하고 `temp.md`에 원인·해결·완료 기준을 먼저 적는다.
-- 대표님의 `ㄱㄱ` 또는 전체 진행 승인 뒤에만 큐를 실행한다.
-- 임시 브랜치를 만들지 않는다. 범위 밖 UI/UX 변경과 기존 dirty 변경 폐기를 금지한다.
-- 편집은 `apply_patch`를 사용하고 불필요한 래퍼·중복 확인 코드를 추가하지 않는다.
-- build/test 전에는 다음 잠금을 사용하며 기존 소유 작업을 중단하지 않는다.
-
-  ```zsh
-  source '/Users/u_mo_c/Documents/taption studio/ios/Scripts/build_lock.sh'
-  export TAPTION_BUILD_LOCK_TIMEOUT=3600
-  taption_build_lock_acquire
-  trap 'taption_build_lock_release' EXIT INT TERM
-  ```
-
-- 검증 순서는 원인 재현 또는 source audit → 최소 수정 → focused test → 영향 target 검증 → 실기기 readback 순이다.
-- 완료한 `temp.md` section만 삭제한다. 환경·잠금·권한 때문에 test body 전에 멈춘 결과는 pass가 아니다.
-- 문서 변경만 있는 작업은 `git diff --check`와 링크·기준선 대조를 수행하고 불필요한 앱 rebuild는 만들지 않는다.
-
-## 7. 판정 분리
-
-- source/build
-- archive/signature
-- upload/processing
-- Internal group API
-- ASC browser build/tester 화면
-- developer-signed install/readback
-- TestFlight-client install/readback
-- launch
-- XCTest 본문
-- 실제 touch/render
-- sensor frame·Photos/MOV·audio/PTS
-- thermal/soak
-
-한 항목의 pass를 다른 항목의 pass로 합치지 않는다. 특히 TestFlight는 upload 성공만으로 닫지 않고 `VALID`, `ShotGuide Internal` 연결, 그룹 빌드 목록과 테스터 화면 노출까지 확인한다.
-
-## 8. 종료 절차
-
-1. 요청 범위의 테스트와 readback을 기록한다.
-2. 완료 항목만 `temp.md`에서 제거한다.
-3. `git diff --check` 후 요청 ID가 포함된 원자 커밋을 만든다.
-4. `main`을 푸시하고 local/remote SHA 일치와 clean worktree를 확인한다.
-5. source/build/배포/기기 gate를 분리해 한 줄로 보고한다.
+기기 ID/잠금/버전은 새로 읽으세요. Simulator 모델 테스트 scheme은 ShotGuide, UI 테스트 scheme은 ShotGuideUITests입니다. 최종 xcresult의 실행/성공/실패/건너뜀 수와 종료 코드로 판정하세요.
