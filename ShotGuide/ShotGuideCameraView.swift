@@ -294,7 +294,11 @@ struct GuideEditorView: View {
                             compositionPreviewImage: camera.multiPhotoCompositionPreviewImage,
                             compositionPreviewState: camera.multiPhotoCompositionPreviewState,
                             compositionFOV: camera.multiPhotoCompositionFOV,
-                            appliedPhotoDimensions: camera.multiPhotoAppliedPhotoDimensions,
+                            photoResolutionLabels: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map { role in
+                                (role, camera.multiPhotoResolution(for: role).displayLabel(
+                                    portrait: Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
+                                ))
+                            }),
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
@@ -708,7 +712,7 @@ struct GuideEditorView: View {
                             .accessibilityIdentifier("shotguide.preview.custom.menu")
                         }
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 104)
+                        .padding(.bottom, 56)
                     }.zIndex(5)
                     if previewCustomization.editing && camera.settings.mode != .multiPhoto {
                         let frames = customPreviewFrames

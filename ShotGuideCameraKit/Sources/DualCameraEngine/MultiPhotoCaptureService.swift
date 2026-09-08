@@ -2689,10 +2689,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try device.lockForConfiguration()
         if device.isFocusPointOfInterestSupported {
             device.focusPointOfInterest = devicePoint
-            if device.isFocusModeSupported(.autoFocus) {
-                device.focusMode = .autoFocus
+            if locksWhenConverged {
+                // A lock gesture still performs a one-shot focus before the
+                // convergence monitor applies the hardware lock.
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
             } else if device.isFocusModeSupported(.continuousAutoFocus) {
                 device.focusMode = .continuousAutoFocus
+            } else if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
             }
         }
         if device.isExposurePointOfInterestSupported {
@@ -2725,6 +2733,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             "device_x": String(describing: devicePoint.x),
             "device_y": String(describing: devicePoint.y),
             "locks_when_converged": String(locksWhenConverged),
+            "continuous_auto_focus": String(device.focusMode == .continuousAutoFocus),
             "generation": String(previewCycleGeneration)
         ]
         emit("preview_focus_started", focusStartedFields)

@@ -6320,7 +6320,7 @@ final class CameraCaptureController: ObservableObject {
                 } else if usesMultiCam {
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
-                        previewFrameDelivery: activeDualPreviewLUT != nil,
+                        previewFrameDelivery: multiCamPreviewFrameDeliveryRequired(for: captureSettings),
                         storagePolicy: captureSettings.outputStoragePolicy,
                         savePerRouteWAV: captureSettings.savePerRouteWAV
                     )

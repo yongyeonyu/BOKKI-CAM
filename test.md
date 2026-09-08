@@ -800,3 +800,63 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Delivery source `411d424cc76386d6a23290b6f6dcc3a5838b7169` pushed to main before final signed build. `final-build.exit=0`; strict/deep codesign succeeded. `install.json` success and `apps.json` readback confirm iPhone 14 Pro developer build **1.0.0 (90809)**, builtByDeveloper=true. `launch.json` failed / exit 1 specifically because iOS returned `Locked`; normal launch is pending unlock, not PASS.
 - ProRAW final retry was cancelled during locked-device preflight (command exit 73); no executed test count is claimed for that attempt. Final verified unique physical checks are maximum photo selection and shared-sensor recording/Photos/reentry. Earlier ProRAW native capture/save passed its assertions, but visible review remains pending. No TestFlight or long recording/performance run performed.
 - All requested code/evidence changes are committed; delivery record is a documentation-only follow-up. Installed executable is built from the source commit above. Original failed runs, partial disk-full result, device logs and test captures are preserved.
+
+## CUSPOS0909 — Custom Layout button position
+- Moved the shared Multi Photo/Multi Camera Custom Layout menu 48pt down by reducing bottom padding from 104pt to 56pt. Trailing margin, hit area and menu actions are unchanged.
+- `swiftc -frontend -parse ShotGuide/ShotGuideCameraView.swift` and `git diff --check` passed. No app build or device installation was performed for this position-only change.
+
+## MPHFIX0909 — MultiPhoto focus, resolution and menus
+- MPHAF0909A: ordinary tap focus now prefers continuousAutoFocus; explicit lock retains one-shot convergence then lock. Existing preview_focus_started logs include the actual continuous-auto-focus flag.
+- MPHRES0909: tile labels use current per-role menu resolution and display orientation, not the previous capture result. The common format header says Per Sensor; actual saved-dimension metadata is preserved.
+- MPHZOOM909: hide the common zoom strip only in MultiPhoto.
+- MPHMENU909: recreate sensor menu anchors after preset-layout changes; decorative tile stroke does not hit-test and control row is above overlays. Actual report is not yet reproduced on the disconnected iPhone.
+- Direct log copy failed because iPhone 14 Pro is unavailable. Latest available iCloud export is 2026-09-08 11:09:33 KST, build 90801; preserved at build/validation/MPHFIX0909/icloud-latest.jsonl. This is older than installed 90809 and is not current-session proof.
+- Initial simulator `menus.xcresult`: 1 executed / 0 passed / 1 failed / 0 skipped, exit 65. The new test omitted the existing MultiPhoto demo capability flag and launched Photo fallback; hierarchy confirms Photo selected, so no layout interaction was tested. Added the established ShotGuideUITestMultiPhotoReliability launch flag for retry.
+- `menus-confirmed.xcresult`: 1 executed / 0 passed / 1 failed / 0 skipped, exit 65. Grid layout selected successfully; test incorrectly expected a Done sheet button, while the actual gear toggles the expanded controls panel. Updated assertion to the existing expandedPanel ID and closed it via the gear before sensor-menu interaction.
+- `menus-final.xcresult`: 1 / 0 / 1 / 0, exit 65. Grid gear and sensor menu passed. At verticalFilmstrip, the indexed XCTest element changed identity after popup presentation: the log tapped backUltraWide but subsequently queried backWide.rotation. Capture the sensor identifier before presenting the popup; this failure is not evidence that the tapped menu failed to open.
+
+- `menus-stable.xcresult`: 1 executed / 0 passed / 1 failed / 0 skipped, exit 65. With a stable sensor identifier, verticalFilmstrip still failed. Failure hierarchy shows Multi Camera selected immediately after tapping the bottom Ultra Wide menu: the sensor control overlapped the common mode rail. Clamp bottom tile controls to the existing sensorPreviewMenuMaximumY boundary, preserving the preview itself.
+- Final `menus-inset.xcresult`: **1 executed / 1 passed / 0 failed / 0 skipped**, exit **0**. Simulator tested grid2x2, verticalFilmstrip, horizontalFilmstrip, carousel and rearThree: global settings opens, one visible sensor Rotation submenu opens/selects Auto, and the shared zoom strip is absent after each layout change. This is demo UI coverage, not physical AF or captured-file resolution proof.
+- Final device discovery still reports iPhone 14 Pro unavailable. No new developer installation or current iPhone log retrieval completed in this run. Physical autofocus and per-sensor saved-resolution checks remain pending; existing logs/results are retained.
+
+## MCFIX0909A — Multi Camera freeze / LUT / color audit
+- MCFRZ0909A / MCLUT0909A: recording replaced the sensor delegates with a delegate whose previewDriver was nil when LUT was off at recording start. SW+HW passthrough and later LUT enablement could therefore receive no frames despite the controller enabling the drivers. Keep both driver references on recording delegates; CameraSensorDriver's existing live enabled flag still returns before buffer copying when disabled. Recording-start diagnostic now uses the full preview policy (including SW+HW), not only LUT presence.
+- MCCOL0909A: CameraSensorDriver copies propagate color attachments. MultiCam LUT and Dual Aspect renderers both use tagged video color contracts with Display P3 SDR display targets. Prior logs show Rec.709 SDR frames and successful LUT render submission/completion; this does not establish HDR as the current reported color cause. No speculative gamma/contrast/color-space change was applied.
+- iPhone 14 Pro remains unavailable in CoreDevice. Latest available iCloud export is build 90801, 2026-09-08 11:09:33 KST, older than installed 90809; relevant events preserved in build/validation/MCFIX0909A/available-cloud-events.jsonl. Current-phone freeze/color/LUT readback and installation remain pending.
+- Final simulator processing XCTest `build/validation/MCFIX0909A/processing.xcresult`: **4 executed / 4 passed / 0 failed / 0 skipped**, xcodebuild exit **0**. Covers retained consumer disable/enable delivery, HW-only LUT renderer selection, synthetic LUT preview/save pixel agreement and asymmetric-frame residual rotation. These checks do not prove live iPhone recording or visual color parity; physical recording delegate continuity and current color report remain open.
+
+## RESOUT0910 — selected versus saved resolution audit
+- Normal DualAspect export writes each selected raster: final simulator `build/validation/RESOUT0910/output.xcresult` **4 executed / 4 passed / 0 failed / 0 skipped**, exit **0**. Includes actual two-file export/readback, photo output sizing and exact photo/video setting persistence. This is not all-mode physical capture proof.
+- Confirmed shared DualAspect deferred-save defect: CameraCaptureController's prioritizeDurableSave/deferPhotoLibrarySave branch saves only the source URL, skips DualAspectVideoProcessor, and PendingDualCapturePhotoSave has no source framing/output-resolution processing plan. Foreground retry only renders pending audio then saves existing URLs, so it cannot later create the selected vertical/horizontal outputs. Current iPhone reproduction not established; device remains unavailable.
+- Fix plan: persist the recording-start DualAspect configuration and rotation timeline with the durable source; retry output rendering before Photos save, preserving original/processed storage policy and failed source. Do not upload the source as if it were the selected processed output.
+
+### RESOUT0910 mode coverage (source audit, not physical PASS)
+| Mode | Resolution path / remaining defect |
+| --- | --- |
+| Photo | Requested dimensions feed native photo selection/maxPhotoDimensions; crop reduces pixels; RAW remains native. |
+| Portrait | Depth-capable format fallback may reduce dimensions while the menu still retains the broader capability selection. Needs depth-specific applied-resolution reconciliation. |
+| Multi Photo | Per-role requested sizes feed JPEG/HEIF resize; unsupported persisted overrides can be dropped by the service without reconciling the UI. Composition uses a separate global target, not each sensor's target. RAW remains native. |
+| Video | Requested format is selected when supported; nearest-format fallback does not reconcile the resolution menu. |
+| Cinematic | Cinematic format fallback may change raster; controller reconciles FPS/zoom but not resolution. |
+| Slow Motion | High-FPS format selection can change raster; FPS is reconciled, resolution is not. |
+| Time Lapse | Writer uses active sample dimensions; inherits video format fallback without requested/applied resolution reconciliation. |
+| Panorama | Menu's photoResolution is ignored by preferredPanoramaFormat; final JPEG size derives from stitched canvas. Needs a truthful panorama output-size policy/menu. |
+| Spatial Video | First spatial-capable format is selected without requested resolution filtering. Needs capability-scoped requested-format selection. |
+| Spatial Photo | Explicitly unsupported, not a capture PASS. |
+| Multi Camera PiP/Split/Speaker | Per-side requested/applied configuration reaches writer. Existing physical ALLRUN0908 logs show 1920x1080 / 2160x1216 requested-applied writer sizes matching across five runs. Unsupported format fallback is explicit; not current phone proof. |
+| Creator | Uses the same MultiCam per-side negotiation/writer path. |
+| Portrait/Landscape on Top | Normal selected-output export passes actual-file test; deferred shared-source save skips output processing (confirmed defect above). |
+- No production code edits in this audit turn. Root kept existing uncommitted fixes intact. Current iPhone is unavailable; no claim that every mode's actual device output was verified.
+- MultiCam recorder actual-file test `RESOUT0910/multicam.xcresult`: **1 executed / 1 passed / 0 failed / 0 skipped**, exit **0**; selected 80x60 output and no-upscale 160x120 source limit verified. Combined focused runs: 5 executed / 5 passed / 0 failed / 0 skipped. Deferred-save and capability-fallback defects are not covered as passing by these normal-path tests.
+
+## DEVINS0910 — iPhone development install 90810
+
+- Current dirty main based on ff5e8c156991563407dccc84f95d2989d049e7ae; source provenance retained in build/validation/DEVINS0910/source-head.txt and source.patch. No commit/push performed for this install.
+- Debug signed build 1.0.0 (90810): xcodebuild exit 0; codesign --verify --deep --strict exit 0.
+- Connected iPhone 14 Pro: devicectl install exit 0; installed app readback com.taption.shotguide, version 1.0.0, bundleVersion 90810, builtByDeveloper true; launch exit 0, PID 14910. JSON/log evidence: build/validation/DEVINS0910/.
+- Includes implemented MultiPhoto menu/AF/labels and MultiCam preview delivery fixes. RESOUT0910 audited resolution defects remain unimplemented. Install and process launch do not establish touch/render or real capture validation. No TestFlight upload.
+## CODEVIEW0910 — 다방면 코드리뷰
+
+- 안정성/성능 리뷰: MultiCam preview driver 연결, 초점·회전·LUT 동시성에서 추가 확정 결함 없음. `git diff --check` 통과.
+- UI/저장 리뷰: MultiPhoto 미지원 해상도 fallback 시 요청값 라벨과 실제 적용값이 달라질 수 있음(P1), MultiPhoto 하단 컨트롤의 고정 높이 회귀 가능성(P1), UI 테스트의 실기기 의존성(P2)을 기록.
+- 해상도 fallback·Panorama·Spatial Video 등 기존 `RESOUT0910` 미해결 항목은 이번 배포 범위에서 수정하지 않고 temp.md에 유지.

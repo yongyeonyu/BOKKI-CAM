@@ -125,6 +125,33 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(driver.frameProgress().sequence, before + 1, "Releasing a frame must resume delivery")
     }
 
+    func testMCFRZ0909PreviewDeliveryResumesWithExistingConsumer() throws {
+        let driver = CameraSensorDriver(bufferLimit: 1)
+        let source = try makePixelBuffer(width: 16, height: 16)
+        var description: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescriptionOut: &description), noErr)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescription: try XCTUnwrap(description), sampleTiming: &timing,
+            sampleBufferOut: &sample), noErr)
+        let frame = try XCTUnwrap(sample)
+        let output = AVCaptureVideoDataOutput()
+        let connection = AVCaptureConnection(inputPorts: [], output: output)
+        var received = 0
+        let handler = driver.addLiveFrameHandler { _, _ in received += 1 }
+        defer { driver.removeLiveFrameHandler(handler) }
+        for enabled in [false, true, false, true] {
+            driver.setFrameDeliveryEnabled(enabled)
+            let before = received
+            driver.captureOutput(output, didOutput: frame, from: connection)
+            XCTAssertEqual(received, before + (enabled ? 1 : 0))
+        }
+        XCTAssertEqual(received, 2, "The retained preview consumer must resume after LUT delivery is enabled")
+    }
+
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
         XCTAssertEqual(items.map(\.name).dropFirst(), ["Teal Punch", "Golden Years", "Faded Memories", "Night Glow", "Emerald Film"])

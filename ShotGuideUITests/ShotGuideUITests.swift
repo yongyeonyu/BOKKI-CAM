@@ -388,6 +388,40 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("VID4K60-sensor-menu-defaults-to-maximum")
     }
 
+    func testMPHMENU909SettingsRemainUsableAcrossMultiPhotoLayouts() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability"]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        for layout in ["grid2x2", "verticalFilmstrip", "horizontalFilmstrip", "carousel", "rearThree"] {
+            let layoutMenu = app.buttons["shotguide.camera.multiPhotoLayout"]
+            layoutMenu.tap()
+            let option = app.buttons["shotguide.camera.multiPhotoLayout.option.\(layout)"]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "shotguide.camera.lensStrip").firstMatch.exists)
+            let settings = app.buttons["shotguide.camera.settings"]
+            settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let panel = app.descendants(matching: .any).matching(identifier: "shotguide.camera.expandedPanel").firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout: 5), "Settings must open after \(layout)")
+            settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let menus = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "shotguide.sensorMenu.(backWide|backUltraWide|backTelephoto)"))
+            let menu = try XCTUnwrap(menus.allElementsBoundByIndex.first {
+                app.windows.firstMatch.frame.contains($0.frame) && $0.isEnabled
+            })
+            let menuID = menu.identifier
+            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let rotation = app.buttons["\(menuID).rotation"]
+            XCTAssertTrue(rotation.waitForExistence(timeout: 5), "Sensor settings must open after \(layout)")
+            rotation.tap()
+            let auto = app.buttons["\(menuID).rotation.auto"]
+            XCTAssertTrue(auto.waitForExistence(timeout: 5))
+            auto.tap()
+        }
+        keepScreenshot("MPHMENU909-layout-settings")
+    }
+
     func testMPHRES0908MultiPhotoOffersIntermediateResolutions() throws {
         try XCTSkipIf(isSimulator, "Physical sensor resolution menu validation.")
         XCUIDevice.shared.orientation = .portrait
@@ -417,7 +451,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(hdOptions.firstMatch.waitForExistence(timeout: 5))
         let hdID = hdOptions.firstMatch.identifier
         app.buttons[hdID].tap()
+        let displayedResolution = app.staticTexts["shotguide.multi-photo.resolution.backWide"]
+        XCTAssertTrue(displayedResolution.waitForExistence(timeout: 5))
+        let displayedPixels = displayedResolution.label.components(separatedBy: " · ").first
         menu.tap()
+        XCTAssertEqual(app.buttons["shotguide.sensorMenu.backWide.resolution"].value as? String, displayedPixels)
         app.buttons["shotguide.sensorMenu.backWide.resolution"].tap()
         if !app.buttons[hdID].exists { app.buttons[prefix + "low"].tap() }
         XCTAssertEqual(app.buttons[hdID].value as? String, "Selected")

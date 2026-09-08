@@ -1886,7 +1886,7 @@ struct CameraControlsView: View {
 
     private var bottomControls: some View {
         VStack(spacing: 16) {
-            if !mode.usesMultiCamSession {
+            if !mode.usesMultiCamSession && mode != .multiPhoto {
                 lensStrip
             }
 
@@ -2666,7 +2666,7 @@ struct CameraControlsView: View {
     }
 
     private var photoResolutionTitle: String {
-        settings.photoResolution.displayLabel(portrait: outputIsPortrait)
+        mode == .multiPhoto ? "Per Sensor" : settings.photoResolution.displayLabel(portrait: outputIsPortrait)
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {

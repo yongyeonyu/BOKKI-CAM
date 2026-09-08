@@ -30,6 +30,7 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
 struct MultiPhotoPreview: View {
     @EnvironmentObject private var customization: CameraPreviewCustomization
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.sensorPreviewMenuMaximumY) private var sensorPreviewMenuMaximumY
     @Environment(\.sensorPreviewMenuMinimumY) private var sensorPreviewMenuMinimumY
 
     let service: MultiPhotoCaptureService
@@ -40,7 +41,7 @@ struct MultiPhotoPreview: View {
     let compositionPreviewImage: UIImage?
     let compositionPreviewState: String
     let compositionFOV: MultiPhotoCompositionFOV
-    let appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions]
+    let photoResolutionLabels: [MultiCameraRole: String]
     let previewPlan: MultiPhotoPreviewPlan?
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
@@ -69,7 +70,7 @@ struct MultiPhotoPreview: View {
         compositionPreviewImage: UIImage? = nil,
         compositionPreviewState: String = "disabled",
         compositionFOV: MultiPhotoCompositionFOV = .ultraWide,
-        appliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:],
+        photoResolutionLabels: [MultiCameraRole: String] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
         selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
@@ -95,7 +96,7 @@ struct MultiPhotoPreview: View {
         self.compositionPreviewImage = compositionPreviewImage
         self.compositionPreviewState = compositionPreviewState
         self.compositionFOV = compositionFOV
-        self.appliedPhotoDimensions = appliedPhotoDimensions
+        self.photoResolutionLabels = photoResolutionLabels
         self.previewPlan = previewPlan
         self.selectedRoles = selectedRoles.intersection(
             Set(CameraCaptureController.multiPhotoProductionRoles)
@@ -411,6 +412,7 @@ struct MultiPhotoPreview: View {
 
         GeometryReader { tileProxy in
             let tileFrame = tileProxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+            let bottomInset = sensorPreviewMenuMaximumY.map { max(0, tileFrame.maxY - $0) } ?? 0
             let topInset = sensorPreviewMenuMinimumY.map {
                 max(0, $0 - tileFrame.minY)
             } ?? 0
@@ -472,16 +474,17 @@ struct MultiPhotoPreview: View {
                 compact: tileProxy.size.width < 164
             )
             .padding(6)
-            .offset(y: controlPlacement == .topLeading ? topInset : 0)
-            .zIndex(1)
+            .offset(y: controlPlacement == .topLeading ? topInset : -bottomInset)
+            .zIndex(2)
 
-            if availability.showsStatus || appliedPhotoDimensions[role] != nil {
+            if availability.showsStatus || photoResolutionLabels[role] != nil {
                 VStack(alignment: .trailing, spacing: 2) {
                     if availability.showsStatus {
                         Text(availability.localizedValue)
                     }
-                    if let dimensions = appliedPhotoDimensions[role] {
-                        Text("\(dimensions.width) × \(dimensions.height)")
+                    if let resolutionLabel = photoResolutionLabels[role] {
+                        Text(resolutionLabel)
+                            .accessibilityIdentifier("shotguide.multi-photo.resolution.\(role.rawValue)")
                     }
                 }
                     .font(.caption2.weight(.semibold))
@@ -506,6 +509,7 @@ struct MultiPhotoPreview: View {
                         selectedRoles.contains(role) ? Color.yellow : Color.white.opacity(0.84),
                         lineWidth: selectedRoles.contains(role) ? 3 : 1
                     )
+                    .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityElement(children: .contain)
@@ -581,6 +585,8 @@ struct MultiPhotoPreview: View {
 
             if let sensorMenu {
                 sensorMenu
+                    .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
+                    .allowsHitTesting(!customization.editing)
             }
         }
         .padding(.horizontal, 4)
@@ -596,8 +602,8 @@ struct MultiPhotoPreview: View {
         surfaceOrientation: CameraOrientationResolution?
     ) -> String {
         var value = "\(availability.localizedValue), \(selectedRoles.contains(role) ? "Selected" : "Not selected")"
-        if let dimensions = appliedPhotoDimensions[role] {
-            value += ", \(dimensions.width) × \(dimensions.height)"
+        if let resolutionLabel = photoResolutionLabels[role] {
+            value += ", \(resolutionLabel)"
         }
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
             if let sourceAspectRatio {

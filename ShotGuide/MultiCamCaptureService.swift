@@ -4248,13 +4248,13 @@ actor MultiCamCaptureService {
             side: .front,
             recorder: recorder,
             frameTelemetry: frameTelemetry,
-            previewDriver: previewFrameDelivery ? frontSensorDriver : nil
+            previewDriver: frontSensorDriver
         )
         let backDelegate = DualCaptureSampleBufferDelegate(
             side: .back,
             recorder: recorder,
             frameTelemetry: frameTelemetry,
-            previewDriver: previewFrameDelivery ? backSensorDriver : nil
+            previewDriver: backSensorDriver
         )
         let audioDelegates = audioRoutes.map { route in
             DualCaptureSampleBufferDelegate(
