@@ -2416,7 +2416,7 @@ private struct DualPreviewLayoutBar: View {
             .popover(
                 isPresented: $isRideHUDMenuPresented,
                 attachmentAnchor: .rect(.bounds),
-                arrowEdge: .bottom
+                arrowEdge: .top
             ) {
                 CameraBoundedScrollContent(maxHeight: 420) {
                     Button(action: toggleRideHUDAndDismiss) {

@@ -883,6 +883,20 @@ final class ShotGuideUITests: XCTestCase {
         launchAndAssertSurface()
     }
 
+    func testGPSPOP0908GPSMenuOpensBelowTrigger() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestRideHUDPreview",
+                               "-camera.multicam.layout", "portraitOnTop"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let option = app.buttons["Turn GPS HUD Off"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(option.frame.minY, menu.frame.maxY)
+        keepScreenshot("GPSPOP0908-downward-menu")
+    }
+
     func testRideDashboardHUDPreviewShowsSelectedTelemetryLayout() throws {
         try XCTSkipUnless(isSimulator, "대시보드 HUD 시각 검증은 simulator fixture에서 실행합니다.")
         app.launchArguments = [

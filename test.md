@@ -715,3 +715,7 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Device r1/r2 menu test failed because it expected 4:3 IDs; device actually offered 1280x720,1920x1080,2560x1440,4224x2376. Test updated to verify actual aspect-preserving supported values rather than forcing a ratio. Evidence retained under build/validation/MPHRES0908.
 - Final iPhone 14 Pro UI device-r3: executed 1, passed 1, failed 0, skipped 0, exit 0. HD/FHD/2560/native max visible, HD selection readback, photo FPS hidden. This is menu verification; resized file correctness is covered by synthetic JPEG/HEIF processing tests, not a physical photo capture claim.
 - Delivery: source main 1862e5b pushed. Normal signed Debug build exit 0 and codesign deep/strict exit 0, developer installation and launch succeeded; installed version 1.0.0 (90801) read back. TestFlight not uploaded. final-build.log/install.json/final-launch.json/final-apps.json retained.
+
+## GPSPOP0908 — GPS HUD popover opens downward
+- Changed only GPS HUD popover arrowEdge to top, matching Layout dropdown. Focused simulator UI test checks first GPS option below trigger: executed1/passed1/failed0/skipped0, exit0 (ui-r2.xcresult). Device Debug build and strict codesign passed.
+- Existing HUD double-tap fixture regression failed before opening this menu: executed1/passed0/failed1/skipped0, exit65 (ui-r1.xcresult). Tracked HUDREG0908 for separate investigation; not counted as pass. Evidence: build/validation/GPSPOP0908.
