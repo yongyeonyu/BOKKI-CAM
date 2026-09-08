@@ -755,3 +755,4 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Moved the shared Custom Layout menu to the lower-right empty space above camera flip: bottom padding 180→72 pt. Retains existing horizontal margin, label, touch area and Custom editing/storage behavior. No camera pipeline changes.
 - Version 1.0.0 (90805); build/install evidence retained in build/validation/CUSPOS0908. This position-only change does not introduce new XCTest claims.
 - Device build, strict codesign, install and normal launch succeeded; installed 1.0.0 (90805) read back. On-device visual spacing remains user confirmation.
+- Follow-up geometry review identified possible flip touch-target overlap at 72 pt. Final bottom margin is 104 pt (76 pt lower than original), preserving clearance; supersedes interim 90805 placement. Final version 90806.
