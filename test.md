@@ -860,3 +860,8 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 안정성/성능 리뷰: MultiCam preview driver 연결, 초점·회전·LUT 동시성에서 추가 확정 결함 없음. `git diff --check` 통과.
 - UI/저장 리뷰: MultiPhoto 미지원 해상도 fallback 시 요청값 라벨과 실제 적용값이 달라질 수 있음(P1), MultiPhoto 하단 컨트롤의 고정 높이 회귀 가능성(P1), UI 테스트의 실기기 의존성(P2)을 기록.
 - 해상도 fallback·Panorama·Spatial Video 등 기존 `RESOUT0910` 미해결 항목은 이번 배포 범위에서 수정하지 않고 temp.md에 유지.
+## MCCOL0910A — Multi Camera preview/photo color contract
+
+- Cause: video profile HDR output was selected for live preview while still-photo LUT processing uses SDR Display-P3.
+- Fix: profile-driven preview now uses the same tagged-input, Display-P3 SDR output contract as still-photo rendering; LUT filtering remains enabled.
+- Validation: `build/validation/MCCOL0910A.log` — simulator build succeeded. Physical preview/capture color comparison remains an iPhone gate.

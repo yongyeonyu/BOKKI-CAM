@@ -2455,7 +2455,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let backgroundOnly = backgroundOnly
         let backgroundMask = latestBackgroundMask
         let sourceInputUptime = latestImageUptime
-        let colorContract = usesVideoColorProfile ? latestColorProfile.colorContract : .displayP3SDR
+        let colorContract = usesVideoColorProfile
+            ? latestColorProfile.stillPhotoPreviewColorContract
+            : .displayP3SDR
         inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
         let isHDR = colorContract.output.dynamicRange == .hdr

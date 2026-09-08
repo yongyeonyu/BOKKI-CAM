@@ -2768,6 +2768,13 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
+    /// The preview and still-photo renderer share an SDR Display-P3 output
+    /// contract so an HDR-tagged camera buffer cannot make the live view
+    /// diverge from the captured photo's appearance.
+    var stillPhotoPreviewColorContract: CameraImageColorContract {
+        multiPhotoPreviewColorContract
+    }
+
     static func read(from pixelBuffer: CVPixelBuffer) -> CameraVideoColorProfile {
         resolve(
             colorPrimaries: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String,
