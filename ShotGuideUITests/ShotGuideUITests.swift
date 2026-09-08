@@ -234,6 +234,37 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testAPPREF0908PhotoCompletionReleasesSensorRotation() throws {
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestSkipPhotoSave",
+                               "-ShotGuideUITestCaptureReliability", "-camera.sensor.rotation.backWide", "auto"]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        capture.tap()
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        // Simulator has no capture device; exercise the same task cleanup on failure.
+        let terminalState = isSimulator ? "failed" : "completed"
+        XCTAssertNotNil(waitForAccessibilityValuePrefix("state=\(terminalState);kind=photo", in: readback, timeout: 30))
+        if isSimulator {
+            let alert = app.alerts["ShotGuide"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            alert.buttons["OK"].tap()
+        }
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 10))
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation"].tap()
+        app.buttons["shotguide.sensorMenu.backWide.rotation.90"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value ENDSWITH %@", "90°"), object: sensor
+        )], timeout: 5), .completed)
+        keepScreenshot("APPREF0908-photo-completion-rotation")
+    }
+
     func testSENMENU971PhotoHidesFPSAndRotationChangesPreviewAspect() throws {
         try XCTSkipUnless(isSimulator, "Sensor menus use the simulator demo.")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo",
@@ -3236,7 +3267,7 @@ final class ShotGuideUITests: XCTestCase {
         let picker = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.modePicker").firstMatch
         let capture = app.buttons["shotguide.capture"]
-        for identifier in ["shotguide-warm", "identity"] {
+        for identifier in ["shotguide-teal_punch", "identity"] {
             app.buttons["shotguide.camera.lut"].tap()
             let option = app.buttons["shotguide.lut.option.\(identifier)"]
             XCTAssertTrue(option.waitForExistence(timeout: 10))

@@ -836,6 +836,7 @@ final class CameraCaptureController: ObservableObject {
     private var startupTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var captureTaskGeneration: UInt64 = 0
     private var sensorRAWReviewTask: Task<Void, Never>?
     private var multiPhotoProcessingTask: Task<Void, Never>?
     private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
@@ -1736,6 +1737,20 @@ final class CameraCaptureController: ObservableObject {
         UIApplication.shared.endBackgroundTask(identifier)
     }
 
+    private func invalidateCaptureTask(resetBusy: Bool = false) {
+        captureTaskGeneration &+= 1
+        captureTask?.cancel()
+        captureTask = nil
+        if resetBusy { isBusy = false }
+    }
+
+    @discardableResult
+    private func clearCaptureTask(if generation: UInt64) -> Bool {
+        guard captureTaskGeneration == generation else { return false }
+        captureTask = nil
+        return true
+    }
+
     func start() {
         CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
@@ -1790,8 +1805,7 @@ final class CameraCaptureController: ObservableObject {
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
         lifecycleGeneration &+= 1
-        captureTask?.cancel()
-        captureTask = nil
+        invalidateCaptureTask(resetBusy: true)
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         exposureTask?.cancel()
@@ -1850,8 +1864,7 @@ final class CameraCaptureController: ObservableObject {
         let pendingStartup = startupTask
         pendingStartup?.cancel()
         startupTask = nil
-        captureTask?.cancel()
-        captureTask = nil
+        invalidateCaptureTask(resetBusy: true)
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
         deferredControlTask?.cancel()
@@ -3207,7 +3220,7 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         setCaptureReliabilityState("busy", mode: settings.mode)
-        captureTask?.cancel()
+        invalidateCaptureTask()
         sensorRAWReviewTask?.cancel()
         sensorRAWReview = nil
         isBusy = true
@@ -3223,14 +3236,18 @@ final class CameraCaptureController: ObservableObject {
             "rotation_angle": String(orientationState.videoRotationAngle),
             "epoch": String(orientationState.epoch)
         ])
+        let captureGeneration = captureTaskGeneration
         captureTask = Task { [weak self] in
             guard let self else { return }
             await Task.yield()
+            guard captureTaskGeneration == captureGeneration else { return }
             defer {
-                captureOrientationState = nil
-                isBusy = false
-                countdown = nil
-                updateVideoRotation()
+                if clearCaptureTask(if: captureGeneration) {
+                    captureOrientationState = nil
+                    isBusy = false
+                    countdown = nil
+                    updateVideoRotation()
+                }
             }
             do {
                 await applyVideoRotation(
@@ -3257,6 +3274,7 @@ final class CameraCaptureController: ObservableObject {
                     settings: request,
                     metadataSnapshot: metadataSnapshot
                 )
+                guard captureTaskGeneration == captureGeneration else { return }
                 captureOrientationState = nil
                 updateVideoRotation()
                 var result = nativeResult
@@ -3264,8 +3282,11 @@ final class CameraCaptureController: ObservableObject {
                    request.photoCodec != .raw,
                    let item = selectedPhotoLUT {
                     var nativeOriginalSaved = false
+                    var processedDerivative: (data: Data, maskSource: String)?
+                    var shouldPreserveNativeOriginal = false
+                    let intensity = colorEffectSnapshot.intensity
+                    let usesBackgroundOnlyLUT = Self.usesBackgroundOnlyPhotoLUT(for: request.mode)
                     do {
-                        let intensity = colorEffectSnapshot.intensity
                         let derivativeOutput = try await Task.detached(priority: .userInitiated) {
                             if Self.usesBackgroundOnlyPhotoLUT(for: request.mode) {
                                 let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
@@ -3295,8 +3316,8 @@ final class CameraCaptureController: ObservableObject {
                             )
                         }.value
                         let derivative = derivativeOutput.data
-                        let usesBackgroundOnlyLUT = Self.usesBackgroundOnlyPhotoLUT(for: request.mode)
-                        let shouldPreserveNativeOriginal = shouldSaveFinalPhoto
+                        processedDerivative = derivativeOutput
+                        shouldPreserveNativeOriginal = shouldSaveFinalPhoto
                             && (request.outputStoragePolicy == .originalAndProcessed
                                 || usesBackgroundOnlyLUT)
                             && derivative != data
@@ -3350,6 +3371,25 @@ final class CameraCaptureController: ObservableObject {
                                 photoPayload: nativeResult.photoPayload,
                                 savedToPhotos: true
                             )
+                        } else if shouldPreserveNativeOriginal,
+                                  let processedDerivative {
+                            result = try await captureService.saveProcessedPhoto(
+                                processedDerivative.data,
+                                mode: request.mode,
+                                metadata: nativeResult.metadata.merging([
+                                    "lutIdentifier": item.id,
+                                    "lutIntensity": String(intensity),
+                                    "lutScope": usesBackgroundOnlyLUT ? "depth_background" : "full_frame",
+                                    "backgroundMaskSource": processedDerivative.maskSource,
+                                    "nativeOriginalPreserved": "false",
+                                    "pipeline": usesBackgroundOnlyLUT
+                                        ? "shotguide_depth_background_lut"
+                                        : "shotguide_lut_final"
+                                ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
+                                saveToPhotos: shouldSaveFinalPhoto,
+                                metadataSnapshot: metadataSnapshot
+                            )
                         } else {
                             result = try await captureService.saveProcessedPhoto(
                                 data,
@@ -3365,6 +3405,7 @@ final class CameraCaptureController: ObservableObject {
                         }
                     }
                 }
+                guard captureTaskGeneration == captureGeneration else { return }
                 recentResult = result
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
@@ -3376,6 +3417,7 @@ final class CameraCaptureController: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
+                guard captureTaskGeneration == captureGeneration else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
@@ -3432,13 +3474,14 @@ final class CameraCaptureController: ObservableObject {
             return
         }
 
-        captureTask?.cancel()
+        invalidateCaptureTask()
         let colorEffectSnapshot = currentLUTSelectionSnapshot(
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let colorEffectLibrary = LUTLibrary(availableLUTs.map(\.cube))
         let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
+        let captureGeneration = captureTaskGeneration
         updateVideoRotation()
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
@@ -3452,6 +3495,7 @@ final class CameraCaptureController: ObservableObject {
         ])
         captureTask = Task { [weak self] in
             guard let self else { return }
+            guard captureTaskGeneration == captureGeneration else { return }
             isBusy = true
             countdown = nil
             multiPhotoProgress = MultiPhotoWorkProgress(
@@ -3502,6 +3546,7 @@ final class CameraCaptureController: ObservableObject {
                 ) else {
                     throw CaptureError.captureFailed("후면 멀티사진 촬영 결과가 요청한 카메라 구성과 일치하지 않습니다.")
                 }
+                guard clearCaptureTask(if: captureGeneration) else { return }
                 captureOrientationState = nil
                 updateVideoRotation()
                 try validateMultiPhotoCapture(generation: generation)
@@ -3519,7 +3564,6 @@ final class CameraCaptureController: ObservableObject {
                     "bytes": String(staged.dataByAssetID.values.reduce(0) { $0 + $1.count })
                 ])
 
-                captureTask = nil
                 let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
                 let outputStoragePolicy = CaptureOutputStoragePolicy.processedOnly
                 multiPhotoProcessingTask = Task { [weak self] in
@@ -3539,22 +3583,22 @@ final class CameraCaptureController: ObservableObject {
                     await self?.restoreMultiPhotoPreviewIfNeeded(generation: generation)
                 }
             } catch is CancellationError {
+                guard clearCaptureTask(if: captureGeneration) else { return }
                 CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
                 multiPhotoCaptureReadbackValue = "state=cancelled"
                 countdown = nil
                 multiPhotoProgress = nil
                 isBusy = false
-                captureTask = nil
                 captureOrientationState = nil
                 updateVideoRotation()
             } catch {
+                guard clearCaptureTask(if: captureGeneration) else { return }
                 CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
                 multiPhotoCaptureReadbackValue = "state=failed"
                 publishError(error)
                 countdown = nil
                 multiPhotoProgress = nil
                 isBusy = false
-                captureTask = nil
                 captureOrientationState = nil
                 updateVideoRotation()
                 await restoreMultiPhotoPreviewIfNeeded(generation: generation)
@@ -4174,6 +4218,7 @@ final class CameraCaptureController: ObservableObject {
                    let data = nativeResult.data,
                    let item = colorEffectSnapshot.item {
                     var nativeOriginalSaved = false
+                    var processedDerivative: (data: Data, maskSource: String)?
                     do {
                         let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
                             .flatMap(UInt32.init)
@@ -4192,6 +4237,7 @@ final class CameraCaptureController: ObservableObject {
                                 codec: photoCodec
                             )
                         }.value
+                        processedDerivative = derivativeOutput
                         if shouldSaveToPhotos {
                             let originalResult = try await captureService.saveProcessedPhoto(
                                 data,
@@ -4243,6 +4289,25 @@ final class CameraCaptureController: ObservableObject {
                                 photoPayload: nativeResult.photoPayload,
                                 savedToPhotos: true
                             )
+                        } else if shouldSaveToPhotos,
+                                  let processedDerivative {
+                            result = try await captureService.saveProcessedPhoto(
+                                processedDerivative.data,
+                                mode: .cinematic,
+                                metadata: nativeResult.metadata.merging([
+                                    "outputRole": "processed",
+                                    "lutIdentifier": item.id,
+                                    "lutIntensity": String(colorEffectSnapshot.intensity),
+                                    "lutScope": "depth_background",
+                                    "backgroundMaskSource": processedDerivative.maskSource,
+                                    "nativeOriginalPreserved": "false",
+                                    "pipeline": "shotguide_cinematic_depth_background_lut"
+                                ]) { _, new in new },
+                                photoPayload: nativeResult.photoPayload,
+                                saveToPhotos: true,
+                                codec: photoCodec,
+                                metadataSnapshot: metadataSnapshot
+                            )
                         } else {
                             result = try await captureService.saveProcessedPhoto(
                                 data,
@@ -4273,11 +4338,17 @@ final class CameraCaptureController: ObservableObject {
               settings.mode.isPhotoMode,
               settings.mode != .multiPhoto,
               !isBusy else { return }
-        captureTask?.cancel()
+        invalidateCaptureTask()
+        let captureGeneration = captureTaskGeneration
         captureTask = Task { [weak self] in
             guard let self else { return }
+            guard captureTaskGeneration == captureGeneration else { return }
             isBusy = true
-            defer { isBusy = false }
+            defer {
+                if clearCaptureTask(if: captureGeneration) {
+                    isBusy = false
+                }
+            }
             do {
                 let captureSettings = settings
                 let metadataSnapshot = captureMetadataSnapshot(
@@ -4313,6 +4384,7 @@ final class CameraCaptureController: ObservableObject {
                         metadataSnapshot: metadataSnapshot
                     )
                 }
+                guard captureTaskGeneration == captureGeneration else { return }
                 if let result = selectedResult {
                     recentResult = result
                     if let data = result.data { recentThumbnail = UIImage(data: data) }
@@ -4321,6 +4393,7 @@ final class CameraCaptureController: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
+                guard captureTaskGeneration == captureGeneration else { return }
                 publishError(error)
             }
         }
@@ -5257,7 +5330,8 @@ final class CameraCaptureController: ObservableObject {
             "width": String(resolution.width),
             "height": String(resolution.height),
             "minimum_buffers": "1",
-            "maximum_buffers": String(maximumBuffers),
+            "requested_maximum_buffers": String(maximumBuffers),
+            "pool_readback": driver.bufferPoolReadbackValue,
             "driver": driver === sensorDriver ? "single" : "multi_or_dual_aspect"
         ])
     }
@@ -7175,6 +7249,7 @@ final class CameraCaptureController: ObservableObject {
                        settings.mode != .dualAspect,
                        let item = colorEffectSnapshot.item,
                        let sourceURL = result.fileURL {
+                        var derivativeGenerated = false
                         do {
                             let derivative = try await lutVideoProcessor.process(
                                 sourceURL: sourceURL,
@@ -7183,26 +7258,64 @@ final class CameraCaptureController: ObservableObject {
                                 metadataSnapshot: metadataSnapshot,
                                 backgroundOnly: recordingMode == .cinematic
                             )
+                            derivativeGenerated = true
                             stagingFiles.insert(derivative.derivativeURL)
                             let processedVideoURLs = Self.videoOutputURLs(
                                 processed: [derivative.derivativeURL],
                                 processingOriginals: [],
                                 storagePolicy: .processedOnly
                             )
-                            let photoLibraryVideoURLs = Self.videoOutputURLs(
+                            var photoLibraryVideoURLs = Self.videoOutputURLs(
                                 processed: processedVideoURLs,
                                 processingOriginals: [sourceURL],
                                 storagePolicy: recordingMode == .cinematic
                                     ? .originalAndProcessed
                                     : outputStoragePolicySnapshot
                             )
-                            if shouldSaveToPhotos {
-                                try await saveVideosToPhotoLibrary(
-                                    photoLibraryVideoURLs,
-                                    metadataSnapshot: metadataSnapshot
-                                )
-                            }
                             var metadata = result.metadata
+                            var photoLibrarySaveComplete = !shouldSaveToPhotos
+                            if shouldSaveToPhotos {
+                                let stagedDerivative = try stageSingleVideoForDeferredSave(
+                                    derivative.derivativeURL
+                                )
+                                stagingDirectories.insert(stagedDerivative.directory)
+                                let processingOriginals = photoLibraryVideoURLs.contains(sourceURL)
+                                    ? [stagedDerivative.directory.appendingPathComponent(sourceURL.lastPathComponent)]
+                                    : []
+                                if let processingOriginal = processingOriginals.first {
+                                    try FileManager.default.copyItem(
+                                        at: sourceURL,
+                                        to: processingOriginal
+                                    )
+                                }
+                                photoLibraryVideoURLs = Self.videoOutputURLs(
+                                    processed: [stagedDerivative.url],
+                                    processingOriginals: processingOriginals,
+                                    storagePolicy: recordingMode == .cinematic
+                                        ? .originalAndProcessed
+                                        : outputStoragePolicySnapshot
+                                )
+                                let saveSummary = await saveDualCaptureArtifacts(
+                                    videoURLs: photoLibraryVideoURLs,
+                                    audioURLs: [],
+                                    directory: stagedDerivative.directory,
+                                    metadataSnapshot: metadataSnapshot,
+                                    pendingAudioRenderPlan: nil,
+                                    failures: [:],
+                                    deferUntilForeground: false
+                                )
+                                photoLibrarySaveComplete = saveSummary.isComplete
+                                canDeleteStaging = canDeleteStaging && saveSummary.isComplete
+                                metadata["photoLibraryVideoIdentifiers"] = saveSummary.videoIdentifiers
+                                    .joined(separator: ";")
+                                metadata["photoLibraryArtifactFailures"] = saveSummary.failures
+                                    .keys.sorted().map {
+                                        "\($0)=\(saveSummary.failures[$0] ?? "unknown")"
+                                    }.joined(separator: ";")
+                                if !saveSummary.isComplete {
+                                    metadata["photoLibrarySaveDeferred"] = "foreground"
+                                }
+                            }
                             let processingOriginalAssetCount = shouldSaveToPhotos
                                 ? photoLibraryVideoURLs.count - processedVideoURLs.count
                                 : 0
@@ -7230,6 +7343,7 @@ final class CameraCaptureController: ObservableObject {
                                 capturedAt: result.capturedAt,
                                 metadata: metadata,
                                 savedToPhotos: shouldSaveToPhotos
+                                    && photoLibrarySaveComplete
                             )
                         } catch {
                             CameraDiagnostics.shared.record(
@@ -7237,6 +7351,9 @@ final class CameraCaptureController: ObservableObject {
                                 event: "video_lut_derivative_failed",
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
+                            if derivativeGenerated {
+                                canDeleteStaging = false
+                            }
                             if shouldSaveToPhotos {
                                 try await saveVideosToPhotoLibrary(
                                     [sourceURL],

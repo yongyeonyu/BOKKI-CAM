@@ -10,6 +10,7 @@ struct GuideCanvasEditorView: View {
     @State private var selectedID: UUID?
     @State private var showingPicker = false
     @State private var showingAdd = false
+    @State private var saveError: String?
 
     init(
         document: Binding<GuideDocument>,
@@ -42,6 +43,14 @@ struct GuideCanvasEditorView: View {
                 .onTapGesture { selectedID = nil }
             }
             .safeAreaInset(edge: .bottom) { controls }
+            .alert("Couldn’t Save Guide", isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "Please try again.")
+            }
             .navigationTitle(document.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -50,8 +59,7 @@ struct GuideCanvasEditorView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
-                        save()
-                        dismiss()
+                        if save() { dismiss() }
                     }
                     .fontWeight(.semibold)
                 }
@@ -206,16 +214,18 @@ struct GuideCanvasEditorView: View {
         document.layers[index] = layer.replacing(transform: transform)
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
         var updatedDocument = document
         updatedDocument.updatedAt = Date()
-        var documents = (try? store.load()) ?? []
-        if let index = documents.firstIndex(where: { $0.id == updatedDocument.id }) {
-            documents[index] = updatedDocument
-        } else {
-            documents.append(updatedDocument)
+        do {
+            try store.saveDocument(updatedDocument)
+            document = updatedDocument
+            return true
+        } catch {
+            saveError = error.localizedDescription
+            CameraDiagnostics.shared.record(error: error, event: "guide_save_failed")
+            return false
         }
-        try? store.save(documents)
-        document = updatedDocument
     }
 }

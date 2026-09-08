@@ -71,3 +71,15 @@ Diagnostic export is user initiated. Exporting a package to iCloud Drive is a se
 Simulator and package tests prove contracts, state, and policy only. Sensor availability, focus, depth, microphone routing, orientation, sustained frame rate, power, thermal behavior, and saved media require physical-device validation. App Store Connect processing and internal-group linkage do not prove installation, launch, or touch behavior.
 
 For `MCOPT82901`, source/build/package evidence is complete, while selection touch, both preview paths, Metal surface stability, and device-specific thermal/performance behavior remain physical-device gates. The connected iPhone 14 Pro is the required target for those results; iPad or Simulator output must not be substituted.
+
+## APPREF0908 — app integration boundaries
+
+- CameraCaptureController owns user intent, graph lifecycle and capture task lifetime. Capture services remain actors owning AVFoundation session/writer resources; renderer callbacks must not mutate recording state. UI views retain presentation and interaction only.
+- CameraPreviewPolicy.swift separates display cadence and pixel-budget policy from UIKit/Metal rendering, shared by LUT and analysis previews. The policy is tested independently of physical camera inputs. Preview allocation/backpressure changes must not throttle encoder buffers.
+- GuideStore.saveDocument owns the throwing read-modify-write operation. A decode failure is not an empty library; the editor stays open and reports save errors. Public GuideStore requirements and serialized GuideDocument format remain unchanged.
+- LockedCaptureImporter acknowledges a source session only after successful media discovery and copying. Session-relative destination paths make retries idempotent; staging/move avoids accepting a partial destination, and differing existing data is preserved as a conflict. Empty/unreadable sessions remain available for recovery.
+- Existing Swift-package engine/contracts boundaries remain in place. Large integration files are not mechanically split across extensions that would weaken private state ownership; extracted policy and persistence operations follow their actual responsibilities.
+
+- Preview submission is bounded per pane: one GPU command in flight and one coalesced latest-frame redraw. Sensor-owned pools enforce CoreVideo allocation thresholds including retained/warm frames; a saturated pool drops input rather than allocating outside the pool.
+- Photo/Burst/MultiPhoto capture tasks use generation ownership. Completion clears only its own task so finished captures release rotation controls and cancelled older work cannot clear newer work.
+- LUT video artifacts use the existing durable Photos journal before cleanup. Partial saves keep pending artifacts; native-photo save failures do not register a second copy of the same original. The MultiPhoto processed-only composition contract remains unchanged.

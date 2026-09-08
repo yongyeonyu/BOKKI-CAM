@@ -28,37 +28,59 @@ actor LockedCaptureImporter {
     }
 
     private func importSession(at sourceURL: URL) async {
-        let fileManager = FileManager.default
-        guard let destinationRoot = try? destinationDirectory(fileManager: fileManager) else { return }
-
-        var copiedAllMedia = true
-        for source in mediaFiles(at: sourceURL, fileManager: fileManager) {
-            let destination = destinationRoot.appendingPathComponent(
-                "\(UUID().uuidString).\(source.pathExtension.lowercased())"
-            )
-            do {
-                try fileManager.copyItem(at: source, to: destination)
-            } catch {
-                copiedAllMedia = false
-            }
+        do {
+            let root = try destinationDirectory(fileManager: .default)
+            guard try Self.copySessionMedia(from: sourceURL, to: root) else { return }
+            try await LockedCameraCaptureManager.shared.invalidateSessionContent(at: sourceURL)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "locked_capture_import_failed")
         }
-
-        guard copiedAllMedia else { return }
-        try? await LockedCameraCaptureManager.shared.invalidateSessionContent(at: sourceURL)
     }
 
-    private func mediaFiles(at sourceURL: URL, fileManager: FileManager) -> [URL] {
+    // A session is acknowledged only after every discovered media file is safely copied.
+    nonisolated static func copySessionMedia(from sourceURL: URL, to destinationRoot: URL) throws -> Bool {
+        let fileManager = FileManager.default
+        let sourceRoot = sourceURL.standardizedFileURL
+        let values = try sourceRoot.resourceValues(forKeys: [.isDirectoryKey])
+        guard values.isDirectory == true else { throw CocoaError(.fileReadCorruptFile) }
+        var enumerationError: Error?
         guard let enumerator = fileManager.enumerator(
-            at: sourceURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-        return enumerator.compactMap { item in
-            guard let url = item as? URL,
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  Self.supportedExtensions.contains(url.pathExtension.lowercased()) else { return nil }
-            return url
+            at: sourceRoot,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles],
+            errorHandler: { _, error in enumerationError = error; return false }
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var files: [URL] = []
+        for case let url as URL in enumerator {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
+            if values.isRegularFile == true, supportedExtensions.contains(url.pathExtension.lowercased()) {
+                files.append(url)
+            }
         }
+        if let enumerationError { throw enumerationError }
+        guard !files.isEmpty else { return false }
+        let sessionDestination = destinationRoot.appendingPathComponent(sourceRoot.lastPathComponent, isDirectory: true)
+        for source in files {
+            let relativePath = String(source.path.dropFirst(sourceRoot.path.count + 1))
+            let destination = sessionDestination.appendingPathComponent(relativePath)
+            try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fileManager.fileExists(atPath: destination.path) {
+                guard fileManager.contentsEqual(atPath: source.path, andPath: destination.path) else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                continue
+            }
+            let staging = destination.deletingLastPathComponent().appendingPathComponent(".import-\(UUID().uuidString)")
+            do {
+                try fileManager.copyItem(at: source, to: staging)
+                try fileManager.moveItem(at: staging, to: destination)
+            } catch {
+                try? fileManager.removeItem(at: staging)
+                throw error
+            }
+        }
+        return true
     }
 
     private func destinationDirectory(fileManager: FileManager) throws -> URL {
@@ -73,7 +95,7 @@ actor LockedCaptureImporter {
         return destination
     }
 
-    private static let supportedExtensions: Set<String> = [
+    nonisolated private static let supportedExtensions: Set<String> = [
         "heic", "heif", "jpg", "jpeg", "dng", "mov", "mp4"
     ]
 }

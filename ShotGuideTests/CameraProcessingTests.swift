@@ -12,6 +12,38 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testAPPREF0908PreviewPoolBoundsRetentionAndRecovers() throws {
+        let driver = CameraSensorDriver(bufferLimit: 6)
+        driver.prepareBufferPool(width: 16, height: 16, pixelFormatType: kCVPixelFormatType_32BGRA)
+        let source = try makePixelBuffer(width: 16, height: 16)
+        var description: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescriptionOut: &description), noErr)
+        let format = try XCTUnwrap(description)
+        let output = AVCaptureVideoDataOutput()
+        let connection = AVCaptureConnection(inputPorts: [], output: output)
+        var retained: [CVPixelBuffer] = []
+        let handler = driver.addLiveFrameHandler { buffer, _ in retained.append(buffer) }
+        defer { driver.removeLiveFrameHandler(handler) }
+        func send(_ index: Int) throws {
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30), decodeTimeStamp: .invalid)
+            var sample: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                imageBuffer: source, formatDescription: format, sampleTiming: &timing,
+                sampleBufferOut: &sample), noErr)
+            driver.captureOutput(output, didOutput: try XCTUnwrap(sample), from: connection)
+        }
+        for index in 0..<7 { try send(index) }
+        XCTAssertEqual(retained.count, 7)
+        try send(7)
+        XCTAssertEqual(retained.count, 7, "Retained GPU frames must not bypass the pool limit")
+        let before = driver.frameProgress().sequence
+        retained.removeFirst()
+        try send(8)
+        XCTAssertEqual(driver.frameProgress().sequence, before + 1, "Releasing a frame must resume delivery")
+    }
+
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
         XCTAssertEqual(items.map(\.name).dropFirst(), ["Teal Punch", "Golden Years", "Faded Memories", "Night Glow", "Emerald Film"])

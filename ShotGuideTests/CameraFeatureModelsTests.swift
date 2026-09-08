@@ -35,6 +35,60 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testAPPREF0908VideoJournalRetriesOnlyUnsavedDerivative() throws {
+        let original = URL(fileURLWithPath: "/tmp/take/native.mov")
+        let derivative = URL(fileURLWithPath: "/tmp/take/lut.mov")
+        let partial = PendingDualCapturePhotoSave(videoURLs: [original, derivative], audioURLs: [], metadataSnapshot: nil)
+            .recording(identifier: "native-asset", for: original, kind: .video)
+            .recording(error: "denied", for: derivative, kind: .video)
+        let resumed = try JSONDecoder().decode(PendingDualCapturePhotoSave.self,
+            from: JSONEncoder().encode(partial))
+        XCTAssertFalse(resumed.isComplete)
+        XCTAssertEqual(resumed.pendingVideoURLs, [derivative])
+        XCTAssertEqual(resumed.videoIdentifiers[original.path], "native-asset")
+        let completed = resumed.recording(identifier: "lut-asset", for: derivative, kind: .video)
+        XCTAssertTrue(completed.isComplete)
+        XCTAssertEqual(completed.videoIdentifiers.count, 2)
+    }
+
+    func testAPPREF0908GuideSaveDoesNotOverwriteUnreadableLibrary() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = JSONGuideStore(url: url)
+        let original = Data("invalid JSON".utf8)
+        try original.write(to: url)
+        XCTAssertThrowsError(try store.saveDocument(GuideDocument(name: "New")))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        let first = GuideDocument(name: "First")
+        let second = GuideDocument(name: "Second")
+        try store.save([first])
+        try store.saveDocument(second)
+        XCTAssertEqual(try store.load().map(\.id), [first.id, second.id])
+        try store.saveDocument(second)
+        XCTAssertEqual(try store.load().count, 2)
+    }
+
+    func testAPPREF0908LockedImportPreservesFailuresAndRetriesWithoutDuplicates() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("session")
+        let destination = root.appendingPathComponent("imports")
+        XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        XCTAssertFalse(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        let photo = source.appendingPathComponent("photo.heic")
+        try Data([1, 2, 3]).write(to: photo)
+        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        let imported = destination.appendingPathComponent("session/photo.heic")
+        XCTAssertEqual(try Data(contentsOf: imported), Data([1, 2, 3]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imported.deletingLastPathComponent().path).count, 1)
+        try Data([9]).write(to: photo)
+        XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        XCTAssertEqual(try Data(contentsOf: imported), Data([1, 2, 3]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+    }
+
     func testMPHRES0908PhotoOutputSizesPreserveNativeAndAspect() {
         let native = [MultiPhotoDimensions(width: 640, height: 480),
                       MultiPhotoDimensions(width: 4032, height: 3024)]

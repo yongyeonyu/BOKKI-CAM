@@ -20,84 +20,6 @@ enum AudioWaveformInputReadiness: Equatable {
     case live
 }
 
-struct CameraPreviewProcessingCadence: Equatable {
-    let maximumFramesPerSecond: Double
-    let analysisSampleStride: Int
-    let segmentationSampleStride: Int
-    var maximumDrawableDimension: CGFloat? = nil
-
-    func drawableSize(bounds: CGSize, scale: CGFloat) -> CGSize {
-        let native = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let factor = min(1, (maximumDrawableDimension ?? max(native.width, native.height)) / max(1, max(native.width, native.height)))
-        return CGSize(width: max(1, (native.width * factor).rounded(.down)), height: max(1, (native.height * factor).rounded(.down)))
-    }
-
-    var minimumFrameInterval: TimeInterval {
-        1 / max(1, maximumFramesPerSecond)
-    }
-
-    func acceptsFrame(
-        at uptime: TimeInterval,
-        nextEligibleUptime: inout TimeInterval?
-    ) -> Bool {
-        let interval = minimumFrameInterval
-        guard let deadline = nextEligibleUptime else {
-            nextEligibleUptime = uptime + interval
-            return true
-        }
-        guard uptime + interval * 0.1 >= deadline else { return false }
-        if uptime - deadline > interval {
-            nextEligibleUptime = uptime + interval
-        } else {
-            nextEligibleUptime = deadline + interval
-        }
-        return true
-    }
-
-    static func resolve(
-        thermalState: ProcessInfo.ThermalState,
-        lowPowerMode: Bool
-    ) -> CameraPreviewProcessingCadence {
-        switch thermalState {
-        case .critical:
-            CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 10,
-                analysisSampleStride: 10,
-                segmentationSampleStride: 20, maximumDrawableDimension: 720
-            )
-        case .serious:
-            CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 24,
-                analysisSampleStride: 12,
-                segmentationSampleStride: 24, maximumDrawableDimension: 960
-            )
-        case .fair:
-            CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 30,
-                analysisSampleStride: 8,
-                segmentationSampleStride: 15, maximumDrawableDimension: 1440
-            )
-        case .nominal:
-            lowPowerMode
-                ? CameraPreviewProcessingCadence(
-                    maximumFramesPerSecond: 20,
-                    analysisSampleStride: 5,
-                    segmentationSampleStride: 10, maximumDrawableDimension: 1280
-                )
-                : CameraPreviewProcessingCadence(
-                    maximumFramesPerSecond: 30,
-                    analysisSampleStride: 6,
-                    segmentationSampleStride: 6
-                )
-        @unknown default:
-            CameraPreviewProcessingCadence(
-                maximumFramesPerSecond: 15,
-                analysisSampleStride: 6,
-                segmentationSampleStride: 15
-            )
-        }
-    }
-}
 
 private func overlayVectorBezierPaths(
     _ document: OverlayVectorDocument,
@@ -1227,11 +1149,22 @@ final class CameraSensorDriver: NSObject,
     private var preallocatedPoolBuffers: [CVPixelBuffer] = []
     private var preparedPoolSignature: String?
     private var preparedPixelFormatType: OSType?
+    private var preparedPoolMaximumBufferCount: Int?
 
     init(bufferLimit: Int = 6) {
         recentBufferLimit = max(1, min(bufferLimit, 12))
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
+    }
+
+    static func boundedPoolMaximumBufferCount(
+        minimumBufferCount: Int,
+        requestedMaximumBufferCount: Int,
+        retainedBufferCount: Int
+    ) -> Int {
+        let minimum = max(1, min(minimumBufferCount, 4))
+        let requestedMaximum = max(minimum, min(requestedMaximumBufferCount, 8))
+        return max(requestedMaximum, max(0, retainedBufferCount) + minimum + 1)
     }
 
     func setOrientationResolution(_ resolution: CameraOrientationResolution?) {
@@ -1313,6 +1246,7 @@ final class CameraSensorDriver: NSObject,
             preallocatedPoolBuffers.removeAll(keepingCapacity: false)
             preparedPoolSignature = nil
             preparedPixelFormatType = nil
+            preparedPoolMaximumBufferCount = nil
             lastReportedFrameSignature = nil
         }
         lock.unlock()
@@ -1330,7 +1264,14 @@ final class CameraSensorDriver: NSObject,
     ) {
         guard width > 0, height > 0 else { return }
         let minimum = max(1, min(minimumBufferCount, 4))
-        let maximum = max(minimum, min(maximumBufferCount, 8))
+        // recentBuffers and the minimum warm buffer retain pool allocations.
+        // Leave one slot for the next frame so the threshold cannot deadlock
+        // the preview as soon as the retention window is full.
+        let maximum = Self.boundedPoolMaximumBufferCount(
+            minimumBufferCount: minimum,
+            requestedMaximumBufferCount: maximumBufferCount,
+            retainedBufferCount: recentBufferLimit
+        )
         let signature = "\(width)x\(height):\(pixelFormatType):\(minimum):\(maximum)"
         lock.lock()
         if preparedPoolSignature == signature {
@@ -1340,6 +1281,7 @@ final class CameraSensorDriver: NSObject,
         pixelBufferPool = nil
         preallocatedPoolBuffers.removeAll(keepingCapacity: false)
         preparedPoolSignature = nil
+        preparedPoolMaximumBufferCount = nil
         var pool: CVPixelBufferPool?
         let poolAttributes: [String: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey as String: minimum,
@@ -1370,13 +1312,14 @@ final class CameraSensorDriver: NSObject,
         pixelBufferPool = pool
         preparedPoolSignature = signature
         preparedPixelFormatType = pixelFormatType
+        preparedPoolMaximumBufferCount = maximum
         lock.unlock()
     }
 
     var bufferPoolReadbackValue: String {
         lock.lock()
         let value = preparedPoolSignature.map {
-            "state=ready;signature=\($0);preallocated=\(preallocatedPoolBuffers.count)"
+            "state=ready;signature=\($0);maximum=\(preparedPoolMaximumBufferCount ?? 0);preallocated=\(preallocatedPoolBuffers.count)"
         } ?? "state=unprepared"
         lock.unlock()
         return value
@@ -1530,6 +1473,7 @@ final class CameraSensorDriver: NSObject,
         var pool = pixelBufferPool
         var preparedFormat = self.preparedPixelFormatType
         var preparedSignature = self.preparedPoolSignature
+        var preparedMaximum = self.preparedPoolMaximumBufferCount
         lock.unlock()
 
         let expectedPrefix = "\(width)x\(height):\(pixelFormatType):"
@@ -1545,16 +1489,29 @@ final class CameraSensorDriver: NSObject,
             pool = pixelBufferPool
             preparedFormat = self.preparedPixelFormatType
             preparedSignature = self.preparedPoolSignature
+            preparedMaximum = self.preparedPoolMaximumBufferCount
             lock.unlock()
         }
 
         var destination: CVPixelBuffer?
-        if let pool,
-           preparedFormat == pixelFormatType,
-           preparedSignature?.hasPrefix(expectedPrefix) == true {
-            _ = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
-        }
-        if destination == nil {
+        let hasMatchingPool = pool != nil
+            && preparedFormat == pixelFormatType
+            && preparedSignature?.hasPrefix(expectedPrefix) == true
+            && preparedMaximum != nil
+        if hasMatchingPool, let pool, let preparedMaximum {
+            let allocationAttributes: [String: Any] = [
+                kCVPixelBufferPoolAllocationThresholdKey as String: preparedMaximum
+            ]
+            let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                kCFAllocatorDefault,
+                pool,
+                allocationAttributes as CFDictionary,
+                &destination
+            )
+            // A valid pool is the ownership boundary. In particular, do not
+            // bypass its threshold with an unbounded direct allocation.
+            guard status == kCVReturnSuccess, destination != nil else { return nil }
+        } else if pool == nil {
             let status = CVPixelBufferCreate(
                 kCFAllocatorDefault,
                 width,
@@ -1567,6 +1524,8 @@ final class CameraSensorDriver: NSObject,
                 &destination
             )
             guard status == kCVReturnSuccess else { return nil }
+        } else {
+            return nil
         }
         guard let destination, Self.copyPixelBuffer(source, to: destination) else { return nil }
         return destination
@@ -1730,6 +1689,7 @@ final class CameraSensorDriver: NSObject,
         preallocatedPoolBuffers.removeAll(keepingCapacity: false)
         preparedPoolSignature = nil
         preparedPixelFormatType = nil
+        preparedPoolMaximumBufferCount = nil
         lock.unlock()
     }
 }
@@ -2882,6 +2842,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         lowPowerMode: false
     )
     private var displayRequestPending = false
+    private var renderInFlight = false
+    private var redrawAfterFlight = false
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
 
@@ -3051,6 +3013,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         acceptedFrameIndex = 0
         nextEligibleFrameUptime = nil
         displayRequestPending = false
+        redrawAfterFlight = false
         stateLock.unlock()
     }
 
@@ -3093,9 +3056,13 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             latestOrientation = sensorDriver?.orientationResolutionSnapshot
             latestImage = CIImage(cvPixelBuffer: pixelBuffer)
         }
-        let shouldScheduleDisplay = shouldDraw && !displayRequestPending
-        if shouldScheduleDisplay {
-            displayRequestPending = true
+        let shouldScheduleDisplay: Bool
+        if shouldDraw, renderInFlight {
+            redrawAfterFlight = true
+            shouldScheduleDisplay = false
+        } else {
+            shouldScheduleDisplay = shouldDraw && !displayRequestPending
+            if shouldScheduleDisplay { displayRequestPending = true }
         }
         stateLock.unlock()
         let histogram = shouldMeasureHistogram ? Self.luminanceHistogram(pixelBuffer) : nil
@@ -3120,12 +3087,22 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         stateLock.lock()
+        guard !renderInFlight else {
+            redrawAfterFlight = true
+            stateLock.unlock()
+            return
+        }
         let frameOrientation = latestOrientation
         let rawSource = frameOrientation?.orientationEpoch == sensorDriver?.orientationResolutionSnapshot?.orientationEpoch ? latestImage : nil
         let angle = frameOrientation.map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle
         let mirror = frameOrientation?.mirror ?? false
         let zebraEnabled = zebraEnabled
         let focusPeakingEnabled = focusPeakingEnabled
+        guard zebraEnabled || focusPeakingEnabled else {
+            stateLock.unlock()
+            return
+        }
+        renderInFlight = true
         stateLock.unlock()
         let cadence = CameraPreviewProcessingCadence.resolve(
             thermalState: ProcessInfo.processInfo.thermalState,
@@ -3137,12 +3114,18 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
               let context,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
-              let drawable = view.currentDrawable else { return }
+              let drawable = view.currentDrawable else {
+            finishRender()
+            return
+        }
         guard let rawSource else {
             let destination = CGRect(origin: .zero, size: view.drawableSize)
             context.render(CIImage(color: .clear).cropped(to: destination), to: drawable.texture,
                            commandBuffer: commandBuffer, bounds: destination, colorSpace: colorSpace)
             commandBuffer.present(drawable)
+            commandBuffer.addCompletedHandler { [weak self] _ in
+                self?.finishRender()
+            }
             commandBuffer.commit()
             return
         }
@@ -3172,7 +3155,27 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             colorSpace: colorSpace
         )
         commandBuffer.present(drawable)
+        commandBuffer.addCompletedHandler { [weak self] _ in
+            self?.finishRender()
+        }
         commandBuffer.commit()
+    }
+
+    private func finishRender() {
+        stateLock.lock()
+        renderInFlight = false
+        let shouldRedraw = redrawAfterFlight && latestImage != nil && !displayRequestPending
+        if shouldRedraw { displayRequestPending = true }
+        redrawAfterFlight = false
+        stateLock.unlock()
+        guard shouldRedraw else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.displayRequestPending = false
+            self.stateLock.unlock()
+            self.metalView.setNeedsDisplay()
+        }
     }
 
     private func zebraImage(_ source: CIImage) -> CIImage? {
@@ -4566,7 +4569,8 @@ final class DualAspectPreviewView: UIView {
             cropCenter: DualAspectCropCenter,
             sourceFraming: DualAspectSourceFraming?,
             presentationRotationDegrees: CGFloat?,
-            in view: MTKView
+            in view: MTKView,
+            onCompleted: @escaping () -> Void
         ) -> Bool {
             let isHDR = colorProfile.colorContract.output.dynamicRange == .hdr
             let outputSpace = isHDR
@@ -4636,6 +4640,9 @@ final class DualAspectPreviewView: UIView {
                     colorSpace: outputSpace
                 )
                 commandBuffer.present(drawable)
+                commandBuffer.addCompletedHandler { _ in
+                    onCompleted()
+                }
                 commandBuffer.commit()
                 return true
             }
@@ -4651,6 +4658,9 @@ final class DualAspectPreviewView: UIView {
                 colorSpace: outputSpace
             )
             commandBuffer.present(drawable)
+            commandBuffer.addCompletedHandler { _ in
+                onCompleted()
+            }
             commandBuffer.commit()
             return true
         }
@@ -4677,6 +4687,8 @@ final class DualAspectPreviewView: UIView {
         private var latestFocusRotationDegrees: CGFloat = 0
         private var latestFocusMirrored = false
         private var drawRequestPending = false
+        private var renderInFlight = false
+        private var redrawAfterFlight = false
         private var didReportFirstRenderedFrame = false
         private var inputFrameCount = 0
         private var renderedFrameCount = 0
@@ -4836,8 +4848,14 @@ final class DualAspectPreviewView: UIView {
             latestFocusRotationDegrees = focusRotationDegrees
             latestFocusMirrored = focusMirrored
             inputFrameCount += 1
-            let shouldRequestDraw = !drawRequestPending
-            drawRequestPending = true
+            let shouldRequestDraw: Bool
+            if renderInFlight {
+                redrawAfterFlight = true
+                shouldRequestDraw = false
+            } else {
+                shouldRequestDraw = !drawRequestPending
+                drawRequestPending = true
+            }
             stateLock.unlock()
             if shouldRequestDraw {
                 DispatchQueue.main.async { [weak self] in
@@ -4871,14 +4889,24 @@ final class DualAspectPreviewView: UIView {
 
         func draw(in view: MTKView) {
             stateLock.lock()
+            guard !renderInFlight else {
+                drawRequestPending = false
+                redrawAfterFlight = true
+                stateLock.unlock()
+                return
+            }
             let image = latestImage
             let colorProfile = latestColorProfile
             let timestamp = latestTimestamp
             let presentationRotationDegrees = latestPresentationRotationDegrees
             let inputFrames = inputFrameCount
             drawRequestPending = false
+            renderInFlight = true
             stateLock.unlock()
-            guard let image else { return }
+            guard let image else {
+                finishRender()
+                return
+            }
             onSourceSizeChanged?(image.extent.size)
             guard renderer.render(
                       image,
@@ -4889,8 +4917,14 @@ final class DualAspectPreviewView: UIView {
                       cropCenter: cropCenter,
                       sourceFraming: sourceFraming,
                       presentationRotationDegrees: presentationRotationDegrees,
-                      in: view
-                  ) else { return }
+                      in: view,
+                      onCompleted: { [weak self] in
+                          self?.finishRender()
+                      }
+                  ) else {
+                finishRender()
+                return
+            }
             renderedFrameCount += 1
             if !didReportFirstRenderedFrame {
                 didReportFirstRenderedFrame = true
@@ -4919,6 +4953,23 @@ final class DualAspectPreviewView: UIView {
             stateLock.unlock()
             renderedFrameCount = 0
             lastMetricsDate = now
+        }
+
+        private func finishRender() {
+            stateLock.lock()
+            renderInFlight = false
+            let shouldRedraw = redrawAfterFlight && latestImage != nil && !drawRequestPending
+            if shouldRedraw { drawRequestPending = true }
+            redrawAfterFlight = false
+            stateLock.unlock()
+            guard shouldRedraw else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.stateLock.lock()
+                self.drawRequestPending = false
+                self.stateLock.unlock()
+                self.metalView.setNeedsDisplay()
+            }
         }
 
         func focusDevicePoint(from point: CGPoint) -> CGPoint? {
@@ -5020,6 +5071,7 @@ final class DualAspectPreviewView: UIView {
             latestTimestamp = .invalid
             inputFrameCount = 0
             drawRequestPending = false
+            redrawAfterFlight = false
             stateLock.unlock()
             renderedFrameCount = 0
             metalView.setNeedsDisplay()

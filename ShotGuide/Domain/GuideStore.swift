@@ -35,3 +35,16 @@ public struct JSONGuideStore: GuideStore {
         try data.write(to: url, options: .atomic)
     }
 }
+
+// Keep read-modify-write failures visible; a failed decode must never become an empty library.
+extension GuideStore {
+    func saveDocument(_ document: GuideDocument) throws {
+        var documents = try load()
+        if let index = documents.firstIndex(where: { $0.id == document.id }) {
+            documents[index] = document
+        } else {
+            documents.append(document)
+        }
+        try save(documents)
+    }
+}
