@@ -902,8 +902,6 @@ final class ClearSceneSelectiveFusionEngine {
         noiseReduction: Float,
         suppressStationaryNoise: Bool
     ) {
-        // ponytail: only stationary low-frequency nuisance is isolated here;
-        // spectral hiss/ML separation requires a later bounded STFT worker.
         let lowPassAlpha = 1 - exp(-2 * Float.pi * 160 / sampleRate)
         let reduction = suppressStationaryNoise ? max(0, min(1, noiseReduction)) * 0.35 : 0
         for frame in 0..<(samples.count / 2) {
