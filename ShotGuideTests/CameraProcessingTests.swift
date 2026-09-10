@@ -125,6 +125,31 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(driver.frameProgress().sequence, before + 1, "Releasing a frame must resume delivery")
     }
 
+    func testMCLOG0910MultiCamPreviewPoolProvidesRoomForSoftwarePreview() throws {
+        let driver = CameraSensorDriver(bufferLimit: 1)
+        driver.prepareBufferPool(width: 16, height: 16, pixelFormatType: kCVPixelFormatType_32BGRA)
+        let source = try makePixelBuffer(width: 16, height: 16)
+        var description: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescriptionOut: &description), noErr)
+        let format = try XCTUnwrap(description)
+        let output = AVCaptureVideoDataOutput()
+        let connection = AVCaptureConnection(inputPorts: [], output: output)
+        var retained: [CVPixelBuffer] = []
+        let handler = driver.addLiveFrameHandler { buffer, _ in retained.append(buffer) }
+        defer { driver.removeLiveFrameHandler(handler) }
+        for index in 0..<5 {
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30), decodeTimeStamp: .invalid)
+            var sample: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                imageBuffer: source, formatDescription: format, sampleTiming: &timing,
+                sampleBufferOut: &sample), noErr)
+            driver.captureOutput(output, didOutput: try XCTUnwrap(sample), from: connection)
+        }
+        XCTAssertEqual(retained.count, 5, "A MultiCam LUT renderer must have room for its in-flight and latest frames")
+    }
+
     func testMCFRZ0909PreviewDeliveryResumesWithExistingConsumer() throws {
         let driver = CameraSensorDriver(bufferLimit: 1)
         let source = try makePixelBuffer(width: 16, height: 16)

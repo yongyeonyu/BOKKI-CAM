@@ -2619,6 +2619,70 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(legacy.pendingVideoURLs, [videoURL])
     }
 
+    func testPendingDualAspectProcessingPlanSurvivesJournalUntilDerivativesExist() throws {
+        let sourceURL = URL(fileURLWithPath: "/tmp/dual-aspect/source.mov")
+        let configuration = DualAspectPreviewConfiguration(
+            sourceFraming: .landscapeSource,
+            verticalCenter: DualAspectCropCenter(x: 0.2, y: 0.7),
+            horizontalCenter: DualAspectCropCenter(x: 0.8, y: 0.3),
+            verticalResolution: .hd1080,
+            horizontalResolution: .uhd4K,
+            verticalFrameRate: 24,
+            horizontalFrameRate: 30,
+            verticalMirror: true,
+            horizontalMirror: false,
+            verticalOrientation: .portrait,
+            horizontalOrientation: .landscapeLeft
+        )
+        let timeline = DualAspectRecordingRotationTimeline(
+            startPhysicalOrientation: .portrait,
+            samples: [
+                DualAspectRecordingOrientationSample(
+                    timeSeconds: 1.5,
+                    physicalOrientation: .landscapeRight
+                )
+            ]
+        )
+        let plan = PendingDualAspectProcessingPlan(
+            sourceURL: sourceURL,
+            configuration: configuration,
+            rotationTimeline: timeline,
+            commonEpoch: 42,
+            appliedConfiguration: nil,
+            lutIdentifier: "built-in-warm",
+            lutIntensity: 0.65,
+            outputStoragePolicy: .originalAndProcessed
+        )
+        let pending = PendingDualCapturePhotoSave(
+            videoURLs: [sourceURL],
+            metadataSnapshot: nil,
+            dualAspectProcessingPlan: plan
+        )
+
+        XCTAssertTrue(pending.pendingVideoURLs.isEmpty)
+        XCTAssertFalse(pending.isComplete)
+        let decoded = try JSONDecoder().decode(
+            PendingDualCapturePhotoSave.self,
+            from: JSONEncoder().encode(pending)
+        )
+        XCTAssertEqual(decoded.dualAspectProcessingPlan, plan)
+        XCTAssertEqual(decoded.dualAspectProcessingPlan?.configuration, configuration)
+
+        let processed = decoded.replacingDualAspectProcessing(
+            with: [
+                URL(fileURLWithPath: "/tmp/dual-aspect/vertical.mov"),
+                URL(fileURLWithPath: "/tmp/dual-aspect/horizontal.mov")
+            ],
+            processingDirectory: URL(fileURLWithPath: "/tmp/dual-aspect/processed"),
+            failures: [:]
+        )
+        XCTAssertNil(processed.dualAspectProcessingPlan)
+        XCTAssertTrue(processed.videoURLs.contains {
+            $0.lastPathComponent == "vertical.mov"
+        })
+        XCTAssertEqual(processed.pendingVideoURLs.count, 2)
+    }
+
     func testPhotoLibraryArtifactFilenameIsStableAndUniquePerStagingPath() {
         let first = URL(fileURLWithPath: "/tmp/Take-A/front.mov")
         let second = URL(fileURLWithPath: "/tmp/Take-B/front.mov")

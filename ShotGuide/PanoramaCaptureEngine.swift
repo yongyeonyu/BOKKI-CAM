@@ -206,7 +206,10 @@ actor PanoramaCaptureEngine {
         frames.count >= 2 && maximumTravel >= 0.02
     }
 
-    func finish(generation: UInt64) throws -> PanoramaCaptureOutput? {
+    func finish(
+        generation: UInt64,
+        maximumOutputPixels: Int? = nil
+    ) throws -> PanoramaCaptureOutput? {
         guard generation == activeGeneration, initialYaw != nil else { return nil }
         let finalProgress = latestProgress
         defer {
@@ -217,7 +220,10 @@ actor PanoramaCaptureEngine {
 
         if let stitched = sgPanoramaFinishJPEG(nativeHandle.rawValue) {
             return PanoramaCaptureOutput(
-                data: Data(stitched),
+                data: try limitedJPEGData(
+                    Data(stitched),
+                    maximumOutputPixels: maximumOutputPixels
+                ),
                 progress: finalProgress,
                 pipeline: "opencv_orb_range"
             )
@@ -278,10 +284,40 @@ actor PanoramaCaptureEngine {
             throw PanoramaCaptureError.renderFailed
         }
         return PanoramaCaptureOutput(
-            data: data,
+            data: try limitedJPEGData(data, maximumOutputPixels: maximumOutputPixels),
             progress: finalProgress,
             pipeline: "core_image_strip_fallback"
         )
+    }
+
+    private func limitedJPEGData(
+        _ data: Data,
+        maximumOutputPixels: Int?
+    ) throws -> Data {
+        guard let maximumOutputPixels,
+              maximumOutputPixels > 0,
+              let image = CIImage(data: data) else { return data }
+        let extent = image.extent.integral
+        let currentPixels = Int64(max(0, extent.width)) * Int64(max(0, extent.height))
+        guard currentPixels > Int64(maximumOutputPixels), currentPixels > 0 else { return data }
+        let scale = sqrt(Double(maximumOutputPixels) / Double(currentPixels))
+        let outputSize = CGSize(
+            width: max(1, floor(extent.width * scale)),
+            height: max(1, floor(extent.height * scale))
+        )
+        let normalized = image.transformed(by: CGAffineTransform(
+            translationX: -extent.minX,
+            y: -extent.minY
+        ))
+        let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let output = context.jpegRepresentation(
+            of: scaled.cropped(to: CGRect(origin: .zero, size: outputSize)),
+            colorSpace: colorSpace,
+            options: [:]
+        ) else {
+            throw PanoramaCaptureError.renderFailed
+        }
+        return output
     }
 
     private func featheredComposite(

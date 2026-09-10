@@ -8,7 +8,7 @@
 
 ## 현재 완료 상태
 
-- 앱 소스 커밋: `2e995be744766e9ac1925606b51f37dae77db3ac` — MultiPhoto 해상도/색상 수정, 빌드 90901.
+- 마지막 배포 소스 커밋: `2e995be744766e9ac1925606b51f37dae77db3ac` — MultiPhoto 해상도/색상 수정, 빌드 90901. 이후 `CAM0909B01`의 5개 소스 파일이 현재 워크트리에 미커밋 상태입니다.
 - 배포 기록 커밋: `23360c6da85e81e6ec71bb774be3aa3ee6ceacc7`. 이후 인계 문서 커밋이 있으므로 최종 HEAD는 직접 읽으세요.
 - main 단일 워크트리. 인계 전 main push 및 원격 일치·clean 확인. 새 채팅에서도 `git status --short --branch`, `git rev-parse HEAD origin/main`, `git worktree list`, 필요 시 fetch로 재확인하세요.
 - TestFlight **1.0.0 (90901)**: 업로드/처리 완료, 최신 API 재확인 **VALID / IN_BETA_TESTING**, `ShotGuide Internal` 연결 완료.
@@ -30,10 +30,17 @@
 - 실기기 테스트로 개발 빌드 설치 후 일반 실행 PID 17173 확인. 이는 TestFlight 90901 설치 증거가 아님.
 - Luna xHigh 리뷰: 예산 초과는 순차 촬영 fallback으로 재시도함을 확인. 확정 고심각도 회귀 없음. 최대 해상도 동시 촬영 가능성을 보장하지 않음.
 
+## 현재 미커밋 후속 작업 — CAM0909B01
+
+- RESOUT0910 후속 구현: 백그라운드/thermal deferred DualAspect 저장이 원본만 재저장하지 않도록 녹화 설정·회전·LUT·저장 정책을 journal에 보존하고, foreground retry에서 세로/가로 처리본을 만든 뒤 Photos에 저장합니다.
+- Panorama는 선택 사진 해상도를 최대 픽셀 제한으로 적용하고 업스케일하지 않습니다. Spatial Video는 요청 해상도에 맞는 지원 포맷을 선택하며 모드별 해상도 설정을 복원합니다.
+- Simulator XCTest `build/validation/CAM0909B01/unit-r2.xcresult`: **2 실행 / 2 성공 / 0 실패 / 0 건너뜀**, exit 0. iPhone 후속 테스트는 Xcode preflight의 잠금 해제로 중단되어 제품 테스트 **0 실행**이며 physical PASS가 아닙니다(`physical-after-fix.xcresult`).
+- 이 후속 소스는 아직 commit/push/archive/upload하지 않았습니다. 따라서 TestFlight 90901은 마지막 배포 소스이고 이 수정은 포함하지 않습니다.
+
 ## 남은 우선 항목
 
 1. `MPFIX0909A` / `COLMATCH71`: 모든 센서에서 실제 미리보기·저장 구도/색상, Apple 기본 및 LUT 선택·강도·해제 비교. 합성 픽셀 테스트를 육안 실기기 PASS로 대체하지 마세요.
-2. `RESOUT0910`: 동일 센서 지연 저장에서 변환 계획 미적용, Panorama/Spatial Video 선택 해상도 경로, 일부 모드 fallback 후 실제 적용값 표시. 기존 감사 결과이며 모두 수정됐다고 말하지 마세요. MultiPhoto의 이전 설정 불일치/합성 크기는 MPFIX0909A에서 수정됐습니다.
+2. `RESOUT0910`: deferred DualAspect 변환 계획, Panorama 최대 픽셀, Spatial Video 포맷 선택 구현은 `CAM0909B01`에서 완료됐지만 아직 미커밋이며, 실기기 출력·재진입 readback은 남아 있습니다. fallback/사진·영상 적용값은 source audit와 physical output evidence를 분리하세요. MultiPhoto의 이전 설정 불일치/합성 크기는 MPFIX0909A에서 수정됐습니다.
 3. 촬영 후 재진입/백그라운드 복귀, MultiPhoto 실제 연속 AF, Multi Camera 프레임 유지/LUT 녹화 전후, ProRAW 리뷰, Photos 권한 거절 후 복구 등은 temp.md와 test.md의 개별 근거를 대조하세요.
 4. temp.md의 과거 “아이폰 연결 대기”는 당시 상태입니다. 최신 2개 테스트가 닫은 범위와 남은 범위를 구분하세요. 다섯 레이아웃 메뉴 및 두 해상도 실제 저장은 완료입니다.
 5. **600초 녹화·동일 조건 성능 5회·장시간 발열 측정은 사용자가 보류**했습니다. 임의 재개하지 마세요. iPad `DUSET90501`/`XCURE90501`도 유지하세요.

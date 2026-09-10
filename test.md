@@ -827,8 +827,8 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 
 ## RESOUT0910 — selected versus saved resolution audit
 - Normal DualAspect export writes each selected raster: final simulator `build/validation/RESOUT0910/output.xcresult` **4 executed / 4 passed / 0 failed / 0 skipped**, exit **0**. Includes actual two-file export/readback, photo output sizing and exact photo/video setting persistence. This is not all-mode physical capture proof.
-- Confirmed shared DualAspect deferred-save defect: CameraCaptureController's prioritizeDurableSave/deferPhotoLibrarySave branch saves only the source URL, skips DualAspectVideoProcessor, and PendingDualCapturePhotoSave has no source framing/output-resolution processing plan. Foreground retry only renders pending audio then saves existing URLs, so it cannot later create the selected vertical/horizontal outputs. Current iPhone reproduction not established; device remains unavailable.
-- Fix plan: persist the recording-start DualAspect configuration and rotation timeline with the durable source; retry output rendering before Photos save, preserving original/processed storage policy and failed source. Do not upload the source as if it were the selected processed output.
+- Confirmed shared DualAspect deferred-save defect at audit time: CameraCaptureController's prioritizeDurableSave/deferPhotoLibrarySave branch saved only the source URL, skipped DualAspectVideoProcessor, and PendingDualCapturePhotoSave had no source framing/output-resolution processing plan. The follow-up implementation is recorded under CAM0909B01; current iPhone reproduction remains unestablished.
+- Follow-up implementation: persist the recording-start DualAspect configuration, rotation timeline, LUT selection and output storage policy with a staged durable source; foreground retry renders the selected vertical/horizontal outputs before Photos save. The source is not uploaded as if it were the selected processed output.
 
 ### RESOUT0910 mode coverage (source audit, not physical PASS)
 | Mode | Resolution path / remaining defect |
@@ -846,7 +846,7 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 | Multi Camera PiP/Split/Speaker | Per-side requested/applied configuration reaches writer. Existing physical ALLRUN0908 logs show 1920x1080 / 2160x1216 requested-applied writer sizes matching across five runs. Unsupported format fallback is explicit; not current phone proof. |
 | Creator | Uses the same MultiCam per-side negotiation/writer path. |
 | Portrait/Landscape on Top | Normal selected-output export passes actual-file test; deferred shared-source save skips output processing (confirmed defect above). |
-- No production code edits in this audit turn. Root kept existing uncommitted fixes intact. Current iPhone is unavailable; no claim that every mode's actual device output was verified.
+- No production code edits were made in this audit turn; the later CAM0909B01 source patch is separate. Current iPhone output/readback remains unverified; no claim that every mode's actual device output was verified.
 - MultiCam recorder actual-file test `RESOUT0910/multicam.xcresult`: **1 executed / 1 passed / 0 failed / 0 skipped**, exit **0**; selected 80x60 output and no-upscale 160x120 source limit verified. Combined focused runs: 5 executed / 5 passed / 0 failed / 0 skipped. Deferred-save and capability-fallback defects are not covered as passing by these normal-path tests.
 
 ## DEVINS0910 — iPhone development install 90810
@@ -854,12 +854,12 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Current dirty main based on ff5e8c156991563407dccc84f95d2989d049e7ae; source provenance retained in build/validation/DEVINS0910/source-head.txt and source.patch. No commit/push performed for this install.
 - Debug signed build 1.0.0 (90810): xcodebuild exit 0; codesign --verify --deep --strict exit 0.
 - Connected iPhone 14 Pro: devicectl install exit 0; installed app readback com.taption.shotguide, version 1.0.0, bundleVersion 90810, builtByDeveloper true; launch exit 0, PID 14910. JSON/log evidence: build/validation/DEVINS0910/.
-- Includes implemented MultiPhoto menu/AF/labels and MultiCam preview delivery fixes. RESOUT0910 audited resolution defects remain unimplemented. Install and process launch do not establish touch/render or real capture validation. No TestFlight upload.
+- Includes implemented MultiPhoto menu/AF/labels and MultiCam preview delivery fixes. At that install point RESOUT0910 audited resolution defects remained unimplemented; CAM0909B01 is the later uncommitted follow-up. Install and process launch do not establish touch/render or real capture validation. No TestFlight upload.
 ## CODEVIEW0910 — 다방면 코드리뷰
 
 - 안정성/성능 리뷰: MultiCam preview driver 연결, 초점·회전·LUT 동시성에서 추가 확정 결함 없음. `git diff --check` 통과.
-- UI/저장 리뷰: MultiPhoto 미지원 해상도 fallback 시 요청값 라벨과 실제 적용값이 달라질 수 있음(P1), MultiPhoto 하단 컨트롤의 고정 높이 회귀 가능성(P1), UI 테스트의 실기기 의존성(P2)을 기록.
-- 해상도 fallback·Panorama·Spatial Video 등 기존 `RESOUT0910` 미해결 항목은 이번 배포 범위에서 수정하지 않고 temp.md에 유지.
+- UI/저장 리뷰: MultiPhoto 하단 컨트롤의 고정 높이 회귀 가능성(P1)과 UI 테스트의 실기기 의존성(P2)을 기록. MultiPhoto 해상도 fallback 표시는 후속 수정으로 반영됨.
+- `RESOUT0910`의 deferred DualAspect, Panorama 최대 픽셀, Spatial Video 포맷 선택은 `CAM0909B01`에서 구현됐고, 실기기 출력·재진입 readback은 temp.md에 유지.
 ## MPFIX0909A — MultiPhoto selected resolution and preview color
 
 - Fixed capability enumeration using all eligible MultiCam formats, requested-aspect/native-size selection, and warmed capture graph invalidation when the selected resolution needs a different format. Unsupported persisted selections are reconciled; composition uses its reference sensor's resolution.
@@ -882,3 +882,10 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - Cause: video profile HDR output was selected for live preview while still-photo LUT processing uses SDR Display-P3.
 - Fix: profile-driven preview now uses the same tagged-input, Display-P3 SDR output contract as still-photo rendering; LUT filtering remains enabled.
 - Validation: `build/validation/MCCOL0910A.log` — simulator build succeeded. Physical preview/capture color comparison remains an iPhone gate.
+
+## 2026-09-09 CAM0909B01 — RESOUT implementation and verification
+
+- Current worktree contains an uncommitted five-file source patch: deferred DualAspect processing plans are journaled with a staged source and retried before Photos save; Panorama applies an aspect-preserving selected-pixel ceiling without upscaling; Spatial Video selects a requested-resolution capability format and restores its mode resolution memory.
+- Focused Simulator XCTest after the applied-fallback correction: **2 executed / 2 passed / 0 failed / 0 skipped**, exit **0**. Evidence: `build/validation/CAM0909B01/unit-r2.xcresult`; the earlier `unit.xcresult` is retained. It covers the pending DualAspect plan journal round-trip and the existing Panorama processing regression; the app source compiled as part of the run.
+- Post-change iPhone test attempt built the source and UI runner, then CoreDevice/Xcode preflight required unlocking the iPhone. The run was canceled safely: the retained result bundle reports **0 product tests executed**, **0 passed**, **1 runner cancellation/error**, **0 skipped**; this is not a physical-device PASS. Evidence: `build/validation/CAM0909B01/physical-after-fix.xcresult`, `physical-after-fix.log`.
+- No commit, push or new TestFlight upload was made after the existing 90901 delivery. TestFlight 90901 therefore does not contain this uncommitted patch. Physical output/re-entry, all-sensor framing/color, ProRAW, iPad, and the user-deferred long/thermal gates remain open.

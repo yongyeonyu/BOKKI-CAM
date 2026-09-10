@@ -332,11 +332,44 @@ enum DualCapturePhotoArtifactKind: String, Codable, Sendable {
     case audio
 }
 
+struct PendingDualAspectProcessingPlan: Codable, Equatable, Sendable {
+    let sourceURL: URL
+    let configuration: DualAspectPreviewConfiguration
+    let rotationTimeline: DualAspectRecordingRotationTimeline?
+    let commonEpoch: UInt64
+    let appliedConfiguration: DualAspectCaptureReadback?
+    let lutIdentifier: String?
+    let lutIntensity: Double
+    let outputStoragePolicy: CaptureOutputStoragePolicy
+
+    init(
+        sourceURL: URL,
+        configuration: DualAspectPreviewConfiguration,
+        rotationTimeline: DualAspectRecordingRotationTimeline?,
+        commonEpoch: UInt64,
+        appliedConfiguration: DualAspectCaptureReadback?,
+        lutIdentifier: String?,
+        lutIntensity: Double,
+        outputStoragePolicy: CaptureOutputStoragePolicy
+    ) {
+        self.sourceURL = sourceURL
+        self.configuration = configuration
+        self.rotationTimeline = rotationTimeline
+        self.commonEpoch = commonEpoch
+        self.appliedConfiguration = appliedConfiguration
+        self.lutIdentifier = lutIdentifier
+        self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
+        self.outputStoragePolicy = outputStoragePolicy
+    }
+}
+
 struct PendingDualCapturePhotoSave: Codable, Sendable {
     let videoURLs: [URL]
     let audioURLs: [URL]
     let metadataSnapshot: CaptureMetadataSnapshot?
     let audioRenderPlan: DualCaptureAudioRenderPlan?
+    let dualAspectProcessingPlan: PendingDualAspectProcessingPlan?
+    let dualAspectProcessingDirectory: URL?
     let videoIdentifiers: [String: String]
     let audioIdentifiers: [String: String]
     let failures: [String: String]
@@ -346,6 +379,8 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
         audioURLs: [URL] = [],
         metadataSnapshot: CaptureMetadataSnapshot?,
         audioRenderPlan: DualCaptureAudioRenderPlan? = nil,
+        dualAspectProcessingPlan: PendingDualAspectProcessingPlan? = nil,
+        dualAspectProcessingDirectory: URL? = nil,
         videoIdentifiers: [String: String] = [:],
         audioIdentifiers: [String: String] = [:],
         failures: [String: String] = [:]
@@ -358,6 +393,8 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
         self.audioURLs = uniqueAudioURLs
         self.metadataSnapshot = metadataSnapshot
         self.audioRenderPlan = audioRenderPlan
+        self.dualAspectProcessingPlan = dualAspectProcessingPlan
+        self.dualAspectProcessingDirectory = dualAspectProcessingDirectory
         self.videoIdentifiers = videoIdentifiers.filter { videoPaths.contains($0.key) }
         self.audioIdentifiers = audioIdentifiers.filter { audioPaths.contains($0.key) }
         self.failures = failures
@@ -376,6 +413,14 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
                 DualCaptureAudioRenderPlan.self,
                 forKey: .audioRenderPlan
             ),
+            dualAspectProcessingPlan: try values.decodeIfPresent(
+                PendingDualAspectProcessingPlan.self,
+                forKey: .dualAspectProcessingPlan
+            ),
+            dualAspectProcessingDirectory: try values.decodeIfPresent(
+                URL.self,
+                forKey: .dualAspectProcessingDirectory
+            ),
             videoIdentifiers: try values.decodeIfPresent(
                 [String: String].self,
                 forKey: .videoIdentifiers
@@ -392,7 +437,10 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
     }
 
     var pendingVideoURLs: [URL] {
-        videoURLs.filter { videoIdentifiers[$0.path] == nil }
+        videoURLs.filter {
+            $0.path != dualAspectProcessingPlan?.sourceURL.path
+                && videoIdentifiers[$0.path] == nil
+        }
     }
 
     var pendingAudioURLs: [URL] {
@@ -400,7 +448,10 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
     }
 
     var isComplete: Bool {
-        audioRenderPlan == nil && pendingVideoURLs.isEmpty && pendingAudioURLs.isEmpty
+        audioRenderPlan == nil
+            && dualAspectProcessingPlan == nil
+            && pendingVideoURLs.isEmpty
+            && pendingAudioURLs.isEmpty
     }
 
     func updatingRenderedAudio(
@@ -418,6 +469,8 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
             audioURLs: audioURLs + renderedAudioURLs,
             metadataSnapshot: metadataSnapshot,
             audioRenderPlan: remainingPlan,
+            dualAspectProcessingPlan: dualAspectProcessingPlan,
+            dualAspectProcessingDirectory: dualAspectProcessingDirectory,
             videoIdentifiers: videoIdentifiers,
             audioIdentifiers: audioIdentifiers,
             failures: updatedFailures
@@ -442,6 +495,8 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
             audioURLs: audioURLs,
             metadataSnapshot: metadataSnapshot,
             audioRenderPlan: audioRenderPlan,
+            dualAspectProcessingPlan: dualAspectProcessingPlan,
+            dualAspectProcessingDirectory: dualAspectProcessingDirectory,
             videoIdentifiers: videos,
             audioIdentifiers: audio,
             failures: updatedFailures
@@ -460,6 +515,48 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
             audioURLs: audioURLs,
             metadataSnapshot: metadataSnapshot,
             audioRenderPlan: audioRenderPlan,
+            dualAspectProcessingPlan: dualAspectProcessingPlan,
+            dualAspectProcessingDirectory: dualAspectProcessingDirectory,
+            videoIdentifiers: videoIdentifiers,
+            audioIdentifiers: audioIdentifiers,
+            failures: updatedFailures
+        )
+    }
+
+    func replacingDualAspectProcessing(
+        with videoURLs: [URL],
+        processingDirectory: URL?,
+        failures: [String: String]
+    ) -> PendingDualCapturePhotoSave {
+        let sourcePath = dualAspectProcessingPlan?.sourceURL.path
+        let retainedVideoURLs = self.videoURLs.filter { $0.path != sourcePath }
+        var updatedFailures = self.failures
+        updatedFailures.removeValue(forKey: "dualAspectProcessing")
+        updatedFailures.removeValue(forKey: "dualAspectProcessing.lut")
+        updatedFailures.merge(failures) { _, new in new }
+        return PendingDualCapturePhotoSave(
+            videoURLs: retainedVideoURLs + videoURLs,
+            audioURLs: audioURLs,
+            metadataSnapshot: metadataSnapshot,
+            audioRenderPlan: audioRenderPlan,
+            dualAspectProcessingPlan: nil,
+            dualAspectProcessingDirectory: processingDirectory,
+            videoIdentifiers: videoIdentifiers,
+            audioIdentifiers: audioIdentifiers,
+            failures: updatedFailures
+        )
+    }
+
+    func recordingDualAspectProcessing(error: String) -> PendingDualCapturePhotoSave {
+        var updatedFailures = failures
+        updatedFailures["dualAspectProcessing"] = error
+        return PendingDualCapturePhotoSave(
+            videoURLs: videoURLs,
+            audioURLs: audioURLs,
+            metadataSnapshot: metadataSnapshot,
+            audioRenderPlan: audioRenderPlan,
+            dualAspectProcessingPlan: dualAspectProcessingPlan,
+            dualAspectProcessingDirectory: dualAspectProcessingDirectory,
             videoIdentifiers: videoIdentifiers,
             audioIdentifiers: audioIdentifiers,
             failures: updatedFailures
@@ -5396,7 +5493,7 @@ final class CameraCaptureController: ObservableObject {
         resolution: CaptureVideoResolution
     ) {
         let preferredBuffers = CameraDiagnostics.shared.resourceAllocationPlan?.preferredBufferedFrames ?? 2
-        let maximumBuffers = min(2, max(1, preferredBuffers))
+        let maximumBuffers = min(8, max(4, preferredBuffers))
         driver.prepareBufferPool(
             width: resolution.width,
             height: resolution.height,
@@ -7110,17 +7207,43 @@ final class CameraCaptureController: ObservableObject {
                        (recordingMode != .dualAspect || deferPhotoLibrarySave),
                        let sourceURL = result.fileURL {
                         if recordingMode == .dualAspect, wantsPhotoLibrarySave {
-                            let saveSummary = await saveDualCaptureArtifacts(
-                                videoURLs: [sourceURL],
-                                audioURLs: [],
-                                directory: sourceURL.deletingLastPathComponent(),
-                                metadataSnapshot: metadataSnapshot,
-                                pendingAudioRenderPlan: nil,
-                                failures: [:],
-                                deferUntilForeground: deferPhotoLibrarySave
-                            )
-                            canDeleteStaging = canDeleteStaging && saveSummary.isComplete
-                            result.savedToPhotos = !deferPhotoLibrarySave && saveSummary.isComplete
+                            do {
+                                guard let captureConfiguration = dualAspectConfigurationSnapshot else {
+                                    throw CaptureError.captureFailed(
+                                        "Dual Aspect 녹화 설정 snapshot이 없습니다."
+                                    )
+                                }
+                                let staged = try stageSingleVideoForDeferredSave(sourceURL)
+                                stagingDirectories.insert(staged.directory)
+                                let processingPlan = PendingDualAspectProcessingPlan(
+                                    sourceURL: staged.url,
+                                    configuration: captureConfiguration,
+                                    rotationTimeline: dualAspectRotationTimelineSnapshot,
+                                    commonEpoch: captureCommonEpoch,
+                                    appliedConfiguration: recordingDualAspectAppliedConfiguration,
+                                    lutIdentifier: colorEffectSnapshot.item?.id,
+                                    lutIntensity: colorEffectSnapshot.intensity,
+                                    outputStoragePolicy: outputStoragePolicySnapshot
+                                )
+                                let saveSummary = await saveDualCaptureArtifacts(
+                                    videoURLs: [staged.url],
+                                    audioURLs: [],
+                                    directory: staged.directory,
+                                    metadataSnapshot: metadataSnapshot,
+                                    pendingAudioRenderPlan: nil,
+                                    failures: [:],
+                                    deferUntilForeground: deferPhotoLibrarySave,
+                                    pendingDualAspectProcessingPlan: processingPlan
+                                )
+                                canDeleteStaging = canDeleteStaging && saveSummary.isComplete
+                                result.savedToPhotos = !deferPhotoLibrarySave && saveSummary.isComplete
+                            } catch {
+                                canDeleteStaging = false
+                                CameraDiagnostics.shared.record(
+                                    error: error,
+                                    event: "dual_aspect_photo_library_save_staging_failed"
+                                )
+                            }
                         } else if wantsPhotoLibrarySave, !result.savedToPhotos {
                             do {
                                 let staged = try stageSingleVideoForDeferredSave(sourceURL)
@@ -8295,6 +8418,7 @@ final class CameraCaptureController: ObservableObject {
             }
             let sourceURLs = job.videoURLs
                 + job.audioURLs
+                + (job.dualAspectProcessingPlan.map { [$0.sourceURL] } ?? [])
                 + (job.audioRenderPlan?.unusedRouteSources.map(\.sourceURL) ?? [])
                 + (job.audioRenderPlan?.finalMixSources.map(\.sourceURL) ?? [])
             guard sourceURLs.allSatisfy({
@@ -8313,7 +8437,8 @@ final class CameraCaptureController: ObservableObject {
         metadataSnapshot: CaptureMetadataSnapshot?,
         pendingAudioRenderPlan: DualCaptureAudioRenderPlan?,
         failures: [String: String],
-        deferUntilForeground: Bool
+        deferUntilForeground: Bool,
+        pendingDualAspectProcessingPlan: PendingDualAspectProcessingPlan? = nil
     ) async -> DualCapturePhotoSaveSummary {
         let renderFailures = Dictionary(uniqueKeysWithValues: failures.map {
             ("render:\($0.key)", $0.value)
@@ -8323,6 +8448,7 @@ final class CameraCaptureController: ObservableObject {
             audioURLs: audioURLs,
             metadataSnapshot: metadataSnapshot,
             audioRenderPlan: pendingAudioRenderPlan,
+            dualAspectProcessingPlan: pendingDualAspectProcessingPlan,
             failures: renderFailures
         )
         do {
@@ -8330,7 +8456,8 @@ final class CameraCaptureController: ObservableObject {
             CameraDiagnostics.shared.record("multicam_photo_library_save_journaled", fields: [
                 "video_count": String(job.videoURLs.count),
                 "audio_count": String(job.audioURLs.count),
-                "render_pending": String(job.audioRenderPlan != nil)
+                "render_pending": String(job.audioRenderPlan != nil),
+                "dual_aspect_processing_pending": String(job.dualAspectProcessingPlan != nil)
             ])
         } catch {
             CameraDiagnostics.shared.record(
@@ -8343,7 +8470,8 @@ final class CameraCaptureController: ObservableObject {
             CameraDiagnostics.shared.record("multicam_photo_library_save_deferred", fields: [
                 "video_count": String(job.videoURLs.count),
                 "audio_count": String(job.audioURLs.count),
-                "reason": "background"
+                "reason": "background",
+                "dual_aspect_processing_pending": String(job.dualAspectProcessingPlan != nil)
             ])
             return DualCapturePhotoSaveSummary(job)
         }
@@ -8358,6 +8486,134 @@ final class CameraCaptureController: ObservableObject {
         return DualCapturePhotoSaveSummary(job)
     }
 
+    private func processPendingDualAspectProcessing(
+        _ pending: PendingDualCapturePhotoSave,
+        directory: URL
+    ) async -> PendingDualCapturePhotoSave {
+        guard let plan = pending.dualAspectProcessingPlan else { return pending }
+        do {
+            let set = try await dualAspectProcessor.process(
+                sourceURL: plan.sourceURL,
+                verticalResolution: plan.appliedConfiguration?.appliedVerticalResolution
+                    ?? plan.configuration.verticalResolution,
+                horizontalResolution: plan.appliedConfiguration?.appliedHorizontalResolution
+                    ?? plan.configuration.horizontalResolution,
+                verticalFrameRate: plan.appliedConfiguration?.appliedVerticalFrameRate
+                    ?? plan.configuration.verticalFrameRate,
+                horizontalFrameRate: plan.appliedConfiguration?.appliedHorizontalFrameRate
+                    ?? plan.configuration.horizontalFrameRate,
+                verticalCenter: plan.configuration.verticalCenter.point,
+                horizontalCenter: plan.configuration.appliedHorizontalCenter.point,
+                sourceFraming: plan.configuration.sourceFraming,
+                verticalMirrored: plan.configuration.verticalMirror,
+                horizontalMirrored: plan.configuration.horizontalMirror,
+                verticalOrientation: plan.configuration.verticalOrientation,
+                horizontalOrientation: plan.configuration.horizontalOrientation,
+                metadataSnapshot: pending.metadataSnapshot,
+                rotationTimeline: plan.rotationTimeline
+            )
+            var verticalURL = set.vertical.fileURL
+            var horizontalURL = set.horizontal.fileURL
+            var processingFailures: [String: String] = [:]
+            if let lutIdentifier = plan.lutIdentifier,
+               lutIdentifier != "identity",
+               plan.lutIntensity > 0 {
+                if let item = availableLUTs.first(where: { $0.id == lutIdentifier }) {
+                    do {
+                        async let vertical = lutVideoProcessor.process(
+                            sourceURL: verticalURL,
+                            item: item,
+                            intensity: plan.lutIntensity,
+                            metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([
+                                "outputRole": "vertical"
+                            ])
+                        )
+                        async let horizontal = lutVideoProcessor.process(
+                            sourceURL: horizontalURL,
+                            item: item,
+                            intensity: plan.lutIntensity,
+                            metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([
+                                "outputRole": "horizontal"
+                            ])
+                        )
+                        let derivatives = try await (vertical, horizontal)
+                        verticalURL = derivatives.0.derivativeURL
+                        horizontalURL = derivatives.1.derivativeURL
+                    } catch {
+                        processingFailures["dualAspectProcessing.lut"] = String(describing: error)
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "dual_aspect_pending_lut_failed"
+                        )
+                    }
+                } else {
+                    processingFailures["dualAspectProcessing.lut"] = "unavailable_\(lutIdentifier)"
+                    CameraDiagnostics.shared.record("dual_aspect_pending_lut_unavailable", fields: [
+                        "lut_identifier": lutIdentifier
+                    ])
+                    // Preserve the native derivatives when an imported LUT has
+                    // since been removed; the capture must still be recoverable.
+                }
+            }
+            let processingDirectory = set.masterURL.deletingLastPathComponent()
+            let syncManifestURL = processingDirectory.appendingPathComponent("sync.json")
+            let syncManifest = DualAspectCommonEpochManifest(
+                commonEpoch: plan.commonEpoch,
+                sourcePolicy: plan.configuration.lensConfiguration.sourcePolicy,
+                verticalLensID: plan.configuration.lensConfiguration.verticalLensID,
+                horizontalLensID: plan.configuration.lensConfiguration.horizontalLensID,
+                verticalURL: verticalURL,
+                horizontalURL: horizontalURL,
+                appliedConfiguration: plan.appliedConfiguration?.applyingCommonEpoch(plan.commonEpoch)
+            )
+            do {
+                try CameraPrivacySanitizer.sanitizedJSONData(syncManifest).write(
+                    to: syncManifestURL,
+                    options: .atomic
+                )
+            } catch {
+                processingFailures["dualAspectProcessing.manifest"] = String(describing: error)
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "dual_aspect_pending_manifest_failed"
+                )
+            }
+            let processedVideoURLs = Self.videoOutputURLs(
+                processed: [verticalURL, horizontalURL],
+                processingOriginals: [],
+                storagePolicy: .processedOnly
+            )
+            let photoLibraryVideoURLs = Self.videoOutputURLs(
+                processed: processedVideoURLs,
+                processingOriginals: [set.masterURL],
+                storagePolicy: plan.outputStoragePolicy
+            )
+            let updated = pending.replacingDualAspectProcessing(
+                with: photoLibraryVideoURLs,
+                processingDirectory: processingDirectory,
+                failures: processingFailures
+            )
+            try? persistPendingDualCapturePhotoSave(updated, directory: directory)
+            CameraDiagnostics.shared.record("dual_aspect_pending_processing_completed", fields: [
+                "source": plan.sourceURL.lastPathComponent,
+                "vertical_resolution": "\(set.vertical.outputWidth)x\(set.vertical.outputHeight)",
+                "horizontal_resolution": "\(set.horizontal.outputWidth)x\(set.horizontal.outputHeight)",
+                "lut": plan.lutIdentifier ?? "identity",
+                "storage_policy": plan.outputStoragePolicy.rawValue
+            ])
+            return updated
+        } catch {
+            let updated = pending.recordingDualAspectProcessing(error: String(describing: error))
+            try? persistPendingDualCapturePhotoSave(updated, directory: directory)
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "dual_aspect_pending_processing_failed",
+                fields: ["source": plan.sourceURL.lastPathComponent]
+            )
+            return updated
+        }
+    }
+
     private func retryPendingDualCapturePhotoSavesIfNeeded() {
         guard isLifecycleActive, pendingVideoSaveTask == nil else { return }
         let jobs = loadPendingDualCapturePhotoSaves()
@@ -8368,6 +8624,12 @@ final class CameraCaptureController: ObservableObject {
             for pending in jobs {
                 guard !Task.isCancelled else { return }
                 var job = pending.job
+                if job.dualAspectProcessingPlan != nil {
+                    job = await processPendingDualAspectProcessing(
+                        job,
+                        directory: pending.directory
+                    )
+                }
                 if let renderPlan = job.audioRenderPlan {
                     let render = await makeDualCaptureAudioOutputs(
                         plan: renderPlan,
@@ -8404,7 +8666,10 @@ final class CameraCaptureController: ObservableObject {
                 if job.isComplete {
                     let removed = await removeCaptureStaging(
                         files: Set(job.videoURLs + job.audioURLs),
-                        directories: Set([pending.directory])
+                        directories: Set(
+                            [pending.directory, job.dualAspectProcessingDirectory]
+                                .compactMap { $0 }
+                        )
                     )
                     CameraDiagnostics.shared.record("multicam_pending_photo_library_save_completed", fields: [
                         "video_count": String(job.videoIdentifiers.count),
@@ -8423,6 +8688,7 @@ final class CameraCaptureController: ObservableObject {
                         "pending_video_count": String(job.pendingVideoURLs.count),
                         "pending_audio_count": String(job.pendingAudioURLs.count),
                         "render_pending": String(job.audioRenderPlan != nil),
+                        "dual_aspect_processing_pending": String(job.dualAspectProcessingPlan != nil),
                         "failure_count": String(job.failures.count)
                     ])
                 }
@@ -8795,6 +9061,7 @@ final class CameraCaptureController: ObservableObject {
         let generation = panoramaGeneration
         let pendingAppend = panoramaAppendTask
         let metadataSnapshot = panoramaMetadataSnapshot
+        let photoResolution = settings.photoResolution
         panoramaMetadataSnapshot = nil
         isBusy = true
         panoramaFinishTask?.cancel()
@@ -8815,7 +9082,10 @@ final class CameraCaptureController: ObservableObject {
             await pendingAppend?.value
             guard !Task.isCancelled, generation == panoramaGeneration else { return }
             do {
-                guard let output = try await panoramaEngine.finish(generation: generation) else {
+                guard let output = try await panoramaEngine.finish(
+                    generation: generation,
+                    maximumOutputPixels: photoResolution.pixelCount
+                ) else {
                     return
                 }
                 guard !Task.isCancelled, generation == panoramaGeneration else { return }
@@ -8825,7 +9095,9 @@ final class CameraCaptureController: ObservableObject {
                     mode: .pano,
                     metadata: [
                         "pipeline": output.pipeline,
-                        "guideComposited": "false"
+                        "guideComposited": "false",
+                        "selectedPhotoResolution": photoResolution.rawValue,
+                        "maximumOutputPixels": String(photoResolution.pixelCount)
                     ],
                     codec: .jpeg,
                     metadataSnapshot: metadataSnapshot

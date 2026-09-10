@@ -1260,7 +1260,7 @@ final class CameraSensorDriver: NSObject,
         height: Int,
         pixelFormatType: OSType,
         minimumBufferCount: Int = 1,
-        maximumBufferCount: Int = 2
+        maximumBufferCount: Int = 6
     ) {
         guard width > 0, height > 0 else { return }
         let minimum = max(1, min(minimumBufferCount, 4))

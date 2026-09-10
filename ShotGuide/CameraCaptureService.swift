@@ -3052,7 +3052,7 @@ actor CameraCaptureService {
         case .cinematic:
             preferredFormat = preferredCinematicFormat(for: device, settings: settings)
         case .spatialVideo:
-            preferredFormat = device.formats.first(where: \.isSpatialVideoCaptureSupported)
+            preferredFormat = preferredSpatialVideoFormat(for: device, settings: settings)
         case .slowMotion:
             let requestedFrameRate = max(120, settings.frameRate)
             let candidates = device.formats.compactMap { format -> (AVCaptureDevice.Format, Double, Int64)? in
@@ -3420,6 +3420,43 @@ actor CameraCaptureService {
             if lhsZoomDistance != rhsZoomDistance { return lhsZoomDistance < rhsZoomDistance }
             return videoFormatScore($0, target: target, wantsHDR: settings.hdrEnabled)
                 < videoFormatScore($1, target: target, wantsHDR: settings.hdrEnabled)
+        }
+    }
+
+    private func preferredSpatialVideoFormat(
+        for device: AVCaptureDevice,
+        settings: ShotGuideCaptureSettings
+    ) -> AVCaptureDevice.Format? {
+        let spatialFormats = device.formats.filter(\.isSpatialVideoCaptureSupported)
+        guard !spatialFormats.isEmpty else { return nil }
+        let formatsAtThirtyFPS = spatialFormats.filter { format in
+            format.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= 30 && $0.maxFrameRate >= 30
+            }
+        }
+        let candidates = formatsAtThirtyFPS.isEmpty ? spatialFormats : formatsAtThirtyFPS
+        guard !settings.videoResolution.isAutomatic else {
+            return candidates.max { lhs, rhs in
+                let lhsPixels = previewPixelCount(lhs)
+                let rhsPixels = previewPixelCount(rhs)
+                if lhsPixels != rhsPixels { return lhsPixels < rhsPixels }
+                return videoFormatScore(lhs, target: nil, wantsHDR: settings.hdrEnabled)
+                    < videoFormatScore(rhs, target: nil, wantsHDR: settings.hdrEnabled)
+            }
+        }
+        return candidates.min { lhs, rhs in
+            let lhsScore = videoFormatScore(
+                lhs,
+                target: settings.videoResolution.dimensions,
+                wantsHDR: settings.hdrEnabled
+            )
+            let rhsScore = videoFormatScore(
+                rhs,
+                target: settings.videoResolution.dimensions,
+                wantsHDR: settings.hdrEnabled
+            )
+            if lhsScore != rhsScore { return lhsScore < rhsScore }
+            return previewPixelCount(lhs) > previewPixelCount(rhs)
         }
     }
 

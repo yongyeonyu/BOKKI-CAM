@@ -1824,9 +1824,7 @@ struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
     func applying(to settings: ShotGuideCaptureSettings) -> ShotGuideCaptureSettings {
         guard settings.mode.requiresVideoRecording else { return settings }
         var updated = settings
-        if settings.mode != .spatialVideo {
-            updated.videoResolution = resolution
-        }
+        updated.videoResolution = resolution
         switch settings.mode {
         case .slowMotion:
             updated.frameRate = max(frameRate, 120)
