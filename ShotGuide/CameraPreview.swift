@@ -2072,7 +2072,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     )
     private var watchdogTimer: Timer?
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
-    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+    private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709)
         ?? CGColorSpaceCreateDeviceRGB()
 
     override init(frame: CGRect) {
@@ -2459,7 +2459,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let backgroundMask = latestBackgroundMask
         let sourceInputUptime = latestImageUptime
         let colorContract = usesVideoColorProfile
-            ? latestColorProfile.stillPhotoPreviewColorContract
+            ? latestColorProfile.multiCamPreviewColorContract
             : .displayP3SDR
         inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
@@ -2764,6 +2764,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             "lut_color_basis": usesVideoColorProfile ? "recorded_video" : "display_p3_photo",
             "source_color_primaries": latestColorProfile.colorPrimaries,
             "source_transfer_function": latestColorProfile.transferFunction,
+            "source_color_range": latestColorProfile.colorContract.input.range.rawValue,
             "received_frames": String(receivedFrameCount),
             "accepted_frames": String(acceptedFrameCount),
             "submitted_frames": String(submittedFrameCount),

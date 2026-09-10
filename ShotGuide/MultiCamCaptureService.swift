@@ -3167,13 +3167,17 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             AVVideoHeightKey: outputHeight ?? Int(dimensions.height),
             AVVideoCompressionPropertiesKey: compressionProperties
         ]
-        if hdrEnabled {
-            settings[AVVideoColorPropertiesKey] = [
+        settings[AVVideoColorPropertiesKey] = hdrEnabled
+            ? [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
             ]
-        }
+            : [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ]
         return settings
     }
 
@@ -5814,13 +5818,7 @@ actor MultiCamCaptureService {
         }
         let frontPixelFormats = Set(frontOutput.availableVideoPixelFormatTypes)
         let backPixelFormats = Set(backOutput.availableVideoPixelFormatTypes)
-        let preferredPixelFormats: [OSType] = selected.hdrApplied
-            ? [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
-            : [
-                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelFormatType_32BGRA
-            ]
+        let preferredPixelFormats = Self.preferredVideoPixelFormats(forHDR: selected.hdrApplied)
         let pixelFormat = preferredPixelFormats.first {
             frontPixelFormats.contains($0) && backPixelFormats.contains($0)
         }
@@ -6250,6 +6248,16 @@ actor MultiCamCaptureService {
             session.commitConfiguration()
             throw error
         }
+    }
+
+    static func preferredVideoPixelFormats(forHDR hdrApplied: Bool) -> [OSType] {
+        hdrApplied
+            ? [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+            : [
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_32BGRA
+            ]
     }
 
     static func rankedFallbacks(

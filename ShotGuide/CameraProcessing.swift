@@ -2766,25 +2766,30 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
-    /// The preview and still-photo renderer share an SDR Display-P3 output
-    /// contract so an HDR-tagged camera buffer cannot make the live view
-    /// diverge from the captured photo's appearance.
-    var stillPhotoPreviewColorContract: CameraImageColorContract {
-        multiPhotoPreviewColorContract
+    /// MultiCam records SDR video as Rec.709/video-range. HDR inputs are
+    /// tone-mapped before this contract is used by the software preview.
+    var multiCamPreviewColorContract: CameraImageColorContract {
+        CameraImageColorContract(
+            input: colorContract.input,
+            working: .rec709SDR8Video,
+            output: .rec709SDR8Video
+        )
     }
 
     static func read(from pixelBuffer: CVPixelBuffer) -> CameraVideoColorProfile {
         resolve(
             colorPrimaries: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String,
             transferFunction: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String,
-            yCbCrMatrix: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
+            yCbCrMatrix: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String,
+            range: colorRange(for: CVPixelBufferGetPixelFormatType(pixelBuffer))
         )
     }
 
     static func resolve(
         colorPrimaries: String?,
         transferFunction: String?,
-        yCbCrMatrix: String?
+        yCbCrMatrix: String?,
+        range: CameraColorRange = .video
     ) -> CameraVideoColorProfile {
         let primaries = colorPrimaries ?? AVVideoColorPrimaries_ITU_R_709_2
         let transfer = transferFunction ?? AVVideoTransferFunction_ITU_R_709_2
@@ -2812,7 +2817,7 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         let descriptor = CameraColorDescriptor(
             gamut: gamut,
             transferFunction: transferValue,
-            range: .video,
+            range: range,
             bitDepth: isLinearHDR ? .sixteenFloat : (isHDR ? .ten : .eight),
             dynamicRange: isHDR ? .hdr : .sdr
         )
@@ -2828,6 +2833,22 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
+    static func colorRange(for pixelFormatType: OSType) -> CameraColorRange {
+        switch pixelFormatType {
+        case kCVPixelFormatType_32ARGB,
+             kCVPixelFormatType_32BGRA,
+             kCVPixelFormatType_32ABGR,
+             kCVPixelFormatType_32RGBA,
+             kCVPixelFormatType_420YpCbCr8PlanarFullRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarFullRange:
+            return .full
+        default:
+            return .video
+        }
+    }
+
     static func read(from description: CMFormatDescription?) -> CameraVideoColorProfile {
         guard let description else {
             return resolve(colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil)
@@ -2836,7 +2857,10 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         return resolve(
             colorPrimaries: extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String,
             transferFunction: extensions[kCMFormatDescriptionExtension_TransferFunction] as? String,
-            yCbCrMatrix: extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
+            yCbCrMatrix: extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String,
+            range: (extensions[kCMFormatDescriptionExtension_FullRangeVideo] as? NSNumber)?.boolValue == true
+                ? .full
+                : .video
         )
     }
 }

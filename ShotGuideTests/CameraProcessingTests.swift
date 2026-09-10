@@ -1577,6 +1577,36 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
     }
 
+    func testMCHDR0910DVideoPreviewAndOutputUseRec709VideoContract() {
+        let sdr = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            transferFunction: AVVideoTransferFunction_ITU_R_709_2,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+        )
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.output, .rec709SDR8Video)
+        XCTAssertEqual(
+            MultiCamCaptureService.preferredVideoPixelFormats(forHDR: false),
+            [
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_32BGRA
+            ]
+        )
+        XCTAssertEqual(
+            MultiCamCaptureService.preferredVideoPixelFormats(forHDR: true),
+            [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+        )
+        XCTAssertEqual(
+            CameraVideoColorProfile.colorRange(for: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+            .full
+        )
+        XCTAssertEqual(
+            CameraVideoColorProfile.colorRange(for: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            .video
+        )
+    }
+
     func testMPLUT9071BMultiPhotoPreviewUsesTaggedInputAndDisplayP3SDROutput() {
         let profiles = [
             CameraVideoColorProfile.resolve(
