@@ -913,3 +913,12 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - App Store Connect build `a36ebbcc-456d-421b-824b-c4b04b8cd62a` readback: **1.0.0 (90904), VALID / APP_STORE_ELIGIBLE**, uploaded and processing complete.
 - `ShotGuide Internal` association returned **204**. Group builds endpoint readback returned **77** builds and includes 90904 as **VALID / APP_STORE_ELIGIBLE**. Group tester endpoint returned **1** tester in **INSTALLED** state.
 - Chrome App Store Connect screen readback remains blocked at Apple re-login; the API readback above is retained. iPhone 14 Pro remains unavailable, so this build's TestFlight-client install/launch/touch/render and physical preview-versus-saved color comparison are not claimed.
+
+## 2026-09-10 MCHDR0910D — MultiCam SDR 색상 계약 정렬 및 TestFlight 90905
+
+- 원인: 90904 재촬영의 iCloud 로그는 아직 없고, 최신 동일 세션 90901은 `hdr_requested=false`, `hdr_applied=false`인데 `420f` full-range 버퍼를 선택했다. `SW + HW` software passthrough preview는 Display-P3 SDR 계약으로 렌더링했고 SDR writer에는 색상 태그가 없어, Rec.709/video-range 기반 Photos 저장 영상과 표시 계약이 달랐다.
+- 수정: SDR MultiCam 출력은 `420v` video-range를 우선 선택하고 writer에 Rec.709 primaries/transfer/matrix를 명시했다. software preview도 Rec.709 SDR/video-range drawable과 계약을 사용하며, HDR 입력의 기존 tone-map 경로와 `HW only` 기본값·명시적 `SW + HW` 선택 계약은 유지한다.
+- Focused Simulator XCTest `build/validation/MCHDR0910D/color-tests.xcresult`: **3 executed / 3 passed / 0 failed / 0 skipped**, xcodebuild exit **0**. 대상은 iOS 26.5 `ASC906A001 iPhone`이며 SDR/HDR 포맷 우선순위, 실제 range 판독, MultiCam preview/output 계약을 확인했다.
+- Source `main@633f8eb024bc84333e4c5bfd03957996c422679a`를 push했다. Release archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-10/ShotGuide-build90905-MCHDR0910D.xcarchive`는 `1.0.0 (90905)`, archive 및 `codesign --verify --deep --strict` exit **0**. Export/upload도 성공했으며 기존 MapLibre/OpenCV dSYM 누락 경고만 남았다.
+- ASC build `4d37b398-90c2-405a-97fd-a7a7f088af63`는 **90905 / VALID / APP_STORE_ELIGIBLE**로 처리 완료됐다. `ShotGuide Internal` association **204**, 그룹 readback **78 builds** 중 90905 노출, tester readback **1명 / INSTALLED**를 확인했다. tester의 current build 설치 여부는 별도 API 응답에 build record가 없어 90905 TestFlight-client 설치로 주장하지 않는다.
+- Chrome App Store Connect 화면은 Apple 재로그인에서 막혀 브라우저 화면 readback은 미완료다. iPhone 14 Pro도 `unavailable`이므로 90905 TestFlight-client 설치·실행·터치·렌더링·동일 장면 색상 비교와 현재 iCloud readback은 실기기 게이트로 남긴다.
