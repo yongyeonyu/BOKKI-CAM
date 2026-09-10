@@ -2372,7 +2372,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         latestOrientation = frameOrientation
         latestColorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
-        latestImage = CIImage(cvPixelBuffer: pixelBuffer)
+        latestImage = MultiPhotoPreview.previewImage(
+            from: pixelBuffer,
+            colorProfile: latestColorProfile
+        )
         latestImageUptime = now
         let shouldSegment = backgroundOnly
             && acceptedFrameCount % cadence.segmentationSampleStride == 1
