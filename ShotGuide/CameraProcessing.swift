@@ -2766,13 +2766,13 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
-    /// MultiCam records SDR video as Rec.709/video-range. HDR inputs are
-    /// tone-mapped before this contract is used by the software preview.
+    /// MultiCam records SDR video as Rec.709/video-range. The live drawable
+    /// uses Display-P3 SDR, while HDR inputs are tone-mapped before rendering.
     var multiCamPreviewColorContract: CameraImageColorContract {
         CameraImageColorContract(
             input: colorContract.input,
             working: .rec709SDR8Video,
-            output: .rec709SDR8Video
+            output: .displayP3SDR8Full
         )
     }
 

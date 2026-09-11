@@ -1,3 +1,10 @@
+## 2026-09-11 LUTFIX0911 — Apple LUT 복합 모드 미리보기 색상 계약
+
+- 원인: MultiCam/Creator LUT 경로가 `bgra8Unorm_srgb` drawable에 Rec.709를 출력했고, MultiPhoto/복합 LUT 경로는 픽셀버퍼의 실제 `CGColorSpace`를 CI 입력에 명시하지 않아 LUT 입력과 화면 출력 계약이 분리됐다. iCloud의 이전 복합 preview 기록에서도 `source_color_space`와 추론된 `input_gamut` 불일치가 확인됐다.
+- 수정: 복합 화면 drawable/output을 SDR Display-P3로 통일하고, HDR 입력은 프로파일의 HDR 색공간으로 tone-map하며, SDR 입력은 픽셀버퍼 색공간을 CI 입력에 명시했다. `HW only` 기본값과 명시적 `SW + HW` 경로는 유지했다.
+- `build/validation/LUTFIX0911/fixed.xcresult`: Simulator focused XCTest **5 executed / 5 passed / 0 failed / 0 skipped**, xcodebuild exit **0**. 대상은 MultiCam working/output contract, LUT drawable Display-P3, 픽셀버퍼 color-space import, 기존 tagged preview/LUT 회귀다.
+- 실기기에서 동일 장면 preview·저장 결과, TestFlight client 설치/실행/터치와 새 iCloud readback은 별도 게이트로 남아 있다.
+
 ## 2026-09-08 ALLRUN0908 — integrated execution
 
 - Development target: 1.0.0 (90801); main integration and direct iPhone install only, no TestFlight upload.

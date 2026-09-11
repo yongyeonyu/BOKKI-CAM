@@ -2072,7 +2072,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     )
     private var watchdogTimer: Timer?
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
-    private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
 
     override init(frame: CGRect) {

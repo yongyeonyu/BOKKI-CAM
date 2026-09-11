@@ -66,13 +66,21 @@ struct MultiPhotoPreview: View {
         from pixelBuffer: CVPixelBuffer,
         colorProfile: CameraVideoColorProfile
     ) -> CIImage {
-        return CIImage(
-            cvPixelBuffer: pixelBuffer,
-            options: [
-                .toneMapHDRtoSDR:
-                    colorProfile.colorContract.input.dynamicRange == .hdr
-            ]
-        )
+        let input = colorProfile.colorContract.input
+        let sourceColorSpace: CGColorSpace?
+        if input.dynamicRange == .hdr {
+            sourceColorSpace = try? SharedCameraLUTRenderer.shared.colorSpace(for: input)
+        } else {
+            sourceColorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+                ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: input))
+        }
+        var options: [CIImageOption: Any] = [
+            .toneMapHDRtoSDR: input.dynamicRange == .hdr
+        ]
+        if let sourceColorSpace {
+            options[.colorSpace] = sourceColorSpace
+        }
+        return CIImage(cvPixelBuffer: pixelBuffer, options: options)
     }
 
     init(
