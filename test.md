@@ -6,7 +6,7 @@
 - `build/validation/CRF9120101/core-tests-r3.xcresult`: **239 total / 237 passed / 0 failed / 2 skipped**, result `Passed`.
 - `build/validation/CRF9120101/ui-focus-r2.xcresult`: **3 executed / 3 passed / 0 failed / 0 skipped**, xcodebuild exit `0`.
 - `zsh Scripts/audit_camera_package_boundaries.sh`: **8 manifests resolved / dependency cycles 0 / prohibited ownership-import violations 0**. 모든 독립 Camera 패키지 XCTest도 통과했다.
-- TestFlight 제출을 위해 프로젝트 빌드 번호를 `90907`로 올렸다. 실기기 TestFlight 클라이언트 설치·실행·터치·색상/저장 비교 및 현재 iCloud readback은 배포 후 별도 게이트다.
+- TestFlight 제출을 위해 프로젝트 빌드 번호를 `90908`로 올렸다. `90907`은 App Store Connect가 이미 사용된 번호로 거부해 재사용하지 않았다. 실기기 TestFlight 클라이언트 설치·실행·터치·색상/저장 비교 및 현재 iCloud readback은 배포 후 별도 게이트다.
 
 ## 2026-09-12 MNTCH91201 — 복합 모드 레이아웃 메뉴 터치 수정
 
