@@ -7,6 +7,10 @@
 - `build/validation/CRF9120101/ui-focus-r2.xcresult`: **3 executed / 3 passed / 0 failed / 0 skipped**, xcodebuild exit `0`.
 - `zsh Scripts/audit_camera_package_boundaries.sh`: **8 manifests resolved / dependency cycles 0 / prohibited ownership-import violations 0**. 모든 독립 Camera 패키지 XCTest도 통과했다.
 - TestFlight 제출을 위해 프로젝트 빌드 번호를 `90908`로 올렸다. `90907`은 App Store Connect가 이미 사용된 번호로 거부해 재사용하지 않았다. 실기기 TestFlight 클라이언트 설치·실행·터치·색상/저장 비교 및 현재 iCloud readback은 배포 후 별도 게이트다.
+- Source `main@e912cd8125548066c0c7225b234d66b2c6beee22`는 archive 전에 `origin/main`과 일치했고 clean이었다. Release archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-12/ShotGuide-build90908-CRF9120101.xcarchive`는 `1.0.0 (90908)`이며 archive 및 `codesign --verify --deep --strict`가 통과했다. 근거: `build/validation/CRF9120101/archive-90908-r2.log`.
+- `build/validation/CRF9120101/export-upload-90908.log`: Export/upload exit `0`, `Upload succeeded`. ASC build `e0c5ca52-94b0-40b1-96ca-39ce750ba623`는 `VALID`; `buildBetaDetail.internalBuildState`는 `IN_BETA_TESTING`이다.
+- `ShotGuide Internal` association HTTP `204`. `asc-group-builds-90908.json` readback은 **81 builds** 중 90908을 포함하고, `asc-testers-90908.json`은 **1 internal tester / INSTALLED**를 반환했다. 테스터 current-build endpoint는 0건이므로 90908 TestFlight-client 설치를 주장하지 않는다.
+- Chrome ASC 탭은 Apple 로그인 페이지에서 패스키 승인 대기 중이고 iPhone 14 Pro는 `unavailable`이다. 따라서 브라우저의 그룹/테스터 화면 readback, 90908 클라이언트 설치·실행·터치·렌더링·실기기 색상/저장 비교 및 현재 iCloud readback은 별도 open gate다.
 
 ## 2026-09-12 MNTCH91201 — 복합 모드 레이아웃 메뉴 터치 수정
 
