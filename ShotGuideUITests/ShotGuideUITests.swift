@@ -12,9 +12,15 @@ final class ShotGuideUITests: XCTestCase {
         let menu = app.buttons["shotguide.preview.custom.menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
-        app.buttons["Reset Layout"].tap()
+        let reset = app.buttons["Reset Layout"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        XCTAssertTrue(reset.isHittable)
+        reset.tap()
         menu.tap()
-        app.buttons["Edit Layout"].tap()
+        let edit = app.buttons["Edit Layout"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.isHittable)
+        edit.tap()
         let editors = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.preview.editor."))
         XCTAssertTrue(editors.firstMatch.waitForExistence(timeout: 5))
         let editorID = editors.firstMatch.identifier
@@ -39,7 +45,57 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(restored.frame.midX, editedFrame.midX, accuracy: 3)
         keepScreenshot("ALLNEW0908-custom-restored")
         menu.tap()
-        app.buttons["Use Preset"].tap()
+        let custom = app.buttons["Custom"]
+        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertTrue(custom.isHittable)
+        custom.tap()
+        menu.tap()
+        let usePreset = app.buttons["Use Preset"]
+        XCTAssertTrue(usePreset.waitForExistence(timeout: 5))
+        XCTAssertTrue(usePreset.isHittable)
+        usePreset.tap()
+    }
+
+    func testMNTCH91201MultiCameraCustomizationMenuActionsAreTappable() throws {
+        try XCTSkipUnless(isSimulator, "Preview interaction fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideInitialMode",
+            "dualCapture"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+
+        menu.tap()
+        let reset = app.buttons["Reset Layout"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        XCTAssertTrue(reset.isHittable)
+        reset.tap()
+
+        menu.tap()
+        let edit = app.buttons["Edit Layout"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.isHittable)
+        edit.tap()
+        let editor = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.preview.editor."))
+            .firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+        menu.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+
+        menu.tap()
+        let usePreset = app.buttons["Use Preset"]
+        XCTAssertTrue(usePreset.waitForExistence(timeout: 5))
+        XCTAssertTrue(usePreset.isHittable)
+        usePreset.tap()
     }
 
     func testALLNEW0908TimeLapseIntervalInSensorMenu() throws {
@@ -1065,7 +1121,12 @@ final class ShotGuideUITests: XCTestCase {
         let altitude = app.staticTexts["Altitude"]
         keepScreenshot("CAM906B001-HUD-before-editing")
         XCTAssertTrue(altitude.isHittable)
-        altitude.doubleTap()
+        let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(hudMenu.waitForExistence(timeout: 5))
+        hudMenu.tap()
+        let editHUD = app.buttons["Edit HUD"]
+        XCTAssertTrue(editHUD.waitForExistence(timeout: 5))
+        editHUD.tap()
 
         let finishEditing = app.descendants(matching: .any)
             .matching(identifier: "shotguide.ride.hud.finishEditing")
@@ -1078,18 +1139,24 @@ final class ShotGuideUITests: XCTestCase {
         let map = app.descendants(matching: .any)
             .matching(identifier: "shotguide.ride.hud.map")
             .firstMatch
-        if map.waitForExistence(timeout: 2), map.isHittable {
-            map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(finishEditing.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
-            let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
-            start.press(
-                forDuration: 0.05,
-                thenDragTo: map.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)),
-                withVelocity: .slow,
-                thenHoldForDuration: 0
-            )
-            XCTAssertTrue(finishEditing.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
+        XCTAssertTrue(map.waitForExistence(timeout: 5))
+        XCTAssertTrue(map.isHittable)
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(finishEditing.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
+        let startPosition = map.value as? String
+        let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: map.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let movedDeadline = Date().addingTimeInterval(2)
+        while (map.value as? String) == startPosition, Date() < movedDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
+        XCTAssertNotEqual(map.value as? String, startPosition, "지도 HUD의 위치 값이 변경되어야 합니다.")
+        XCTAssertTrue(finishEditing.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
 
         let settings = app.buttons["shotguide.camera.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))

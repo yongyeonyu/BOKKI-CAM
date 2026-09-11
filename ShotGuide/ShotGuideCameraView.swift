@@ -698,20 +698,35 @@ struct GuideEditorView: View {
                         Spacer()
                         HStack {
                             Spacer()
-                            Menu {
-                                Button("Custom") { previewCustomization.select(customPreviewKey, custom: true) }
-                                Button(previewCustomization.editing ? "Done" : "Edit Layout") {
-                                    if previewCustomization.editing { previewCustomization.finish() }
-                                    else { previewCustomization.select(customPreviewKey, custom: true); previewCustomization.editing = true }
-                                }
-                                Button("Reset Layout") { previewCustomization.reset(customPreviewKey) }
-                                Button("Use Preset") { previewCustomization.select(customPreviewKey, custom: false) }
-                            } label: {
+                            CameraBoundedPopoverButton {
                                 Label(previewCustomization.editing ? "Done / Layout" : "Custom Layout", systemImage: "rectangle.3.group")
-                                    .font(.caption.weight(.semibold)).padding(10)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(10)
                                     .background(.black.opacity(0.6), in: Capsule())
+                            } content: { close in
+                                Button("Custom") {
+                                    previewCustomization.select(customPreviewKey, custom: true)
+                                    close()
+                                }
+                                Button(previewCustomization.editing ? "Done" : "Edit Layout") {
+                                    if previewCustomization.editing {
+                                        previewCustomization.finish()
+                                    } else {
+                                        previewCustomization.select(customPreviewKey, custom: true)
+                                        previewCustomization.editing = true
+                                    }
+                                    close()
+                                }
+                                Button("Reset Layout") {
+                                    previewCustomization.reset(customPreviewKey)
+                                    close()
+                                }
+                                Button("Use Preset") {
+                                    previewCustomization.select(customPreviewKey, custom: false)
+                                    close()
+                                }
                             }
-                            .disabled(camera.isRecording || camera.isBusy)
+                            .disabled(camera.isRecording)
                             .accessibilityIdentifier("shotguide.preview.custom.menu")
                         }
                         .padding(.horizontal, 12)
@@ -4555,7 +4570,12 @@ private struct RideDashboardHUD: View {
                 .allowsHitTesting(true)
 
                 let mapSize = dashboardMapSize(in: proxy.size)
-                RideMapCard(location: location, track: track, forceRadar: forceMapRadar)
+                RideMapCard(
+                    location: location,
+                    track: track,
+                    forceRadar: forceMapRadar,
+                    layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil
+                )
                     .accessibilityIdentifier("shotguide.ride.hud.map")
                     .frame(width: mapSize.width, height: mapSize.height)
                     .clipped()
@@ -4598,10 +4618,16 @@ private struct RideDashboardHUD: View {
     }
 
     private func dashboardMapSize(in size: CGSize) -> CGSize {
-        CGSize(
-            width: max(180, size.width * min(max(mapScale, 0.55), 1)),
-            height: max(72, min(150, size.height * 0.18) * min(max(mapScale, 0.55), 1))
+        let baseWidth = min(320, max(180, size.width - 36))
+        let scale = min(max(mapScale, 0.55), 1)
+        return CGSize(
+            width: max(180, baseWidth * scale),
+            height: max(72, min(150, size.height * 0.18) * scale)
         )
+    }
+
+    private var dashboardMapPositionAccessibilityValue: String {
+        "Position \(mapNormalizedX.formatted(.number.precision(.fractionLength(3)))), \(mapNormalizedY.formatted(.number.precision(.fractionLength(3))))"
     }
 
     private func dashboardMapCenter(in size: CGSize, mapSize: CGSize) -> CGPoint {
@@ -4747,12 +4773,14 @@ private struct RideMapCard: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let forceRadar: Bool
+    let layoutAccessibilityValue: String?
 
     var body: some View {
         RacingHUDMapSurface(
             location: location,
             track: track,
-            forceRadar: forceRadar
+            forceRadar: forceRadar,
+            layoutAccessibilityValue: layoutAccessibilityValue
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

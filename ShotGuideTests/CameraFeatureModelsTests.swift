@@ -539,7 +539,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testLUTPreviewFrameColorMatchesRecordedFormat() async throws {
+    func testLUTPreviewFrameColorUsesRecordedPrimariesAndTransfer() async throws {
         var buffer: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 4, 4,
             kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
@@ -568,7 +568,11 @@ final class CameraFeatureModelsTests: XCTestCase {
                 formatDescriptionOut: &description), noErr)
             let preview = CameraVideoColorProfile.read(from: pixels)
             let saved = CameraVideoColorProfile.read(from: try XCTUnwrap(description))
-            XCTAssertEqual(preview, saved)
+            XCTAssertEqual(preview.colorPrimaries, saved.colorPrimaries)
+            XCTAssertEqual(preview.transferFunction, saved.transferFunction)
+            XCTAssertEqual(preview.yCbCrMatrix, saved.yCbCrMatrix)
+            XCTAssertEqual(preview.colorContract.input.range, .full)
+            XCTAssertEqual(saved.colorContract.input.range, .video)
             for item: CameraLUTItem? in [nil, builtIn, imported] {
                 let previewImage: CIImage
                 let savedImage: CIImage

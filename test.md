@@ -1,3 +1,37 @@
+## 2026-09-12 CRF9120101 — 다방면 코드리뷰·수정
+
+- 리뷰 범위: 색공간/HDR/LUT 입력·출력 계약, preview 렌더 수명주기, 복합 모드 메뉴 hit-test·disabled 상태, HUD 드래그 상태 노출·레이아웃 경계, 패키지 경계와 회귀 테스트를 확인했다.
+- 수정: MultiCam/MultiPhoto/Creator custom preview의 Display-P3 SDR 작업·출력 계약과 공통 픽셀 버퍼 색공간 import를 적용했다. 명시된 video profile 태그를 충돌하는 `CGColorSpace` attachment보다 우선하며 HDR tone-map은 유지한다. 복합 메뉴는 bounded popover의 명시적 Button으로 통일하고 녹화 중에만 비활성화했다. HUD 지도 폭·위치 계산과 편집 중 접근성 상태 readback을 보강했다.
+- `build/validation/CRF9120101/color-test-r2.xcresult`: **3 executed / 3 passed / 0 failed / 0 skipped**, xcodebuild exit `0`.
+- `build/validation/CRF9120101/core-tests-r3.xcresult`: **239 total / 237 passed / 0 failed / 2 skipped**, result `Passed`.
+- `build/validation/CRF9120101/ui-focus-r2.xcresult`: **3 executed / 3 passed / 0 failed / 0 skipped**, xcodebuild exit `0`.
+- `zsh Scripts/audit_camera_package_boundaries.sh`: **8 manifests resolved / dependency cycles 0 / prohibited ownership-import violations 0**. 모든 독립 Camera 패키지 XCTest도 통과했다.
+- TestFlight 제출을 위해 프로젝트 빌드 번호를 `90907`로 올렸다. 실기기 TestFlight 클라이언트 설치·실행·터치·색상/저장 비교 및 현재 iCloud readback은 배포 후 별도 게이트다.
+
+## 2026-09-12 MNTCH91201 — 복합 모드 레이아웃 메뉴 터치 수정
+
+- 원인: 라이브 카메라 `ZStack` 위에 시스템 `Menu` 팝업을 사용해 복합 모드의 preview/전역 터치 레이어와 팝업 항목 hit-test가 분리되지 않았고, `camera.isBusy`가 올라가는 순간 메뉴 액션까지 disabled 상태를 상속했다.
+- 수정: 기존 `CameraBoundedPopoverButton` 경로로 메뉴를 통일해 각 항목에 명시적 SwiftUI `Button`과 44pt hit 영역을 적용하고, 미리보기 커스터마이즈 메뉴는 녹화 중에만 disabled 처리했다. 메뉴 항목 선택 시 즉시 popover도 닫힌다.
+- `build/validation/MNTCH91201/ui-after.xcresult`: Simulator `1 executed / 1 passed / 0 failed / 0 skipped`. MultiPhoto 메뉴의 `Reset Layout`, `Edit Layout`, `Done`, `Custom`, `Use Preset` 선택과 편집 상태 복원을 확인했다.
+- `build/validation/MNTCH91201/ui-multicam.xcresult`: Simulator `1 executed / 1 passed / 0 failed / 0 skipped`. Multi Camera graph에서 동일 메뉴 항목의 실제 tappable 상태와 동작을 확인했다.
+- 실기기에서 복합 모드 메뉴 터치·레이아웃 적용 및 TestFlight 설치/실행은 별도 게이트다.
+
+## 2026-09-12 MCHDR91201 — 복합 모드 미리보기 색상 근본 원인 수정
+
+- 원인: MultiCam/Creator는 저장용 Rec.709/video-range를 LUT 작업공간으로 사용했고, MultiPhoto와 공통 픽셀 버퍼 import가 아니었다. 또한 픽셀 버퍼의 `CGColorSpace` attachment가 비디오 프로파일 태그와 충돌할 때 attachment를 우선해 색공간·감마가 달라졌다.
+- 수정: MultiCam/MultiPhoto/Creator의 custom preview를 Display-P3 SDR 작업·출력 계약으로 통일하고, 명시된 primaries/transfer/matrix 프로파일을 픽셀 버퍼 색공간보다 우선하는 공통 import 경로로 변경했다. HDR tone-map, LUT 선택, `HW only` 기본값과 명시적 `SW + HW` 선택은 유지했다.
+- `build/validation/MCHDR91201/unit-r1.xcresult`: Simulator `74 executed / 74 passed / 0 failed / 0 skipped`, xcodebuild exit `0`. 복합 모드 공통 계약, 충돌 태그 우선순위, 기존 HDR/색상/LUT 회귀를 확인했다.
+- `build/validation/MCHDR91201/release-build.log`: generic iOS Release app build succeeded; xcodebuild build completed with `** BUILD SUCCEEDED **`.
+- 실기기에서 동일 장면의 Photo/Video 대 복합 모드 preview·저장 결과 비교와 수정 후 iCloud 색상 readback은 별도 게이트다. 이번 요청에는 TestFlight 업로드를 포함하지 않았다.
+
+## 2026-09-12 HUD9120001 — HUD 위젯 위치 조절 수정
+
+- 원인: 대시보드 지도 HUD 기본 폭이 화면 폭으로 계산돼 좌우 위치가 화면 중앙으로 clamp됐고, 가로 드래그가 실제 위치 변화로 이어지지 않았다.
+- 수정: 기본 지도 폭에 18pt 좌우 여백을 보장해 위치 계산 범위를 만들고, 편집 중 위치 상태를 접근성 값으로 노출해 실제 상태 변화를 회귀 검증하도록 했다. 기존 기본 위치·크기·메뉴 경로는 유지했다.
+- `build/validation/HUD9120001/ui-r3.xcresult`: Simulator `1 executed / 1 passed / 0 failed / 0 skipped`, xcodebuild exit `0`. `Edit HUD` 진입, 지도 드래그 위치값 변경, 내부 탭 유지, 바깥 탭 종료를 확인했다.
+- Simulator 진단 `camera-latest.jsonl`: `hud_layout_changed`, `normalized_x=0.579`, `normalized_y=0.702` 기록.
+- 실기기 터치·렌더링 및 TestFlight 설치·실행은 별도 게이트다.
+
 ## 2026-09-11 LUTFIX0911 — Apple LUT 복합 모드 미리보기 색상 계약
 
 - 원인: MultiCam/Creator LUT 경로가 `bgra8Unorm_srgb` drawable에 Rec.709를 출력했고, MultiPhoto/복합 LUT 경로는 픽셀버퍼의 실제 `CGColorSpace`를 CI 입력에 명시하지 않아 LUT 입력과 화면 출력 계약이 분리됐다. iCloud의 이전 복합 preview 기록에서도 `source_color_space`와 추론된 `input_gamut` 불일치가 확인됐다.

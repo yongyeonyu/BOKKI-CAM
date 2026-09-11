@@ -1577,13 +1577,14 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
     }
 
-    func testMCHDR0910DVideoPreviewUsesRec709WorkingAndDisplayP3Output() {
+    func testMCHDR91201CompositePreviewsShareDisplayP3ColorContract() {
         let sdr = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract, sdr.multiPhotoPreviewColorContract)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .displayP3SDR8Full)
         XCTAssertEqual(sdr.multiCamPreviewColorContract.output, .displayP3SDR8Full)
         XCTAssertEqual(
             MultiCamCaptureService.preferredVideoPixelFormats(forHDR: false),
@@ -1667,10 +1668,28 @@ final class CameraProcessingTests: XCTestCase {
                           try pixel(from: preview, at: CGPoint(x: 1, y: 6)))
     }
 
-    func testLUTFIX0911PreviewImportsPixelBufferColorSpace() throws {
+    func testMCHDR91201PreviewPrefersVideoProfileOverConflictingPixelBufferSpace() throws {
         let buffer = try makePixelBuffer(width: 8, height: 8)
-        let sourceColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
-        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, sourceColorSpace, .shouldPropagate)
+        let conflictingColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, conflictingColorSpace, .shouldPropagate)
+        CVBufferSetAttachment(
+            buffer,
+            kCVImageBufferColorPrimariesKey,
+            AVVideoColorPrimaries_ITU_R_709_2 as CFString,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            buffer,
+            kCVImageBufferTransferFunctionKey,
+            AVVideoTransferFunction_ITU_R_709_2 as CFString,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            buffer,
+            kCVImageBufferYCbCrMatrixKey,
+            AVVideoYCbCrMatrix_ITU_R_709_2 as CFString,
+            .shouldPropagate
+        )
         let profile = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
@@ -1679,7 +1698,8 @@ final class CameraProcessingTests: XCTestCase {
 
         let preview = MultiPhotoPreview.previewImage(from: buffer, colorProfile: profile)
 
-        XCTAssertEqual(preview.colorSpace?.name, sourceColorSpace.name)
+        XCTAssertEqual(preview.colorSpace?.name, CGColorSpace.itur_709)
+        XCTAssertNotEqual(preview.colorSpace?.name, conflictingColorSpace.name)
     }
 
     func testMPLUT9071BPreviewLUTPixelsMatchSavedDerivative() throws {

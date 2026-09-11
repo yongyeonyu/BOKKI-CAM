@@ -2766,14 +2766,38 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
-    /// MultiCam records SDR video as Rec.709/video-range. The live drawable
-    /// uses Display-P3 SDR, while HDR inputs are tone-mapped before rendering.
+    /// All custom composite previews use the same Display-P3 SDR surface.
+    /// Rec.709/video-range remains a writer contract, not a live preview LUT
+    /// working space; HDR inputs are tone-mapped before rendering.
     var multiCamPreviewColorContract: CameraImageColorContract {
-        CameraImageColorContract(
-            input: colorContract.input,
-            working: .rec709SDR8Video,
-            output: .displayP3SDR8Full
-        )
+        multiPhotoPreviewColorContract
+    }
+
+    static func sourceColorSpace(
+        for pixelBuffer: CVPixelBuffer,
+        profile: CameraVideoColorProfile? = nil
+    ) -> CGColorSpace? {
+        let profile = profile ?? read(from: pixelBuffer)
+        let hasExplicitVideoProfile = (CVBufferCopyAttachment(
+            pixelBuffer,
+            kCVImageBufferColorPrimariesKey,
+            nil
+        ) as? String) != nil || (CVBufferCopyAttachment(
+            pixelBuffer,
+            kCVImageBufferTransferFunctionKey,
+            nil
+        ) as? String) != nil || (CVBufferCopyAttachment(
+            pixelBuffer,
+            kCVImageBufferYCbCrMatrixKey,
+            nil
+        ) as? String) != nil
+
+        if hasExplicitVideoProfile {
+            return try? SharedCameraLUTRenderer.shared.colorSpace(for: profile.colorContract.input)
+        }
+
+        return CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+            ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: profile.colorContract.input))
     }
 
     static func read(from pixelBuffer: CVPixelBuffer) -> CameraVideoColorProfile {

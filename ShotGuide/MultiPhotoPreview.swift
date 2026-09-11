@@ -67,13 +67,10 @@ struct MultiPhotoPreview: View {
         colorProfile: CameraVideoColorProfile
     ) -> CIImage {
         let input = colorProfile.colorContract.input
-        let sourceColorSpace: CGColorSpace?
-        if input.dynamicRange == .hdr {
-            sourceColorSpace = try? SharedCameraLUTRenderer.shared.colorSpace(for: input)
-        } else {
-            sourceColorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
-                ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: input))
-        }
+        let sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(
+            for: pixelBuffer,
+            profile: colorProfile
+        )
         var options: [CIImageOption: Any] = [
             .toneMapHDRtoSDR: input.dynamicRange == .hdr
         ]
@@ -884,8 +881,10 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             self.texture = texture
             let colorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
             self.colorProfile = colorProfile
-            self.sourceColorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
-                ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: colorProfile.colorContract.input))
+            self.sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(
+                for: pixelBuffer,
+                profile: colorProfile
+            )
                 ?? fallbackColorSpace
             self.identity = identity
             self.receivedUptimeNanoseconds = receivedUptimeNanoseconds

@@ -50,6 +50,7 @@ struct RacingHUDMapSurface: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let forceRadar: Bool
+    let layoutAccessibilityValue: String?
 
     @State private var mapAvailable = true
 
@@ -136,7 +137,7 @@ struct RacingHUDMapSurface: View {
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("shotguide.ride.hud.map")
         .accessibilityLabel(forceRadar || !mapAvailable ? "GPS radar map" : "OpenFreeMap driving map")
-        .accessibilityValue(location == nil ? "Waiting for GPS" : headingText)
+        .accessibilityValue(layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText))
     }
 
     private var headingText: String {
