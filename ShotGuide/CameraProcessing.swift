@@ -493,12 +493,15 @@ final class ClearSceneSelectiveFusionEngine {
                 )
             )
         }
-        let clippedRoutes = routes.map {
-            ClearSceneAudioRouteBlock(
-                routeID: $0.routeID,
-                samples: Array($0.samples.prefix(frameCount * 2))
-            )
-        }
+        let sampleCount = frameCount * 2
+        let clippedRoutes = routes.allSatisfy { $0.samples.count == sampleCount }
+            ? routes
+            : routes.map {
+                ClearSceneAudioRouteBlock(
+                    routeID: $0.routeID,
+                    samples: Array($0.samples.prefix(sampleCount))
+                )
+            }
         let metrics = Dictionary(uniqueKeysWithValues: clippedRoutes.map { route in
             (route.routeID, measure(route))
         })
@@ -956,6 +959,7 @@ struct ClearSceneFinalMixReport: Equatable, Sendable {
     let fallbackReasons: [String: Int]
     let noiseAttenuationBlocks: Int
     let singleReferenceBlocks: Int
+    let outputWriteCount: Int
 }
 
 private final class ClearScenePCMStream {
@@ -1251,6 +1255,7 @@ actor AudioCompanionMovieProcessor {
         guard !sources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
         }
+        let beganAt = ProcessInfo.processInfo.systemUptime
         let clearSceneURL = outputURL.deletingLastPathComponent()
             .appendingPathComponent(".clearscene-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: clearSceneURL) }
@@ -1259,6 +1264,7 @@ actor AudioCompanionMovieProcessor {
             outputURL: clearSceneURL,
             controls: controls
         )
+        let mixCompletedAt = ProcessInfo.processInfo.systemUptime
         CameraDiagnostics.shared.record("clearscene_final_mix_rendered", fields: [
             "algorithm": "selective_fusion_v1",
             "raw_input_route_count": String(report.rawInputRouteCount),
@@ -1274,7 +1280,12 @@ actor AudioCompanionMovieProcessor {
                 .map { "\($0.key)=\($0.value)" }
                 .joined(separator: ","),
             "noise_attenuation_blocks": String(report.noiseAttenuationBlocks),
-            "single_reference_blocks": String(report.singleReferenceBlocks)
+            "single_reference_blocks": String(report.singleReferenceBlocks),
+            "output_write_count": String(report.outputWriteCount),
+            "elapsed_milliseconds": String(
+                format: "%.3f",
+                max(0, mixCompletedAt - beganAt) * 1_000
+            )
         ])
         try await render(
             sourceURLs: [clearSceneURL],
@@ -1301,6 +1312,21 @@ actor AudioCompanionMovieProcessor {
             at: outputURL,
             background: .white
         )
+        let completedAt = ProcessInfo.processInfo.systemUptime
+        CameraDiagnostics.shared.record("clearscene_final_mix_movie_completed", fields: [
+            "mix_milliseconds": String(
+                format: "%.3f",
+                max(0, mixCompletedAt - beganAt) * 1_000
+            ),
+            "movie_milliseconds": String(
+                format: "%.3f",
+                max(0, completedAt - mixCompletedAt) * 1_000
+            ),
+            "total_milliseconds": String(
+                format: "%.3f",
+                max(0, completedAt - beganAt) * 1_000
+            )
+        ])
         return outputURL
     }
 
@@ -1351,6 +1377,7 @@ actor AudioCompanionMovieProcessor {
             interleaved: false
         )
         let blockFrameCount = 480
+        let outputBatchFrameCount = 24_000
         let engine = ClearSceneSelectiveFusionEngine()
         var maximumInputRouteCount = 0
         var processedFrames: Int64 = 0
@@ -1363,6 +1390,30 @@ actor AudioCompanionMovieProcessor {
             : ["route_cap_3_dropped": 1]
         var noiseAttenuationBlocks = 0
         var singleReferenceBlocks = 0
+        var outputWriteCount = 0
+        var pendingOutputSamples: [Float] = []
+        pendingOutputSamples.reserveCapacity(outputBatchFrameCount * 2)
+
+        func flushOutput() throws {
+            let frameCount = pendingOutputSamples.count / 2
+            guard frameCount > 0 else { return }
+            guard let buffer = AVAudioPCMBuffer(
+                    pcmFormat: outputFormat,
+                    frameCapacity: AVAudioFrameCount(frameCount)
+                  ),
+                  let channels = buffer.floatChannelData else {
+                throw CaptureError.captureFailed("ClearScene PCM 출력 buffer를 만들 수 없습니다.")
+            }
+            buffer.frameLength = AVAudioFrameCount(frameCount)
+            for frame in 0..<frameCount {
+                channels[0][frame] = pendingOutputSamples[frame * 2]
+                channels[1][frame] = pendingOutputSamples[frame * 2 + 1]
+            }
+            try outputFile.write(from: buffer)
+            outputWriteCount += 1
+            pendingOutputSamples.removeAll(keepingCapacity: true)
+        }
+
         while true {
             try Task.checkCancellation()
             var routeBlocks: [ClearSceneAudioRouteBlock] = []
@@ -1385,20 +1436,13 @@ actor AudioCompanionMovieProcessor {
             }
             let fused = engine.process(routeBlocks, controls: controls)
             maximumInputRouteCount = max(maximumInputRouteCount, fused.decision.inputRouteCount)
-            guard fused.samples.count == validFrameCount * 2,
-                  let buffer = AVAudioPCMBuffer(
-                    pcmFormat: outputFormat,
-                    frameCapacity: AVAudioFrameCount(validFrameCount)
-                  ),
-                  let channels = buffer.floatChannelData else {
+            guard fused.samples.count == validFrameCount * 2 else {
                 throw CaptureError.captureFailed("ClearScene PCM block을 구성할 수 없습니다.")
             }
-            buffer.frameLength = AVAudioFrameCount(validFrameCount)
-            for frame in 0..<validFrameCount {
-                channels[0][frame] = fused.samples[frame * 2]
-                channels[1][frame] = fused.samples[frame * 2 + 1]
+            pendingOutputSamples.append(contentsOf: fused.samples)
+            if pendingOutputSamples.count >= outputBatchFrameCount * 2 {
+                try flushOutput()
             }
-            try outputFile.write(from: buffer)
             processedFrames += Int64(validFrameCount)
             if let routeID = fused.decision.voiceRouteID {
                 voiceSelections[routeID, default: 0] += 1
@@ -1414,6 +1458,7 @@ actor AudioCompanionMovieProcessor {
             if fused.decision.highConfidenceNoiseAttenuation { noiseAttenuationBlocks += 1 }
             if fused.decision.usedSingleReferenceFallback { singleReferenceBlocks += 1 }
         }
+        try flushOutput()
         guard processedFrames > 0 else {
             throw CaptureError.captureFailed("ClearScene 최종 믹스에 유효한 PCM frame이 없습니다.")
         }
@@ -1427,7 +1472,8 @@ actor AudioCompanionMovieProcessor {
             droppedRouteIDs: droppedRouteIDs.sorted(),
             fallbackReasons: fallbackReasons,
             noiseAttenuationBlocks: noiseAttenuationBlocks,
-            singleReferenceBlocks: singleReferenceBlocks
+            singleReferenceBlocks: singleReferenceBlocks,
+            outputWriteCount: outputWriteCount
         )
     }
 
@@ -1652,6 +1698,94 @@ actor AudioCompanionMovieProcessor {
         }
     }
 
+    private struct AudioCompanionTextLayoutLine {
+        let line: CTLine
+        let ascent: CGFloat
+        let descent: CGFloat
+        let leading: CGFloat
+        let lineSpacing: CGFloat
+        let blockSpacingAfter: CGFloat
+    }
+
+    private func makeAudioCompanionTextLayout(
+        displayLines: [String],
+        sourceFontSize: CGFloat,
+        descriptiveFontSize: CGFloat,
+        foregroundColor: CGColor,
+        maxWidth: CGFloat
+    ) -> (lines: [AudioCompanionTextLayoutLine], height: CGFloat) {
+        let blocks: [(text: String, fontSize: CGFloat)] = displayLines.prefix(3).enumerated().compactMap { index, text in
+            guard !text.isEmpty else { return nil }
+            return (text: text, fontSize: index == 2 ? descriptiveFontSize : sourceFontSize)
+        }
+        var layoutLines: [AudioCompanionTextLayoutLine] = []
+        layoutLines.reserveCapacity(blocks.count)
+
+        for (blockIndex, block) in blocks.enumerated() {
+            let font = CTFontCreateUIFontForLanguage(.system, block.fontSize, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, block.fontSize, nil)
+            let attributedText = NSAttributedString(
+                string: block.text,
+                attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): foregroundColor
+                ]
+            )
+            let typesetter = CTTypesetterCreateWithAttributedString(attributedText)
+            let stringLength = attributedText.length
+            var start = 0
+            var wrappedLines: [CTLine] = []
+
+            while start < stringLength {
+                let suggestedLength = CTTypesetterSuggestLineBreak(
+                    typesetter,
+                    start,
+                    Double(maxWidth)
+                )
+                let lineLength = min(
+                    max(1, Int(suggestedLength)),
+                    stringLength - start
+                )
+                wrappedLines.append(CTTypesetterCreateLine(
+                    typesetter,
+                    CFRange(location: start, length: lineLength)
+                ))
+                start += lineLength
+            }
+
+            let lineSpacing = ceil(block.fontSize * 0.2)
+            let blockSpacingAfter: CGFloat = blockIndex == blocks.count - 1 ? 0 : 14
+            for (lineIndex, line) in wrappedLines.enumerated() {
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                var leading: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+                layoutLines.append(
+                    AudioCompanionTextLayoutLine(
+                        line: line,
+                        ascent: ascent,
+                        descent: descent,
+                        leading: leading,
+                        lineSpacing: lineSpacing,
+                        blockSpacingAfter: lineIndex == wrappedLines.count - 1
+                            ? blockSpacingAfter
+                            : 0
+                    )
+                )
+            }
+        }
+
+        let height = layoutLines.reduce(CGFloat.zero) { height, line in
+            height
+                + line.ascent
+                + line.descent
+                + max(line.leading, 0)
+                + line.lineSpacing
+                + line.blockSpacingAfter
+        }
+        return (layoutLines, height)
+    }
+
     private func makeSolidFrame(gray: CGFloat, displayLines: [String], context: String) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -1682,31 +1816,58 @@ actor AudioCompanionMovieProcessor {
         }
         context.setFillColor(CGColor(gray: min(max(gray, 0), 1), alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 1_280, height: 720))
-        let font = CTFontCreateUIFontForLanguage(.system, 30, nil)
-            ?? CTFontCreateWithName("Helvetica" as CFString, 30, nil)
-        for (index, text) in displayLines.prefix(3).enumerated() {
-            let line = CTLineCreateWithAttributedString(NSAttributedString(
-                string: text,
-                attributes: [
-                    NSAttributedString.Key(kCTFontAttributeName as String): font,
-                    NSAttributedString.Key(kCTForegroundColorAttributeName as String):
-                        CGColor(gray: gray < 0.5 ? 1 : 0, alpha: 1)
-                ]
-            ))
-            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            let scale = min(1, 1_120 / max(width, 1))
-            context.saveGState()
-            context.translateBy(x: (1_280 - width * scale) / 2, y: 420 - CGFloat(index) * 70)
-            context.scaleBy(x: scale, y: scale)
-            context.textPosition = .zero
-            CTLineDraw(line, context)
-            context.restoreGState()
+        let foregroundColor = CGColor(gray: gray < 0.5 ? 1 : 0, alpha: 1)
+        let textBounds = CGRect(x: 80, y: 80, width: 1_120, height: 560)
+        var sourceFontSize: CGFloat = 34
+        var descriptiveFontSize: CGFloat = 30
+        let minimumSourceFontSize: CGFloat = 18
+        let minimumDescriptiveFontSize: CGFloat = 17
+        var layout = makeAudioCompanionTextLayout(
+            displayLines: displayLines,
+            sourceFontSize: sourceFontSize,
+            descriptiveFontSize: descriptiveFontSize,
+            foregroundColor: foregroundColor,
+            maxWidth: textBounds.width
+        )
+        while layout.height > textBounds.height
+                && (sourceFontSize > minimumSourceFontSize
+                    || descriptiveFontSize > minimumDescriptiveFontSize) {
+            sourceFontSize = max(minimumSourceFontSize, sourceFontSize - 1)
+            descriptiveFontSize = max(minimumDescriptiveFontSize, descriptiveFontSize - 1)
+            layout = makeAudioCompanionTextLayout(
+                displayLines: displayLines,
+                sourceFontSize: sourceFontSize,
+                descriptiveFontSize: descriptiveFontSize,
+                foregroundColor: foregroundColor,
+                maxWidth: textBounds.width
+            )
+        }
+
+        var top = textBounds.midY + layout.height / 2
+        for line in layout.lines {
+            let width = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+            let baseline = top - line.ascent
+            context.textPosition = CGPoint(
+                x: textBounds.midX - width / 2,
+                y: baseline
+            )
+            CTLineDraw(line.line, context)
+            top = baseline
+                - line.descent
+                - max(line.leading, 0)
+                - line.lineSpacing
+                - line.blockSpacingAfter
         }
         return pixelBuffer
     }
 }
 
 actor DualAspectVideoProcessor {
+    private let usesSoftwareRenderer: Bool
+
+    init(usesSoftwareRenderer: Bool = false) {
+        self.usesSoftwareRenderer = usesSoftwareRenderer
+    }
     func process(
         sourceURL: URL,
         aspectRatio: CameraAspectRatio,
@@ -1946,7 +2107,9 @@ actor DualAspectVideoProcessor {
             // orientation on this branch so the request sees display-space
             // pixels before the per-frame timeline rotation.
             compositionVideo.preferredTransform = preferredTransform
-            let renderContext = CIContext(options: [.cacheIntermediates: false])
+            let renderContext = CIContext(options: [
+                .cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer
+            ])
             videoComposition = try await AVMutableVideoComposition(
                 applyingFiltersTo: composition
             ) { request in
@@ -2766,11 +2929,15 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         )
     }
 
-    /// All custom composite previews use the same Display-P3 SDR surface.
-    /// Rec.709/video-range remains a writer contract, not a live preview LUT
-    /// working space; HDR inputs are tone-mapped before rendering.
+    /// MultiCam and Creator use Rec.709/video-range for SDR video saves. Keep
+    /// the software preview on that same contract; HDR inputs are tone-mapped
+    /// before render.
     var multiCamPreviewColorContract: CameraImageColorContract {
-        multiPhotoPreviewColorContract
+        CameraImageColorContract(
+            input: colorContract.input,
+            working: .rec709SDR8Video,
+            output: .rec709SDR8Video
+        )
     }
 
     static func sourceColorSpace(
@@ -2934,7 +3101,11 @@ private final class RideHUDOverlayCache: @unchecked Sendable {
 }
 
 actor RideHUDVideoProcessor {
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let context: CIContext
+
+    init(usesSoftwareRenderer: Bool = false) {
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+    }
 
     func process(
         sourceURL: URL,
@@ -3400,7 +3571,8 @@ enum CinematicBackgroundLUTRenderer {
         depthIsDisparity: Bool,
         portraitEffectsMatte: Data?,
         codec: CapturePhotoCodec,
-        qualityContext: CameraProcessingQualityContext? = nil
+        qualityContext: CameraProcessingQualityContext? = nil,
+        usesSoftwareRenderer: Bool = false
     ) throws -> (data: Data, maskSource: String) {
         guard codec != .raw,
               let source = orientedSourceImage(from: imageData) else {
@@ -3436,7 +3608,7 @@ enum CinematicBackgroundLUTRenderer {
             maskSource = "portrait_effects_matte"
         }
         if mask == nil {
-            mask = visionBackgroundMask(for: source, quality: .accurate)
+            mask = visionBackgroundMask(for: source, quality: .accurate, usesCPUOnly: usesSoftwareRenderer)
             if mask != nil { maskSource = "vision_person_segmentation" }
         }
         guard let mask,
@@ -3444,7 +3616,7 @@ enum CinematicBackgroundLUTRenderer {
             throw CaptureError.captureFailed("배경 심도 마스크를 만들 수 없습니다.")
         }
 
-        let context = CIContext(options: [.cacheIntermediates: false])
+        let context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
         guard let outputImage = context.createCGImage(blended, from: blended.extent) else {
             throw CaptureError.captureFailed("배경 LUT 사진을 렌더링할 수 없습니다.")
         }
@@ -3486,10 +3658,12 @@ enum CinematicBackgroundLUTRenderer {
 
     static func visionBackgroundMask(
         for source: CIImage,
-        quality: VNGeneratePersonSegmentationRequest.QualityLevel
+        quality: VNGeneratePersonSegmentationRequest.QualityLevel,
+        usesCPUOnly: Bool = false
     ) -> CIImage? {
         guard !source.extent.isEmpty else { return nil }
         let request = VNGeneratePersonSegmentationRequest()
+        request.usesCPUOnly = usesCPUOnly
         request.qualityLevel = quality
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(ciImage: source, options: [:])
@@ -3637,7 +3811,13 @@ private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProvid
 #endif
 
 actor CameraLUTVideoProcessor {
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let context: CIContext
+    private let usesSoftwareRenderer: Bool
+
+    init(usesSoftwareRenderer: Bool = false) {
+        self.usesSoftwareRenderer = usesSoftwareRenderer
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+    }
 
     func process(
         sourceURL: URL,
@@ -3665,6 +3845,7 @@ actor CameraLUTVideoProcessor {
         _ = try await asset.load(.duration)
         let amount = min(max(intensity, 0), 1)
         let renderContext = context
+        let usesSoftwareRenderer = usesSoftwareRenderer
         let disparityProvider: (any CinematicDisparityMaskProviding)?
 #if canImport(Cinematic)
         let isCinematicAsset = backgroundOnly
@@ -3705,7 +3886,8 @@ actor CameraLUTVideoProcessor {
             let visionMask = depthMask == nil
                 ? CinematicBackgroundLUTRenderer.visionBackgroundMask(
                     for: request.sourceImage,
-                    quality: .balanced
+                    quality: .balanced,
+                    usesCPUOnly: usesSoftwareRenderer
                 )
                 : nil
             guard let mask = depthMask ?? visionMask,

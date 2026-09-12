@@ -394,6 +394,7 @@ struct CaptureCapability: Equatable, Sendable {
     var formats: [CameraFormat] = []
     var activeVideoDeviceID: String?
     var activeVideoResolution: CaptureVideoResolution?
+    var activePhotoResolution: CapturePhotoResolution?
     var activeVideoFrameRate: Double? = nil
     var hasFrontCamera = false
     var hasBackCamera = false

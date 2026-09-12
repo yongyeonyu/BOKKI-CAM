@@ -8,7 +8,11 @@ import Foundation
 actor CameraDenoisedVideoProcessor {
     private let renderer = CameraQualityRenderer()
     private let audioProcessor = AudioCompanionMovieProcessor()
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let context: CIContext
+
+    init(usesSoftwareRenderer: Bool = false) {
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+    }
 
     func process(
         sourceURL: URL,

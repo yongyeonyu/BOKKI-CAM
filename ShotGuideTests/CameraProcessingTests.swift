@@ -1577,15 +1577,26 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
     }
 
-    func testMCHDR91201CompositePreviewsShareDisplayP3ColorContract() {
+    func testMCT9120102CompositePreviewsMatchTheirSavedColorContracts() {
         let sdr = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
-        XCTAssertEqual(sdr.multiCamPreviewColorContract, sdr.multiPhotoPreviewColorContract)
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .displayP3SDR8Full)
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.output, .displayP3SDR8Full)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.input, sdr.colorContract.input)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
+        XCTAssertEqual(sdr.multiCamPreviewColorContract.output, .rec709SDR8Video)
+        XCTAssertEqual(sdr.multiPhotoPreviewColorContract.working, .displayP3SDR8Full)
+        XCTAssertEqual(sdr.multiPhotoPreviewColorContract.output, .displayP3SDR8Full)
+        XCTAssertNotEqual(sdr.multiCamPreviewColorContract.output, sdr.multiPhotoPreviewColorContract.output)
+        let hdr = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
+            transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
+        )
+        XCTAssertEqual(hdr.multiCamPreviewColorContract.input, hdr.colorContract.input)
+        XCTAssertEqual(hdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
+        XCTAssertEqual(hdr.multiCamPreviewColorContract.output, .rec709SDR8Video)
         XCTAssertEqual(
             MultiCamCaptureService.preferredVideoPixelFormats(forHDR: false),
             [
@@ -2283,8 +2294,8 @@ final class CameraProcessingTests: XCTestCase {
         let frontWAV = rootURL.appendingPathComponent("front.wav")
         let backWAV = rootURL.appendingPathComponent("back.wav")
         let outputURL = rootURL.appendingPathComponent("final-mix-white.mov")
-        try makeWAV(at: frontWAV, duration: 0.2)
-        try makeWAV(at: backWAV, duration: 0.2)
+        try makeWAV(at: frontWAV, duration: 0.6)
+        try makeWAV(at: backWAV, duration: 0.6)
 
         let renderedURL = try await AudioCompanionMovieProcessor().processFinalMix(
             sources: [
@@ -2316,6 +2327,7 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(stream.mFormatID, kAudioFormatLinearPCM)
         XCTAssertEqual(stream.mBitsPerChannel, 24)
         let loadedDuration = try await asset.load(.duration)
+        XCTAssertEqual(loadedDuration.seconds, 0.6, accuracy: 0.02)
         let timeline = try await MediaTrackReadback.validateAudio(
             at: renderedURL,
             expectedDurationSeconds: loadedDuration.seconds,
@@ -3226,5 +3238,100 @@ final class CameraProcessingTests: XCTestCase {
             colorSpace: colorSpace
         )
         return bytes
+    }
+
+    func testCAMFIX9140AudioCompanionRendersWrappedFilenamesAndDescription() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideCAMFIX9140-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let displayLines = [
+            "Back Camera 2026-09-13 \(String(repeating: "actual-capture-segment ", count: 12))take.mov",
+            "Front Camera 2026-09-13 \(String(repeating: "actual-capture-segment ", count: 12))Cafe\u{301}-take.mov",
+            "Front Microphone / 이 녹음은 합성으로 생성되었습니다."
+        ]
+
+        for (index, gray) in [CGFloat(0), CGFloat(1)].enumerated() {
+            let wavURL = rootURL.appendingPathComponent("microphone-\(index).wav")
+            try makeWAV(at: wavURL, duration: 0.2)
+            let renderedURL: URL
+            if gray == 0 {
+                let result = try await AudioCompanionMovieProcessor().process(
+                    wavURL: wavURL,
+                    displayLines: displayLines,
+                    metadataSnapshot: nil
+                )
+                renderedURL = result.movieURL
+            } else {
+                renderedURL = try await AudioCompanionMovieProcessor().processFinalMix(
+                    sources: [
+                        DualCaptureAudioOutputSource(
+                            routeID: "front",
+                            role: .frontCamera,
+                            sourceURL: wavURL
+                        )
+                    ],
+                    outputURL: rootURL.appendingPathComponent("final-mix-white-\(index).mov"),
+                    displayLines: displayLines
+                )
+            }
+            let asset = AVURLAsset(url: renderedURL)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            let videoTrack = try XCTUnwrap(videoTracks.first)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(
+                track: videoTrack,
+                outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+            )
+            reader.add(output)
+            XCTAssertTrue(reader.startReading())
+            let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+            let pixelBuffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+            XCTAssertEqual(CVPixelBufferGetWidth(pixelBuffer), 1_280)
+            XCTAssertEqual(CVPixelBufferGetHeight(pixelBuffer), 720)
+
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+                .assumingMemoryBound(to: UInt8.self)
+            let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            let corner = base.advanced(by: 16 * rowBytes + 16 * 4)
+            if gray == 0 {
+                XCTAssertLessThan(corner[0], 8)
+                XCTAssertLessThan(corner[1], 8)
+                XCTAssertLessThan(corner[2], 8)
+            } else {
+                XCTAssertGreaterThan(corner[0], 240)
+                XCTAssertGreaterThan(corner[1], 240)
+                XCTAssertGreaterThan(corner[2], 240)
+            }
+
+            var inkBandCount = 0
+            var inInkBand = false
+            for y in 80..<640 {
+                var inkPixelCount = 0
+                for x in stride(from: 80, to: 1_200, by: 4) {
+                    let pixel = base.advanced(by: y * rowBytes + x * 4)
+                    let luma = (Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3
+                    if gray == 0 ? luma > 160 : luma < 160 {
+                        inkPixelCount += 1
+                    }
+                }
+                let hasInk = inkPixelCount >= 2
+                if hasInk && !inInkBand {
+                    inkBandCount += 1
+                }
+                inInkBand = hasInk
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+
+            XCTAssertGreaterThanOrEqual(
+                inkBandCount,
+                5,
+                "두 롱 파일명이 줄바꿈되고 설명 문구까지 렌더되어야 합니다. gray=\(gray)"
+            )
+        }
     }
 }

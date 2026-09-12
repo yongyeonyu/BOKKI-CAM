@@ -642,6 +642,12 @@ actor CameraCaptureService {
         guard capability != .unavailable else { return capability }
         var result = capability
         result.supportsRAW = photoOutput.isAppleProRAWSupported
+        let photoDimensions = photoOutput.maxPhotoDimensions
+        if photoDimensions.width > 0, photoDimensions.height > 0 {
+            result.activePhotoResolution = CapturePhotoResolution(
+                width: Int(photoDimensions.width), height: Int(photoDimensions.height)
+            )
+        }
         if let activeDevice = currentVideoInput?.device {
             let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
             result.activeVideoDeviceID = activeDevice.uniqueID
@@ -1011,6 +1017,21 @@ actor CameraCaptureService {
             results.append(result)
         }
         return results
+    }
+
+    func saveRecoveredPhotoOriginal(
+        _ result: CaptureResult,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> Bool {
+        guard let data = result.photoPayload?.imageData ?? result.data else {
+            throw CaptureError.saveFailed("복구할 사진 원본이 없습니다.")
+        }
+        return try await savePhotoToLibrary(
+            data,
+            pairedVideoURL: result.pairedVideoURL,
+            isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+            metadataSnapshot: metadataSnapshot
+        )
     }
 
     func saveProcessedPhoto(
@@ -1647,7 +1668,7 @@ actor CameraCaptureService {
         lifecycle = .recording
     }
 
-    func stopRecording() async throws -> CaptureResult {
+    func stopRecording(deferPostProcessing: Bool = false) async throws -> CaptureResult {
         if let recorder = timeLapseRecorder,
            let settings = recordingSettings,
            settings.mode == .timeLapse {
@@ -1747,7 +1768,7 @@ actor CameraCaptureService {
             }
         }
         do {
-            if result.mode == .slowMotion {
+            if result.mode == .slowMotion, !deferPostProcessing {
                 result = try await retimedVideoResult(result)
             }
             if result.mode == .cinematic {

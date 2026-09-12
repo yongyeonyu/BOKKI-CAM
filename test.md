@@ -1,3 +1,29 @@
+## 2026-09-12 MCSAV91204 — Multi Camera 저장 지연 수정·리팩토링·리뷰
+
+- 최신 iCloud 90907 로그의 동일 저장 흐름은 `multicam_recording_finished`(05:32:20, append drain 0.026 ms) 뒤 `clearscene_final_mix_rendered`(05:32:41, 664,051 frames)까지 약 21초, 6개 Photos 자산 저장 완료까지 추가 약 2초가 걸렸다. writer append 정리가 아니라 10 ms PCM block마다 파일을 쓰는 ClearScene 동반 오디오 생성과 자산별 PhotoKit 트랜잭션이 주 병목이었다.
+- 일반 Multi Camera Equal Split/Custom의 Photos 저장은 원본 영상들을 먼저 저장하고 ClearScene·미사용 마이크 동반 MOV는 기존 durable journal을 통해 저장 완료 UI 뒤 백그라운드 처리한다. Creator/PiP·reliability soak·열/백그라운드 복구 계약은 기존 동기/보존 경로를 유지하며 `HW only` 기본값과 명시적 `SW + HW` 선택은 변경하지 않았다.
+- ClearScene 출력은 480-frame 알고리즘 block을 유지하되 24,000-frame(0.5초) 단위로 파일 쓰기를 합쳤다. 위 664,051-frame 사례 기준 write 호출은 약 1,384회에서 28회로 줄며, 정확한 입력 배열의 불필요한 복사도 제거했다. 앞/뒤 독립 영상 finalize는 병렬화하고 단계별 elapsed 진단을 추가했다.
+- PhotoKit은 권한 요청·기존 자산 조회를 작업당 한 번 수행하고 video/audio별 batch transaction으로 저장한다. batch 실패 시 자산별 fallback과 매 성공 후 journal 갱신을 유지해 부분 성공·앱 종료·foreground retry에서 원본 유실이나 중복 저장이 생기지 않도록 했다.
+- `build/validation/MCSAV91204/focused-r2.xcresult`: Simulator **14 passed / 0 failed / 0 skipped**, xcodebuild exit `0`; 0.6초 ClearScene 입력으로 0.5초 batch 경계와 잔여 frame 보존까지 확인했다.
+- `build/validation/MCSAV91204/regression-r1.xcresult`: 모델·미디어 처리 전체 **235 passed / 0 failed / 2 device-only skipped**, result `Passed`. `build-r1.xcresult` 앱 build exit `0`, `git diff --check` 통과. AVFoundation export의 기존 QoS runtime warning 5건은 남아 있다.
+- iPhone 14 Pro가 현재 `unavailable`이므로 실제 Multi Camera 녹화 종료→원본 Photos 노출 시간, 백그라운드 동반 자산 완결·중복 없음 및 새 timing iCloud readback은 별도 실기기 게이트다. 이번 요청에는 commit/push와 TestFlight 업로드를 포함하지 않았다.
+
+## 2026-09-12 FLWID91202 — 커스텀 레이아웃 플로팅 위젯
+
+- 원인: 커스텀 레이아웃 변경 버튼이 `Spacer`와 하단 고정 padding으로만 배치돼 드래그 위치 상태가 없었고, 위치 저장·복원 경로도 없었다. 라벨은 명시적 전경색이 없어 영상 위에서 어두운 색으로 보일 수 있었다.
+- 수정: 버튼을 전체 카메라 surface 위의 floating overlay로 전환하고, 드래그 좌표를 화면 경계·하단 촬영 컨트롤 위로 제한했다. `@AppStorage`에 normalized X/Y를 저장해 앱 재실행 후 복원하며, 라벨 전경색은 흰색으로 고정했다. 기존 popover 항목·녹화 중 disabled·다른 HUD 동작은 유지했다.
+- `build/validation/FLWID91202/widget-tests-r3.xcresult`: Simulator **2 executed / 2 passed / 0 failed / 0 skipped**, xcodebuild exit `0`. 드래그 후 좌표 변경·앱 재실행 위치 복원과 Multi Camera `Reset/Edit/Done/Use Preset` 메뉴 터치를 확인했다.
+- iPhone 14 Pro는 현재 `unavailable`이라 실기기 드래그·렌더링 및 TestFlight 설치/실행은 별도 게이트다.
+
+## 2026-09-12 MCT9120102 — MultiCam/Creator preview 색상 추가 튜닝
+
+- 원인: MultiCam/Creator custom LUT preview가 저장 SDR 비디오의 Rec.709/video-range가 아닌 Display-P3/full-range로 출력되고, Metal surface 색공간이 HDR 상태 변경 때만 갱신돼 preview와 저장 결과의 range/gamma 계약이 달랐다. MultiPhoto는 사진 저장 계약인 Display-P3/full-range가 정상 기준이다.
+- 수정: MultiCam/Creator의 LUT working/output을 Rec.709/video-range로 맞추고, 렌더 시점의 현재 output `CGColorSpace`를 `CAMetalLayer`와 `CIContext`에 함께 적용했다. HDR 입력 tone-map, MultiPhoto P3/full-range, `HW only` 기본값 및 명시적 `SW + HW` 계약은 유지했다. 임의 밝기·채도 보정은 추가하지 않았다.
+- `build/validation/MCT9120102/color-r1.xcresult`: **1 executed / 1 passed / 0 failed / 0 skipped**, xcodebuild exit `0`.
+- `build/validation/MCT9120102/color-r2.xcresult`: **4 executed / 4 passed / 0 failed / 0 skipped**, xcodebuild exit `0`. 대상은 LUT Metal 기본 색공간, 실제 LUT 프레임 색상, 저장 derivative 픽셀, 충돌 색공간 태그 우선순위다.
+- `build/validation/MCT9120102/color-r3.xcresult`: **1 executed / 1 passed / 0 failed / 0 skipped**, xcodebuild exit `0`; SDR/HDR composite contract 회귀를 재확인했다.
+- iPhone 14 Pro는 현재 `unavailable`이다. 실기기 동일 장면 preview·저장 파일·Photos/iCloud 색상 readback, TestFlight 설치·실행·터치·렌더링은 별도 미완료 게이트다. 이번 요청에서 commit/push와 TestFlight 업로드는 하지 않았다.
+
 ## 2026-09-12 CRF9120101 — 다방면 코드리뷰·수정
 
 - 리뷰 범위: 색공간/HDR/LUT 입력·출력 계약, preview 렌더 수명주기, 복합 모드 메뉴 hit-test·disabled 상태, HUD 드래그 상태 노출·레이아웃 경계, 패키지 경계와 회귀 테스트를 확인했다.
@@ -975,3 +1001,15 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - ASC build `04926e88-d917-44b6-8446-ff99e58a0e73` is **90906 / VALID / APP_STORE_ELIGIBLE** after processing. Upload evidence: `build/validation/TFPUSH0910/export-upload.log`; ASC processing response: `build/validation/TFPUSH0910/asc-build-90906.json`.
 - `ShotGuide Internal` association returned **204**. Group API readback `build/validation/TFPUSH0910/asc-group-builds-90906.json` shows **79** builds including `90906 VALID / APP_STORE_ELIGIBLE`. Tester API readback `build/validation/TFPUSH0910/asc-testers-90906.json` shows **1** internal tester in `INSTALLED` state; the tester's current-build endpoint returned zero build records, so 90906 TestFlight-client installation is not claimed.
 - Chrome App Store Connect was opened at the correct ShotGuide TestFlight URL, but the page remains at Apple sign-in with passkey approval pending; the browser group/build/tester screen readback is therefore still open. The connected iPhone 14 Pro remains unavailable, so 90906 client launch, touch/render, physical color comparison, and current iCloud readback are not claimed.
+# CAMTUNE913 — 2026-09-13 통합 구현 검증 (진행 중)
+
+- 승인: 자연스러운 색감/화질, 실제 Photos 원본 파일명 흑백 영상 표시, 원본 우선 저장과 유휴 후처리, 전체 temp.md 검토·테스트·배포. 장시간/열화 검증의 이전 보류는 해제됐다.
+- 통합 빌드 r1–r7은 worker/API/타입 추론 오류로 XCTest 본문 전 실패했으며 수정했다. `models-r8.xcresult` 최종 집계는 247건 중 245 성공·2 skip·실패 0이다. 병렬 Simulator clone 실행 오류가 함께 기록돼 r9 단일 실행으로 재검증했다.
+- `models-r9.xcresult` / `models-r9.log`: 247건 실행·245 성공·2 skip·실패 0, **exit 0 / TEST SUCCEEDED**. skip은 demo host 인수가 필요한 PHLUT 전환 테스트 1건과 실제 iPhone 4K60 capability 테스트 1건이다. Photos 실제 파일명/한글 문구 흑백 MOV 렌더링, LUT/색상 계약, 원본+LUT 영속 저장, soak 설정 격리 회귀를 포함한다.
+- 2026-09-13 기기 조회: iPhone 14 Pro와 iPad Pro 모두 `unavailable`. 센서·동일 프레임 색감·저장 속도·600초/5회·발열·잠금 중 BGProcessingTask 실행·TestFlight-client 검증은 미완료다.
+- Chrome App Store Connect는 로그인 화면이며 사용자에게 로그인 요청했다. 새 빌드의 Internal 그룹/테스터 화면은 아직 확인하지 않았다.
+- temp.md 감사: UI/모드/센서/Creator 관련 이전 구현은 실기기 게이트를 유지한다. RESOUT0910의 active video resolution/Portrait max-photo readback과 THMPRE0908의 설정 저장 격리는 이번 소스 수정 및 재검증 대상이다.
+- 최종 리뷰: single/MultiPhoto가 lifecycle 세대 확인 전에 원본 journal을 저장하도록 변경하고, 취소된 capture task에서도 enqueue를 완료한다. enqueue 실패 시 기존 native Photos pending-store 경로로 원본(단일 Live Photo의 paired video 포함)을 복구한다. 취소 상태에서 원본/LUT 영속 저장 회귀를 추가했다. 이번 승인인 원본 즉시 저장+유휴 처리본 추가 정책이 과거 `processedOnly`보다 우선하며, 로컬/Photos 원본을 삭제하지 않는다.
+- UI r1은 5건 중 4 성공·1 실패(exit65): 기존 rail 테스트가 MultiCam에서 의도적으로 숨긴 lensStrip을 요구했다. r2는 3 성공·2 실패: DualAspect의 MultiCam 표시 alias와 직전 테스트에서 복원된 위젯을 같은 목적지로 drag하는 fixture 문제가 추가 확인돼 수정했다. 실제 버튼 좌표 일치와 20pt 이상 이동/재실행 위치 복원 판정은 유지한다. r3 재검증 예정.
+- 최종 소스 모델/처리 회귀 `models-r11.xcresult`: **247 실행·245 성공·2 skip·실패 0, exit0**. 원본 복구 시 Live Photo paired video와 Apple photoProxy resource type도 유지한다. 미사용 변수 및 잘못된 EDR API 사용을 정리하고 현재 windowScene의 EDR capability를 사용한다.
+- 최종 UI `ui-r3.xcresult`: **5 실행·5 성공·실패/skip 0, exit0**. 모든 demo 모드 하단 버튼 좌표, 통합 레이아웃/센서 메뉴, 플로팅 위젯 이동·재실행 위치 복원, Creator 메뉴, 다섯 MultiPhoto 레이아웃의 센서 메뉴를 확인했다. 앞선 fixture 실패 기록은 보존한다.

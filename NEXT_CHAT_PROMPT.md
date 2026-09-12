@@ -1,4 +1,18 @@
-# ShotGuide 새 채팅 인계 — HAND0910A1
+# ShotGuide 새 채팅 인계 — CAMTUNE913
+
+갱신: 2026-09-13 KST. 이 절이 아래 9/10 보관 기록보다 우선한다.
+
+- 사용자 승인: 원본 우선 저장, 촬영 시점 LUT/레이아웃 snapshot, 유휴 BGProcessingTask 후처리, 실제 Photos 원본 파일명 흑백 MOV 표시, 자연스러운 색상 계약, temp.md 전체 실행·리뷰·main push·TestFlight. 600초/5회/발열 검증의 과거 보류는 해제됐다.
+- 원본 journal을 UI 세대 정리보다 먼저 저장하며, 취소된 촬영 작업에서도 원본 저장을 마친다. 큐 저장 실패는 기존 native Photos pending-store 경로로 복구한다. 배터리 유휴 처리는 허용하고 저전력/심한 발열은 보류한다. 실행 시점은 iOS가 정한다.
+- 현재 후보 빌드 90909. 배포 확정 상태와 소스 커밋은 `test.md`의 CAMTUNE913 최종 기록 및 Git/ASC에서 확인한다. 아래 90902 기록을 현재 빌드로 사용하지 않는다.
+- `build/validation/CAMTUNE913/models-r11.xcresult`: 247건 중 245 성공·2 skip·실패 0, exit0. 취소 상태 원본/LUT 저장 회귀 포함. UI 최종 결과는 `test.md`에서 확인한다.
+- iPhone14Pro/iPadPro unavailable: 실기기 색감·저장 시간·Photos 복구·잠금 중 유휴 합성·600초/5회/발열·TestFlight-client 검증은 남아 있다. 모델 테스트로 이를 완료 처리하지 않는다.
+- Chrome App Store Connect 연결 복구, ShotGuide Internal 화면 접근 가능. 최종 빌드/테스터 readback 결과는 `test.md`에서 확인한다.
+- main 단일 워크트리, Luna 병렬, SOL 금지, 공유 `/tmp/.taption-build.lock` 준수. 원본/실패 staging/검증 로그/xcresult/archive 보존. 미완료 항목은 `temp.md`, 검증 이력은 `test.md`.
+
+---
+
+## 2026-09-10 보관 기록 — HAND0910A1 (현재 상태 아님)
 
 갱신: 2026-09-10 KST. 아래 내용을 새 채팅에 전달하세요.
 

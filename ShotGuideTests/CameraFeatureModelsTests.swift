@@ -2704,6 +2704,69 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(firstName.hasSuffix("-front.mov"))
     }
 
+    func testMultiCamAudioOutputsDeferOnlyWhenPrimarySaveCanCompleteIndependently() {
+        XCTAssertTrue(CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+            recordingMode: .dualCapture,
+            wantsPhotoLibrarySave: true,
+            prioritizesDurableSave: false,
+            usesPictureInPicture: false,
+            reliabilitySoakRequested: false,
+            deliveredAudioRouteCount: 3
+        ))
+        for excluded in [
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .creator,
+                wantsPhotoLibrarySave: true,
+                prioritizesDurableSave: false,
+                usesPictureInPicture: false,
+                reliabilitySoakRequested: false,
+                deliveredAudioRouteCount: 3
+            ),
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .dualCapture,
+                wantsPhotoLibrarySave: false,
+                prioritizesDurableSave: false,
+                usesPictureInPicture: false,
+                reliabilitySoakRequested: false,
+                deliveredAudioRouteCount: 3
+            ),
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .dualCapture,
+                wantsPhotoLibrarySave: true,
+                prioritizesDurableSave: true,
+                usesPictureInPicture: false,
+                reliabilitySoakRequested: false,
+                deliveredAudioRouteCount: 3
+            ),
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .dualCapture,
+                wantsPhotoLibrarySave: true,
+                prioritizesDurableSave: false,
+                usesPictureInPicture: true,
+                reliabilitySoakRequested: false,
+                deliveredAudioRouteCount: 3
+            ),
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .dualCapture,
+                wantsPhotoLibrarySave: true,
+                prioritizesDurableSave: false,
+                usesPictureInPicture: false,
+                reliabilitySoakRequested: true,
+                deliveredAudioRouteCount: 3
+            ),
+            CameraCaptureController.shouldDeferMultiCamAudioOutputs(
+                recordingMode: .dualCapture,
+                wantsPhotoLibrarySave: true,
+                prioritizesDurableSave: false,
+                usesPictureInPicture: false,
+                reliabilitySoakRequested: false,
+                deliveredAudioRouteCount: 0
+            )
+        ] {
+            XCTAssertFalse(excluded)
+        }
+    }
+
     func testDualAspectLensConfigurationRequiresTwoDistinctLenses() {
         XCTAssertFalse(DualAspectLensConfiguration().usesIndependentLenses)
         XCTAssertFalse(
@@ -4372,5 +4435,180 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(report.appliedConfiguration?.fallbackReasons.contains {
             $0.contains("shared source lens fallback")
         } == true)
+    }
+
+    func testLUTPreviewColorPlanKeepsMultiCamRec709ScopedToMultiCam() {
+        let profile = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            transferFunction: AVVideoTransferFunction_ITU_R_709_2,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
+        )
+
+        let multiCam = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: true,
+            supportsExtendedDynamicRangeContent: false
+        )
+        XCTAssertEqual(multiCam.colorContract.output, .rec709SDR8Video)
+        XCTAssertFalse(multiCam.usesExtendedDynamicRangeContent)
+
+        let singleCamera = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: false,
+            supportsExtendedDynamicRangeContent: false
+        )
+        XCTAssertEqual(singleCamera.colorContract.working, .displayP3SDR8Full)
+        XCTAssertEqual(singleCamera.colorContract.output, .displayP3SDR8Full)
+        XCTAssertFalse(singleCamera.toneMapHDRInput)
+        XCTAssertFalse(singleCamera.usesExtendedDynamicRangeContent)
+    }
+
+    func testLUTPreviewHDRDisplayPlanUsesEDROrExplicitSDRToneMap() throws {
+        let profile = CameraVideoColorProfile.resolve(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
+            transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
+            yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
+        )
+
+        let edr = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: false,
+            supportsExtendedDynamicRangeContent: true
+        )
+        XCTAssertEqual(edr.colorContract.output, profile.colorContract.output)
+        XCTAssertTrue(edr.usesExtendedDynamicRangeContent)
+        XCTAssertFalse(edr.toneMapHDRInput)
+
+        let sdr = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: false,
+            supportsExtendedDynamicRangeContent: false
+        )
+        XCTAssertEqual(sdr.colorContract.output, .displayP3SDR8Full)
+        XCTAssertFalse(sdr.usesExtendedDynamicRangeContent)
+        XCTAssertTrue(sdr.toneMapHDRInput)
+
+        let displayColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let fallbackHDRColorSpace = try XCTUnwrap(
+            CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+        )
+        XCTAssertEqual(
+            LUTCameraPreviewView.renderColorSpace(
+                for: sdr,
+                displayColorSpace: displayColorSpace,
+                hdrColorSpace: fallbackHDRColorSpace
+            ).name,
+            CGColorSpace.displayP3
+        )
+        let expectedHDRColorSpace = try CameraLUTRenderer().colorSpace(for: edr.colorContract.output)
+        XCTAssertEqual(
+            LUTCameraPreviewView.renderColorSpace(
+                for: edr,
+                displayColorSpace: displayColorSpace,
+                hdrColorSpace: fallbackHDRColorSpace
+            ).name,
+            expectedHDRColorSpace.name
+        )
+    }
+
+    @MainActor
+    func testLUTPreviewHDRDisplayMappingRendersSDRAndEDROutputs() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                4,
+                4,
+                kCVPixelFormatType_32BGRA,
+                nil,
+                &buffer
+            ),
+            kCVReturnSuccess
+        )
+        let pixels = try XCTUnwrap(buffer)
+        CVBufferSetAttachment(
+            pixels,
+            kCVImageBufferColorPrimariesKey,
+            AVVideoColorPrimaries_ITU_R_2020 as CFString,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            pixels,
+            kCVImageBufferTransferFunctionKey,
+            AVVideoTransferFunction_ITU_R_2100_HLG as CFString,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            pixels,
+            kCVImageBufferYCbCrMatrixKey,
+            AVVideoYCbCrMatrix_ITU_R_2020 as CFString,
+            .shouldPropagate
+        )
+        CVPixelBufferLockBaseAddress(pixels, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(pixels) {
+            let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(pixels)
+            for row in 0..<4 {
+                for column in 0..<4 {
+                    let offset = row * bytesPerRow + column * 4
+                    bytes[offset] = 32
+                    bytes[offset + 1] = 96
+                    bytes[offset + 2] = 192
+                    bytes[offset + 3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+
+        let profile = CameraVideoColorProfile.read(from: pixels)
+        let edrPlan = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: false,
+            supportsExtendedDynamicRangeContent: true
+        )
+        let sdrPlan = LUTCameraPreviewView.previewColorPlan(
+            profile: profile,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: false,
+            supportsExtendedDynamicRangeContent: false
+        )
+        let edrImage = LUTCameraPreviewView.previewImage(
+            from: pixels,
+            profile: profile,
+            toneMapHDRInput: edrPlan.toneMapHDRInput
+        )
+        let sdrImage = LUTCameraPreviewView.previewImage(
+            from: pixels,
+            profile: profile,
+            toneMapHDRInput: sdrPlan.toneMapHDRInput
+        )
+        let context = CIContext()
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let displayColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let sdrOutput = try XCTUnwrap(
+            context.createCGImage(
+                sdrImage,
+                from: bounds,
+                format: .RGBA8,
+                colorSpace: displayColorSpace
+            )
+        )
+        XCTAssertEqual(sdrOutput.colorSpace?.name, CGColorSpace.displayP3)
+
+        let hdrColorSpace = try CameraLUTRenderer().colorSpace(for: edrPlan.colorContract.output)
+        let edrOutput = try XCTUnwrap(
+            context.createCGImage(
+                edrImage,
+                from: bounds,
+                format: .RGBAh,
+                colorSpace: hdrColorSpace
+            )
+        )
+        XCTAssertEqual(edrOutput.colorSpace?.name, hdrColorSpace.name)
     }
 }

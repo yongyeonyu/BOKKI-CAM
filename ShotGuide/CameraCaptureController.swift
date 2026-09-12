@@ -594,6 +594,26 @@ struct SensorRAWReview {
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
 final class CameraCaptureController: ObservableObject {
+    nonisolated static func shouldPersistCapturePreferences(arguments: [String]) -> Bool {
+        CameraReliabilitySoakProfile.requested(arguments: arguments) == nil
+    }
+
+    nonisolated static func shouldDeferMultiCamAudioOutputs(
+        recordingMode: CameraMode,
+        wantsPhotoLibrarySave: Bool,
+        prioritizesDurableSave: Bool,
+        usesPictureInPicture: Bool,
+        reliabilitySoakRequested: Bool,
+        deliveredAudioRouteCount: Int
+    ) -> Bool {
+        recordingMode == .dualCapture
+            && wantsPhotoLibrarySave
+            && !prioritizesDurableSave
+            && !usesPictureInPicture
+            && !reliabilitySoakRequested
+            && deliveredAudioRouteCount > 0
+    }
+
     nonisolated static let multiPhotoProductionRoles: [MultiCameraRole] = [
         .backUltraWide,
         .backWide,
@@ -815,12 +835,20 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
     @Published var selectedLUTIdentifier: String = "identity" {
         didSet {
+            guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
+                refreshPreviewFrameDeliveryAfterControlChange()
+                return
+            }
             UserDefaults.standard.set(selectedLUTIdentifier, forKey: "camera.lut.identifier")
             refreshPreviewFrameDeliveryAfterControlChange()
         }
     }
     @Published var lutIntensity: Double = 1 {
         didSet {
+            guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
+                refreshPreviewFrameDeliveryAfterControlChange()
+                return
+            }
             UserDefaults.standard.set(lutIntensity, forKey: "camera.lut.intensity")
             refreshPreviewFrameDeliveryAfterControlChange()
         }
@@ -1039,6 +1067,8 @@ final class CameraCaptureController: ObservableObject {
     private var recordingLUTSnapshot: CameraLUTSelectionSnapshot?
     private var recordingOutputStoragePolicySnapshot: CaptureOutputStoragePolicy?
     private var recordingRideHUDStyleSnapshot: RideHUDStyle?
+    private var recordingRideHUDLayoutSnapshot: RideHUDVideoLayout?
+    private var recordingRideMeasurementSnapshot: RideMeasurementSystem?
     private var recordingRideHUDDerivedOutputSnapshot: RideHUDDerivedOutputPolicy?
     private var latestMultiPhotoPreviewPlanSequence: UInt64 = 0
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
@@ -3416,11 +3446,52 @@ final class CameraCaptureController: ObservableObject {
                     settings: request,
                     metadataSnapshot: metadataSnapshot
                 )
-                guard captureTaskGeneration == captureGeneration else { return }
-                captureOrientationState = nil
-                updateVideoRotation()
                 var result = nativeResult
-                if let data = nativeResult.data,
+                if shouldSaveFinalPhoto, request.photoCodec != .raw,
+                   let item = selectedPhotoLUT {
+                    let takeID: String
+                    do {
+                        takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+                            nativeResult: nativeResult,
+                            lutCube: item.cube,
+                            intensity: colorEffectSnapshot.intensity,
+                            codec: request.photoCodec,
+                            backgroundOnly: Self.usesBackgroundOnlyPhotoLUT(for: request.mode),
+                            metadataSnapshot: metadataSnapshot
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
+                        let service = captureService
+                        _ = try await Task {
+                            try await service.saveRecoveredPhotoOriginal(
+                                nativeResult, metadataSnapshot: metadataSnapshot
+                            )
+                        }.value
+                        throw error
+                    }
+                    CaptureIdleScheduler.schedule()
+                    var identifiers: [String] = []
+                    let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    if authorization == .authorized || authorization == .limited {
+                        do {
+                            identifiers = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
+                        } catch {
+                            CameraDiagnostics.shared.record(error: error, event: "photo_original_save_pending")
+                        }
+                    }
+                    result = CaptureResult(
+                        kind: nativeResult.kind, data: nativeResult.data,
+                        fileURL: nativeResult.fileURL, pairedVideoURL: nativeResult.pairedVideoURL,
+                        mode: nativeResult.mode, capturedAt: nativeResult.capturedAt,
+                        metadata: nativeResult.metadata.merging([
+                            "processingState": "waiting_for_device_idle",
+                            "processingJobID": takeID,
+                            "nativeOriginalPreserved": "true"
+                        ]) { _, new in new },
+                        photoPayload: nativeResult.photoPayload,
+                        savedToPhotos: !identifiers.isEmpty
+                    )
+                } else if let data = nativeResult.data,
                    request.photoCodec != .raw,
                    let item = selectedPhotoLUT {
                     var nativeOriginalSaved = false
@@ -3548,6 +3619,8 @@ final class CameraCaptureController: ObservableObject {
                     }
                 }
                 guard captureTaskGeneration == captureGeneration else { return }
+                captureOrientationState = nil
+                updateVideoRotation()
                 recentResult = result
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
@@ -3621,6 +3694,7 @@ final class CameraCaptureController: ObservableObject {
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let colorEffectLibrary = LUTLibrary(availableLUTs.map(\.cube))
+        let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
         refreshMultiPhotoSupportedResolutions()
         let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
@@ -3689,15 +3763,6 @@ final class CameraCaptureController: ObservableObject {
                 ) else {
                     throw CaptureError.captureFailed("후면 멀티사진 촬영 결과가 요청한 카메라 구성과 일치하지 않습니다.")
                 }
-                guard clearCaptureTask(if: captureGeneration) else { return }
-                captureOrientationState = nil
-                updateVideoRotation()
-                try validateMultiPhotoCapture(generation: generation)
-                multiPhotoProgress = MultiPhotoWorkProgress(
-                    stage: .capturing,
-                    completed: staged.take.assets.count,
-                    total: captureRoles.count
-                )
                 CameraDiagnostics.shared.record("multi_photo_originals_staged", fields: [
                     "take_id": staged.take.takeID,
                     "asset_count": String(staged.take.assets.count),
@@ -3707,7 +3772,56 @@ final class CameraCaptureController: ObservableObject {
                     "bytes": String(staged.dataByAssetID.values.reduce(0) { $0 + $1.count })
                 ])
 
-                let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
+                if shouldSaveToPhotos {
+                    let takeID: String
+                    do {
+                        takeID = try await DeferredPhotoProcessing.shared.enqueue(
+                            staged: staged,
+                            lutConfiguration: lutConfiguration,
+                            lutLibrary: colorEffectLibrary,
+                            outputFormat: outputFormat,
+                            compositionRequest: compositionRequest,
+                            metadataSnapshot: metadataSnapshot
+                        )
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "multi_photo_enqueue_failed")
+                        let service = captureService
+                        try await Task {
+                            for asset in staged.take.assets {
+                                guard let data = staged.dataByAssetID[asset.id] else { continue }
+                                _ = try await service.saveRecoveredPhotoOriginal(
+                                    CaptureResult(kind: .photo, data: data, mode: .multiPhoto),
+                                    metadataSnapshot: metadataSnapshot
+                                )
+                            }
+                        }.value
+                        throw error
+                    }
+                    CaptureIdleScheduler.schedule()
+                    let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    if authorization == .authorized || authorization == .limited {
+                        do {
+                            _ = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
+                        } catch {
+                            CameraDiagnostics.shared.record(error: error, event: "multi_photo_original_save_pending")
+                        }
+                    }
+                    guard clearCaptureTask(if: captureGeneration) else { return }
+                    captureOrientationState = nil
+                    updateVideoRotation()
+                    try validateMultiPhotoCapture(generation: generation)
+                    multiPhotoCaptureReadbackValue = "state=waiting_for_device_idle;take_id=" + takeID
+                    countdown = nil
+                    multiPhotoProgress = nil
+                    isBusy = false
+                    photoLibrarySync.refresh()
+                    await restoreMultiPhotoPreviewIfNeeded(generation: generation)
+                    return
+                }
+                guard clearCaptureTask(if: captureGeneration) else { return }
+                captureOrientationState = nil
+                updateVideoRotation()
+                try validateMultiPhotoCapture(generation: generation)
                 let outputStoragePolicy = CaptureOutputStoragePolicy.processedOnly
                 let processingIdentity = beginMultiPhotoProcessing()
                 multiPhotoProcessingTaskIdentity = processingIdentity
@@ -4137,52 +4251,8 @@ final class CameraCaptureController: ObservableObject {
 
     private func resumePendingMultiPhotoProcessingIfNeeded() async {
         guard multiPhotoProcessingTask == nil else { return }
-        let generation = lifecycleGeneration
-        do {
-            guard let job = try await loadPendingMultiPhotoJob() else { return }
-            guard !Task.isCancelled,
-                  lifecycleGeneration == generation,
-                  multiPhotoProcessingTask == nil else { return }
-            try await recordMultiPhotoRecoveryAttempt(at: job.directory)
-            guard !Task.isCancelled,
-                  lifecycleGeneration == generation,
-                  multiPhotoProcessingTask == nil else { return }
-            let processingIdentity = beginMultiPhotoProcessing()
-            multiPhotoProcessingTaskIdentity = processingIdentity
-            isBusy = true
-            multiPhotoProgress = MultiPhotoWorkProgress(
-                stage: .processing,
-                completed: 0,
-                total: job.staged.take.assets.count
-            )
-            CameraDiagnostics.shared.record("multi_photo_processing_resumed", fields: [
-                "take_id": job.staged.take.takeID,
-                "asset_count": String(job.staged.take.assets.count),
-                "saved_count": String(job.photoLibraryIdentifiers.count)
-            ])
-            let loadedLibrary = LUTLibrary(availableLUTs.map(\.cube))
-            multiPhotoProcessingTask = Task { [weak self] in
-                await self?.finishMultiPhotoProcessing(
-                    job.staged,
-                    lutConfiguration: job.lutConfiguration,
-                    lutLibrary: loadedLibrary,
-                    outputFormat: job.outputFormat,
-                    compositionRequest: job.compositionRequest,
-                    saveToPhotos: job.saveToPhotos,
-                    outputStoragePolicy: job.outputStoragePolicy,
-                    metadataSnapshot: job.metadataSnapshot,
-                    existingStagingDirectory: job.directory,
-                    existingPhotoLibraryIdentifiers: job.photoLibraryIdentifiers,
-                    existingPhotoLibraryFailures: job.photoLibraryFailures,
-                    processingIdentity: processingIdentity
-                )
-            }
-        } catch {
-            CameraDiagnostics.shared.record(
-                error: error,
-                event: "multi_photo_resume_failed"
-            )
-        }
+        await DeferredPhotoProcessing.shared.savePendingOriginals()
+        CaptureIdleScheduler.schedule()
     }
 
     private func loadPendingMultiPhotoJob() async throws -> RecoveredMultiPhotoJob? {
@@ -6068,6 +6138,30 @@ final class CameraCaptureController: ObservableObject {
     ) async {
         let activeCapability = activeCapability ?? capability
         var didChange = false
+        if settings.mode == .portrait,
+           let applied = activeCapability.activePhotoResolution,
+           applied != settings.photoResolution {
+            let requested = settings.photoResolution
+            settings.photoResolution = applied
+            didChange = true
+            CameraDiagnostics.shared.record("portrait_resolution_controls_reconciled", fields: [
+                "requested_resolution": requested.rawValue,
+                "applied_resolution": applied.rawValue
+            ])
+        }
+        if [.video, .cinematic, .slowMotion, .timeLapse].contains(settings.mode),
+           let applied = activeCapability.activeVideoResolution,
+           !settings.videoResolution.isAutomatic,
+           applied != settings.videoResolution {
+            let requested = settings.videoResolution
+            settings.videoResolution = applied
+            didChange = true
+            CameraDiagnostics.shared.record("video_resolution_controls_reconciled", fields: [
+                "requested_resolution": requested.rawValue,
+                "applied_resolution": applied.rawValue,
+                "reason": "active_format_fallback"
+            ])
+        }
         if settings.mode.isPhotoMode,
            !activeCapability.supportedPhotoResolutions.isEmpty,
            !activeCapability.supportedPhotoResolutions.contains(settings.photoResolution),
@@ -6331,6 +6425,8 @@ final class CameraCaptureController: ObservableObject {
         recordingRideTelemetryTimeline = RideTelemetryTimeline()
         isRecordingRideTelemetry = recordsRideHUD
         recordingRideHUDStyleSnapshot = recordsRideHUD ? captureSettings.rideHUDStyle : nil
+        recordingRideHUDLayoutSnapshot = recordsRideHUD ? .current() : nil
+        recordingRideMeasurementSnapshot = recordsRideHUD ? .resolved() : nil
         recordingRideHUDDerivedOutputSnapshot = recordsRideHUD
             ? captureSettings.rideHUDDerivedOutput
             : nil
@@ -6344,7 +6440,6 @@ final class CameraCaptureController: ObservableObject {
         recordingLUTSnapshot = colorEffectSnapshot
         recordingOutputStoragePolicySnapshot = captureSettings.outputStoragePolicy
         let shouldDeferVideoSave = captureSettings.saveToPhotos
-            && (colorEffectSnapshot.usesCreativeEffect || captureSettings.mode == .dualAspect)
         if shouldDeferVideoSave { captureSettings.saveToPhotos = false }
         if captureSettings.videoCodec == .av1Experimental {
             captureSettings.videoCodec = .hevc
@@ -6431,6 +6526,9 @@ final class CameraCaptureController: ObservableObject {
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot
                     )
+                    if requestedSettings == nil {
+                        await reconcileSingleCaptureSettings(using: await captureService.currentCapability())
+                    }
                 }
                 try Task.checkCancellation()
                 guard isLifecycleActive, lifecycleGeneration == generation else {
@@ -6570,6 +6668,10 @@ final class CameraCaptureController: ObservableObject {
         recordingOutputStoragePolicySnapshot = nil
         let rideHUDStyleSnapshot = recordingRideHUDStyleSnapshot
         recordingRideHUDStyleSnapshot = nil
+        let rideHUDLayoutSnapshot = recordingRideHUDLayoutSnapshot ?? .current()
+        recordingRideHUDLayoutSnapshot = nil
+        let rideMeasurementSnapshot = recordingRideMeasurementSnapshot ?? .resolved()
+        recordingRideMeasurementSnapshot = nil
         let rideHUDDerivedOutputSnapshot = recordingRideHUDDerivedOutputSnapshot
         recordingRideHUDDerivedOutputSnapshot = nil
         let rideTelemetryTimelineSnapshot = recordingRideTelemetryTimeline
@@ -6618,9 +6720,124 @@ final class CameraCaptureController: ObservableObject {
             var stagingDirectories = Set<URL>()
             var canDeleteStaging = true
             var backendRecordingStopped = false
+            var retryPendingOutputsAfterFinalization = false
             do {
                 var result: CaptureResult
-                if recordingMode == .dualAspect, usesIndependentDualAspect {
+                if wantsPhotoLibrarySave {
+                    let originals: [URL]
+                    let directory: URL
+                    var audioPlan: DualCaptureAudioRenderPlan?
+                    var commonStartSeconds = 0.0
+                    var captureFields: [String: String] = [:]
+                    if usesIndependentDualAspect {
+                        let take = try await dualAspectLensService.stopRecording()
+                        backendRecordingStopped = true
+                        originals = [take.backVideoURL, take.frontVideoURL]
+                        directory = take.frontVideoURL.deletingLastPathComponent()
+                        audioPlan = take.audioRenderPlan
+                        commonStartSeconds = take.manifest.commonStartSeconds
+                    } else if recordingMode.usesMultiCamSession {
+                        let take = try await multiCamService.stopRecording(
+                            validateReadback: requestedReliabilitySoakProfile != nil
+                                || captureReliabilityReadbackRequested
+                        )
+                        backendRecordingStopped = true
+                        originals = [take.backVideoURL, take.frontVideoURL]
+                        directory = take.frontVideoURL.deletingLastPathComponent()
+                        audioPlan = take.audioRenderPlan
+                        commonStartSeconds = take.manifest.commonStartSeconds
+                        refreshResourceHealth()
+                        if requestedReliabilitySoakProfile != nil {
+                            let applied = await multiCamService.currentVideoConfiguration()
+                            soakFields.merge(try reliabilitySoakReadbackFields(take: take, applied: applied)) {
+                                _, new in new
+                            }
+                            soakFields["staging_preserved"] = "true"
+                            soakFields["processing_state"] = "waiting_for_device_idle"
+                        }
+                    } else {
+                        let native = try await captureService.stopRecording(deferPostProcessing: true)
+                        backendRecordingStopped = true
+                        guard let source = native.fileURL else {
+                            throw CaptureError.saveFailed("녹화 원본 파일이 없습니다.")
+                        }
+                        let staged = try stageSingleVideoForDeferredSave(source, moveSource: true)
+                        originals = [staged.url]
+                        directory = staged.directory
+                        captureFields = native.metadata
+                    }
+                    stagingDirectories.insert(directory)
+                    canDeleteStaging = false
+                    let sharedPlan: PendingDualAspectProcessingPlan?
+                    if recordingMode == .dualAspect, !usesIndependentDualAspect,
+                       let configuration = dualAspectConfigurationSnapshot {
+                        sharedPlan = PendingDualAspectProcessingPlan(
+                            sourceURL: originals[0], configuration: configuration,
+                            rotationTimeline: dualAspectRotationTimelineSnapshot,
+                            commonEpoch: captureCommonEpoch,
+                            appliedConfiguration: recordingDualAspectAppliedConfiguration,
+                            lutIdentifier: colorEffectSnapshot.item?.id,
+                            lutIntensity: colorEffectSnapshot.intensity,
+                            outputStoragePolicy: .originalAndProcessed
+                        )
+                    } else {
+                        sharedPlan = nil
+                    }
+                    let hud: DeferredCaptureHUD?
+                    if rideHUDDerivedOutputSnapshot == .synchronizedHUD,
+                       let style = rideHUDStyleSnapshot,
+                       !rideTelemetryTimelineSnapshot.samples.isEmpty {
+                        hud = DeferredCaptureHUD(
+                            style: style, measurementSystem: rideMeasurementSnapshot,
+                            timeline: rideTelemetryTimelineSnapshot,
+                            commonStartSeconds: commonStartSeconds,
+                            layout: rideHUDLayoutSnapshot
+                        )
+                    } else { hud = nil }
+                    let job = DeferredCaptureJob(
+                        directory: directory, originalVideoURLs: originals,
+                        metadataSnapshot: metadataSnapshot,
+                        audioPlan: audioPlan,
+                        lutCube: colorEffectSnapshot.item?.cube,
+                        lutIntensity: colorEffectSnapshot.intensity,
+                        pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
+                            ? dualPreviewConfigurationSnapshot : nil,
+                        hud: hud,
+                        denoise: !recordingMode.usesMultiCamSession
+                            && recordingMode != .dualAspect && recordingMode != .timeLapse,
+                        dualAspectPlan: sharedPlan,
+                        lutBackgroundOnly: recordingMode == .cinematic,
+                        independentDualAspectConfiguration: usesIndependentDualAspect
+                            ? dualAspectConfigurationSnapshot : nil,
+                        slowMotion: recordingMode == .slowMotion
+                    )
+                    try await DeferredCaptureProcessing.shared.enqueue(job)
+                    var identifiers: [String] = []
+                    if !deferPhotoLibrarySave {
+                        let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                        if authorization == .authorized || authorization == .limited {
+                            do {
+                                identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+                            } catch {
+                                CameraDiagnostics.shared.record(error: error, event: "capture_original_save_pending")
+                            }
+                        }
+                    }
+                    CaptureIdleScheduler.schedule()
+                    captureFields["processingState"] = "waiting_for_device_idle"
+                    captureFields["processingJobID"] = job.id.uuidString
+                    captureFields["photoLibraryVideoIdentifiers"] = identifiers.joined(separator: ";")
+                    captureFields["nativeOriginalPreserved"] = "true"
+                    captureFields["frontVideoURL"] = originals.count > 1 ? originals[1].path : ""
+                    captureFields["backVideoURL"] = originals[0].path
+                    result = CaptureResult(
+                        kind: .video, fileURL: originals[0],
+                        pairedVideoURL: originals.count > 1 ? originals[1] : nil,
+                        mode: recordingMode, capturedAt: metadataSnapshot?.capturedAt ?? Date(),
+                        metadata: captureFields,
+                        savedToPhotos: identifiers.count == originals.count
+                    )
+                } else if recordingMode == .dualAspect, usesIndependentDualAspect {
                     let take = try await dualAspectLensService.stopRecording()
                     backendRecordingStopped = true
                     stagingDirectories.insert(take.frontVideoURL.deletingLastPathComponent())
@@ -7010,15 +7227,34 @@ final class CameraCaptureController: ObservableObject {
                     metadata["rideHUDDerivedAssetCount"] = rideHUDDerivedURL == nil ? "0" : "1"
 
                     let audioRenderPlan = take.audioRenderPlan
+                    let deferAudioOutputs = Self.shouldDeferMultiCamAudioOutputs(
+                        recordingMode: recordingMode,
+                        wantsPhotoLibrarySave: wantsPhotoLibrarySave,
+                        prioritizesDurableSave: prioritizeDurableSave,
+                        usesPictureInPicture: dualPreviewConfigurationSnapshot?.mode
+                            == .pictureInPicture,
+                        reliabilitySoakRequested: requestedReliabilitySoakProfile != nil,
+                        deliveredAudioRouteCount: audioRenderPlan.deliveredRouteIDs.count
+                    )
                     let audioRender: DualCaptureAudioRenderResult
-                    if prioritizeDurableSave, !audioRenderPlan.deliveredRouteIDs.isEmpty {
+                    if (prioritizeDurableSave || deferAudioOutputs),
+                       !audioRenderPlan.deliveredRouteIDs.isEmpty {
+                        let reason = prioritizeDurableSave
+                            ? "thermal_or_background"
+                            : "background_save"
                         audioRender = DualCaptureAudioRenderResult(
                             unusedCompanionsByRouteID: [:],
                             finalMixRouteIDs: [],
                             finalMixMovieURL: nil,
-                            failures: ["deferred": "thermal_or_background"]
+                            failures: ["deferred": reason]
                         )
                         canDeleteStaging = false
+                        retryPendingOutputsAfterFinalization = deferAudioOutputs
+                        metadata["audioOutputsDeferred"] = reason
+                        CameraDiagnostics.shared.record("multicam_audio_outputs_deferred", fields: [
+                            "reason": reason,
+                            "route_count": String(audioRenderPlan.deliveredRouteIDs.count)
+                        ])
                     } else {
                         audioRender = await makeDualCaptureAudioOutputs(
                             plan: audioRenderPlan,
@@ -7028,7 +7264,9 @@ final class CameraCaptureController: ObservableObject {
                     var audioOutputFailures = audioRender.failures
                     let expectedUnusedAudioCompanionCount = audioRenderPlan
                         .unusedRouteSources.count
-                    if audioRender.unusedCompanionsByRouteID.count
+                    if !deferAudioOutputs,
+                       !prioritizeDurableSave,
+                       audioRender.unusedCompanionsByRouteID.count
                         != expectedUnusedAudioCompanionCount {
                         audioOutputFailures["unusedOutputCount"] = "expected_\(expectedUnusedAudioCompanionCount)_actual_\(audioRender.unusedCompanionsByRouteID.count)"
                     }
@@ -7675,6 +7913,9 @@ final class CameraCaptureController: ObservableObject {
             recordingDualPreviewConfiguration = nil
             recordingCommonEpoch = nil
             updateVideoRotation()
+            if retryPendingOutputsAfterFinalization, isLifecycleActive {
+                retryPendingDualCapturePhotoSavesIfNeeded()
+            }
             if interruptionRecoveryPending {
                 interruptionRecoveryPending = false
                 if isLifecycleActive { resumePreview() }
@@ -7804,6 +8045,7 @@ final class CameraCaptureController: ObservableObject {
         plan: DualCaptureAudioRenderPlan,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async -> DualCaptureAudioRenderResult {
+        let beganAt = ProcessInfo.processInfo.systemUptime
         var companions: [String: UnusedAudioCompanionMovie] = [:]
         var failures: [String: String] = [:]
         let plannedRouteSet = Set(plan.plannedRouteIDs)
@@ -7821,8 +8063,8 @@ final class CameraCaptureController: ObservableObject {
             failures["unusedSources"] = "expected_\(expectedUnusedRouteIDs.sorted().joined(separator: ","))_actual_\(suppliedUnusedRouteIDs.sorted().joined(separator: ","))"
         }
         let fileLines = [
-            plan.baseManifest.backVideoURL.lastPathComponent,
-            plan.baseManifest.frontVideoURL.lastPathComponent
+            Self.photoLibraryOriginalFilename(for: plan.baseManifest.backVideoURL),
+            Self.photoLibraryOriginalFilename(for: plan.baseManifest.frontVideoURL)
         ]
         for source in plan.unusedRouteSources {
             let position = plan.baseManifest.audioStems.first { $0.routeID == source.routeID }?.sourcePosition
@@ -7881,12 +8123,23 @@ final class CameraCaptureController: ObservableObject {
                 }
             }
         }
-        return DualCaptureAudioRenderResult(
+        let result = DualCaptureAudioRenderResult(
             unusedCompanionsByRouteID: companions,
             finalMixRouteIDs: finalMixSources.map(\.routeID),
             finalMixMovieURL: finalMixMovieURL,
             failures: failures
         )
+        CameraDiagnostics.shared.record("multicam_audio_outputs_completed", fields: [
+            "route_count": String(plan.deliveredRouteIDs.count),
+            "unused_companion_count": String(result.unusedCompanionsByRouteID.count),
+            "final_mix_created": String(result.finalMixMovieURL != nil),
+            "failure_count": String(result.failures.count),
+            "elapsed_milliseconds": String(
+                format: "%.3f",
+                max(0, ProcessInfo.processInfo.systemUptime - beganAt) * 1_000
+            )
+        ])
+        return result
     }
 
     private func makeDualCaptureAudioOutputManifest(
@@ -8352,12 +8605,19 @@ final class CameraCaptureController: ObservableObject {
         ).appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true)
     }
 
-    private func stageSingleVideoForDeferredSave(_ sourceURL: URL) throws -> (url: URL, directory: URL) {
+    private func stageSingleVideoForDeferredSave(
+        _ sourceURL: URL,
+        moveSource: Bool = false
+    ) throws -> (url: URL, directory: URL) {
         let directory = try dualCaptureStagingRoot()
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let stableURL = directory.appendingPathComponent(sourceURL.lastPathComponent)
-        try FileManager.default.copyItem(at: sourceURL, to: stableURL)
+        if moveSource {
+            try FileManager.default.moveItem(at: sourceURL, to: stableURL)
+        } else {
+            try FileManager.default.copyItem(at: sourceURL, to: stableURL)
+        }
         return (stableURL, directory)
     }
 
@@ -8616,84 +8876,18 @@ final class CameraCaptureController: ObservableObject {
 
     private func retryPendingDualCapturePhotoSavesIfNeeded() {
         guard isLifecycleActive, pendingVideoSaveTask == nil else { return }
-        let jobs = loadPendingDualCapturePhotoSaves()
-        guard !jobs.isEmpty else { return }
         pendingVideoSaveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { pendingVideoSaveTask = nil }
-            for pending in jobs {
-                guard !Task.isCancelled else { return }
-                var job = pending.job
-                if job.dualAspectProcessingPlan != nil {
-                    job = await processPendingDualAspectProcessing(
-                        job,
-                        directory: pending.directory
-                    )
-                }
-                if let renderPlan = job.audioRenderPlan {
-                    let render = await makeDualCaptureAudioOutputs(
-                        plan: renderPlan,
-                        metadataSnapshot: job.metadataSnapshot
-                    )
-                    let outputManifest = makeDualCaptureAudioOutputManifest(
-                        plan: renderPlan,
-                        render: render
-                    )
-                    var renderFailures = render.failures
-                    do {
-                        try writeDualCaptureAudioOutputManifest(
-                            outputManifest,
-                            baseManifest: renderPlan.baseManifest
-                        )
-                    } catch {
-                        renderFailures["manifest"] = String(describing: error)
-                    }
-                    job = job.updatingRenderedAudio(
-                        videoURLs: render.videoURLs,
-                        audioURLs: Array(renderPlan.exportedWAVURLs.values),
-                        remainingPlan: renderFailures.isEmpty ? nil : renderPlan,
-                        renderFailures: renderFailures
-                    )
-                    try? persistPendingDualCapturePhotoSave(
-                        job,
-                        directory: pending.directory
-                    )
-                }
-                job = await savePendingDualCaptureArtifacts(
-                    job,
-                    directory: pending.directory
-                )
-                if job.isComplete {
-                    let removed = await removeCaptureStaging(
-                        files: Set(job.videoURLs + job.audioURLs),
-                        directories: Set(
-                            [pending.directory, job.dualAspectProcessingDirectory]
-                                .compactMap { $0 }
-                        )
-                    )
-                    CameraDiagnostics.shared.record("multicam_pending_photo_library_save_completed", fields: [
-                        "video_count": String(job.videoIdentifiers.count),
-                        "audio_count": String(job.audioIdentifiers.count),
-                        "staging_removed": String(removed)
-                    ])
-                    if isLifecycleActive {
-                        photoLibrarySync.refresh()
-                    }
-                } else {
-                    try? persistPendingDualCapturePhotoSave(
-                        job,
-                        directory: pending.directory
-                    )
-                    CameraDiagnostics.shared.record("multicam_pending_photo_library_save_incomplete", fields: [
-                        "pending_video_count": String(job.pendingVideoURLs.count),
-                        "pending_audio_count": String(job.pendingAudioURLs.count),
-                        "render_pending": String(job.audioRenderPlan != nil),
-                        "dual_aspect_processing_pending": String(job.dualAspectProcessingPlan != nil),
-                        "failure_count": String(job.failures.count)
-                    ])
-                }
-            }
+            await DeferredCaptureProcessing.shared.savePendingOriginals()
+            CaptureIdleScheduler.schedule()
+            if isLifecycleActive { photoLibrarySync.refresh() }
         }
+    }
+
+    private struct DualCapturePhotoLibraryArtifact: Sendable {
+        let url: URL
+        let kind: DualCapturePhotoArtifactKind
     }
 
     private func savePendingDualCaptureArtifacts(
@@ -8701,117 +8895,189 @@ final class CameraCaptureController: ObservableObject {
         directory: URL
     ) async -> PendingDualCapturePhotoSave {
         var job = pending
-        for url in job.pendingVideoURLs {
-            guard !Task.isCancelled else { return job }
-            job = await savePendingDualCaptureArtifact(
-                url,
-                kind: .video,
-                job: job,
-                directory: directory
-            )
+        let artifacts = job.pendingVideoURLs.map {
+            DualCapturePhotoLibraryArtifact(url: $0, kind: .video)
+        } + job.pendingAudioURLs.map {
+            DualCapturePhotoLibraryArtifact(url: $0, kind: .audio)
         }
-        for url in job.pendingAudioURLs {
-            guard !Task.isCancelled else { return job }
-            job = await savePendingDualCaptureArtifact(
-                url,
-                kind: .audio,
-                job: job,
-                directory: directory
-            )
-        }
-        return job
-    }
+        guard !artifacts.isEmpty else { return job }
 
-    private func savePendingDualCaptureArtifact(
-        _ url: URL,
-        kind: DualCapturePhotoArtifactKind,
-        job: PendingDualCapturePhotoSave,
-        directory: URL
-    ) async -> PendingDualCapturePhotoSave {
-        let updated: PendingDualCapturePhotoSave
-        do {
-            let identifier = try await saveMediaArtifactToPhotoLibrary(
-                url,
-                kind: kind,
-                metadataSnapshot: job.metadataSnapshot
-            )
-            updated = job.recording(identifier: identifier, for: url, kind: kind)
-        } catch {
-            updated = job.recording(
-                error: String(describing: error),
-                for: url,
-                kind: kind
-            )
-            CameraDiagnostics.shared.record(
-                error: error,
-                event: "multicam_photo_library_artifact_save_failed",
-                fields: [
-                    "kind": kind.rawValue,
-                    "filename": url.lastPathComponent
-                ]
-            )
-        }
-        do {
-            try persistPendingDualCapturePhotoSave(updated, directory: directory)
-        } catch {
-            CameraDiagnostics.shared.record(
-                error: error,
-                event: "multicam_photo_library_journal_update_failed",
-                fields: ["kind": kind.rawValue]
-            )
-        }
-        return updated
-    }
-
-    private func saveMediaArtifactToPhotoLibrary(
-        _ url: URL,
-        kind: DualCapturePhotoArtifactKind,
-        metadataSnapshot: CaptureMetadataSnapshot?
-    ) async throws -> String {
+        let beganAt = ProcessInfo.processInfo.systemUptime
         let status = await withCheckedContinuation { continuation in
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
                 continuation.resume(returning: status)
             }
         }
         guard status == .authorized || status == .limited else {
-            throw CaptureError.saveFailed("사진 보관함 권한이 없습니다.")
-        }
-        let originalFilename = Self.photoLibraryOriginalFilename(for: url)
-        if let existingIdentifier = existingPhotoLibraryIdentifier(
-            originalFilename: originalFilename,
-            capturedAt: metadataSnapshot?.capturedAt
-        ) {
-            return existingIdentifier
-        }
-        var identifier: String?
-        var mutationError: Error?
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = metadataSnapshot?.capturedAt
-            request.location = metadataSnapshot?.photoLibraryLocation
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = originalFilename
-            options.shouldMoveFile = false
-            request.addResource(
-                with: kind == .video ? .video : .audio,
-                fileURL: url,
-                options: options
-            )
-            guard let placeholder = request.placeholderForCreatedAsset else {
-                mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
-                return
+            let error = CaptureError.saveFailed("사진 보관함 권한이 없습니다.")
+            for artifact in artifacts {
+                job = job.recording(
+                    error: String(describing: error),
+                    for: artifact.url,
+                    kind: artifact.kind
+                )
             }
-            identifier = placeholder.localIdentifier
+            try? persistPendingDualCapturePhotoSave(job, directory: directory)
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "multicam_photo_library_artifact_save_failed",
+                fields: ["artifact_count": String(artifacts.count)]
+            )
+            return job
         }
-        if let mutationError { throw mutationError }
-        guard let identifier,
-              PHAsset.fetchAssets(
-                withLocalIdentifiers: [identifier],
-                options: nil
-              ).firstObject != nil else {
-            throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+
+        let existingIdentifiers = existingPhotoLibraryIdentifiers(
+            for: artifacts,
+            capturedAt: job.metadataSnapshot?.capturedAt
+        )
+        for artifact in artifacts {
+            if let identifier = existingIdentifiers[artifact.url.path] {
+                job = job.recording(
+                    identifier: identifier,
+                    for: artifact.url,
+                    kind: artifact.kind
+                )
+            }
         }
-        return identifier
+
+        var transactionCount = 0
+        var fallbackCount = 0
+        for kind in [DualCapturePhotoArtifactKind.video, .audio] {
+            let batch = artifacts.filter {
+                $0.kind == kind
+                    && (kind == .video
+                        ? job.videoIdentifiers[$0.url.path]
+                        : job.audioIdentifiers[$0.url.path]) == nil
+            }
+            guard !batch.isEmpty else { continue }
+            guard !Task.isCancelled else { return job }
+            do {
+                transactionCount += 1
+                let identifiers = try await saveMediaArtifactsToPhotoLibrary(
+                    batch,
+                    metadataSnapshot: job.metadataSnapshot
+                )
+                for artifact in batch {
+                    if let identifier = identifiers[artifact.url.path] {
+                        job = job.recording(
+                            identifier: identifier,
+                            for: artifact.url,
+                            kind: artifact.kind
+                        )
+                    } else {
+                        job = job.recording(
+                            error: "photo_library_readback_failed",
+                            for: artifact.url,
+                            kind: artifact.kind
+                        )
+                    }
+                }
+                do {
+                    try persistPendingDualCapturePhotoSave(job, directory: directory)
+                } catch {
+                    CameraDiagnostics.shared.record(
+                        error: error,
+                        event: "multicam_photo_library_journal_update_failed",
+                        fields: ["kind": kind.rawValue]
+                    )
+                }
+                CameraDiagnostics.shared.record("multicam_photo_library_batch_saved", fields: [
+                    "kind": kind.rawValue,
+                    "artifact_count": String(batch.count)
+                ])
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "multicam_photo_library_batch_fallback",
+                    fields: [
+                        "kind": kind.rawValue,
+                        "artifact_count": String(batch.count)
+                    ]
+                )
+                for artifact in batch {
+                    guard !Task.isCancelled else { return job }
+                    fallbackCount += 1
+                    do {
+                        transactionCount += 1
+                        let identifiers = try await saveMediaArtifactsToPhotoLibrary(
+                            [artifact],
+                            metadataSnapshot: job.metadataSnapshot
+                        )
+                        guard let identifier = identifiers[artifact.url.path] else {
+                            throw CaptureError.saveFailed(
+                                "미디어의 사진 보관함 저장 결과를 확인할 수 없습니다."
+                            )
+                        }
+                        job = job.recording(
+                            identifier: identifier,
+                            for: artifact.url,
+                            kind: artifact.kind
+                        )
+                    } catch {
+                        job = job.recording(
+                            error: String(describing: error),
+                            for: artifact.url,
+                            kind: artifact.kind
+                        )
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "multicam_photo_library_artifact_save_failed",
+                            fields: [
+                                "kind": artifact.kind.rawValue,
+                                "filename": artifact.url.lastPathComponent
+                            ]
+                        )
+                    }
+                    try? persistPendingDualCapturePhotoSave(job, directory: directory)
+                }
+            }
+        }
+        CameraDiagnostics.shared.record("multicam_photo_library_save_timing", fields: [
+            "artifact_count": String(artifacts.count),
+            "existing_count": String(existingIdentifiers.count),
+            "transaction_count": String(transactionCount),
+            "fallback_count": String(fallbackCount),
+            "elapsed_milliseconds": String(
+                format: "%.3f",
+                max(0, ProcessInfo.processInfo.systemUptime - beganAt) * 1_000
+            )
+        ])
+        return job
+    }
+
+    private func saveMediaArtifactsToPhotoLibrary(
+        _ artifacts: [DualCapturePhotoLibraryArtifact],
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> [String: String] {
+        guard !artifacts.isEmpty else { return [:] }
+        var identifiers: [String: String] = [:]
+        try await PHPhotoLibrary.shared().performChanges {
+            for artifact in artifacts {
+                let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = metadataSnapshot?.capturedAt
+                request.location = metadataSnapshot?.photoLibraryLocation
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = Self.photoLibraryOriginalFilename(for: artifact.url)
+                options.shouldMoveFile = false
+                request.addResource(
+                    with: artifact.kind == .video ? .video : .audio,
+                    fileURL: artifact.url,
+                    options: options
+                )
+                if let placeholder = request.placeholderForCreatedAsset {
+                    identifiers[artifact.url.path] = placeholder.localIdentifier
+                }
+            }
+        }
+        let readback = PHAsset.fetchAssets(
+            withLocalIdentifiers: Array(identifiers.values),
+            options: nil
+        )
+        var confirmedIdentifiers = Set<String>()
+        readback.enumerateObjects { asset, _, _ in
+            confirmedIdentifiers.insert(asset.localIdentifier)
+        }
+        return identifiers.filter { confirmedIdentifiers.contains($0.value) }
     }
 
     nonisolated static func photoLibraryOriginalFilename(for url: URL) -> String {
@@ -8825,11 +9091,14 @@ final class CameraCaptureController: ObservableObject {
         return "ShotGuide-\(digest)-\(stem)\(suffix)"
     }
 
-    private func existingPhotoLibraryIdentifier(
-        originalFilename: String,
+    private func existingPhotoLibraryIdentifiers(
+        for artifacts: [DualCapturePhotoLibraryArtifact],
         capturedAt: Date?
-    ) -> String? {
-        guard let capturedAt else { return nil }
+    ) -> [String: String] {
+        guard let capturedAt else { return [:] }
+        let pathByFilename = Dictionary(uniqueKeysWithValues: artifacts.map {
+            (Self.photoLibraryOriginalFilename(for: $0.url), $0.url.path)
+        })
         let options = PHFetchOptions()
         options.predicate = NSPredicate(
             format: "creationDate >= %@ AND creationDate <= %@",
@@ -8837,15 +9106,14 @@ final class CameraCaptureController: ObservableObject {
             capturedAt.addingTimeInterval(0.5) as NSDate
         )
         let assets = PHAsset.fetchAssets(with: options)
-        var identifier: String?
-        assets.enumerateObjects { asset, _, stop in
-            guard PHAssetResource.assetResources(for: asset).contains(where: {
-                $0.originalFilename == originalFilename
-            }) else { return }
-            identifier = asset.localIdentifier
-            stop.pointee = true
+        var identifiers: [String: String] = [:]
+        assets.enumerateObjects { asset, _, _ in
+            for resource in PHAssetResource.assetResources(for: asset) {
+                guard let path = pathByFilename[resource.originalFilename] else { continue }
+                identifiers[path] = asset.localIdentifier
+            }
         }
-        return identifier
+        return identifiers
     }
 
     @discardableResult
@@ -10431,6 +10699,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
@@ -10522,6 +10791,7 @@ final class CameraCaptureController: ObservableObject {
         _ memory: [String: CameraModeVideoFormatMemory],
         defaults: UserDefaults = .standard
     ) {
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         guard let data = try? JSONEncoder().encode(memory) else { return }
         defaults.set(data, forKey: modeVideoFormatMemoryKey)
     }

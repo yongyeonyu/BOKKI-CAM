@@ -91,6 +91,9 @@ struct GuideEditorView: View {
     @AppStorage("camera.rideHUD.map.normalizedY") private var rideHUDMapNormalizedY = 0.65
     @AppStorage("camera.rideHUD.map.scale") private var rideHUDMapScale = 1.0
     @AppStorage("camera.rideHUD.map.customized") private var rideHUDMapCustomized = false
+    @AppStorage("shotguide.preview.customLayout.widget.normalizedX") private var customLayoutWidgetNormalizedX = 0.78
+    @AppStorage("shotguide.preview.customLayout.widget.normalizedY") private var customLayoutWidgetNormalizedY = 0.74
+    @State private var customLayoutWidgetDragOrigin: CGPoint?
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
@@ -694,46 +697,53 @@ struct GuideEditorView: View {
                 }
 
                 if camera.settings.mode != .creator && (camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect || camera.settings.mode == .multiPhoto) {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            CameraBoundedPopoverButton {
-                                Label(previewCustomization.editing ? "Done / Layout" : "Custom Layout", systemImage: "rectangle.3.group")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(10)
-                                    .background(.black.opacity(0.6), in: Capsule())
-                            } content: { close in
-                                Button("Custom") {
-                                    previewCustomization.select(customPreviewKey, custom: true)
-                                    close()
-                                }
-                                Button(previewCustomization.editing ? "Done" : "Edit Layout") {
-                                    if previewCustomization.editing {
-                                        previewCustomization.finish()
-                                    } else {
-                                        previewCustomization.select(customPreviewKey, custom: true)
-                                        previewCustomization.editing = true
-                                    }
-                                    close()
-                                }
-                                Button("Reset Layout") {
-                                    previewCustomization.reset(customPreviewKey)
-                                    close()
-                                }
-                                Button("Use Preset") {
-                                    previewCustomization.select(customPreviewKey, custom: false)
-                                    close()
-                                }
+                    GeometryReader { widgetProxy in
+                        CameraBoundedPopoverButton {
+                            Label(previewCustomization.editing ? "Done / Layout" : "Custom Layout", systemImage: "rectangle.3.group")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.6), in: Capsule())
+                        } content: { close in
+                            Button("Custom") {
+                                previewCustomization.select(customPreviewKey, custom: true)
+                                close()
                             }
-                            .disabled(camera.isRecording)
-                            .accessibilityIdentifier("shotguide.preview.custom.menu")
+                            Button(previewCustomization.editing ? "Done" : "Edit Layout") {
+                                if previewCustomization.editing {
+                                    previewCustomization.finish()
+                                } else {
+                                    previewCustomization.select(customPreviewKey, custom: true)
+                                    previewCustomization.editing = true
+                                }
+                                close()
+                            }
+                            Button("Reset Layout") {
+                                previewCustomization.reset(customPreviewKey)
+                                close()
+                            }
+                            Button("Use Preset") {
+                                previewCustomization.select(customPreviewKey, custom: false)
+                                close()
+                            }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, camera.settings.mode.usesMultiCamSession
-                            ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight + 70
-                            : CameraUIControlMetrics.bottomControlsHeight + 70)
-                    }.zIndex(5)
+                        .fixedSize()
+                        .simultaneousGesture(customLayoutWidgetDragGesture(
+                            in: widgetProxy.size,
+                            bottomControlsHeight: activeBottomControlsHeight,
+                            safeBottom: safeBottom
+                        ))
+                        .disabled(camera.isRecording)
+                        .accessibilityHint("Drag to move. Tap to open custom layout options.")
+                        .accessibilityIdentifier("shotguide.preview.custom.menu")
+                        .position(customLayoutWidgetCenter(
+                            in: widgetProxy.size,
+                            bottomControlsHeight: activeBottomControlsHeight,
+                            safeBottom: safeBottom
+                        ))
+                    }
+                    .ignoresSafeArea()
+                    .zIndex(5)
                     if previewCustomization.editing && camera.settings.mode != .multiPhoto {
                         let frames = customPreviewFrames
                         ZStack {
@@ -937,6 +947,7 @@ struct GuideEditorView: View {
                         portraitLightingIntensity: Double(camera.settings.portraitLightingIntensity),
                         intensity: camera.lutIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
+                        usesMultiCamPreviewColorContract: false,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
@@ -1005,6 +1016,74 @@ struct GuideEditorView: View {
             return ["vertical": layout.verticalFrame, "horizontal": layout.horizontalFrame]
         }
         return Dictionary(uniqueKeysWithValues: dualMenuFrames.map { ($0.key.rawValue, dualMenuFrame($0.value, pane: $0.key)) })
+    }
+
+    private func customLayoutWidgetCenter(
+        in size: CGSize,
+        bottomControlsHeight: CGFloat,
+        safeBottom: CGFloat
+    ) -> CGPoint {
+        let bounds = customLayoutWidgetBounds(
+            in: size,
+            bottomControlsHeight: bottomControlsHeight,
+            safeBottom: safeBottom
+        )
+        return CGPoint(
+            x: min(max(customLayoutWidgetNormalizedX * size.width, bounds.minX), bounds.maxX),
+            y: min(max(customLayoutWidgetNormalizedY * size.height, bounds.minY), bounds.maxY)
+        )
+    }
+
+    private func customLayoutWidgetBounds(
+        in size: CGSize,
+        bottomControlsHeight: CGFloat,
+        safeBottom: CGFloat
+    ) -> (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
+        let halfWidth: CGFloat = 86
+        let halfHeight: CGFloat = 24
+        let horizontalMargin: CGFloat = 12
+        let minX = halfWidth + horizontalMargin
+        let maxX = max(minX, size.width - halfWidth - horizontalMargin)
+        let minY = CameraUIControlMetrics.topBarHeight + 24
+        let maxY = max(
+            minY,
+            size.height - bottomControlsHeight - safeBottom - halfHeight - 24
+        )
+        return (minX, maxX, minY, maxY)
+    }
+
+    private func customLayoutWidgetDragGesture(
+        in size: CGSize,
+        bottomControlsHeight: CGFloat,
+        safeBottom: CGFloat
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard size.width > 0, size.height > 0 else { return }
+                if customLayoutWidgetDragOrigin == nil {
+                    customLayoutWidgetDragOrigin = CGPoint(
+                        x: customLayoutWidgetNormalizedX,
+                        y: customLayoutWidgetNormalizedY
+                    )
+                }
+                guard let origin = customLayoutWidgetDragOrigin else { return }
+                let bounds = customLayoutWidgetBounds(
+                    in: size,
+                    bottomControlsHeight: bottomControlsHeight,
+                    safeBottom: safeBottom
+                )
+                customLayoutWidgetNormalizedX = min(
+                    max(origin.x + value.translation.width / size.width, bounds.minX / size.width),
+                    bounds.maxX / size.width
+                )
+                customLayoutWidgetNormalizedY = min(
+                    max(origin.y + value.translation.height / size.height, bounds.minY / size.height),
+                    bounds.maxY / size.height
+                )
+            }
+            .onEnded { _ in
+                customLayoutWidgetDragOrigin = nil
+            }
     }
 
     private func dualMenuFrame(_ frame: CGRect, pane: MultiCamPreviewPane) -> CGRect {

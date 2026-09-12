@@ -3,6 +3,11 @@ import CoreImage
 import Foundation
 
 actor DualCapturePiPVideoProcessor {
+    private let usesSoftwareRenderer: Bool
+
+    init(usesSoftwareRenderer: Bool = false) {
+        self.usesSoftwareRenderer = usesSoftwareRenderer
+    }
     func process(
         frontURL: URL,
         backURL: URL,
@@ -64,7 +69,8 @@ actor DualCapturePiPVideoProcessor {
             mainNaturalSize: mainSize,
             subNaturalSize: subSize,
             configuration: configuration,
-            renderSize: renderSize
+            renderSize: renderSize,
+            usesSoftwareRenderer: usesSoftwareRenderer
         )
         let videoComposition = AVMutableVideoComposition()
         videoComposition.customVideoCompositorClass = DualCapturePiPCompositor.self
@@ -113,6 +119,7 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
     let subNaturalSize: CGSize
     let configuration: MultiCamPreviewConfiguration
     let renderSize: CGSize
+    let usesSoftwareRenderer: Bool
 
     init(
         timeRange: CMTimeRange,
@@ -123,7 +130,8 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
         mainNaturalSize: CGSize,
         subNaturalSize: CGSize,
         configuration: MultiCamPreviewConfiguration,
-        renderSize: CGSize
+        renderSize: CGSize,
+        usesSoftwareRenderer: Bool
     ) {
         self.timeRange = timeRange
         self.mainTrackID = mainTrackID
@@ -134,6 +142,7 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
         self.subNaturalSize = subNaturalSize
         self.configuration = configuration
         self.renderSize = renderSize
+        self.usesSoftwareRenderer = usesSoftwareRenderer
         self.requiredSourceTrackIDs = [NSNumber(value: mainTrackID), NSNumber(value: subTrackID)]
     }
 }
@@ -146,6 +155,7 @@ private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unc
         kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
     ]
     private let context = CIContext(options: [.cacheIntermediates: false])
+    private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
@@ -162,7 +172,7 @@ private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unc
             sub: CIImage(cvPixelBuffer: subBuffer),
             instruction: instruction
         )
-        context.render(
+        (instruction.usesSoftwareRenderer ? softwareContext : context).render(
             output,
             to: destination,
             bounds: CGRect(origin: .zero, size: instruction.renderSize),

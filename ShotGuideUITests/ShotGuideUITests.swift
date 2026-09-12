@@ -98,6 +98,38 @@ final class ShotGuideUITests: XCTestCase {
         usePreset.tap()
     }
 
+    func testFLWID91202CustomLayoutWidgetMovesAndRestores() throws {
+        try XCTSkipUnless(isSimulator, "Preview interaction fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideInitialMode",
+            "dualCapture"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let initialFrame = menu.frame
+        let destinationX = initialFrame.midX < app.frame.midX ? 0.75 : 0.25
+        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(
+                forDuration: 0.1,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: destinationX, dy: 0.58))
+            )
+        let movedFrame = menu.frame
+        XCTAssertGreaterThan(abs(movedFrame.midX - initialFrame.midX), 20)
+
+        app.terminate()
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let restored = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        XCTAssertEqual(restored.frame.midX, movedFrame.midX, accuracy: 4)
+        XCTAssertEqual(restored.frame.midY, movedFrame.midY, accuracy: 4)
+    }
+
     func testALLNEW0908TimeLapseIntervalInSensorMenu() throws {
         try XCTSkipUnless(isSimulator, "Menu fixture")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "timeLapse"]
@@ -2480,7 +2512,12 @@ final class ShotGuideUITests: XCTestCase {
             let lensStrip = app.descendants(matching: .any)
                 .matching(identifier: "shotguide.camera.lensStrip")
                 .firstMatch
-            XCTAssertTrue(lensStrip.waitForExistence(timeout: 10), mode)
+            let expectsLensStrip = !["dualCapture", "dualAspect", "creator", "multiPhoto"].contains(mode)
+            if expectsLensStrip {
+                XCTAssertTrue(lensStrip.waitForExistence(timeout: 10), mode)
+            } else {
+                XCTAssertFalse(lensStrip.exists, mode)
+            }
             let frames = controls.map(\.frame)
             if let referenceControls {
                 for (actual, expected) in zip(frames, referenceControls) {
@@ -2490,11 +2527,13 @@ final class ShotGuideUITests: XCTestCase {
             } else {
                 referenceControls = frames
             }
-            if let referenceLensStrip {
-                XCTAssertEqual(lensStrip.frame.midY, referenceLensStrip.midY, accuracy: 1, mode)
-                XCTAssertEqual(lensStrip.frame.height, referenceLensStrip.height, accuracy: 1, mode)
-            } else {
-                referenceLensStrip = lensStrip.frame
+            if expectsLensStrip {
+                if let referenceLensStrip {
+                    XCTAssertEqual(lensStrip.frame.midY, referenceLensStrip.midY, accuracy: 1, mode)
+                    XCTAssertEqual(lensStrip.frame.height, referenceLensStrip.height, accuracy: 1, mode)
+                } else {
+                    referenceLensStrip = lensStrip.frame
+                }
             }
             if ["slowMotion", "timeLapse"].contains(mode) {
                 let sensor = app.buttons["shotguide.sensorMenu.backWide"]

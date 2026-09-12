@@ -1569,7 +1569,12 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return snapshot
         }
 
+        let writerFinishBeganAt = ProcessInfo.processInfo.systemUptime
         await finishWriters(writers)
+        let writerFinishMilliseconds = max(
+            0,
+            (ProcessInfo.processInfo.systemUptime - writerFinishBeganAt) * 1_000
+        )
         if let incomplete = writers.first(where: { $0.status != AVAssetWriter.Status.completed }) {
             let error = incomplete.error
                 ?? CaptureError.captureFailed(
@@ -1584,18 +1589,22 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             throw CaptureError.captureFailed("멀티캠의 실제 기록 영상 첫 프레임을 받지 못했습니다.")
         }
 
-        try await mergeVideoSegments(
-            finishContext.frontSegmentURLs,
-            to: frontURL,
+        let mediaFinalizeBeganAt = ProcessInfo.processInfo.systemUptime
+        async let frontFinalize: Void = finalizeVideo(
+            segments: finishContext.frontSegmentURLs,
+            destination: frontURL,
             side: "front"
         )
-        try await mergeVideoSegments(
-            finishContext.backSegmentURLs,
-            to: backURL,
+        async let backFinalize: Void = finalizeVideo(
+            segments: finishContext.backSegmentURLs,
+            destination: backURL,
             side: "back"
         )
-        try await alignMovieAudioToVideo(at: frontURL, side: "front")
-        try await alignMovieAudioToVideo(at: backURL, side: "back")
+        _ = try await (frontFinalize, backFinalize)
+        let mediaFinalizeMilliseconds = max(
+            0,
+            (ProcessInfo.processInfo.systemUptime - mediaFinalizeBeganAt) * 1_000
+        )
 
         let audioFirstSeconds = statistics.audioWrittenFirstByRoute.values.map(\.seconds)
         let audioFirstMinimum = audioFirstSeconds.min()
@@ -1628,6 +1637,8 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             "front_segment_count": String(statistics.frontSegmentCount),
             "back_segment_count": String(statistics.backSegmentCount),
             "video_append_drain_ms": String(format: "%.3f", videoDrainMilliseconds),
+            "writer_finish_ms": String(format: "%.3f", writerFinishMilliseconds),
+            "media_finalize_ms": String(format: "%.3f", mediaFinalizeMilliseconds),
             "video_append_failures": videoAppendFailures
         ])
         for route in audioRoutes {
@@ -2732,6 +2743,15 @@ final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 continuation.resume()
             }
         }
+    }
+
+    private func finalizeVideo(
+        segments: [URL],
+        destination: URL,
+        side: String
+    ) async throws {
+        try await mergeVideoSegments(segments, to: destination, side: side)
+        try await alignMovieAudioToVideo(at: destination, side: side)
     }
 
     func mergeVideoSegments(

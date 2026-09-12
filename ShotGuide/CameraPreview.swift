@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
+import CameraContracts
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
@@ -1921,6 +1922,7 @@ struct LUTCameraPreview: UIViewRepresentable {
     let portraitLightingIntensity: Double
     let intensity: Double
     let usesVideoColorProfile: Bool
+    let usesMultiCamPreviewColorContract: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
     let mirrored: Bool
@@ -1936,6 +1938,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         portraitLightingIntensity: Double = 1,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
+        usesMultiCamPreviewColorContract: Bool = false,
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool,
@@ -1950,6 +1953,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.item = item
         self.intensity = intensity
         self.usesVideoColorProfile = usesVideoColorProfile
+        self.usesMultiCamPreviewColorContract = usesMultiCamPreviewColorContract
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
@@ -1968,6 +1972,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             portraitLightingIntensity: portraitLightingIntensity,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
+            usesMultiCamPreviewColorContract: usesMultiCamPreviewColorContract,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
@@ -1988,6 +1993,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             portraitLightingIntensity: portraitLightingIntensity,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
+            usesMultiCamPreviewColorContract: usesMultiCamPreviewColorContract,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
@@ -2004,14 +2010,27 @@ struct LUTCameraPreview: UIViewRepresentable {
     }
 }
 
+struct LUTCameraPreviewDisplayColorPlan: Equatable {
+    let colorContract: CameraImageColorContract
+    let toneMapHDRInput: Bool
+    let usesExtendedDynamicRangeContent: Bool
+}
+
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var portraitLighting: PortraitLightingEffect = .natural
     private var portraitLightingIntensity: Double = 1
     private let lightingStatusLabel = UILabel()
     private var usesVideoColorProfile = true
+    private var usesMultiCamPreviewColorContract = false
     private var latestColorProfile = CameraVideoColorProfile.resolve(
         colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
     )
+    private var latestDisplayColorPlan = LUTCameraPreviewDisplayColorPlan(
+        colorContract: .displayP3SDR,
+        toneMapHDRInput: false,
+        usesExtendedDynamicRangeContent: false
+    )
+    private var displaySupportsExtendedDynamicRangeContent = false
     private var displaysHDR = false
     private let hdrColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     private let renderLock = NSLock()
@@ -2093,6 +2112,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         addSubview(metalView)
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let supportsEDR = (window?.windowScene?.screen.potentialEDRHeadroom ?? 1) > 1
+        renderLock.lock()
+        let changed = displaySupportsExtendedDynamicRangeContent != supportsEDR
+        displaySupportsExtendedDynamicRangeContent = supportsEDR
+        if changed { latestImage = nil }
+        renderLock.unlock()
+        if changed { metalView.setNeedsDisplay() }
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
@@ -2112,6 +2142,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         portraitLightingIntensity: Double = 1,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
+        usesMultiCamPreviewColorContract: Bool = false,
         rotationAngle: CGFloat = 0,
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool = false,
@@ -2140,13 +2171,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
         let colorProfileChanged = self.usesVideoColorProfile != usesVideoColorProfile
+        let colorContractScopeChanged = self.usesMultiCamPreviewColorContract != usesMultiCamPreviewColorContract
         self.usesVideoColorProfile = usesVideoColorProfile
+        self.usesMultiCamPreviewColorContract = usesMultiCamPreviewColorContract
         let visualConfigurationChanged = itemChanged
             || transformChanged
             || scopeChanged
             || intensityChanged
             || fillChanged
             || colorProfileChanged
+            || colorContractScopeChanged
         self.portraitLighting = portraitLighting
         self.portraitLightingIntensity = portraitLightingIntensity
         self.item = item
@@ -2159,11 +2193,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
-        if scopeChanged || transformChanged || driverChanged {
+        if scopeChanged || transformChanged || driverChanged || colorContractScopeChanged {
             segmentationGeneration &+= 1
             latestBackgroundMask = nil
             latestBackgroundMaskSource = "unavailable"
             segmentationInFlight = false
+        }
+        if colorProfileChanged || colorContractScopeChanged {
+            latestImage = nil
         }
         if driverChanged {
             liveFrameGeneration &+= 1
@@ -2224,6 +2261,67 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if visualConfigurationChanged || driverChanged {
             metalView.setNeedsDisplay()
         }
+    }
+
+    static func previewColorPlan(
+        profile: CameraVideoColorProfile,
+        usesVideoColorProfile: Bool,
+        usesMultiCamPreviewColorContract: Bool,
+        supportsExtendedDynamicRangeContent: Bool
+    ) -> LUTCameraPreviewDisplayColorPlan {
+        if usesMultiCamPreviewColorContract {
+            return LUTCameraPreviewDisplayColorPlan(
+                colorContract: profile.multiCamPreviewColorContract,
+                toneMapHDRInput: profile.colorContract.input.dynamicRange == .hdr,
+                usesExtendedDynamicRangeContent: false
+            )
+        }
+
+        let inputIsHDR = profile.colorContract.input.dynamicRange == .hdr
+        guard usesVideoColorProfile, inputIsHDR, supportsExtendedDynamicRangeContent else {
+            return LUTCameraPreviewDisplayColorPlan(
+                colorContract: CameraImageColorContract(
+                    input: profile.colorContract.input,
+                    working: .displayP3SDR8Full,
+                    output: .displayP3SDR8Full
+                ),
+                toneMapHDRInput: inputIsHDR,
+                usesExtendedDynamicRangeContent: false
+            )
+        }
+
+        return LUTCameraPreviewDisplayColorPlan(
+            colorContract: profile.colorContract,
+            toneMapHDRInput: false,
+            usesExtendedDynamicRangeContent: true
+        )
+    }
+
+    static func previewImage(
+        from pixelBuffer: CVPixelBuffer,
+        profile: CameraVideoColorProfile,
+        toneMapHDRInput: Bool
+    ) -> CIImage {
+        var options: [CIImageOption: Any] = [
+            .toneMapHDRtoSDR: toneMapHDRInput
+        ]
+        if let sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(
+            for: pixelBuffer,
+            profile: profile
+        ) {
+            options[.colorSpace] = sourceColorSpace
+        }
+        return CIImage(cvPixelBuffer: pixelBuffer, options: options)
+    }
+
+    static func renderColorSpace(
+        for plan: LUTCameraPreviewDisplayColorPlan,
+        displayColorSpace: CGColorSpace,
+        hdrColorSpace: CGColorSpace
+    ) -> CGColorSpace {
+        guard plan.usesExtendedDynamicRangeContent else { return displayColorSpace }
+        return (try? SharedCameraLUTRenderer.shared.colorSpace(for: plan.colorContract.output))
+            ?? hdrColorSpace
     }
 
     func disconnect() {
@@ -2372,9 +2470,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         latestOrientation = frameOrientation
         latestColorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
-        latestImage = MultiPhotoPreview.previewImage(
+        let colorPlan = Self.previewColorPlan(
+            profile: latestColorProfile,
+            usesVideoColorProfile: usesVideoColorProfile,
+            usesMultiCamPreviewColorContract: usesMultiCamPreviewColorContract,
+            supportsExtendedDynamicRangeContent: displaySupportsExtendedDynamicRangeContent
+        )
+        latestDisplayColorPlan = colorPlan
+        latestImage = Self.previewImage(
             from: pixelBuffer,
-            colorProfile: latestColorProfile
+            profile: latestColorProfile,
+            toneMapHDRInput: colorPlan.toneMapHDRInput
         )
         latestImageUptime = now
         let shouldSegment = backgroundOnly
@@ -2458,17 +2564,22 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let backgroundOnly = backgroundOnly
         let backgroundMask = latestBackgroundMask
         let sourceInputUptime = latestImageUptime
-        let colorContract = usesVideoColorProfile
-            ? latestColorProfile.multiCamPreviewColorContract
-            : .displayP3SDR
+        let colorPlan = latestDisplayColorPlan
+        let colorContract = colorPlan.colorContract
         inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
-        let isHDR = colorContract.output.dynamicRange == .hdr
-        if displaysHDR != isHDR {
+        let isHDR = colorPlan.usesExtendedDynamicRangeContent
+        let renderColorSpace = Self.renderColorSpace(
+            for: colorPlan,
+            displayColorSpace: colorSpace,
+            hdrColorSpace: hdrColorSpace
+        )
+        let metalLayer = view.layer as? CAMetalLayer
+        if displaysHDR != isHDR || metalLayer?.colorspace?.name != renderColorSpace.name {
             displaysHDR = isHDR
             view.colorPixelFormat = isHDR ? .rgba16Float : .bgra8Unorm_srgb
-            (view.layer as? CAMetalLayer)?.colorspace = isHDR ? hdrColorSpace : colorSpace
-            (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = isHDR
+            metalLayer?.colorspace = renderColorSpace
+            metalLayer?.wantsExtendedDynamicRangeContent = isHDR
         }
         let cadence = CameraPreviewProcessingCadence.resolve(
             thermalState: ProcessInfo.processInfo.thermalState,
@@ -2537,7 +2648,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             to: drawable.texture,
             commandBuffer: commandBuffer,
             bounds: destination,
-            colorSpace: isHDR ? hdrColorSpace : colorSpace
+            colorSpace: renderColorSpace
         )
         let encodeDurationMs = (ProcessInfo.processInfo.systemUptime - encodeStartUptime) * 1_000
         renderLock.lock()
@@ -5868,6 +5979,8 @@ final class MultiCamPreviewView: UIView {
             sensorDriver: frontSensorDriver,
             item: item,
             intensity: intensity,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: true,
             rotationAngle: CGFloat(
                 frontSensorDriver.orientationResolutionSnapshot?.previewRotationDegrees
                     ?? Double(rotationAngle)
@@ -5880,6 +5993,8 @@ final class MultiCamPreviewView: UIView {
             sensorDriver: backSensorDriver,
             item: item,
             intensity: intensity,
+            usesVideoColorProfile: true,
+            usesMultiCamPreviewColorContract: true,
             rotationAngle: CGFloat(
                 backSensorDriver.orientationResolutionSnapshot?.previewRotationDegrees
                     ?? Double(rotationAngle)
