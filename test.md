@@ -1001,7 +1001,7 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - ASC build `04926e88-d917-44b6-8446-ff99e58a0e73` is **90906 / VALID / APP_STORE_ELIGIBLE** after processing. Upload evidence: `build/validation/TFPUSH0910/export-upload.log`; ASC processing response: `build/validation/TFPUSH0910/asc-build-90906.json`.
 - `ShotGuide Internal` association returned **204**. Group API readback `build/validation/TFPUSH0910/asc-group-builds-90906.json` shows **79** builds including `90906 VALID / APP_STORE_ELIGIBLE`. Tester API readback `build/validation/TFPUSH0910/asc-testers-90906.json` shows **1** internal tester in `INSTALLED` state; the tester's current-build endpoint returned zero build records, so 90906 TestFlight-client installation is not claimed.
 - Chrome App Store Connect was opened at the correct ShotGuide TestFlight URL, but the page remains at Apple sign-in with passkey approval pending; the browser group/build/tester screen readback is therefore still open. The connected iPhone 14 Pro remains unavailable, so 90906 client launch, touch/render, physical color comparison, and current iCloud readback are not claimed.
-# CAMTUNE913 — 2026-09-13 통합 구현 검증 (진행 중)
+# CAMTUNE913 — 2026-09-13 구현·Internal 배포 완료 / 실기기 검증 대기
 
 - 승인: 자연스러운 색감/화질, 실제 Photos 원본 파일명 흑백 영상 표시, 원본 우선 저장과 유휴 후처리, 전체 temp.md 검토·테스트·배포. 장시간/열화 검증의 이전 보류는 해제됐다.
 - 통합 빌드 r1–r7은 worker/API/타입 추론 오류로 XCTest 본문 전 실패했으며 수정했다. `models-r8.xcresult` 최종 집계는 247건 중 245 성공·2 skip·실패 0이다. 병렬 Simulator clone 실행 오류가 함께 기록돼 r9 단일 실행으로 재검증했다.
@@ -1013,3 +1013,8 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - UI r1은 5건 중 4 성공·1 실패(exit65): 기존 rail 테스트가 MultiCam에서 의도적으로 숨긴 lensStrip을 요구했다. r2는 3 성공·2 실패: DualAspect의 MultiCam 표시 alias와 직전 테스트에서 복원된 위젯을 같은 목적지로 drag하는 fixture 문제가 추가 확인돼 수정했다. 실제 버튼 좌표 일치와 20pt 이상 이동/재실행 위치 복원 판정은 유지한다. r3 재검증 예정.
 - 최종 소스 모델/처리 회귀 `models-r11.xcresult`: **247 실행·245 성공·2 skip·실패 0, exit0**. 원본 복구 시 Live Photo paired video와 Apple photoProxy resource type도 유지한다. 미사용 변수 및 잘못된 EDR API 사용을 정리하고 현재 windowScene의 EDR capability를 사용한다.
 - 최종 UI `ui-r3.xcresult`: **5 실행·5 성공·실패/skip 0, exit0**. 모든 demo 모드 하단 버튼 좌표, 통합 레이아웃/센서 메뉴, 플로팅 위젯 이동·재실행 위치 복원, Creator 메뉴, 다섯 MultiPhoto 레이아웃의 센서 메뉴를 확인했다. 앞선 fixture 실패 기록은 보존한다.
+- 배포 소스 `19eaf33afb2e53038dd749f6b8070dda4ed993c8` main push/clean 확인 후 archive. `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-13/ShotGuide-build90909-CAMTUNE913.xcarchive`는 **1.0.0 (90909)**이며 BGProcessing 식별자 확인·archive·codesign 검증 모두 성공. `archive90909.log` / `export90909.log`: **ARCHIVE SUCCEEDED / EXPORT SUCCEEDED / exit0**. MapLibre/OpenCV 공급 프레임워크 dSYM 누락 경고는 기존과 동일하게 남는다.
+- 6.5GB의 이번 작업 전용 미사용 `/tmp/taption-camfix9137-derived` 캐시는 lsof/프로세스 확인 후 제거했다. 재생성 가능하며 동명의 실패 xcresult, 원본, 다른 프로젝트/공유 캐시 및 archive는 보존했다.
+- 최종 ASC build **71bfe8b2-ecef-4b76-8273-b619b9d6cc50 / 90909 / VALID**. `ShotGuide Internal` 추가 **204**, 그룹 API는 **82개 빌드 중 90909 포함**, 테스터 API **1명 / INSTALLED**. 근거는 `asc-build-90909.json`, `asc-association-90909.json`, `asc-group-builds-90909.json`, `asc-testers-90909.json`.
+- Chrome 브라우저 readback 완료: ShotGuide Internal **1명의 테스터·82개의 빌드**, 빌드 행 **1.0.0 (90909) / 테스트 중 / 90일 후 만료**를 실제 화면에서 확인했다. 테스터 탭의 1명 행과 기기 표시도 실제 화면에서 확인했으며, 설치 버전은 **90908**이다. 따라서 90909 TestFlight-client 설치/실행은 완료로 표시하지 않는다.
+- 최종 자동 검증 합계: **252건 중 250 성공·2 skip·실패 0**. 남은 실기기 게이트: 동일 장면 색감/화질, 저장 지연, Photos 권한·디스크 실패 복구/중복, 잠금 중 유휴 합성/중단 재개, 600초·동일 조건5회·발열, iPad, 90909 client 설치/실행. `temp.md`에서 유지한다.
