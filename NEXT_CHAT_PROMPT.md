@@ -1,4 +1,10 @@
-# ShotGuide 새 채팅 인계 — TMPIN913A1
+# ShotGuide 새 채팅 인계 — TFBLD913A1
+
+## 2026-09-13 TFBLD913A1 최신 배포
+
+- 앱 소스 `main d0dd74eb1870854414468b851cf32d352195cd1e`를 origin에 push하고 같은 해시로 `1.0.0 (90913)` archive·서명·upload 완료. Apple build `fb397ca4-1f18-4771-9618-de071fc68c20`은 `VALID / READY_FOR_BETA_TESTING`이며 `ShotGuide Internal` association POST 204 후 그룹 86개 빌드·테스터 1명 API 확인.
+- Chrome에서 90913 `테스트 중 / 90일 후 만료`, Internal 86개 빌드·테스터 1명 화면을 직접 확인했다. 테스터 설치 버전은 90912이므로 90913 client 설치·실행·실촬영은 아직 별도다.
+- 배포 전 모델 184 실행/2 skip/0 fail, UI 7/0 및 리뷰 보완 후 영향 UI 3/0 통과. 회전 하위 메뉴를 연 채 대상 영상 모드로 바꿀 때 root로 복귀하도록 보완했다. 상세 근거는 `test.md`와 `build/validation/TFBLD913A1/`에 있다.
 
 ## 2026-09-13 ROTMN913A1 최신 변경
 

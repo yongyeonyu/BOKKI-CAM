@@ -1,3 +1,10 @@
+## 2026-09-13 TFBLD913A1 — TestFlight 90913 Internal 배포 완료
+
+- MICWF913A1 3마이크 실입력 준비/파형과 ROTMN913A1 단일 영상 모드 Rotation 메뉴 제거를 코드리뷰했다. 회전 하위 메뉴를 연 채 대상 모드로 전환할 때 root로 복귀하도록 잔류 상태를 보완했다. `models-r1.xcresult`: **184 실행 / 2 skip / 0 실패**, `ui-r1.xcresult`: **7 실행 / 0 실패**, 리뷰 보완 후 `ui-r3.xcresult`: 영향 UI **3 실행 / 0 실패**. `git diff --check`와 pbxproj lint 통과.
+- 앱 소스 `main d0dd74eb1870854414468b851cf32d352195cd1e`를 origin에 push한 뒤 같은 해시로 `1.0.0 (90913)`을 archive했다. 최종 archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-13/ShotGuide-build90913-TFBLD913A1-r3.xcarchive`, codesign verify와 upload 성공. 첫 시도들은 디스크 공간 부족 과정에서 중단됐고, 활성 빌드가 없는 과거 재생성 가능 DerivedData 캐시만 37GB 정리했다. MapLibre/OpenCV 공급 dSYM 경고는 남았지만 export/upload 성공과 분리한다.
+- App Store Connect build `fb397ca4-1f18-4771-9618-de071fc68c20`: `VALID / READY_FOR_BETA_TESTING`. `ShotGuide Internal` association POST 204, 그룹 **86개 빌드 / 테스터 1명** API readback 완료. Chrome 그룹 빌드 화면에서 **1.0.0 (90913) / 테스트 중 / 90일 후 만료**, 테스터 화면에서 **내부 그룹·1명·86개 빌드**를 직접 확인했다.
+- 테스터 화면의 현재 설치 버전은 `1.0.0 (90912)`다. 따라서 90913 TestFlight-client 설치·실행 및 실제 Front/Rear/Omni 마이크/촬영 검증은 완료로 확대하지 않고 temp.md 통합 실기기 큐에 유지한다.
+
 ## 2026-09-13 ROTMN913A1 — 단일 영상 모드 회전 메뉴 제거
 
 - Video, Slow Motion, Time Lapse, Cinematic의 센서 플로팅 메뉴에서 Rotation 항목·선택값 요약을 숨겼다. Photo·Portrait·Multi Camera·Multi Photo·Creator 등 나머지 모드와 실제 preview/저장 방향 계산은 변경하지 않았다.
