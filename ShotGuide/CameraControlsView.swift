@@ -183,6 +183,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
     let accessibilityIdentifier: String
     let maxHeight: CGFloat
     @State private var isPresented = false
+    let customLayoutMenu: ((@escaping () -> Void) -> AnyView)?
 
     init(
         title: String,
@@ -193,7 +194,8 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         optionIdentifier: @escaping (Layout) -> String = { String(describing: $0) },
         onSelect: @escaping (Layout) -> Void,
         accessibilityIdentifier: String,
-        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight
+        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil
     ) {
         self.title = title
         self.selected = selected
@@ -204,6 +206,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         self.onSelect = onSelect
         self.accessibilityIdentifier = accessibilityIdentifier
         self.maxHeight = maxHeight
+        self.customLayoutMenu = customLayoutMenu
     }
 
     var body: some View {
@@ -225,6 +228,13 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
             arrowEdge: .top
         ) {
             CameraBoundedScrollContent(maxHeight: maxHeight) {
+                if let customLayoutMenu {
+                    Text("Custom Layout")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.68))
+                    customLayoutMenu { isPresented = false }
+                    Divider()
+                }
                 ForEach(options, id: \.self) { option in
                     Button {
                         onSelect(option)
@@ -298,6 +308,7 @@ struct CameraControlsView: View {
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
     let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
     let multiPhotoCompositionFOV: MultiPhotoCompositionFOV
+    let enhancedMicrophoneStatus: String
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -365,6 +376,7 @@ struct CameraControlsView: View {
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
         configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
         multiPhotoCompositionFOV: MultiPhotoCompositionFOV = .ultraWide,
+        enhancedMicrophoneStatus: String = "",
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -411,6 +423,7 @@ struct CameraControlsView: View {
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
         self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
         self.multiPhotoCompositionFOV = multiPhotoCompositionFOV
+        self.enhancedMicrophoneStatus = enhancedMicrophoneStatus
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -856,6 +869,41 @@ struct CameraControlsView: View {
                         Button(cameraUIString("camera.output.movAndWAV")) {
                             settings.savePerRouteWAV = true
                             notifySettingsChanged()
+                        }
+                    }
+                    .disabled(isRecording)
+                }
+                if mode == .video {
+                    settingMenu(title: "Horizon Lock", value: settings.horizonLockMode.displayName) {
+                        ForEach(HorizonLockMode.allCases, id: \.self) { lockMode in
+                            Button(lockMode.displayName) {
+                                settings.horizonLockMode = lockMode
+                                notifySettingsChanged()
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("shotguide.camera.horizonLock")
+                    .disabled(isRecording)
+                    if settings.horizonLockMode.isEnabled {
+                        Text("Fixed crop · Upscaled to selected resolution")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                    VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
+                        compactToggle(
+                            title: "Enhanced Microphone Mode",
+                            symbol: "mic.fill",
+                            isOn: enhancedMicrophoneBinding
+                        )
+                        .accessibilityIdentifier("shotguide.camera.enhancedMicrophone")
+                        if !enhancedMicrophoneStatus.isEmpty {
+                            Text(enhancedMicrophoneStatus)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityLabel("Enhanced Microphone Status")
+                                .accessibilityValue(enhancedMicrophoneStatus)
+                                .accessibilityIdentifier("shotguide.camera.enhancedMicrophone.status")
                         }
                     }
                     .disabled(isRecording)
@@ -1611,7 +1659,8 @@ struct CameraControlsView: View {
                   currentIndex: currentIndex,
                   count: visibleModes.count,
                   translation: Double(translation),
-                  predictedEndTranslation: Double(predictedEndTranslation)
+                  predictedEndTranslation: Double(predictedEndTranslation),
+                  itemStride: Double(CameraUIControlMetrics.modeItemStride)
               ) else {
             modePickerInteraction.reduce(
                 .cancelDrag(gestureID: gestureID),
@@ -1626,12 +1675,12 @@ struct CameraControlsView: View {
         }
         let targetMode = visibleModes[targetIndex]
         modePickerCommitScheduled = true
-        withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.9)) {
+        withAnimation(.interactiveSpring(response: 0.12, dampingFraction: 1)) {
             modePickerHorizontalDrag = -CGFloat(targetIndex - currentIndex)
                 * CameraUIControlMetrics.modeItemStride
             modePickerCenteredID = targetMode.rawValue
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard self.modePickerDragging,
                   self.modePickerInteraction.gestureID == gestureID else { return }
             self.commitModePickerSnap(targetMode, gestureID: gestureID)
@@ -2802,6 +2851,16 @@ struct CameraControlsView: View {
         )
     }
 
+    private var enhancedMicrophoneBinding: Binding<Bool> {
+        Binding(
+            get: { settings.enhancedMicrophoneEnabled },
+            set: {
+                settings.enhancedMicrophoneEnabled = $0
+                notifySettingsChanged()
+            }
+        )
+    }
+
     private func notifySettingsChanged() {
         CameraDiagnostics.shared.record("camera_ui_settings_applied", fields: [
             "mode": settings.mode.rawValue,
@@ -2863,7 +2922,7 @@ struct CameraControlsView: View {
                         isGridSelectionPopoverPresented = false
                         onOverlayGridSlot(slot)
                     } label: {
-                        Label(slot.title, systemImage: overlayGridSlotSymbolName(slot))
+                        Label("Overlay \(slot.rawValue)", systemImage: overlayGridSlotSymbolName(slot))
                     }
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
                     .accessibilityValue(overlayGridSlotAccessibilityValue(slot))
@@ -2873,9 +2932,10 @@ struct CameraControlsView: View {
                             isGridSelectionPopoverPresented = false
                             onOverlayGridPhotoRemoved(slot)
                         } label: {
-                            Label("Uncheck \(slot.title) album photo", systemImage: "checkmark.square.fill")
+                            Label("Remove Photo", systemImage: "checkmark.square.fill")
                         }
                         .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
+                        .accessibilityLabel("Remove Photo from Overlay \(slot.rawValue)")
                         .accessibilityValue("Imported · 50% opacity")
                     } else {
                         PhotosPicker(
@@ -2891,9 +2951,10 @@ struct CameraControlsView: View {
                             preferredItemEncoding: .current,
                             photoLibrary: .shared()
                         ) {
-                            Label("Choose \(slot.title) album photo", systemImage: "photo.on.rectangle")
+                            Label("Add Photo", systemImage: "photo.on.rectangle")
                         }
                         .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
+                        .accessibilityLabel("Add Photo to Overlay \(slot.rawValue)")
                         .accessibilityValue("None")
                     }
                 }
@@ -2903,14 +2964,14 @@ struct CameraControlsView: View {
             Button {
                 clearOverlayGridSelection()
             } label: {
-                Label("Turn overlay off", systemImage: settings.overlayGridSlot == nil
+                Label("Overlay Off", systemImage: settings.overlayGridSlot == nil
                     ? "checkmark.square.fill" : "square")
             }
             .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
 
             Divider()
 
-            Text("Built-in grid")
+            Text("Grid")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)

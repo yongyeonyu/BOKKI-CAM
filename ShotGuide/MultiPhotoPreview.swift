@@ -490,22 +490,15 @@ struct MultiPhotoPreview: View {
                 selectionFill: selectionFill,
                 selectionStroke: selectionStroke,
                 sensorMenu: sensorMenus[role],
+                resolutionLabel: photoResolutionLabels[role],
                 compact: tileProxy.size.width < 164
             )
             .padding(6)
             .offset(y: controlPlacement == .topLeading ? topInset : -bottomInset)
             .zIndex(2)
 
-            if availability.showsStatus || photoResolutionLabels[role] != nil {
-                VStack(alignment: .trailing, spacing: 2) {
-                    if availability.showsStatus {
-                        Text(availability.localizedValue)
-                    }
-                    if let resolutionLabel = photoResolutionLabels[role] {
-                        Text(resolutionLabel)
-                            .accessibilityIdentifier("shotguide.multi-photo.resolution.\(role.rawValue)")
-                    }
-                }
+            if availability.showsStatus {
+                Text(availability.localizedValue)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
@@ -574,54 +567,67 @@ struct MultiPhotoPreview: View {
         selectionFill: Color,
         selectionStroke: Color,
         sensorMenu: AnyView?,
+        resolutionLabel: String?,
         compact: Bool
     ) -> some View {
         let controlsLayout = compact ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
-        controlsLayout {
-            Button {
-                repositioningRole = role
-            } label: {
-                VStack(spacing: 0) {
-                    Text(role.zoomTitle)
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                    Text(role.displayName)
-                        .font(.caption2.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                .foregroundStyle(.white)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+        VStack(spacing: 2) {
+            if let resolutionLabel {
+                Text(resolutionLabel)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Resolution \(resolutionLabel)")
+                    .accessibilityIdentifier("shotguide.multi-photo.resolution.\(role.rawValue)")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
-            .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
 
-            Button {
-                recordRoleInteraction("selection_toggle", role: role)
-                onToggleSelection(role)
-            } label: {
-                Image(systemName: isSelected ? "checkmark" : "circle")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.black : Color.white)
-                    .frame(width: 36, height: 36)
-                    .background(selectionFill, in: Circle())
-                    .overlay {
-                        Circle()
-                            .stroke(selectionStroke, lineWidth: 1)
+            controlsLayout {
+                Button {
+                    repositioningRole = role
+                } label: {
+                    VStack(spacing: 0) {
+                        Text(role.zoomTitle)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                        Text(role.displayName)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
-                    .frame(width: 44, height: 44)
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
-            .accessibilityLabel("Select \(role.displayName) for capture")
-            .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
+                .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
 
-            if let sensorMenu {
-                sensorMenu
-                    .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
-                    .allowsHitTesting(!customization.editing)
+                Button {
+                    recordRoleInteraction("selection_toggle", role: role)
+                    onToggleSelection(role)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark" : "circle")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.black : Color.white)
+                        .frame(width: 36, height: 36)
+                        .background(selectionFill, in: Circle())
+                        .overlay {
+                            Circle()
+                                .stroke(selectionStroke, lineWidth: 1)
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
+                .accessibilityLabel("Select \(role.displayName) for capture")
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+
+                if let sensorMenu {
+                    sensorMenu
+                        .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
+                        .allowsHitTesting(!customization.editing)
+                }
             }
         }
         .padding(.horizontal, 4)

@@ -125,8 +125,34 @@ struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
     let isShared: Bool
     let presentationTime: Double
     let updateSequence: UInt64
+    var availabilityLabel: String? = nil
 
     var id: String { routeID }
+}
+
+enum EnhancedMicrophonePresentation {
+    static func snapshots(_ received: [AudioWaveformSnapshot]) -> [AudioWaveformSnapshot] {
+        let newest = received.map(\.presentationTime).max() ?? 0
+        let live = received.filter { $0.routeID.hasPrefix("enhanced.") && newest - $0.presentationTime < 0.3 }
+        let external = live.first { $0.routeID == "enhanced.external" }
+        return [("front", "Front"), ("back", "Rear"), ("omni", "Omni")].map { id, label in
+            if external == nil, let actual = live.first(where: { $0.routeID == "enhanced.\(id)" }) { return actual }
+            if id == "omni", let external {
+                return AudioWaveformSnapshot(
+                    routeID: "enhanced.omni", label: "Omni · External", samples: external.samples,
+                    rmsDecibels: external.rmsDecibels, peakDecibels: external.peakDecibels,
+                    peakHoldDecibels: external.peakHoldDecibels, isClipping: external.isClipping,
+                    isShared: true, presentationTime: external.presentationTime,
+                    updateSequence: external.updateSequence, availabilityLabel: "External"
+                )
+            }
+            return AudioWaveformSnapshot(
+                routeID: "enhanced.\(id)", label: label, samples: [], rmsDecibels: -80,
+                peakDecibels: -80, peakHoldDecibels: -80, isClipping: false, isShared: false,
+                presentationTime: 0, updateSequence: 0, availabilityLabel: "N/A"
+            )
+        }
+    }
 }
 
 final class AudioWaveformMeter: @unchecked Sendable {
@@ -937,7 +963,7 @@ struct AudioWaveformCard: View {
             "\(snapshot.label), current \(Int(snapshot.rmsDecibels.rounded())) dB, peak \(Int(snapshot.peakDecibels.rounded())) dB"
         )
         .accessibilityValue(
-            "\(snapshot.isClipping ? "clipping" : "live") samples=\(snapshot.samples.count) update \(snapshot.updateSequence)"
+            "\(snapshot.availabilityLabel ?? (snapshot.isClipping ? "clipping" : "live")) samples=\(snapshot.samples.count) update \(snapshot.updateSequence)"
         )
         .accessibilityIdentifier("shotguide.audio.waveform.live")
     }
@@ -992,6 +1018,7 @@ struct AudioWaveformCard: View {
     }
 
     private var levelText: String {
+        if snapshot.updateSequence == 0, let availability = snapshot.availabilityLabel { return availability }
         if snapshot.isClipping { return "CLIP" }
         if snapshot.rmsDecibels <= -75 { return "Silence" }
         return "\(Int(snapshot.rmsDecibels.rounded())) dB"
@@ -1926,6 +1953,7 @@ struct LUTCameraPreview: UIViewRepresentable {
     let usesHorizonLevelRotation: Bool
     let mirrored: Bool
     let backgroundOnly: Bool
+    let regionalLUT: RegionLUTSnapshot?
     let fillsBounds: Bool
     let coordinateConverter: CameraPreviewCoordinateConverter?
     let onRendererFailure: (() -> Void)?
@@ -1941,6 +1969,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool,
         backgroundOnly: Bool = false,
+        regionalLUT: RegionLUTSnapshot? = nil,
         fillsBounds: Bool = true,
         coordinateConverter: CameraPreviewCoordinateConverter? = nil,
         onRendererFailure: (() -> Void)? = nil
@@ -1955,6 +1984,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
+        self.regionalLUT = regionalLUT
         self.fillsBounds = fillsBounds
         self.coordinateConverter = coordinateConverter
         self.onRendererFailure = onRendererFailure
@@ -1973,6 +2003,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
+            regionalLUT: regionalLUT,
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
@@ -1993,6 +2024,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
+            regionalLUT: regionalLUT,
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
@@ -2040,8 +2072,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var usesHorizonLevelRotation = true
     private var mirrored = false
     private var backgroundOnly = false
+    private var regionalLUT: RegionLUTSnapshot?
+    private var preparedPersonCubeData: CameraPreparedLUTCube?
+    private var preparedBackgroundCubeData: CameraPreparedLUTCube?
     private var latestBackgroundMask: CIImage?
     private var latestBackgroundMaskSource = "unavailable"
+    private var latestValidDisplayImage: CIImage?
     private var segmentationInFlight = false
     private var segmentationGeneration: UInt64 = 0
     private var liveFrameGeneration: UInt64 = 0
@@ -2135,6 +2171,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         usesHorizonLevelRotation: Bool = true,
         mirrored: Bool = false,
         backgroundOnly: Bool = false,
+        regionalLUT: RegionLUTSnapshot? = nil,
         fillsBounds: Bool = false,
         onRendererFailure: (() -> Void)? = nil
     ) {
@@ -2154,7 +2191,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let transformChanged = self.rotationAngle != rotationAngle
             || self.usesHorizonLevelRotation != usesHorizonLevelRotation
             || self.mirrored != mirrored
-        let scopeChanged = self.backgroundOnly != backgroundOnly
+        let regionalChanged = self.regionalLUT != regionalLUT
+        let scopeChanged = self.backgroundOnly != backgroundOnly || regionalChanged
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
@@ -2179,18 +2217,30 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
+        self.regionalLUT = regionalLUT
+        if regionalChanged {
+            preparedPersonCubeData = regionalLUT?.person.flatMap {
+                CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+            }
+            preparedBackgroundCubeData = regionalLUT?.background.flatMap {
+                CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+            }
+        }
         if scopeChanged || transformChanged || driverChanged {
             segmentationGeneration &+= 1
             latestBackgroundMask = nil
             latestBackgroundMaskSource = "unavailable"
             segmentationInFlight = false
+            if transformChanged { latestValidDisplayImage = nil }
         }
         if colorProfileChanged {
             latestImage = nil
+            latestValidDisplayImage = nil
         }
         if driverChanged {
             liveFrameGeneration &+= 1
             latestImage = nil
+            latestValidDisplayImage = nil
             acceptedFrameCount = 0
             latestImageUptime = ProcessInfo.processInfo.systemUptime
             nextEligibleInputUptime = nil
@@ -2407,7 +2457,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             toneMapHDRInput: colorPlan.toneMapHDRInput
         )
         latestImageUptime = now
-        let shouldSegment = backgroundOnly
+        let requiresRegionalMask = regionalLUT?.hasEffect == true
+        let shouldSegment = (backgroundOnly || requiresRegionalMask)
             && acceptedFrameCount % cadence.segmentationSampleStride == 1
             && !segmentationInFlight
         let segmentationSource = shouldSegment ? latestImage : nil
@@ -2481,12 +2532,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let source = latestImage
         let item = item
         let preparedCubeData = preparedCubeData
+        let regionalLUT = regionalLUT
+        let preparedPersonCubeData = preparedPersonCubeData
+        let preparedBackgroundCubeData = preparedBackgroundCubeData
         let intensity = intensity
         let rotationAngle = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? self.rotationAngle
         let mirrored = latestOrientation?.mirror ?? self.mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
         let backgroundMask = latestBackgroundMask
+        let previousValidDisplayImage = latestValidDisplayImage
         let sourceInputUptime = latestImageUptime
         let colorPlan = latestDisplayColorPlan
         let colorContract = colorPlan.colorContract
@@ -2533,26 +2588,70 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             } else { lightingStatusLabel.text = "Portrait lighting: person not detected" }
         } else { lightingStatusLabel.text = nil }
 
-        var filtered: CIImage
-        if let item,
-           let lutImage = CameraLUTRenderer.filteredImage(
+        let preparingDisplayImage = Self.displayImageWhilePreparing(
+            previousValidDisplayImage: previousValidDisplayImage,
+            extent: oriented.extent
+        )
+        var preparingLUT = false
+        let filtered: CIImage
+        if let regionalLUT {
+            if regionalLUT.hasEffect {
+                if let backgroundMask,
+                   let regionalImage = CinematicBackgroundLUTRenderer.regionalImage(
+                        source: oriented,
+                        snapshot: regionalLUT,
+                        personMask: CinematicBackgroundLUTRenderer.normalizedMask(
+                            backgroundMask,
+                            to: oriented.extent
+                        ).applyingFilter("CIColorInvert"),
+                        colorContract: colorContract,
+                        preparedPersonCubeData: preparedPersonCubeData,
+                        preparedBackgroundCubeData: preparedBackgroundCubeData
+                   ) {
+                    filtered = regionalImage
+                } else {
+                    preparingLUT = true
+                    filtered = preparingDisplayImage
+                }
+            } else {
+                filtered = oriented
+            }
+        } else if let item {
+            if let lutImage = CameraLUTRenderer.filteredImage(
                 oriented,
                 item: item,
                 intensity: intensity,
                 colorContract: colorContract,
                 preparedCubeData: preparedCubeData
-           ) {
-            if backgroundOnly, let backgroundMask {
-                filtered = CinematicBackgroundLUTRenderer.blendedImage(
-                    source: oriented,
-                    filtered: lutImage,
-                    backgroundMask: backgroundMask
-                ) ?? oriented
+            ) {
+                if backgroundOnly {
+                    if let backgroundMask,
+                       let blended = CinematicBackgroundLUTRenderer.blendedImage(
+                            source: oriented,
+                            filtered: lutImage,
+                            backgroundMask: backgroundMask
+                       ) {
+                        filtered = blended
+                    } else {
+                        preparingLUT = true
+                        filtered = preparingDisplayImage
+                    }
+                } else {
+                    filtered = lutImage
+                }
             } else {
-                filtered = backgroundOnly ? oriented : lutImage
+                preparingLUT = true
+                filtered = preparingDisplayImage
             }
         } else {
             filtered = oriented
+        }
+        if preparingLUT {
+            lightingStatusLabel.text = "LUT mask: preparing"
+        } else {
+            renderLock.lock()
+            latestValidDisplayImage = filtered
+            renderLock.unlock()
         }
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let scaleX = destination.width / max(filtered.extent.width, 1)
@@ -2629,7 +2728,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 : visionMask != nil ? "vision_person_segmentation" : "unavailable"
             self.renderLock.lock()
             guard self.segmentationGeneration == generation,
-                  self.backgroundOnly else {
+                  self.backgroundOnly || self.regionalLUT?.hasEffect == true else {
                 self.renderLock.unlock()
                 return
             }
@@ -2674,6 +2773,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             ))
         }
         return output
+    }
+
+    static func displayImageWhilePreparing(
+        previousValidDisplayImage: CIImage?,
+        extent: CGRect
+    ) -> CIImage {
+        previousValidDisplayImage ?? CIImage(color: .black).cropped(to: extent)
     }
 
     private func finishRender(commandBuffer: MTLCommandBuffer?) {
@@ -4814,15 +4920,19 @@ final class DualAspectPreviewView: UIView {
                   view.drawableSize.width > 0,
                   view.drawableSize.height > 0 else { return false }
             let destination = CGRect(origin: .zero, size: view.drawableSize)
-            let filtered = lutItem.flatMap {
-                CameraLUTRenderer.filteredImage(
+            let filtered: CIImage
+            if let lutItem {
+                guard let image = CameraLUTRenderer.filteredImage(
                     source,
-                    item: $0,
+                    item: lutItem,
                     intensity: lutIntensity,
                     colorContract: colorPlan.colorContract,
                     preparedCubeData: preparedLUTCube
-                )
-            } ?? source
+                ) else { return false }
+                filtered = image
+            } else {
+                filtered = source
+            }
             let sourceExtent = filtered.extent.integral
             let targetRatio = destination.width / destination.height
             let sourceRatio = sourceExtent.width / max(sourceExtent.height, 1)

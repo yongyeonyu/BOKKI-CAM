@@ -1,8 +1,23 @@
 @preconcurrency import AVFoundation
+import CameraContracts
 import CoreGraphics
 import Foundation
 import LUTKit
 import Photos
+import UIKit
+
+enum DeferredCaptureLUTScope: String, Codable, Sendable {
+    case fullFrame
+    case person
+    case background
+}
+
+enum DeferredCaptureMapCacheState: String, Codable, Sendable {
+    case notRequired
+    case pending
+    case ready
+    case failed
+}
 
 struct DeferredCaptureHUD: Codable, Sendable {
     let style: RideHUDStyle
@@ -10,6 +25,10 @@ struct DeferredCaptureHUD: Codable, Sendable {
     let timeline: RideTelemetryTimeline
     let commonStartSeconds: Double
     let layout: RideHUDVideoLayout
+
+    var requiresMapSnapshots: Bool {
+        style == .dashboard && layout.dashboardLayout != nil
+    }
 }
 
 fileprivate struct DeferredCaptureLegacyState: Codable, Sendable {
@@ -30,15 +49,22 @@ struct DeferredCaptureJob: Codable, Sendable {
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
     let lutIntensity: Double
+    let storagePolicy: CaptureOutputStoragePolicy
+    let regionalLUT: RegionLUTSnapshot?
     let pipConfiguration: MultiCamPreviewConfiguration?
     let hud: DeferredCaptureHUD?
     let denoise: Bool
     let dualAspectPlan: PendingDualAspectProcessingPlan?
-    let lutBackgroundOnly: Bool
+    let lutScope: DeferredCaptureLUTScope
     let independentDualAspectConfiguration: DualAspectPreviewConfiguration?
     let slowMotion: Bool
+    let timeLapse: Bool
     var completedOutputs: [String: URL]
     var photoIdentifiers: [String: String]
+    var priorityCompleted: Bool
+    var idleCompleted: Bool
+    var mapCacheState: DeferredCaptureMapCacheState
+    var mapCacheError: String?
 
     // Optional journal state keeps the public integration surface small while
     // allowing a migrated journal to save old derived artifacts once.
@@ -53,15 +79,22 @@ struct DeferredCaptureJob: Codable, Sendable {
         audioPlan: DualCaptureAudioRenderPlan? = nil,
         lutCube: CubeLUT? = nil,
         lutIntensity: Double = 1,
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        regionalLUT: RegionLUTSnapshot? = nil,
         pipConfiguration: MultiCamPreviewConfiguration? = nil,
         hud: DeferredCaptureHUD? = nil,
         denoise: Bool = false,
         dualAspectPlan: PendingDualAspectProcessingPlan? = nil,
         lutBackgroundOnly: Bool = false,
+        lutScope: DeferredCaptureLUTScope? = nil,
         independentDualAspectConfiguration: DualAspectPreviewConfiguration? = nil,
         slowMotion: Bool = false,
+        timeLapse: Bool = false,
         completedOutputs: [String: URL] = [:],
         photoIdentifiers: [String: String] = [:],
+        priorityCompleted: Bool = false,
+        idleCompleted: Bool = false,
+        mapCacheState: DeferredCaptureMapCacheState? = nil,
         id: UUID = UUID()
     ) {
         self.id = id
@@ -71,15 +104,23 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.audioPlan = audioPlan
         self.lutCube = lutCube
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
+        self.storagePolicy = storagePolicy
+        self.regionalLUT = regionalLUT
         self.pipConfiguration = pipConfiguration
         self.hud = hud
         self.denoise = denoise
         self.dualAspectPlan = dualAspectPlan
-        self.lutBackgroundOnly = lutBackgroundOnly
+        self.lutScope = lutScope ?? (lutBackgroundOnly ? .background : .fullFrame)
         self.independentDualAspectConfiguration = independentDualAspectConfiguration
         self.slowMotion = slowMotion
+        self.timeLapse = timeLapse
         self.completedOutputs = completedOutputs
         self.photoIdentifiers = photoIdentifiers
+        self.priorityCompleted = priorityCompleted
+        self.idleCompleted = idleCompleted
+        self.mapCacheState = mapCacheState
+            ?? (hud?.requiresMapSnapshots == true ? .pending : .notRequired)
+        self.mapCacheError = nil
         self.legacyState = nil
         self.blockedReason = nil
         self.lastError = nil
@@ -88,6 +129,132 @@ struct DeferredCaptureJob: Codable, Sendable {
     private static func unique(_ urls: [URL]) -> [URL] {
         var seen = Set<URL>()
         return urls.filter { seen.insert($0).inserted }
+    }
+
+    var lutBackgroundOnly: Bool { lutScope == .background }
+    var priorityRetimeRequired: Bool { slowMotion && !timeLapse }
+    var priorityDenoiseRequired: Bool { denoise }
+    var idleCompositionRequired: Bool {
+        pipConfiguration != nil
+            || hud != nil
+            || audioPlan != nil
+            || dualAspectPlan != nil
+            || independentDualAspectConfiguration != nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, directory, originalVideoURLs, metadataSnapshot, audioPlan, lutCube
+        case lutIntensity, storagePolicy, regionalLUT, pipConfiguration, hud, denoise
+        case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
+        case slowMotion, timeLapse, completedOutputs, photoIdentifiers, priorityCompleted
+        case idleCompleted, mapCacheState, mapCacheError, legacyState, blockedReason, lastError
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        directory = try values.decode(URL.self, forKey: .directory)
+        originalVideoURLs = Self.unique(try values.decode([URL].self, forKey: .originalVideoURLs))
+        metadataSnapshot = try values.decodeIfPresent(
+            CaptureMetadataSnapshot.self,
+            forKey: .metadataSnapshot
+        )
+        audioPlan = try values.decodeIfPresent(
+            DualCaptureAudioRenderPlan.self,
+            forKey: .audioPlan
+        )
+        lutCube = try values.decodeIfPresent(CubeLUT.self, forKey: .lutCube)
+        let decodedIntensity = try values.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? 1
+        lutIntensity = min(max(decodedIntensity.isFinite ? decodedIntensity : 0, 0), 1)
+        // Journals written before storagePolicy were introduced had already
+        // exposed their originals to Photos. Preserve that contract on read.
+        storagePolicy = try values.decodeIfPresent(
+            CaptureOutputStoragePolicy.self,
+            forKey: .storagePolicy
+        ) ?? .originalAndProcessed
+        regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
+        pipConfiguration = try values.decodeIfPresent(
+            MultiCamPreviewConfiguration.self,
+            forKey: .pipConfiguration
+        )
+        hud = try values.decodeIfPresent(DeferredCaptureHUD.self, forKey: .hud)
+        denoise = try values.decodeIfPresent(Bool.self, forKey: .denoise) ?? false
+        dualAspectPlan = try values.decodeIfPresent(
+            PendingDualAspectProcessingPlan.self,
+            forKey: .dualAspectPlan
+        )
+        let legacyBackgroundOnly = try values.decodeIfPresent(
+            Bool.self,
+            forKey: .lutBackgroundOnly
+        ) ?? false
+        lutScope = try values.decodeIfPresent(
+            DeferredCaptureLUTScope.self,
+            forKey: .lutScope
+        ) ?? (legacyBackgroundOnly ? .background : .fullFrame)
+        independentDualAspectConfiguration = try values.decodeIfPresent(
+            DualAspectPreviewConfiguration.self,
+            forKey: .independentDualAspectConfiguration
+        )
+        slowMotion = try values.decodeIfPresent(Bool.self, forKey: .slowMotion) ?? false
+        timeLapse = try values.decodeIfPresent(Bool.self, forKey: .timeLapse) ?? false
+        completedOutputs = try values.decodeIfPresent(
+            [String: URL].self,
+            forKey: .completedOutputs
+        ) ?? [:]
+        photoIdentifiers = try values.decodeIfPresent(
+            [String: String].self,
+            forKey: .photoIdentifiers
+        ) ?? [:]
+        priorityCompleted = try values.decodeIfPresent(
+            Bool.self,
+            forKey: .priorityCompleted
+        ) ?? false
+        idleCompleted = try values.decodeIfPresent(Bool.self, forKey: .idleCompleted) ?? false
+        mapCacheState = try values.decodeIfPresent(
+            DeferredCaptureMapCacheState.self,
+            forKey: .mapCacheState
+        ) ?? (hud?.requiresMapSnapshots == true ? .pending : .notRequired)
+        mapCacheError = try values.decodeIfPresent(String.self, forKey: .mapCacheError)
+        legacyState = try values.decodeIfPresent(
+            DeferredCaptureLegacyState.self,
+            forKey: .legacyState
+        )
+        blockedReason = try values.decodeIfPresent(String.self, forKey: .blockedReason)
+        lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(directory, forKey: .directory)
+        try values.encode(originalVideoURLs, forKey: .originalVideoURLs)
+        try values.encodeIfPresent(metadataSnapshot, forKey: .metadataSnapshot)
+        try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
+        try values.encodeIfPresent(lutCube, forKey: .lutCube)
+        try values.encode(lutIntensity, forKey: .lutIntensity)
+        try values.encode(storagePolicy, forKey: .storagePolicy)
+        try values.encodeIfPresent(regionalLUT, forKey: .regionalLUT)
+        try values.encodeIfPresent(pipConfiguration, forKey: .pipConfiguration)
+        try values.encodeIfPresent(hud, forKey: .hud)
+        try values.encode(denoise, forKey: .denoise)
+        try values.encodeIfPresent(dualAspectPlan, forKey: .dualAspectPlan)
+        try values.encode(lutBackgroundOnly, forKey: .lutBackgroundOnly)
+        try values.encode(lutScope, forKey: .lutScope)
+        try values.encodeIfPresent(
+            independentDualAspectConfiguration,
+            forKey: .independentDualAspectConfiguration
+        )
+        try values.encode(slowMotion, forKey: .slowMotion)
+        try values.encode(timeLapse, forKey: .timeLapse)
+        try values.encode(completedOutputs, forKey: .completedOutputs)
+        try values.encode(photoIdentifiers, forKey: .photoIdentifiers)
+        try values.encode(priorityCompleted, forKey: .priorityCompleted)
+        try values.encode(idleCompleted, forKey: .idleCompleted)
+        try values.encode(mapCacheState, forKey: .mapCacheState)
+        try values.encodeIfPresent(mapCacheError, forKey: .mapCacheError)
+        try values.encodeIfPresent(legacyState, forKey: .legacyState)
+        try values.encodeIfPresent(blockedReason, forKey: .blockedReason)
+        try values.encodeIfPresent(lastError, forKey: .lastError)
     }
 }
 
@@ -100,26 +267,35 @@ actor DeferredCaptureProcessing {
     }
 
     private enum ProcessingError: Error, LocalizedError, Sendable {
-        case busy
         case jobNotFound(UUID)
         case invalidJob(String)
         case missingInput(URL)
         case photoLibraryPermissionRequired
         case photoLibrarySaveIncomplete
         case resourceConstrained
+        case mapCacheUnavailable(String)
+        case mapCacheCorrupted(String)
         case permanent(String)
 
         var errorDescription: String? {
             switch self {
-            case .busy: "deferred processing is already running"
             case .jobNotFound(let id): "deferred capture job not found: \(id.uuidString)"
             case .invalidJob(let reason): "invalid deferred capture job: \(reason)"
             case .missingInput(let url): "deferred capture input is missing: \(url.path)"
             case .photoLibraryPermissionRequired: "Photo Library permission is not granted"
             case .photoLibrarySaveIncomplete: "Photo Library save readback is incomplete"
             case .resourceConstrained: "low power mode or serious thermal state"
+            case .mapCacheUnavailable(let reason):
+                reason.isEmpty ? "Ride HUD map snapshots are not ready" : reason
+            case .mapCacheCorrupted(let reason):
+                reason.isEmpty ? "Ride HUD map snapshot cache is corrupted" : reason
             case .permanent(let reason): reason
             }
+        }
+
+        var isMapCacheCorruption: Bool {
+            if case .mapCacheCorrupted = self { return true }
+            return false
         }
     }
 
@@ -128,16 +304,88 @@ actor DeferredCaptureProcessing {
         let url: URL
     }
 
+    private struct PriorityRunResult: Sendable {
+        let job: DeferredCaptureJob
+        let targets: [VideoTarget]
+        let savedURLs: [URL]
+    }
+
     private let fileManager = FileManager.default
     private let dualAspectProcessor = DualAspectVideoProcessor(usesSoftwareRenderer: true)
     private let pipProcessor = DualCapturePiPVideoProcessor(usesSoftwareRenderer: true)
-    private let denoisedProcessor = CameraDenoisedVideoProcessor(usesSoftwareRenderer: true)
-    private let lutVideoProcessor = CameraLUTVideoProcessor(usesSoftwareRenderer: true)
+    private let denoisedProcessor = CameraDenoisedVideoProcessor(usesSoftwareRenderer: false)
+    private let backgroundDenoisedProcessor = CameraDenoisedVideoProcessor(usesSoftwareRenderer: true)
+    // The priority LUT pass is user-visible and benefits from the GPU. The
+    // idle composition processors remain software-rendered to avoid competing
+    // with the capture session while the device is busy.
+    private let lutVideoProcessor = CameraLUTVideoProcessor(usesSoftwareRenderer: false)
+    private let backgroundLUTVideoProcessor = CameraLUTVideoProcessor(usesSoftwareRenderer: true)
     private let hudVideoProcessor = RideHUDVideoProcessor(usesSoftwareRenderer: true)
     private let audioProcessor = AudioCompanionMovieProcessor()
     private var isBusy = false
+    private var priorityWaiterCount = 0
+    private var mapPreparationTasks: [UUID: Task<Void, Never>] = [:]
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
-    private init() {}
+    private init() {
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                Task { await self?.cancelMapPreparationTasks() }
+            },
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                Task { await self?.cancelMapPreparationTasks() }
+            }
+        ]
+    }
+
+    deinit {
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    nonisolated static func usesSoftwareRendererForPriority(applicationState: UIApplication.State) -> Bool {
+        applicationState != .active
+    }
+
+    private func usesSoftwareRendererForPriority() async -> Bool {
+        await MainActor.run {
+            Self.usesSoftwareRendererForPriority(
+                applicationState: UIApplication.shared.applicationState
+            )
+        }
+    }
+
+    nonisolated static func mapCacheDirectory(for job: DeferredCaptureJob) -> URL {
+        job.directory.appendingPathComponent("RideHUDMapSnapshots", isDirectory: true)
+    }
+
+    private func acquireProcessingSlot(priority: Bool) async throws {
+        if priority { priorityWaiterCount += 1 }
+        defer {
+            if priority { priorityWaiterCount -= 1 }
+        }
+
+        while isBusy || (!priority && priorityWaiterCount > 0) {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        isBusy = true
+    }
+
+    private func releaseProcessingSlot() {
+        isBusy = false
+    }
+
+    private func cancelMapPreparationTasks() {
+        mapPreparationTasks.values.forEach { $0.cancel() }
+    }
 
     func enqueue(_ job: DeferredCaptureJob) throws {
         guard !job.originalVideoURLs.isEmpty else {
@@ -147,45 +395,122 @@ actor DeferredCaptureProcessing {
             at: job.directory,
             withIntermediateDirectories: true
         )
-        for url in job.originalVideoURLs where fileManager.fileExists(atPath: url.path) {
+        for url in job.originalVideoURLs {
+            guard fileManager.fileExists(atPath: url.path) else {
+                throw ProcessingError.missingInput(url)
+            }
             try applyFileProtection(to: url)
         }
         try writeJournal(job)
     }
 
-    func saveOriginals(jobID: UUID) async throws -> [String] {
-        guard !isBusy else { throw ProcessingError.busy }
+    /// Produces and saves one complete final file per captured sensor. Retime,
+    /// denoise, and LUT are all part of this priority pass; only composition
+    /// derivatives remain for the idle pass.
+    func processPriority(jobID: UUID) async throws -> [URL] {
         guard let job = loadNewJob(withID: jobID) else {
             throw ProcessingError.jobNotFound(jobID)
         }
-        isBusy = true
-        defer { isBusy = false }
+        try await acquireProcessingSlot(priority: true)
+        defer { releaseProcessingSlot() }
 
-        let updated = try await saveOriginalAssets(job)
-        let identifiers = updated.originalVideoURLs.compactMap {
-            updated.photoIdentifiers[$0.path]
+        do {
+            let result = try await runPriorityStage(loadNewJob(withID: jobID) ?? job)
+            if !Task.isCancelled, !result.job.idleCompleted {
+                startMapPreparationIfNeeded(
+                    for: result.job,
+                    sourceURL: result.targets.first?.url
+                )
+            }
+            if result.job.idleCompleted {
+                try retireCompletedJob(result.job)
+            }
+            return result.savedURLs
+        } catch {
+            if Task.isCancelled { throw error }
+            persistFailure(at: journalURL(for: job), error: error)
+            throw error
         }
-        guard identifiers.count == updated.originalVideoURLs.count else {
-            throw ProcessingError.photoLibrarySaveIncomplete
-        }
-        return identifiers
     }
 
-    /// Foreground recovery intentionally performs only the original-media save
-    /// and journal migration. It never invokes a video/audio renderer.
-    func savePendingOriginals() async {
-        guard !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
+    /// Completes audio, Dual Aspect, PIP and HUD work from the already graded
+    /// sensor files, then saves only the composition output(s) to Photos.
+    func processIdle(jobID: UUID) async throws -> [URL] {
+        guard let job = loadNewJob(withID: jobID) else {
+            throw ProcessingError.jobNotFound(jobID)
+        }
+        try await acquireProcessingSlot(priority: false)
+        defer { releaseProcessingSlot() }
+
+        do {
+            let priority = try await runPriorityStage(loadNewJob(withID: jobID) ?? job)
+            let outputs = try await runIdleStage(priority)
+            try retireCompletedJob(outputs.job)
+            return outputs.targets.map(\.url)
+        } catch {
+            if Task.isCancelled { throw error }
+            persistFailure(at: journalURL(for: job), error: error)
+            throw error
+        }
+    }
+
+    func saveOriginals(jobID: UUID) async throws -> [String] {
+        guard let job = loadNewJob(withID: jobID) else {
+            throw ProcessingError.jobNotFound(jobID)
+        }
+        try await acquireProcessingSlot(priority: true)
+        defer { releaseProcessingSlot() }
+
+        do {
+            let result = try await runPriorityStage(loadNewJob(withID: jobID) ?? job)
+            if !Task.isCancelled, !result.job.idleCompleted {
+                startMapPreparationIfNeeded(
+                    for: result.job,
+                    sourceURL: result.targets.first?.url
+                )
+            }
+            var identifiers = result.savedURLs.compactMap {
+                result.job.photoIdentifiers[$0.path]
+            }
+            if result.job.storagePolicy == .originalAndProcessed {
+                identifiers.append(contentsOf: result.job.originalVideoURLs.compactMap {
+                    result.job.photoIdentifiers[$0.path]
+                })
+            }
+            var seen = Set<String>()
+            return identifiers.filter { seen.insert($0).inserted }
+        } catch {
+            if Task.isCancelled { throw error }
+            persistFailure(at: journalURL(for: job), error: error)
+            throw error
+        }
+    }
+
+    /// Foreground recovery performs only the priority sensor-LUT pass. Heavy
+    /// composition remains journaled for the idle scheduler.
+    func processPendingPriority() async {
+        guard (try? await acquireProcessingSlot(priority: true)) != nil else { return }
+        defer { releaseProcessingSlot() }
 
         let newURLs = journalURLs(named: "deferred-processing.json")
         let newDirectories = Set(newURLs.map { $0.deletingLastPathComponent().path })
         for url in newURLs {
             guard !Task.isCancelled else { return }
             guard let job = try? loadJob(at: url) else { continue }
+            guard job.blockedReason == nil else { continue }
             do {
-                _ = try await saveOriginalAssets(job)
+                let result = try await runPriorityStage(job)
+                if !Task.isCancelled, !result.job.idleCompleted {
+                    startMapPreparationIfNeeded(
+                        for: result.job,
+                        sourceURL: result.targets.first?.url
+                    )
+                }
+                if result.job.idleCompleted {
+                    try retireCompletedJob(result.job)
+                }
             } catch {
+                if Task.isCancelled { return }
                 persistFailure(at: url, error: error)
             }
         }
@@ -198,8 +523,18 @@ actor DeferredCaptureProcessing {
             }
             do {
                 let job = try migrateLegacyJournal(at: url)
-                _ = try await saveOriginalAssets(job)
+                let result = try await runPriorityStage(job)
+                if !Task.isCancelled, !result.job.idleCompleted {
+                    startMapPreparationIfNeeded(
+                        for: result.job,
+                        sourceURL: result.targets.first?.url
+                    )
+                }
+                if result.job.idleCompleted {
+                    try retireCompletedJob(result.job)
+                }
             } catch {
+                if Task.isCancelled { return }
                 if let migrated = try? loadJob(
                     at: url.deletingLastPathComponent()
                         .appendingPathComponent("deferred-processing.json")
@@ -210,13 +545,15 @@ actor DeferredCaptureProcessing {
         }
     }
 
+    /// Compatibility entry point for callers that have not yet moved to the
+    /// explicit priority/idle API.
+    func savePendingOriginals() async {
+        await processPendingPriority()
+    }
+
     /// Returns true when no retryable work failed during this pass. A
     /// permanently blocked job remains journaled for foreground recovery.
     func processPending() async -> Bool {
-        guard !isBusy else { return false }
-        isBusy = true
-        defer { isBusy = false }
-
         var succeeded = true
         let newURLs = journalURLs(named: "deferred-processing.json")
         for url in newURLs {
@@ -230,6 +567,8 @@ actor DeferredCaptureProcessing {
                 continue
             }
             do {
+                try await acquireProcessingSlot(priority: false)
+                defer { releaseProcessingSlot() }
                 try await process(job: job)
             } catch {
                 if Task.isCancelled { return false }
@@ -247,6 +586,8 @@ actor DeferredCaptureProcessing {
             }
             do {
                 let job = try migrateLegacyJournal(at: url)
+                try await acquireProcessingSlot(priority: false)
+                defer { releaseProcessingSlot() }
                 try await process(job: job)
             } catch {
                 if Task.isCancelled { return false }
@@ -271,29 +612,392 @@ actor DeferredCaptureProcessing {
     }
 
     private func process(job initialJob: DeferredCaptureJob) async throws {
+        let priority = try await runPriorityStage(initialJob)
+        guard !priority.job.idleCompleted else {
+            try retireCompletedJob(priority.job)
+            return
+        }
+        let idle = try await runIdleStage(priority)
+        try retireCompletedJob(idle.job)
+    }
+
+    private func runPriorityStage(
+        _ initialJob: DeferredCaptureJob
+    ) async throws -> PriorityRunResult {
         var job = initialJob
         try Task.checkCancellation()
+
+        if job.priorityCompleted {
+            let targets = completedPriorityTargets(for: job)
+            if targets.count == job.originalVideoURLs.count,
+               targets.allSatisfy({ fileManager.fileExists(atPath: $0.url.path) }) {
+                return PriorityRunResult(
+                    job: job,
+                    targets: targets,
+                    savedURLs: targets.map(\.url)
+                )
+            }
+        }
+
+        // This protects and journals the source without exposing it to Photos
+        // for the new processedOnly default.
+        try await ensurePhotoLibraryAccess()
         job = try await saveOriginalAssets(job)
         job = try await saveLegacyDerivedAssets(job)
-        job = try await processAudio(job)
-        let baseResult = try await processBaseVideos(job)
-        let stagedResult = try await processVideoStages(
-            baseResult.job,
-            targets: baseResult.targets,
-            applyRetime: baseResult.job.pipConfiguration == nil,
-            applyDenoise: baseResult.job.pipConfiguration == nil,
-            applyLUT: baseResult.job.pipConfiguration == nil,
-            applyHUD: true
+
+        // Sensor files are the priority output. Composition crops (Dual
+        // Aspect), PiP, HUD and audio stay out of this pass and consume these
+        // graded sensor targets during the idle pass.
+        let sensorTargets = job.originalVideoURLs.enumerated().map {
+            VideoTarget(key: "video.\($0.offset)", url: $0.element)
+        }
+        let gradedResult = try await processVideoStages(
+            job,
+            targets: sensorTargets,
+            applyRetime: job.priorityRetimeRequired,
+            applyDenoise: job.priorityDenoiseRequired,
+            applyLUT: true,
+            applyHUD: false
         )
-        job = try await saveFinalTargets(stagedResult.targets, job: stagedResult.job)
+        job = gradedResult.job
+
+        let idleRequired = needsIdleCompletion(job)
+        // This is the only Photos save for each sensor. It intentionally runs
+        // even with an identity LUT: a no-LUT capture still needs its sensor
+        // videos available to the controller immediately.
+        job = try await saveFinalTargets(gradedResult.targets, job: job)
+
+        job.priorityCompleted = true
+        if !idleRequired {
+            job.idleCompleted = true
+        }
         job.lastError = nil
         job.blockedReason = nil
         try writeJournal(job)
+        return PriorityRunResult(
+            job: job,
+            targets: gradedResult.targets,
+            savedURLs: gradedResult.targets.map(\.url)
+        )
+    }
+
+    private func runIdleStage(
+        _ priority: PriorityRunResult
+    ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
+        var job = priority.job
+        if job.idleCompleted {
+            return (job, completedFinalTargets(for: job))
+        }
+
+        try Task.checkCancellation()
+        job = try await processAudio(job)
+
+        // Priority already produced the complete per-sensor final. Do not
+        // retime, denoise, or LUT those files again before making a derivative.
+        let baseResult = try await processBaseVideos(
+            job,
+            sourceTargets: priority.targets
+        )
+        job = baseResult.job
+        var finalTargets = baseResult.targets
+
+        if let configuration = job.pipConfiguration {
+            let pipResult = try await processPiP(
+                configuration,
+                sourceTargets: finalTargets,
+                job: job
+            )
+            job = pipResult.job
+            finalTargets = [pipResult.target]
+        }
+
+        var mapSnapshots: RideHUDMapSnapshotProvider.Snapshots?
+        if let hud = job.hud, hud.requiresMapSnapshots {
+            try await waitForMapPreparation(jobID: job.id)
+            job = loadNewJob(withID: job.id) ?? job
+            do {
+                mapSnapshots = try await loadMapSnapshots(
+                    for: job,
+                    sourceURL: priority.targets.first?.url
+                )
+                job.mapCacheState = .ready
+                job.mapCacheError = nil
+                try writeJournal(job)
+            } catch let error as ProcessingError {
+                job.mapCacheState = error.isMapCacheCorruption ? .failed : .pending
+                job.mapCacheError = error.localizedDescription
+                try? writeJournal(job)
+                throw error
+            }
+        }
+
+        if job.hud != nil {
+            let hudResult: (job: DeferredCaptureJob, targets: [VideoTarget])
+            do {
+                hudResult = try await processVideoStages(
+                    job,
+                    targets: finalTargets,
+                    applyRetime: false,
+                    applyDenoise: false,
+                    applyLUT: false,
+                    applyHUD: true,
+                    mapSnapshots: mapSnapshots
+                )
+            } catch {
+                if mapSnapshots?.hasReadbackFailure == true {
+                    job.mapCacheState = .failed
+                    job.mapCacheError = mapSnapshots?.readbackFailure?.localizedDescription
+                        ?? "Ride HUD map snapshot readback failed"
+                    try? fileManager.removeItem(at: Self.mapCacheDirectory(for: job))
+                    try? writeJournal(job)
+                }
+                throw error
+            }
+            job = hudResult.job
+            finalTargets = hudResult.targets
+        }
+
+        job = try await saveFinalTargets(finalTargets, job: job)
+        job.priorityCompleted = true
+        job.idleCompleted = true
+        job.lastError = nil
+        job.blockedReason = nil
+        try writeJournal(job)
+        return (job, finalTargets)
+    }
+
+    private func startMapPreparationIfNeeded(
+        for initialJob: DeferredCaptureJob,
+        sourceURL: URL?
+    ) {
+        guard let hud = initialJob.hud,
+              hud.requiresMapSnapshots,
+              !initialJob.idleCompleted,
+              let sourceURL else { return }
+        guard mapPreparationTasks[initialJob.id] == nil else { return }
+
+        var job = loadNewJob(withID: initialJob.id) ?? initialJob
+        guard !job.idleCompleted else { return }
+        job.mapCacheState = .pending
+        job.mapCacheError = nil
+        try? writeJournal(job)
+
+        let jobID = job.id
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.prepareMapSnapshots(jobID: jobID, sourceURL: sourceURL)
+        }
+        mapPreparationTasks[jobID] = task
+    }
+
+    private func prepareMapSnapshots(jobID: UUID, sourceURL: URL) async {
+        defer { mapPreparationTasks.removeValue(forKey: jobID) }
+        guard var job = loadNewJob(withID: jobID),
+              let hud = job.hud,
+              hud.requiresMapSnapshots,
+              !job.idleCompleted else { return }
+
+        do {
+            try Task.checkCancellation()
+            if let existing = try await loadMapSnapshotsIfPresent(
+                for: job,
+                sourceURL: sourceURL
+            ) {
+                _ = existing
+                guard var latestJob = loadNewJob(withID: jobID),
+                      !latestJob.idleCompleted else { return }
+                latestJob.mapCacheState = .ready
+                latestJob.mapCacheError = nil
+                try writeJournal(latestJob)
+                return
+            }
+
+            guard await isForegroundForMapPreparation() else {
+                return
+            }
+            try Task.checkCancellation()
+            guard let size = try await RideHUDVideoProcessor.mapSnapshotSize(
+                sourceURL: sourceURL,
+                layout: hud.layout
+            ) else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Ride HUD dashboard map size is unavailable"
+                )
+            }
+            let duration = try await videoDuration(for: sourceURL)
+            let cacheDirectory = Self.mapCacheDirectory(for: job)
+            // A missing or mismatched manifest may leave stale PNGs behind
+            // after an interrupted build. This directory is job-owned, so a
+            // new foreground build can safely start from an empty cache.
+            try? fileManager.removeItem(at: cacheDirectory)
+            _ = try await RideHUDMapSnapshotProvider.build(
+                timeline: hud.timeline,
+                commonStartSeconds: hud.commonStartSeconds,
+                duration: duration,
+                size: size,
+                cacheDirectory: cacheDirectory
+            )
+            try Task.checkCancellation()
+            guard try RideHUDMapSnapshotProvider.loadValidated(
+                cacheDirectory: cacheDirectory,
+                timeline: hud.timeline,
+                commonStartSeconds: hud.commonStartSeconds,
+                duration: duration,
+                size: size
+            ) != nil else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Ride HUD map snapshot cache was not published"
+                )
+            }
+            guard !Task.isCancelled,
+                  var latestJob = loadNewJob(withID: jobID),
+                  !latestJob.idleCompleted else { return }
+            latestJob.mapCacheState = .ready
+            latestJob.mapCacheError = nil
+            try writeJournal(latestJob)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled,
+                  var latestJob = loadNewJob(withID: jobID),
+                  !latestJob.idleCompleted else { return }
+            latestJob.mapCacheState = .failed
+            latestJob.mapCacheError = error.localizedDescription
+            try? fileManager.removeItem(at: Self.mapCacheDirectory(for: latestJob))
+            try? writeJournal(latestJob)
+        }
+    }
+
+    private func loadMapSnapshots(
+        for job: DeferredCaptureJob,
+        sourceURL: URL?
+    ) async throws -> RideHUDMapSnapshotProvider.Snapshots {
+        guard let sourceURL else {
+            throw ProcessingError.mapCacheUnavailable(
+                "Ride HUD map source video is unavailable"
+            )
+        }
+        do {
+            guard let snapshots = try await loadMapSnapshotsIfPresent(
+                for: job,
+                sourceURL: sourceURL
+            ) else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Ride HUD map snapshots are not ready; retry in the foreground"
+                )
+            }
+            return snapshots
+        } catch let error as ProcessingError {
+            throw error
+        } catch {
+            throw ProcessingError.mapCacheCorrupted(error.localizedDescription)
+        }
+    }
+
+    private func waitForMapPreparation(jobID: UUID) async throws {
+        guard let task = mapPreparationTasks[jobID] else { return }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            await task.value
+            try Task.checkCancellation()
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func loadMapSnapshotsIfPresent(
+        for job: DeferredCaptureJob,
+        sourceURL: URL
+    ) async throws -> RideHUDMapSnapshotProvider.Snapshots? {
+        guard let hud = job.hud, hud.requiresMapSnapshots else { return nil }
+        guard let size = try await RideHUDVideoProcessor.mapSnapshotSize(
+            sourceURL: sourceURL,
+            layout: hud.layout
+        ) else { return nil }
+        let duration = try await videoDuration(for: sourceURL)
+        return try RideHUDMapSnapshotProvider.loadValidated(
+            cacheDirectory: Self.mapCacheDirectory(for: job),
+            timeline: hud.timeline,
+            commonStartSeconds: hud.commonStartSeconds,
+            duration: duration,
+            size: size
+        )
+    }
+
+    private func videoDuration(for sourceURL: URL) async throws -> Double {
+        let duration = try await AVURLAsset(url: sourceURL).load(.duration)
+        guard duration.isNumeric, duration.seconds > 0 else {
+            throw ProcessingError.mapCacheUnavailable(
+                "Ride HUD map source video duration is invalid"
+            )
+        }
+        return duration.seconds
+    }
+
+    private func isForegroundForMapPreparation() async -> Bool {
+        await MainActor.run {
+            UIApplication.shared.applicationState == .active
+        }
+    }
+
+    private func needsIdleCompletion(_ job: DeferredCaptureJob) -> Bool {
+        job.idleCompositionRequired
+    }
+
+    private func hasRenderableLUT(
+        in job: DeferredCaptureJob,
+        item: CameraLUTItem?
+    ) -> Bool {
+        if let regional = job.regionalLUT {
+            return regional.hasEffect
+        }
+        guard job.lutIntensity > 0, let item else { return false }
+        return !item.isIdentity && item.cube.descriptor.dimension == .threeD
+    }
+
+    private func completedFinalTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
+        job.completedOutputs
+            .filter { $0.key.hasSuffix(".final") }
+            .sorted { $0.key < $1.key }
+            .map { key, url in
+                VideoTarget(
+                    key: String(key.dropLast(".final".count)),
+                    url: url
+                )
+            }
+    }
+
+    private func completedPriorityTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
+        job.completedOutputs
+            .filter { key, _ in
+                key.hasPrefix("video.") && key.hasSuffix(".final")
+            }
+            .sorted { $0.key < $1.key }
+            .map { key, url in
+                VideoTarget(
+                    key: String(key.dropLast(".final".count)),
+                    url: url
+                )
+            }
+    }
+
+    private func retireCompletedJob(_ job: DeferredCaptureJob) throws {
+        guard job.idleCompleted else { return }
         let legacyURL = job.directory.appendingPathComponent("photo-library-pending.json")
         if fileManager.fileExists(atPath: legacyURL.path) {
             try retireLegacyJournal(at: legacyURL)
         }
-        try fileManager.removeItem(at: journalURL(for: job))
+        let journal = journalURL(for: job)
+        if fileManager.fileExists(atPath: journal.path) {
+            try fileManager.removeItem(at: journal)
+        }
+        let mapCache = Self.mapCacheDirectory(for: job)
+        if fileManager.fileExists(atPath: mapCache.path) {
+            try fileManager.removeItem(at: mapCache)
+        }
+        // Keep DeferredOutputs and the staged final sensor files. The
+        // controller may still use returned URLs for recentResult/thumbnail;
+        // Photos assets are never deleted here.
     }
 
     private func saveOriginalAssets(_ initialJob: DeferredCaptureJob) async throws -> DeferredCaptureJob {
@@ -301,6 +1005,10 @@ actor DeferredCaptureProcessing {
         try Task.checkCancellation()
         for url in job.originalVideoURLs where fileManager.fileExists(atPath: url.path) {
             try applyFileProtection(to: url)
+        }
+        guard job.storagePolicy == .originalAndProcessed else {
+            try writeJournal(job)
+            return job
         }
         let updates = try await saveArtifacts(
             job.originalVideoURLs,
@@ -321,6 +1029,7 @@ actor DeferredCaptureProcessing {
             try Task.checkCancellation()
             let updates = try await saveArtifacts([target.url], kind: .video, job: job)
             job.photoIdentifiers.merge(updates) { _, new in new }
+            job.completedOutputs["\(target.key).final"] = target.url
             try writeJournal(job)
         }
         return job
@@ -366,7 +1075,7 @@ actor DeferredCaptureProcessing {
 
         for (routeID, url) in plan.exportedWAVURLs.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
-            job = try await saveInputStage(
+            job = try checkpointInputStage(
                 url,
                 key: "audio.wav.\(safeComponent(routeID))",
                 kind: .audio,
@@ -385,7 +1094,7 @@ actor DeferredCaptureProcessing {
                 job = reusable.job
                 continue
             }
-            try checkStageResources()
+            try checkIdleResources()
             let scratch = try makeScratchDirectory(job: job, label: key)
             defer { try? fileManager.removeItem(at: scratch) }
             let wavCopy = try copyInput(
@@ -410,11 +1119,10 @@ actor DeferredCaptureProcessing {
                 ])
             )
             try Task.checkCancellation()
-            let saved = try await saveGeneratedStage(
+            let saved = try checkpointGeneratedStage(
                 result.movieURL,
                 key: key,
                 expectedURL: expectedURL,
-                kind: .video,
                 job: job
             )
             job = saved.job
@@ -435,7 +1143,7 @@ actor DeferredCaptureProcessing {
         ) {
             return reusable.job
         }
-        try checkStageResources()
+        try checkIdleResources()
         let finalURL = try await audioProcessor.processFinalMix(
             sources: plan.finalMixSources,
             outputURL: finalExpectedURL,
@@ -449,57 +1157,51 @@ actor DeferredCaptureProcessing {
             ]
         )
         try Task.checkCancellation()
-        return try await saveGeneratedStage(
+        return try checkpointGeneratedStage(
             finalURL,
             key: finalKey,
             expectedURL: finalExpectedURL,
-            kind: .video,
             job: job
         ).job
     }
 
     private func processBaseVideos(
-        _ initialJob: DeferredCaptureJob
+        _ initialJob: DeferredCaptureJob,
+        sourceTargets: [VideoTarget]? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
         var targets: [VideoTarget] = []
+        let sensors = sourceTargets ?? job.originalVideoURLs.enumerated().map {
+            VideoTarget(key: "video.\($0.offset)", url: $0.element)
+        }
 
         if let plan = job.dualAspectPlan {
-            let result = try await processSharedDualAspect(plan, job: job)
+            let result = try await processSharedDualAspect(
+                plan,
+                sourceURL: sensors.first?.url ?? plan.sourceURL,
+                job: job
+            )
             job = result.job
             targets.append(contentsOf: result.targets)
         }
         if let configuration = job.independentDualAspectConfiguration {
-            let result = try await processIndependentDualAspect(configuration, job: job)
+            let result = try await processIndependentDualAspect(
+                configuration,
+                sourceTargets: sensors,
+                job: job
+            )
             job = result.job
             targets.append(contentsOf: result.targets)
         }
         if targets.isEmpty {
-            targets = job.originalVideoURLs.enumerated().map {
-                VideoTarget(key: "video.\($0.offset)", url: $0.element)
-            }
-        }
-        if let configuration = job.pipConfiguration {
-            let sourceResult = try await processVideoStages(
-                job,
-                targets: targets,
-                applyRetime: true,
-                applyDenoise: true,
-                applyLUT: true,
-                applyHUD: false
-            )
-            let pipResult = try await processPiP(
-                configuration,
-                sourceTargets: sourceResult.targets,
-                job: sourceResult.job
-            )
-            return (pipResult.job, [pipResult.target])
+            targets = sensors
         }
         return (job, targets)
     }
 
     private func processSharedDualAspect(
         _ plan: PendingDualAspectProcessingPlan,
+        sourceURL: URL,
         job initialJob: DeferredCaptureJob
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
@@ -520,11 +1222,11 @@ actor DeferredCaptureProcessing {
         )
         job = horizontal?.job ?? job
         if vertical == nil || horizontal == nil {
-            try checkStageResources()
+            try checkIdleResources()
             let scratch = try makeScratchDirectory(job: job, label: "dual.shared")
             defer { try? fileManager.removeItem(at: scratch) }
             let sourceCopy = try copyInput(
-                plan.sourceURL,
+                sourceURL,
                 to: scratch.appendingPathComponent("shared-source.mov")
             )
             let configuration = plan.configuration
@@ -582,9 +1284,10 @@ actor DeferredCaptureProcessing {
 
     private func processIndependentDualAspect(
         _ configuration: DualAspectPreviewConfiguration,
+        sourceTargets: [VideoTarget],
         job initialJob: DeferredCaptureJob
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
-        guard initialJob.originalVideoURLs.count >= 2 else {
+        guard sourceTargets.count >= 2 else {
             throw ProcessingError.permanent("independent Dual Aspect requires [back, front] originals")
         }
         var job = initialJob
@@ -605,17 +1308,17 @@ actor DeferredCaptureProcessing {
         )
         job = horizontal?.job ?? job
         if vertical == nil || horizontal == nil {
-            try checkStageResources()
+            try checkIdleResources()
             let scratch = try makeScratchDirectory(job: job, label: "dual.independent")
             defer { try? fileManager.removeItem(at: scratch) }
             // originalVideoURLs is always [back, front]; the processor's
             // vertical pane is front and its horizontal pane is back.
             let frontCopy = try copyInput(
-                job.originalVideoURLs[1],
+                sourceTargets[1].url,
                 to: scratch.appendingPathComponent("front.mov")
             )
             let backCopy = try copyInput(
-                job.originalVideoURLs[0],
+                sourceTargets[0].url,
                 to: scratch.appendingPathComponent("back.mov")
             )
             let derivatives = try await dualAspectProcessor.process(
@@ -676,7 +1379,7 @@ actor DeferredCaptureProcessing {
         ) {
             return (reusable.job, VideoTarget(key: key, url: reusable.url))
         }
-        try checkStageResources()
+        try checkIdleResources()
         var job = initialJob
         let scratch = try makeScratchDirectory(job: job, label: key)
         defer { try? fileManager.removeItem(at: scratch) }
@@ -698,11 +1401,10 @@ actor DeferredCaptureProcessing {
             metadataSnapshot: job.metadataSnapshot
         )
         try Task.checkCancellation()
-        let saved = try await saveGeneratedStage(
+        let saved = try checkpointGeneratedStage(
             output,
             key: key,
             expectedURL: expectedURL,
-            kind: .video,
             job: job
         )
         job = saved.job
@@ -715,10 +1417,18 @@ actor DeferredCaptureProcessing {
         applyRetime: Bool,
         applyDenoise: Bool,
         applyLUT: Bool,
-        applyHUD: Bool
+        applyHUD: Bool,
+        mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
         let lutItem = applyLUT ? try await resolveLUT(for: job) : nil
+        let useSoftwarePriorityRenderer = await usesSoftwareRendererForPriority()
+        let denoiseProcessor = useSoftwarePriorityRenderer
+            ? backgroundDenoisedProcessor
+            : denoisedProcessor
+        let lutProcessor = useSoftwarePriorityRenderer
+            ? backgroundLUTVideoProcessor
+            : lutVideoProcessor
         if let lutItem, lutItem.cube.descriptor.dimension == .oneD {
             throw ProcessingError.permanent("1D LUT video processing is unsupported")
         }
@@ -727,9 +1437,8 @@ actor DeferredCaptureProcessing {
         for target in targets {
             try Task.checkCancellation()
             var currentURL = target.url
-            var didProcess = false
 
-            if applyRetime, job.slowMotion {
+            if applyRetime, job.slowMotion, !job.timeLapse {
                 let key = "\(target.key).retime"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -740,7 +1449,7 @@ actor DeferredCaptureProcessing {
                     job = reusable.job
                     currentURL = reusable.url
                 } else {
-                    try checkStageResources()
+                    try checkPriorityResources()
                     let scratch = try makeScratchDirectory(job: job, label: key)
                     defer { try? fileManager.removeItem(at: scratch) }
                     let sourceCopy = try copyInput(
@@ -763,7 +1472,6 @@ actor DeferredCaptureProcessing {
                     job = saved.job
                     currentURL = saved.url
                 }
-                didProcess = true
             }
 
             if applyDenoise, job.denoise {
@@ -777,14 +1485,14 @@ actor DeferredCaptureProcessing {
                     job = reusable.job
                     currentURL = reusable.url
                 } else {
-                    try checkStageResources()
+                    try checkPriorityResources()
                     let scratch = try makeScratchDirectory(job: job, label: key)
                     defer { try? fileManager.removeItem(at: scratch) }
                     let sourceCopy = try copyInput(
                         currentURL,
                         to: scratch.appendingPathComponent("source.mov")
                     )
-                    let renderedURL = try await denoisedProcessor.process(
+                    let renderedURL = try await denoiseProcessor.process(
                         sourceURL: sourceCopy,
                         metadataSnapshot: job.metadataSnapshot
                     )
@@ -798,11 +1506,10 @@ actor DeferredCaptureProcessing {
                     job = saved.job
                     currentURL = saved.url
                 }
-                didProcess = true
             }
 
-            if applyLUT, let lutItem, job.lutIntensity > 0,
-               lutItem.id != "identity" {
+            let shouldApplyLUT = applyLUT && hasRenderableLUT(in: job, item: lutItem)
+            if shouldApplyLUT, let lutItem {
                 let key = "\(target.key).lut"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -813,20 +1520,27 @@ actor DeferredCaptureProcessing {
                     job = reusable.job
                     currentURL = reusable.url
                 } else {
-                    try checkStageResources()
+                    try checkPriorityResources()
                     let scratch = try makeScratchDirectory(job: job, label: key)
                     defer { try? fileManager.removeItem(at: scratch) }
                     let sourceCopy = try copyInput(
                         currentURL,
                         to: scratch.appendingPathComponent("source.mov")
                     )
-                    let rendered = try await lutVideoProcessor.process(
+                    let rendered = try await lutProcessor.process(
                         sourceURL: sourceCopy,
                         item: lutItem,
                         intensity: job.lutIntensity,
                         metadataSnapshot: job.metadataSnapshot,
-                        backgroundOnly: job.lutBackgroundOnly
+                        backgroundOnly: job.lutScope == .background,
+                        regionalLUT: job.regionalLUT
                     )
+                    guard rendered.derivativeURL.standardizedFileURL
+                        != sourceCopy.standardizedFileURL else {
+                        throw ProcessingError.permanent(
+                            "LUT renderer returned the ungraded source"
+                        )
+                    }
                     try Task.checkCancellation()
                     let saved = try checkpointGeneratedStage(
                         rendered.derivativeURL,
@@ -837,7 +1551,6 @@ actor DeferredCaptureProcessing {
                     job = saved.job
                     currentURL = saved.url
                 }
-                didProcess = true
             }
 
             if applyHUD, let hud = job.hud {
@@ -851,7 +1564,7 @@ actor DeferredCaptureProcessing {
                     job = reusable.job
                     currentURL = reusable.url
                 } else {
-                    try checkStageResources()
+                    try checkIdleResources()
                     let scratch = try makeScratchDirectory(job: job, label: key)
                     defer { try? fileManager.removeItem(at: scratch) }
                     let sourceCopy = try copyInput(
@@ -865,6 +1578,7 @@ actor DeferredCaptureProcessing {
                         timeline: hud.timeline,
                         commonStartSeconds: hud.commonStartSeconds,
                         layout: hud.layout,
+                        mapSnapshots: mapSnapshots,
                         metadataSnapshot: job.metadataSnapshot
                     )
                     try Task.checkCancellation()
@@ -877,27 +1591,21 @@ actor DeferredCaptureProcessing {
                     job = saved.job
                     currentURL = saved.url
                 }
-                didProcess = true
             }
 
-            if didProcess {
-                let finalKey = "\(target.key).final"
-                let saved = try await saveGeneratedStage(
-                    currentURL,
-                    key: finalKey,
-                    expectedURL: currentURL,
-                    kind: .video,
-                    job: job
-                )
-                job = saved.job
-                currentURL = saved.url
-            }
             resultTargets.append(VideoTarget(key: target.key, url: currentURL))
         }
         return (job, resultTargets)
     }
 
     private func resolveLUT(for job: DeferredCaptureJob) async throws -> CameraLUTItem? {
+        if let regional = job.regionalLUT, regional.hasEffect {
+            if let cube = [regional.person, regional.background]
+                .compactMap({ $0 })
+                .first(where: { $0.descriptor.identifier != "identity" }) {
+                return CameraLUTItem(cube: cube)
+            }
+        }
         if let cube = job.lutCube {
             return CameraLUTItem(cube: cube)
         }
@@ -986,11 +1694,35 @@ actor DeferredCaptureProcessing {
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             throw ProcessingError.missingInput(sourceURL)
         }
-        return try await saveGeneratedStage(
+        var job = initialJob
+        let updates = try await saveArtifacts([sourceURL], kind: kind, job: job)
+        job.photoIdentifiers.merge(updates) { _, new in new }
+        job.completedOutputs[key] = sourceURL
+        try writeJournal(job)
+        return job
+    }
+
+    private func checkpointInputStage(
+        _ sourceURL: URL,
+        key: String,
+        kind: MediaKind,
+        job initialJob: DeferredCaptureJob
+    ) throws -> DeferredCaptureJob {
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            throw ProcessingError.missingInput(sourceURL)
+        }
+        let fileExtension: String = switch kind {
+        case .video: "mov"
+        case .audio: "wav"
+        }
+        return try checkpointGeneratedStage(
             sourceURL,
             key: key,
-            expectedURL: sourceURL,
-            kind: kind,
+            expectedURL: stageURL(
+                job: initialJob,
+                key: key,
+                fileExtension: fileExtension
+            ),
             job: initialJob
         ).job
     }
@@ -1001,11 +1733,10 @@ actor DeferredCaptureProcessing {
         expectedURL: URL,
         job: DeferredCaptureJob
     ) async throws -> (job: DeferredCaptureJob, url: URL) {
-        try await saveGeneratedStage(
+        try checkpointGeneratedStage(
             sourceURL,
             key: key,
             expectedURL: expectedURL,
-            kind: .video,
             job: job
         )
     }
@@ -1079,38 +1810,14 @@ actor DeferredCaptureProcessing {
                     try? fileManager.removeItem(at: expectedURL)
                 }
             }
-            return try await saveGeneratedStage(
+            return try checkpointGeneratedStage(
                 candidate,
                 key: key,
                 expectedURL: expectedURL,
-                kind: .video,
                 job: job
             )
         }
         return nil
-    }
-
-    private func saveGeneratedStage(
-        _ generatedURL: URL,
-        key: String,
-        expectedURL: URL,
-        kind: MediaKind,
-        job initialJob: DeferredCaptureJob
-    ) async throws -> (job: DeferredCaptureJob, url: URL) {
-        guard fileManager.fileExists(atPath: generatedURL.path) else {
-            throw ProcessingError.missingInput(generatedURL)
-        }
-        var job = initialJob
-        let stableURL = try copyGenerated(
-            from: generatedURL,
-            to: expectedURL
-        )
-        let updates = try await saveArtifacts([stableURL], kind: kind, job: job)
-        job.photoIdentifiers.merge(updates) { _, new in new }
-        job.completedOutputs[key] = stableURL
-        job.lastError = nil
-        try writeJournal(job)
-        return (job, stableURL)
     }
 
     private func saveArtifacts(
@@ -1153,7 +1860,7 @@ actor DeferredCaptureProcessing {
             }
             return updates
         }
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
         guard status == .authorized || status == .limited else {
             throw ProcessingError.photoLibraryPermissionRequired
         }
@@ -1262,13 +1969,40 @@ actor DeferredCaptureProcessing {
         return values.creationDate ?? values.contentModificationDate
     }
 
-    private func checkStageResources() throws {
+    private func checkPriorityResources() throws {
+        // Priority sensor work remains available in Low Power Mode. A serious
+        // or critical thermal state keeps the job journaled for retry instead
+        // of allowing an ungraded fallback to reach Photos.
         try Task.checkCancellation()
         let thermal = ProcessInfo.processInfo.thermalState
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              thermal != .serious,
+        guard thermal != .serious,
               thermal != .critical else {
             throw ProcessingError.resourceConstrained
+        }
+    }
+
+    private func checkIdleResources() throws {
+        // Heavy compositions wait for both thermal headroom and normal power.
+        try checkPriorityResources()
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else {
+            throw ProcessingError.resourceConstrained
+        }
+    }
+
+    private func ensurePhotoLibraryAccess() async throws {
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else {
+            throw ProcessingError.photoLibraryPermissionRequired
+        }
+    }
+
+    private func requestPhotoLibraryAuthorizationIfNeeded() async -> PHAuthorizationStatus {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard current == .notDetermined else { return current }
+        return await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
         }
     }
 
@@ -1481,6 +2215,8 @@ actor DeferredCaptureProcessing {
             audioPlan: legacy.audioRenderPlan,
             lutCube: nil,
             lutIntensity: legacy.dualAspectProcessingPlan?.lutIntensity ?? 0,
+            storagePolicy: legacy.dualAspectProcessingPlan?.outputStoragePolicy
+                ?? .originalAndProcessed,
             pipConfiguration: nil,
             hud: nil,
             denoise: false,

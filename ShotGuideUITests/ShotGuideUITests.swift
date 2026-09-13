@@ -4,12 +4,77 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testTMPEX913A1RegionalTargetStaysSelectedWithoutEffect() throws {
+        try XCTSkipUnless(isSimulator, "Regional LUT menu fixture")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "cinematic"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["shotguide.camera.lut"].tap()
+        let target = app.segmentedControls.containing(.button, identifier: "Background").firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        for title in ["All", "Person", "Background", "Person"] {
+            let button = target.buttons[title]
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            XCTAssertTrue(button.isSelected, "LUT target must remain selected even when its LUT is identity")
+        }
+        keepScreenshot("TMPEX913A1-regional-target")
+    }
+
+    func testTMPEX913A1HorizonMenuIsVideoOnly() throws {
+        try XCTSkipUnless(isSimulator, "Horizon menu fixture, not physical motion support")
+        for mode in ["video", "photo"] {
+            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            app.buttons["shotguide.camera.settings"].tap()
+            let menu = app.descendants(matching: .any)["shotguide.camera.horizonLock"]
+            if mode == "video" {
+                XCTAssertTrue(menu.waitForExistence(timeout: 5))
+                menu.tap()
+                for title in ["Off", "Level ±15°", "360 Lock"] {
+                    XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5))
+                }
+                keepScreenshot("TMPEX913A1-horizon-menu")
+            } else {
+                XCTAssertFalse(menu.exists)
+            }
+            app.terminate()
+        }
+    }
+
+    func testMICEN913A1EnhancedMicrophoneMenuIsVideoOnly() throws {
+        try XCTSkipUnless(isSimulator, "Menu rendering fixture; not physical microphone evidence")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "video",
+                               "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["shotguide.camera.settings"].tap()
+        let toggle = app.switches["shotguide.camera.enhancedMicrophone"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.isHittable)
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.enhancedMicrophone.status").firstMatch.exists)
+        keepScreenshot("MICEN913A1-enhanced-menu")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.terminate()
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "photo"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        app.buttons["shotguide.camera.settings"].tap()
+        XCTAssertFalse(app.switches["shotguide.camera.enhancedMicrophone"].exists)
+    }
+
     func testALLNEW0908CustomPreviewEditsAndRestores() throws {
         try XCTSkipUnless(isSimulator, "Preview interaction fixture")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestMultiPhotoReliability"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertFalse(app.buttons["shotguide.preview.custom.menu"].exists)
+        let menu = app.buttons["shotguide.camera.multiPhotoLayout"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
         let reset = app.buttons["Reset Layout"]
@@ -66,7 +131,8 @@ final class ShotGuideUITests: XCTestCase {
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertFalse(app.buttons["shotguide.preview.custom.menu"].exists)
+        let menu = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
 
         menu.tap()
@@ -98,36 +164,47 @@ final class ShotGuideUITests: XCTestCase {
         usePreset.tap()
     }
 
-    func testFLWID91202CustomLayoutWidgetMovesAndRestores() throws {
+    func testLAYMN913A1CustomLayoutIsIntegratedIntoTopMenu() throws {
         try XCTSkipUnless(isSimulator, "Preview interaction fixture")
         app.launchArguments = [
             "-ShotGuideCameraDemo",
             "-ShotGuideUITestVideoFormatMenus",
             "-ShotGuideInitialMode",
-            "dualCapture"
+            "dualAspect"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
-        let menu = app.buttons["shotguide.preview.custom.menu"]
+        XCTAssertFalse(app.buttons["shotguide.preview.custom.menu"].exists)
+        let menu = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        let initialFrame = menu.frame
-        let destinationX = initialFrame.midX < app.frame.midX ? 0.75 : 0.25
-        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(
-                forDuration: 0.1,
-                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: destinationX, dy: 0.58))
-            )
-        let movedFrame = menu.frame
-        XCTAssertGreaterThan(abs(movedFrame.midX - initialFrame.midX), 20)
+        XCTAssertLessThan(menu.frame.midY, app.frame.height * 0.3)
+        XCTAssertTrue(app.buttons["shotguide.camera.flip"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "shotguide.camera.flip").count, 1)
+        menu.tap()
+        XCTAssertTrue(app.buttons["Edit Layout"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Use Preset"].isHittable)
+        keepScreenshot("LAYMN913A1-integrated-top-layout")
+        app.buttons["Use Preset"].tap()
+    }
 
-        app.terminate()
+    func testCRPMT913A1CreatorPromptMenuReplacesBodySettings() throws {
+        try XCTSkipUnless(isSimulator, "Creator prompt menu fixture")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        let restored = app.buttons["shotguide.preview.custom.menu"]
-        XCTAssertTrue(restored.waitForExistence(timeout: 10))
-        XCTAssertEqual(restored.frame.midX, movedFrame.midX, accuracy: 4)
-        XCTAssertEqual(restored.frame.midY, movedFrame.midY, accuracy: 4)
+
+        let prompt = app.buttons["shotguide.creator.prompt.menu"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["shotguide.camera.creatorPrompt.settings"].exists)
+        prompt.tap()
+        for label in ["Edit Prompt", "Open Text File", "Display Settings"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5), "Prompt menu item missing: \(label)")
+        }
+        app.buttons["Display Settings"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.backgroundColor"].exists)
+        keepScreenshot("CRPMT913A1-creator-prompt-menu")
     }
 
     func testALLNEW0908TimeLapseIntervalInSensorMenu() throws {
@@ -257,14 +334,14 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        let hud = app.buttons["shotguide.ride.hud.menu"]
-        XCTAssertTrue(hud.waitForExistence(timeout: 10))
-        XCTAssertTrue(hud.isHittable)
-        hud.tap()
-        let toggle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Turn GPS HUD ")).firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        toggle.tap()
-        XCTAssertFalse(toggle.exists)
+        let prompt = app.buttons["shotguide.creator.prompt.menu"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        XCTAssertTrue(prompt.isHittable)
+        prompt.tap()
+        XCTAssertTrue(app.buttons["Edit Prompt"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open Text File"].exists)
+        XCTAssertTrue(app.buttons["Display Settings"].exists)
+        prompt.tap()
         let layout = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(layout.isHittable)
         layout.tap()
@@ -272,10 +349,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(equal.waitForExistence(timeout: 5))
         equal.tap()
         XCTAssertFalse(equal.exists)
-        app.buttons["shotguide.camera.settings"].tap()
-        let promptSettings = app.buttons["shotguide.camera.creatorPrompt.settings"]
+        prompt.tap()
+        let promptSettings = app.buttons["Display Settings"]
         XCTAssertTrue(promptSettings.waitForExistence(timeout: 5))
-        if !promptSettings.isHittable { app.scrollViews.firstMatch.swipeUp() }
         promptSettings.tap()
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.backgroundColor"].exists)
@@ -1074,12 +1150,15 @@ final class ShotGuideUITests: XCTestCase {
             let position = app.buttons["shotguide.multi-photo.position.\(role)"]
             let selection = app.buttons["shotguide.multi-photo.selection.\(role)"]
             let settings = app.buttons["shotguide.sensorMenu.\(role)"]
+            let resolutionBadge = app.staticTexts["shotguide.multi-photo.resolution.\(role)"]
             XCTAssertTrue(tile.waitForExistence(timeout: 15))
             XCTAssertTrue(row.waitForExistence(timeout: 10))
             XCTAssertTrue(position.waitForExistence(timeout: 10))
             XCTAssertTrue(selection.waitForExistence(timeout: 10))
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            XCTAssertTrue(resolutionBadge.waitForExistence(timeout: 10))
             XCTAssertTrue(tile.frame.insetBy(dx: -1, dy: -1).contains(row.frame))
+            XCTAssertTrue(row.frame.insetBy(dx: -1, dy: -1).contains(resolutionBadge.frame))
             XCTAssertEqual(index < 2, row.frame.midY > tile.frame.midY)
             for control in [position, selection, settings] {
                 XCTAssertGreaterThanOrEqual(control.frame.height, 43)
@@ -1202,6 +1281,92 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.expandedPanel")
             .firstMatch.exists, "편집 종료 탭이 설정 패널을 열면 안 됩니다.")
         keepScreenshot("HUD831DSH1-selected-dashboard")
+    }
+
+    func testHUDUX913A1IndividualWidgetDragResizeAndRestore() throws {
+        try XCTSkipUnless(isSimulator, "Dashboard HUD interaction fixture")
+        let baseArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-camera.multicam.layout", "portraitOnTop"
+        ]
+        app.launchArguments = baseArguments + ["-ShotGuideUITestResetRideHUDLayout"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let edit = app.buttons["Edit HUD"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+
+        let finishEditing = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.finishEditing")
+            .firstMatch
+        XCTAssertTrue(
+            finishEditing.waitForExistence(timeout: 5),
+            "HUD 편집 모드가 활성화되어야 개별 위젯 제스처를 검증할 수 있습니다."
+        )
+
+        let widgets = ["date", "altitude", "grade", "acceleration", "distance", "pace", "map"]
+        for id in widgets {
+            XCTAssertTrue(
+                app.descendants(matching: .any)["shotguide.ride.hud.widget.\(id)"].waitForExistence(timeout: 5),
+                "Individual HUD widget missing: \(id)"
+            )
+        }
+
+        let altitude = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
+        let initialAltitudeValue = altitude.value as? String ?? ""
+        let altitudeStart = altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        altitudeStart.press(
+            forDuration: 0.05,
+            thenDragTo: altitudeStart.withOffset(CGVector(dx: 48, dy: 34)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let movedAltitudeValue = try XCTUnwrap(
+            waitForValueChange(in: altitude, from: initialAltitudeValue, timeout: 3)
+        )
+        altitude.pinch(withScale: 1.25, velocity: 1)
+        let resizedAltitudeValue = try XCTUnwrap(
+            waitForValueChange(in: altitude, from: movedAltitudeValue, timeout: 3)
+        )
+        XCTAssertNotEqual(resizedAltitudeValue, movedAltitudeValue)
+
+        let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"]
+        let initialMapValue = map.value as? String ?? ""
+        let mapStart = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mapStart.press(
+            forDuration: 0.05,
+            thenDragTo: mapStart.withOffset(CGVector(dx: -42, dy: -26)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let movedMapValue = try XCTUnwrap(
+            waitForValueChange(in: map, from: initialMapValue, timeout: 3)
+        )
+        XCTAssertNotEqual(movedMapValue, initialMapValue)
+        keepScreenshot("HUDUX913A1-individual-widgets-edited")
+
+        app.terminate()
+        app = XCUIApplication()
+        app.launchArguments = baseArguments
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let restoredAltitude = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
+        let restoredMap = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"]
+        XCTAssertTrue(restoredAltitude.waitForExistence(timeout: 10))
+        XCTAssertTrue(restoredMap.waitForExistence(timeout: 10))
+        XCTAssertEqual(restoredAltitude.value as? String, resizedAltitudeValue)
+        XCTAssertEqual(restoredMap.value as? String, movedMapValue)
+
+        app.terminate()
+        app = XCUIApplication()
+        app.launchArguments = baseArguments + ["-ShotGuideUITestResetRideHUDLayout"]
+        launchAndAssertSurface()
+        app.terminate()
     }
 
     func testBottomControlsStayInteractiveOverFullscreenPreviewOnSimulator() throws {

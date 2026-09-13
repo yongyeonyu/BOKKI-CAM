@@ -9,6 +9,28 @@ import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
+
+enum LUTEditingTarget: String, CaseIterable, Identifiable {
+    case all, person, background
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .person: "Person"
+        case .background: "Background"
+        }
+    }
+}
+
+struct RegionalLUTPreference: Codable {
+    var usesRegions = true
+    var personIdentifier = "identity"
+    var personIntensity = 1.0
+    var backgroundIdentifier = "identity"
+    var backgroundIntensity = 1.0
+    var allIdentifier = "identity"
+    var allIntensity = 1.0
+}
 import ImageIO
 
 /// Product layout selection; legacy engine identifiers remain persisted for compatibility.
@@ -97,11 +119,13 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
         let settings = settings.enforcingAudioPolicy()
         let recordsVideo = settings.mode.requiresVideoRecording
         let usesDirectTimeLapseWriter = settings.mode == .timeLapse
+        let usesEnhancedAudioWriter = settings.mode == .video
+            && (settings.enhancedMicrophoneEnabled || settings.horizonLockMode.isEnabled)
         return CaptureGraphDescriptor(
             mode: settings.mode,
             photoOutput: settings.mode != .cinematic,
-            movieOutput: recordsVideo && !usesDirectTimeLapseWriter,
-            videoDataOutput: false,
+            movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter,
+            videoDataOutput: usesEnhancedAudioWriter,
             metadataOutput: settings.mode == .cinematic,
             audioInput: recordsVideo && !usesDirectTimeLapseWriter
                 ? settings.includeAudio
@@ -1360,6 +1384,7 @@ struct RideTelemetryState: Codable, Equatable, Sendable {
     let gradePercent: Double?
     let elapsedSeconds: Double
     let heartRateBPM: Double?
+    var accelerationG: Double? = nil
 
     var paceSecondsPerKilometer: Double? {
         guard let speedMetersPerSecond, speedMetersPerSecond >= 0.5 else { return nil }
@@ -1378,7 +1403,8 @@ struct RideTelemetryState: Codable, Equatable, Sendable {
             distanceMeters: distanceMeters,
             gradePercent: gradePercent,
             elapsedSeconds: elapsedSeconds,
-            heartRateBPM: bpm
+            heartRateBPM: bpm,
+            accelerationG: accelerationG
         )
     }
 }
@@ -1457,7 +1483,8 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
             distanceMeters: scalar(lhs.distanceMeters, rhs.distanceMeters),
             gradePercent: optional(lhs.gradePercent, rhs.gradePercent),
             elapsedSeconds: scalar(lhs.elapsedSeconds, rhs.elapsedSeconds),
-            heartRateBPM: optional(lhs.heartRateBPM, rhs.heartRateBPM)
+            heartRateBPM: optional(lhs.heartRateBPM, rhs.heartRateBPM),
+            accelerationG: optional(lhs.accelerationG, rhs.accelerationG)
         )
     }
 }
@@ -1633,6 +1660,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var vectorscopeEnabled: Bool
     var frontScreenLightEnabled: Bool
     var includeAudio: Bool
+    var enhancedMicrophoneEnabled: Bool
+    var horizonLockMode: HorizonLockMode = .off
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool
@@ -1696,6 +1725,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         vectorscopeEnabled: false,
         frontScreenLightEnabled: false,
         includeAudio: true,
+        enhancedMicrophoneEnabled: false,
         mirrorFrontCamera: true,
         focusExposureLocked: false,
         autoMacroEnabled: true,

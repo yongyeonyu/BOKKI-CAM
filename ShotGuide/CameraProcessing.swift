@@ -3098,6 +3098,7 @@ struct RideHUDVideoLayout: Codable, Equatable, Sendable {
     let normalizedY: Double
     let scale: Double
     let opacity: Double
+    var dashboardLayout: RideHUDExportLayout? = nil
 
     static func current(defaults: UserDefaults = .standard) -> RideHUDVideoLayout {
         RideHUDVideoLayout(
@@ -3110,6 +3111,10 @@ struct RideHUDVideoLayout: Codable, Equatable, Sendable {
             opacity: min(
                 max((defaults.object(forKey: "camera.rideHUD.opacity") as? NSNumber)?.doubleValue ?? 1, 0.35),
                 1
+            ),
+            dashboardLayout: RideHUDLayoutSnapshot.load(defaults: defaults).exportLayout(
+                style: .dashboard,
+                opacity: (defaults.object(forKey: "camera.rideHUD.opacity") as? NSNumber)?.doubleValue ?? 1
             )
         )
     }
@@ -3140,6 +3145,18 @@ private final class RideHUDOverlayCache: @unchecked Sendable {
 actor RideHUDVideoProcessor {
     private let context: CIContext
 
+    static func mapSnapshotSize(sourceURL: URL, layout: RideHUDVideoLayout) async throws -> CGSize? {
+        guard let dashboard = layout.dashboardLayout else { return nil }
+        guard let track = try await AVURLAsset(url: sourceURL).loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("HUD 합성용 영상 트랙을 찾을 수 없습니다.")
+        }
+        let naturalSize = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let bounds = CGRect(origin: .zero, size: naturalSize).applying(transform)
+        let canvasSize = CGSize(width: 540, height: 540 * abs(bounds.height) / max(abs(bounds.width), 1))
+        return RideHUDDashboardLayoutMetrics.frame(for: .map, layout: dashboard, in: canvasSize).size
+    }
+
     init(usesSoftwareRenderer: Bool = false) {
         context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
     }
@@ -3151,6 +3168,7 @@ actor RideHUDVideoProcessor {
         timeline: RideTelemetryTimeline,
         commonStartSeconds: Double,
         layout: RideHUDVideoLayout,
+        mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> RideHUDVideoResult {
         guard !timeline.samples.isEmpty else {
@@ -3163,6 +3181,9 @@ actor RideHUDVideoProcessor {
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, duration.seconds > 0 else {
             throw CaptureError.captureFailed("HUD 합성용 영상 길이가 유효하지 않습니다.")
+        }
+        if style == .dashboard, layout.dashboardLayout != nil, mapSnapshots == nil {
+            throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
         }
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let renderContext = context
@@ -3186,7 +3207,8 @@ actor RideHUDVideoProcessor {
                     state: state,
                     measurementSystem: measurementSystem,
                     sourceExtent: request.sourceImage.extent,
-                    layout: layout
+                    layout: layout,
+                    mapImage: mapSnapshots?.value(atMediaSeconds: mediaSeconds)
                 )
             }
             let result = overlay.composited(over: source).cropped(to: request.sourceImage.extent)
@@ -3210,12 +3232,26 @@ actor RideHUDVideoProcessor {
             "rideHUDUnits": measurementSystem.rawValue,
             "guideComposited": "false"
         ]).quickTimeMetadataItems ?? []
-        try await exporter.export(to: outputURL, as: .mov)
-        try await Self.validate(
-            outputURL,
-            expectedDuration: duration.seconds,
-            expectsAudio: sourceAudio != nil
-        )
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await exporter.export(to: outputURL, as: .mov)
+                try Task.checkCancellation()
+            } onCancel: {
+                exporter.cancelExport()
+            }
+            if mapSnapshots?.hasReadbackFailure == true {
+                throw CaptureError.captureFailed(mapSnapshots?.readbackFailure?.localizedDescription ?? "Ride HUD map cache readback failed")
+            }
+            try await Self.validate(
+                outputURL,
+                expectedDuration: duration.seconds,
+                expectsAudio: sourceAudio != nil
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
         return RideHUDVideoResult(
             sourceURL: sourceURL,
             fileURL: outputURL,
@@ -3240,11 +3276,15 @@ actor RideHUDVideoProcessor {
         state: RideTelemetryState,
         measurementSystem: RideMeasurementSystem,
         sourceExtent: CGRect,
-        layout: RideHUDVideoLayout
+        layout: RideHUDVideoLayout,
+        mapImage: CGImage?
     ) -> CIImage {
-        let baseSize = style == .speedometer
+        var baseSize = style == .speedometer
             ? CGSize(width: 320, height: 240)
             : CGSize(width: 540, height: 960)
+        if style == .dashboard, layout.dashboardLayout != nil {
+            baseSize.height = baseSize.width * sourceExtent.height / max(sourceExtent.width, 1)
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
@@ -3259,19 +3299,27 @@ actor RideHUDVideoProcessor {
                     opacity: layout.opacity
                 )
             case .dashboard:
-                drawDashboard(
-                    in: renderer.cgContext,
-                    size: baseSize,
-                    state: state,
-                    measurementSystem: measurementSystem,
-                    opacity: layout.opacity
-                )
+                if let dashboard = layout.dashboardLayout {
+                    RideHUDDashboardRenderer.draw(
+                        in: renderer.cgContext, canvasSize: baseSize,
+                        state: state, measurementSystem: measurementSystem,
+                        layout: dashboard, accelerationG: state.accelerationG,
+                        mapImage: mapImage
+                    )
+                } else {
+                    drawDashboard(
+                        in: renderer.cgContext, size: baseSize,
+                        state: state, measurementSystem: measurementSystem,
+                        opacity: layout.opacity
+                    )
+                }
             }
         }
         guard let cgImage = image.cgImage else { return .empty() }
         var overlay = CIImage(cgImage: cgImage)
         let baseWidthRatio = style == .speedometer ? 0.34 : 1
-        let targetWidth = sourceExtent.width * baseWidthRatio * layout.scale
+        let targetWidth = sourceExtent.width * baseWidthRatio
+            * (style == .dashboard && layout.dashboardLayout != nil ? 1 : layout.scale)
         let scale = targetWidth / max(baseSize.width, 1)
         overlay = overlay.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let renderedSize = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
@@ -3609,11 +3657,53 @@ enum CinematicBackgroundLUTRenderer {
         portraitEffectsMatte: Data?,
         codec: CapturePhotoCodec,
         qualityContext: CameraProcessingQualityContext? = nil,
-        usesSoftwareRenderer: Bool = false
+        usesSoftwareRenderer: Bool = false,
+        regionalLUT: RegionLUTSnapshot? = nil
     ) throws -> (data: Data, maskSource: String) {
         guard codec != .raw,
               let source = orientedSourceImage(from: imageData) else {
             throw CaptureError.captureFailed("배경 LUT 사진을 열 수 없습니다.")
+        }
+        if let regionalLUT {
+            guard regionalLUT.hasEffect else {
+                return (
+                    data: try encodedData(
+                        source,
+                        codec: codec,
+                        sourceData: imageData,
+                        usesSoftwareRenderer: usesSoftwareRenderer
+                    ),
+                    maskSource: "identity"
+                )
+            }
+            guard let resolvedMask = backgroundMask(
+                for: source,
+                depthData: depthData,
+                depthIsDisparity: depthIsDisparity,
+                portraitEffectsMatte: portraitEffectsMatte,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            ) else {
+                throw CaptureError.captureFailed("영역 LUT 심도 마스크를 만들 수 없습니다.")
+            }
+            let personMask = normalizedMask(resolvedMask.mask, to: source.extent)
+                .applyingFilter("CIColorInvert")
+            guard let blended = regionalImage(
+                source: source,
+                snapshot: regionalLUT,
+                personMask: personMask,
+                colorContract: .displayP3SDR
+            ) else {
+                throw CaptureError.captureFailed("영역 LUT를 적용할 수 없습니다.")
+            }
+            return (
+                data: try encodedData(
+                    blended,
+                    codec: codec,
+                    sourceData: imageData,
+                    usesSoftwareRenderer: usesSoftwareRenderer
+                ),
+                maskSource: resolvedMask.source
+            )
         }
         guard let filtered = CameraLUTRenderer.filteredImage(
             source,
@@ -3693,6 +3783,136 @@ enum CinematicBackgroundLUTRenderer {
         ]).cropped(to: source.extent)
     }
 
+    static func regionalImage(
+        source: CIImage,
+        snapshot: RegionLUTSnapshot,
+        personMask: CIImage,
+        colorContract: CameraImageColorContract,
+        preparedPersonCubeData: CameraPreparedLUTCube? = nil,
+        preparedBackgroundCubeData: CameraPreparedLUTCube? = nil,
+        qualityContext: CameraProcessingQualityContext? = nil
+    ) -> CIImage? {
+        guard !source.extent.isEmpty else { return nil }
+        guard snapshot.hasEffect else { return source }
+
+        let personImage: CIImage
+        if let person = snapshot.person {
+            guard let filtered = CameraLUTRenderer.filteredImage(
+                source,
+                item: CameraLUTItem(cube: person),
+                intensity: snapshot.personIntensity,
+                colorContract: colorContract,
+                preparedCubeData: preparedPersonCubeData,
+                qualityContext: qualityContext
+            ) else { return nil }
+            personImage = filtered
+        } else {
+            personImage = source
+        }
+
+        let backgroundImage: CIImage
+        if let background = snapshot.background {
+            guard let filtered = CameraLUTRenderer.filteredImage(
+                source,
+                item: CameraLUTItem(cube: background),
+                intensity: snapshot.backgroundIntensity,
+                colorContract: colorContract,
+                preparedCubeData: preparedBackgroundCubeData,
+                qualityContext: qualityContext
+            ) else { return nil }
+            backgroundImage = filtered
+        } else {
+            backgroundImage = source
+        }
+
+        return personImage.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: backgroundImage,
+            kCIInputMaskImageKey: normalizedMask(personMask, to: source.extent)
+        ]).cropped(to: source.extent)
+    }
+
+    static func backgroundMask(
+        for source: CIImage,
+        depthData: Data?,
+        depthIsDisparity: Bool,
+        portraitEffectsMatte: Data?,
+        usesSoftwareRenderer: Bool
+    ) -> (mask: CIImage, source: String)? {
+        let depthMask = depthData.flatMap { data -> CIImage? in
+            guard let container = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
+            return depthBackgroundMask(
+                CIImage(cgImage: image),
+                threshold: 0.5,
+                isDisparity: depthIsDisparity,
+                to: source.extent
+            )
+        }
+        let portraitMask = portraitEffectsMatte.flatMap { data -> CIImage? in
+            guard let container = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
+            return normalizedMask(CIImage(cgImage: image), to: source.extent)
+                .applyingFilter("CIColorInvert")
+        }
+        return selectBackgroundMask(
+            depthMask: depthMask,
+            portraitEffectsMatteMask: portraitMask,
+            visionMask: visionBackgroundMask(
+                for: source,
+                quality: .accurate,
+                usesCPUOnly: usesSoftwareRenderer
+            )
+        )
+    }
+
+    static func selectBackgroundMask(
+        depthMask: CIImage?,
+        portraitEffectsMatteMask: CIImage?,
+        visionMask: @autoclosure () -> CIImage?
+    ) -> (mask: CIImage, source: String)? {
+        if let depthMask { return (mask: depthMask, source: "avdepthdata") }
+        if let portraitEffectsMatteMask {
+            return (mask: portraitEffectsMatteMask, source: "portrait_effects_matte")
+        }
+        guard let visionMask = visionMask() else { return nil }
+        return (mask: visionMask, source: "vision_person_segmentation")
+    }
+
+    private static func encodedData(
+        _ image: CIImage,
+        codec: CapturePhotoCodec,
+        sourceData: Data,
+        usesSoftwareRenderer: Bool
+    ) throws -> Data {
+        let context = CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: usesSoftwareRenderer
+        ])
+        guard let outputImage = context.createCGImage(image, from: image.extent) else {
+            throw CaptureError.captureFailed("영역 LUT 사진을 렌더링할 수 없습니다.")
+        }
+        let output = NSMutableData()
+        let type = codec == .heif ? UTType.heic : UTType.jpeg
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            type.identifier as CFString,
+            1,
+            nil
+        ) else { throw CaptureError.captureFailed("영역 LUT 사진 인코더를 만들 수 없습니다.") }
+        var properties: [CFString: Any] = [:]
+        if let container = CGImageSourceCreateWithData(sourceData as CFData, nil),
+           let sourceProperties = CGImageSourceCopyPropertiesAtIndex(container, 0, nil)
+            as? [CFString: Any] {
+            properties = sourceProperties
+            properties[kCGImagePropertyOrientation] = 1
+        }
+        CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw CaptureError.captureFailed("영역 LUT 사진을 저장할 수 없습니다.")
+        }
+        return output as Data
+    }
+
     static func visionBackgroundMask(
         for source: CIImage,
         quality: VNGeneratePersonSegmentationRequest.QualityLevel,
@@ -3770,6 +3990,12 @@ private final class CinematicBackgroundMaskReadback: @unchecked Sendable {
         default: unavailableFrames += 1
         }
         lock.unlock()
+    }
+
+    var hasUnavailable: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return unavailableFrames > 0
     }
 
     var summary: String {
@@ -3861,13 +4087,15 @@ actor CameraLUTVideoProcessor {
         item: CameraLUTItem,
         intensity: Double,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        backgroundOnly: Bool = false
+        backgroundOnly: Bool = false,
+        regionalLUT: RegionLUTSnapshot? = nil
     ) async throws -> CameraLUTVideoResult {
-        guard !item.isIdentity else {
+        let hasRegionalEffect = regionalLUT?.hasEffect == true
+        guard regionalLUT != nil ? hasRegionalEffect : !item.isIdentity else {
             return CameraLUTVideoResult(
                 sourceURL: sourceURL,
                 derivativeURL: sourceURL,
-                lutIdentifier: item.id,
+                lutIdentifier: regionalLUT?.metadataIdentifier ?? item.id,
                 intensity: 0,
                 backgroundMaskSource: backgroundOnly ? "identity" : "full_frame"
             )
@@ -3885,7 +4113,7 @@ actor CameraLUTVideoProcessor {
         let usesSoftwareRenderer = usesSoftwareRenderer
         let disparityProvider: (any CinematicDisparityMaskProviding)?
 #if canImport(Cinematic)
-        let isCinematicAsset = backgroundOnly
+        let isCinematicAsset = (backgroundOnly || hasRegionalEffect)
             ? await CNAssetInfo.isCinematic(asset: asset)
             : false
         disparityProvider = isCinematicAsset
@@ -3899,12 +4127,52 @@ actor CameraLUTVideoProcessor {
             applyingFiltersTo: asset
         ) { request in
             let source = request.sourceImage.clampedToExtent()
+            if let regionalLUT {
+                let depthMask = disparityProvider?.backgroundMask(
+                    at: request.compositionTime,
+                    extent: request.sourceImage.extent
+                )
+                guard let resolvedMask = CinematicBackgroundLUTRenderer.selectBackgroundMask(
+                    depthMask: depthMask,
+                    portraitEffectsMatteMask: nil,
+                    visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                        for: request.sourceImage,
+                        quality: .balanced,
+                        usesCPUOnly: usesSoftwareRenderer
+                    )
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                let personMask = CinematicBackgroundLUTRenderer.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                ).applyingFilter("CIColorInvert")
+                guard let blended = CinematicBackgroundLUTRenderer.regionalImage(
+                    source: request.sourceImage,
+                    snapshot: regionalLUT,
+                    personMask: personMask,
+                    colorContract: colorProfile.colorContract
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                maskReadback.record(resolvedMask.source)
+                return AVCIImageFilteringResult(resultImage: blended, ciContext: renderContext)
+            }
             guard let filtered = CameraLUTRenderer.filteredImage(
                 source,
                 item: item,
                 intensity: amount,
                 colorContract: colorProfile.colorContract
             ) else {
+                maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(
                     resultImage: source.cropped(to: request.sourceImage.extent),
                     ciContext: renderContext
@@ -3920,18 +4188,19 @@ actor CameraLUTVideoProcessor {
                 at: request.compositionTime,
                 extent: request.sourceImage.extent
             )
-            let visionMask = depthMask == nil
-                ? CinematicBackgroundLUTRenderer.visionBackgroundMask(
+            guard let resolvedMask = CinematicBackgroundLUTRenderer.selectBackgroundMask(
+                depthMask: depthMask,
+                portraitEffectsMatteMask: nil,
+                visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
                     for: request.sourceImage,
                     quality: .balanced,
                     usesCPUOnly: usesSoftwareRenderer
                 )
-                : nil
-            guard let mask = depthMask ?? visionMask,
+            ),
                   let blended = CinematicBackgroundLUTRenderer.blendedImage(
                     source: request.sourceImage,
                     filtered: filtered,
-                    backgroundMask: mask
+                    backgroundMask: resolvedMask.mask
                   ) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(
@@ -3939,17 +4208,16 @@ actor CameraLUTVideoProcessor {
                     ciContext: renderContext
                 )
             }
-            maskReadback.record(depthMask == nil
-                ? "vision_person_segmentation"
-                : "cinematic_disparity")
+            maskReadback.record(resolvedMask.source)
             return AVCIImageFilteringResult(resultImage: blended, ciContext: renderContext)
         }
         videoComposition.colorPrimaries = colorProfile.colorPrimaries
         videoComposition.colorTransferFunction = colorProfile.transferFunction
         videoComposition.colorYCbCrMatrix = colorProfile.yCbCrMatrix
         let directory = try outputDirectory()
+        let outputIdentifier = regionalLUT?.metadataIdentifier ?? item.id
         let outputURL = directory.appendingPathComponent(
-            "LUT-\(item.id)-\(UUID().uuidString).mov"
+            ["LUT", outputIdentifier, UUID().uuidString].joined(separator: "-") + ".mov"
         )
         guard let exporter = AVAssetExportSession(
             asset: asset,
@@ -3957,17 +4225,44 @@ actor CameraLUTVideoProcessor {
         ) else { throw CaptureError.captureFailed("LUT 영상 인코더를 만들 수 없습니다.") }
         exporter.videoComposition = videoComposition
         exporter.metadata = metadataSnapshot?.addingMediaFields([
-            "lutIdentifier": item.id,
-            "lutIntensity": String(amount),
-            "lutScope": backgroundOnly ? "depth_background" : "full_frame"
+            "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
+            "lutIntensity": String(regionalLUT?.maximumIntensity ?? amount),
+            "lutScope": regionalLUT != nil
+                ? "regions"
+                : backgroundOnly ? "depth_background" : "full_frame",
+            "personLUTIdentifier": regionalLUT?.person?.descriptor.identifier ?? "identity",
+            "personLUTIntensity": String(regionalLUT?.personIntensity ?? 0),
+            "backgroundLUTIdentifier": regionalLUT?.background?.descriptor.identifier ?? "identity",
+            "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0)
         ]).quickTimeMetadataItems ?? []
-        try await exporter.export(to: outputURL, as: .mov)
+        do {
+            try Task.checkCancellation()
+            try await withTaskCancellationHandler {
+                try await exporter.export(to: outputURL, as: .mov)
+            } onCancel: {
+                exporter.cancelExport()
+            }
+            try Task.checkCancellation()
+        } catch {
+            exporter.cancelExport()
+            try? FileManager.default.removeItem(at: outputURL)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+        if maskReadback.hasUnavailable {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CaptureError.captureFailed("LUT 영상 렌더링 또는 마스크를 확보하지 못해 영상을 저장하지 못했습니다.")
+        }
         return CameraLUTVideoResult(
             sourceURL: sourceURL,
             derivativeURL: outputURL,
-            lutIdentifier: item.id,
-            intensity: amount,
-            backgroundMaskSource: backgroundOnly ? maskReadback.summary : "full_frame"
+            lutIdentifier: regionalLUT?.metadataIdentifier ?? item.id,
+            intensity: regionalLUT?.maximumIntensity ?? amount,
+            backgroundMaskSource: regionalLUT != nil
+                ? "regions:" + maskReadback.summary
+                : backgroundOnly ? maskReadback.summary : "full_frame"
         )
     }
 

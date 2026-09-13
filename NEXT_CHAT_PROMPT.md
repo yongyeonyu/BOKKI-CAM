@@ -1,4 +1,36 @@
-# ShotGuide 새 채팅 인계 — TFREL913A1
+# ShotGuide 새 채팅 인계 — TMPEX913A1
+
+## 2026-09-13 통합 실행 최신 상태
+
+- 대표님 인터뷰·전체 실행 승인에 따라 LUT 최종본 저장/유휴 합성, Portrait/Cinematic 인물·배경 독립 LUT, Video Horizon Lock, HUD 개별 편집, Creator Prompt·TXT/MD, MultiPhoto 해상도 통합을 구현했다. 아래 과거 원본 우선 저장 계약은 이번 `Processed Only` 최종본 계약으로 대체된다. 기존 Photos 항목은 삭제하지 않는다.
+- main 단일 checkout, Luna xHigh 병렬 검토. 기존 MICEN/MODSN/LAYMN 변경도 보존해 이번 배포에 포함한다. 버전 1.0.0 (90911), 아직 업로드 전이며 90910 배포와 구분한다.
+- `build/validation/TMPEX913A1/models-r4.xcresult`: 303 실행 / 2 skip / 0 실패. Photo 실제 LUT 픽셀·region·멱등성, Horizon native 크기/450도/오디오/pause 시간축, HUD 저장 배치·지도 cache 검증 포함. 지도는 foreground에서 준비·영속화하고 background에서는 CPU만 사용한다.
+- 최종 `models-r5.xcresult`: 307 실행 / 305 pass / 2 skip / 0 fail. `ui-r3.xcresult`: 9 pass / 0 fail. HUD `.position` 뒤 전체 화면 hit region을 제거하고 global drag delta 적용 후 개별 드래그/핀치/재실행 복원 통과. 멀티포토 최종 recentResult 및 fallback의 출력 정책·정확한 LUT cube snapshot 보존도 수정·검증했다. 실패 이력과 최종 스크린샷을 보존한다.
+- iPhone 14 Pro/iPad/Watch unavailable. 실제 센서 LUT·HDR/SDR 색감, 프레임/마이크/저장 시간, Core Motion 수평잠금, TestFlight-client 설치는 별도 기기 검증으로 남긴다.
+- 다음 단계: main commit/push → 90911 archive/upload/VALID → ShotGuide Internal 그룹 및 브라우저 빌드/테스터 readback. 배포 완료 여부는 최신 `test.md`를 확인한다.
+
+## 이전 LAYMN913A1 / LAYMR913A2 기록
+
+## 2026-09-13 상단 레이아웃 통합 최신 상태
+
+- `MPLAY913A1`: MultiPhoto의 Three rear cameras 등 레이아웃 메뉴에도 Custom Layout 통합 완료. 첨부 화면의 별도 플로팅 버튼은 최신 로컬 소스에서 제거됐다.
+- Custom Layout을 Portrait on Top / Equal Split 등의 상단 레이아웃 메뉴에 통합했다(Overlay/Grid 메뉴 아님). 플로팅 버튼·위치/드래그 코드와 상단 swap만 제거, 사용자 레이아웃·하단 flip·지도/HUD·PIP mask 보존.
+- MultiCam/DualAspect/MultiPhoto, 기존 custom 편집·완료·리셋·프리셋 복귀 연결 및 메뉴 z-order 보완. 최종 `build/validation/LAYMN913A1/ui-r2.xcresult`: 앱 컴파일·UI 3 pass / 0 fail / 0 skip, exit 0, screenshot 육안 확인. 실기기/배포 미실행.
+- MICEN/MODSN 기존 변경 포함 main 작업 트리에 미커밋 상태. 이번 iOS 컴파일에는 MODSN도 포함되나 스냅 손맛 실기기 검증은 별도다.
+
+## 2026-09-13 MODSN913A1 최신 상태
+
+- 모드 스냅 threshold 28%, touch jitter 10% 제외, 짧은 flick 한 칸 제한, 긴 드래그 유지, 실제 rail 88pt 전달, spring 0.12초/damping 1 적용. 패키지 interaction 테스트 10 pass / 0 fail / 0 skip, exit 0; 상세 test.md.
+- 기존 MICEN 변경과 함께 main 미커밋 상태. iOS 앱 빌드·실기기 손맛·배포 미실행. temp.md에는 물리 검증만 남겼다.
+
+## 2026-09-13 MICEN913A1 최신 상태
+
+- 일반 Video 전용 `Enhanced Microphone Mode` 구현 완료. 기본 Off·선택 저장·녹화 중 잠금, Front/Rear/Omni 가용 입력 위젯, 실시간 voice-first stereo AAC 기본 트랙, 외장 입력 우선·중복 방지, Off의 실제 전후면 microphone data source 선택을 반영했다.
+- 같은 영상 센서를 사용하는 MultiCam 오디오 그래프이며 선택 영상 포맷이 지원되지 않거나 리소스가 부족하면 표준 세션의 단일 입력으로 내려간다. 영상 해상도/FPS를 다중 마이크 때문에 낮추지 않는다. native video buffers 및 추천 codec 설정을 사용하고 기존 LUT/원본 저장 흐름은 유지하되 Enhanced 사후 denoise는 중복 실행하지 않는다.
+- `models-r4.xcresult`: 252 pass / 2 skip / 0 fail. `ui-r3.xcresult`: 1 pass / 0 skip / 0 fail. 모두 exit 0, 근거 `build/validation/MICEN913A1/`, 상세 test.md. iPhone/iPad unavailable로 실기기 청취·방향·HDR/FPS·저장 시간·외장 재연결은 temp.md에 남겼다.
+- 현재 main HEAD `183fb3e`; MICEN 변경은 커밋하지 않은 작업 트리에 있다. 이번 승인에는 커밋·푸시·TestFlight가 없어서 수행하지 않았다. 기존 90910은 이 기능을 포함하지 않는다. 아래 TFREL913A1은 이전 배포 기록이다.
+
+# 이전 인계 — TFREL913A1
 
 갱신: 2026-09-13 KST. 이 절이 아래 9/10 보관 기록보다 우선한다.
 

@@ -134,7 +134,7 @@ final class CameraInteractionReducerTests: XCTestCase {
                 translation: -24,
                 predictedEndTranslation: -220
             ),
-            4
+            2
         )
         XCTAssertEqual(
             ModePickerSwipeResolver.targetIndex(
@@ -154,6 +154,35 @@ final class CameraInteractionReducerTests: XCTestCase {
             ),
             2
         )
+    }
+
+    func testStrongSnapThresholdJitterAndLongDrag() {
+        for direction in [-1.0, 1.0] {
+            let adjacent = 3 - Int(direction)
+            XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+                translation: direction * 20), adjacent)
+            XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+                translation: direction * 19), 3)
+            XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+                translation: direction * 6, predictedEndTranslation: direction * 300), 3)
+            XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+                translation: direction * 10, predictedEndTranslation: direction * 300), adjacent)
+            XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+                translation: direction * 140, predictedEndTranslation: direction * 400),
+                3 - Int(direction) * 2)
+        }
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 6, count: 7,
+            translation: -20), 6)
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+            translation: -10, predictedEndTranslation: 300), 3)
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+            translation: -30, itemStride: 100), 4)
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+            translation: -25, itemStride: 88), 4)
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 3, count: 7,
+            translation: -24, itemStride: 88), 3)
+        XCTAssertEqual(ModePickerSwipeResolver.targetIndex(currentIndex: 0, count: 7,
+            translation: -176, itemStride: 88), 2)
     }
 
     func testCenterResolverUsesDragDirectionForTies() {

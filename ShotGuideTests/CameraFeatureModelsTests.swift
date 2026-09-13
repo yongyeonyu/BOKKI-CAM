@@ -35,6 +35,40 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testVIDHZ913A1HorizonLockUsesFrameWriterOnlyInVideo() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .lock360
+        let videoGraph = CaptureGraphDescriptor.forSettings(settings)
+        XCTAssertTrue(videoGraph.videoDataOutput)
+        XCTAssertFalse(videoGraph.movieOutput)
+        settings.mode = .photo
+        XCTAssertTrue(CaptureGraphDescriptor.forSettings(settings).photoOutput)
+        XCTAssertFalse(CaptureGraphDescriptor.forSettings(settings).videoDataOutput)
+    }
+
+    func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
+        var preference = RegionalLUTPreference()
+        preference.personIdentifier = "cool"
+        preference.personIntensity = 0.25
+        preference.backgroundIdentifier = "warm"
+        preference.backgroundIntensity = 0.8
+        preference.allIdentifier = "film"
+        preference.allIntensity = 0.6
+        preference.usesRegions = false
+        let restored = try JSONDecoder().decode(
+            RegionalLUTPreference.self, from: JSONEncoder().encode(preference)
+        )
+        XCTAssertFalse(restored.usesRegions)
+        XCTAssertEqual(restored.personIdentifier, "cool")
+        XCTAssertEqual(restored.personIntensity, 0.25)
+        XCTAssertEqual(restored.backgroundIdentifier, "warm")
+        XCTAssertEqual(restored.backgroundIntensity, 0.8)
+        XCTAssertEqual(restored.allIdentifier, "film")
+        XCTAssertEqual(restored.allIntensity, 0.6)
+        XCTAssertEqual(LUTEditingTarget.allCases.map(\.title), ["All", "Person", "Background"])
+    }
+
     func testAPPREF0908VideoJournalRetriesOnlyUnsavedDerivative() throws {
         let original = URL(fileURLWithPath: "/tmp/take/native.mov")
         let derivative = URL(fileURLWithPath: "/tmp/take/lut.mov")
@@ -1636,6 +1670,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.rgbParadeEnabled)
         XCTAssertFalse(settings.vectorscopeEnabled)
         XCTAssertFalse(settings.frontScreenLightEnabled)
+        XCTAssertFalse(settings.enhancedMicrophoneEnabled)
         XCTAssertEqual(settings.videoPerformancePolicy, .automatic)
         XCTAssertEqual(settings.videoEncodingQuality, .high)
         XCTAssertEqual(settings.dualEncoderTopology, .automatic)
@@ -3582,6 +3617,63 @@ final class CameraFeatureModelsTests: XCTestCase {
         let shared = CameraCaptureService.audioWaveformRoute(for: .unspecified)
         XCTAssertEqual(shared.id, "single.shared")
         XCTAssertTrue(shared.isShared)
+    }
+
+    @MainActor
+    func testEnhancedMicrophonePreferenceDefaultsOffAndRoundTrips() throws {
+        let name = "MICEN913A1.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        var settings = ShotGuideCaptureSettings.default
+        settings.enhancedMicrophoneEnabled = true
+        CameraCaptureController.saveSettings(settings, defaults: defaults)
+        XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        settings.enhancedMicrophoneEnabled = false
+        CameraCaptureController.saveSettings(settings, defaults: defaults)
+        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+    }
+
+    func testEnhancedMicrophonePresentationDoesNotInventLiveInputs() {
+        let empty = EnhancedMicrophonePresentation.snapshots([])
+        XCTAssertEqual(empty.map(\.label), ["Front", "Rear", "Omni"])
+        XCTAssertTrue(empty.allSatisfy { $0.updateSequence == 0 && $0.availabilityLabel == "N/A" })
+        let front = AudioWaveformSnapshot(
+            routeID: "enhanced.front", label: "Front", samples: [0.2], rmsDecibels: -20,
+            peakDecibels: -10, peakHoldDecibels: -10, isClipping: false, isShared: false,
+            presentationTime: 10, updateSequence: 1
+        )
+        let one = EnhancedMicrophonePresentation.snapshots([front])
+        XCTAssertEqual(one[0], front)
+        XCTAssertEqual(one.filter { $0.updateSequence > 0 }.count, 1)
+        let external = AudioWaveformSnapshot(
+            routeID: "enhanced.external", label: "External", samples: [0.4], rmsDecibels: -14,
+            peakDecibels: -8, peakHoldDecibels: -8, isClipping: false, isShared: false,
+            presentationTime: 10.1, updateSequence: 2
+        )
+        let routed = EnhancedMicrophonePresentation.snapshots([front, external])
+        XCTAssertEqual(routed.filter { $0.updateSequence > 0 }.count, 1)
+        XCTAssertEqual(routed[2].samples, external.samples)
+        XCTAssertEqual(routed[2].availabilityLabel, "External")
+    }
+
+    func testEnhancedMicrophoneWriterIsLimitedToNormalVideo() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.enhancedMicrophoneEnabled = true
+        let enhanced = CaptureGraphDescriptor.forSettings(settings)
+        XCTAssertFalse(enhanced.movieOutput)
+        XCTAssertTrue(enhanced.videoDataOutput)
+        XCTAssertTrue(enhanced.audioInput)
+        settings.enhancedMicrophoneEnabled = false
+        XCTAssertTrue(CaptureGraphDescriptor.forSettings(settings).movieOutput)
+        for mode in CameraMode.allCases where mode != .video {
+            settings.mode = mode
+            let ordinary = CaptureGraphDescriptor.forSettings(settings)
+            settings.enhancedMicrophoneEnabled = true
+            XCTAssertEqual(CaptureGraphDescriptor.forSettings(settings), ordinary)
+            settings.enhancedMicrophoneEnabled = false
+        }
     }
 
     func testVideoAudioWaveformRejectsPreviousCameraRoute() {

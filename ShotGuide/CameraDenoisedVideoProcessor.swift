@@ -248,7 +248,22 @@ actor CameraDenoisedVideoProcessor {
             "videoNoiseReduction": "temporal_v1",
             "audioNoiseReduction": audioURL == nil ? "unavailable" : "ClearSceneSelectiveFusion.v1"
         ]).quickTimeMetadataItems ?? []
-        try await exporter.export(to: outputURL, as: .mov)
+        do {
+            try Task.checkCancellation()
+            try await withTaskCancellationHandler {
+                try await exporter.export(to: outputURL, as: .mov)
+                try Task.checkCancellation()
+            } onCancel: {
+                exporter.cancelExport()
+            }
+        } catch {
+            exporter.cancelExport()
+            try? FileManager.default.removeItem(at: outputURL)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
     }
 
 }

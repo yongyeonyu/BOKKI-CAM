@@ -134,6 +134,8 @@ public struct ModePickerSwipeResolver {
               itemStride > 0 else {
             return nil
         }
+        // Keep touch jitter stationary, even when velocity prediction is noisy.
+        guard abs(translation) >= itemStride * 0.10 else { return currentIndex }
         let projectedTranslation: Double
         if let predictedEndTranslation,
            abs(translation) < itemStride * 0.5,
@@ -141,9 +143,17 @@ public struct ModePickerSwipeResolver {
                 || predictedEndTranslation == 0
                 || translation.sign == predictedEndTranslation.sign),
            abs(predictedEndTranslation) > abs(translation) + itemStride * 0.25 {
-            projectedTranslation = predictedEndTranslation
+            projectedTranslation = min(abs(predictedEndTranslation), itemStride)
+                * (translation < 0 ? -1 : 1)
         } else {
             projectedTranslation = translation
+        }
+        // Short intentional swipes latch onto the adjacent mode; long drags
+        // retain nearest-center selection across the full rail.
+        if abs(projectedTranslation) < itemStride {
+            let step = abs(projectedTranslation) >= itemStride * 0.28
+                ? (projectedTranslation < 0 ? 1 : -1) : 0
+            return min(max(currentIndex + step, 0), count - 1)
         }
         let rawIndex = Double(currentIndex) - projectedTranslation / itemStride
         return min(max(Int(rawIndex.rounded()), 0), count - 1)

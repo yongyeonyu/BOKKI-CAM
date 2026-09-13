@@ -1,0 +1,404 @@
+@preconcurrency import AVFoundation
+import AudioToolbox
+import CoreMedia
+import CoreVideo
+import Foundation
+import XCTest
+@testable import ShotGuide
+
+final class HorizonLockRecorderTests: XCTestCase {
+    func testVIDHZ913A1IncludeAudioOffWritesVideoOnlyWithSelectedDimensions() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("video-only.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: 320,
+                AVVideoHeightKey: 240
+            ],
+            metadata: [],
+            includeAudio: false
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: .zero
+        ))
+
+        _ = try await recorder.finish()
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTrack = try XCTUnwrap(videoTracks.first)
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        XCTAssertEqual(naturalSize.width, 160, accuracy: 1)
+        XCTAssertEqual(naturalSize.height, 120, accuracy: 1)
+        XCTAssertTrue(audioTracks.isEmpty)
+        XCTAssertEqual(recorder.readback.writtenVideoFrames, 1)
+    }
+
+    func testVIDHZ913A1IncludeAudioOnReportsMissingAudio() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("missing-audio.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: true
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: .zero
+        ))
+
+        do {
+            _ = try await recorder.finish()
+            XCTFail("missing audio must be reported")
+        } catch let error as HorizonLockRecorderError {
+            XCTAssertEqual(error.errorDescription, HorizonLockRecorderError.missingAudio.errorDescription)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    func testVIDHZ913A1IncludeAudioWritesSyntheticPCMAndKeepsAVDurationsSane() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("audio.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: true
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: .zero
+        ))
+        recorder.appendAudio(
+            try makeStereoAudioSample(
+                presentationTimeStamp: .zero,
+                frameCount: 960
+            ),
+            routeID: "single.back"
+        )
+        recorder.appendAudio(
+            try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(value: 960, timescale: 48_000),
+                frameCount: 960
+            ),
+            routeID: "single.back"
+        )
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(value: 1, timescale: 30)
+        ))
+
+        _ = try await recorder.finish()
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTrack = try XCTUnwrap(videoTracks.first)
+        let audioTrack = try XCTUnwrap(audioTracks.first)
+        let videoRange = try await videoTrack.load(.timeRange)
+        let audioRange = try await audioTrack.load(.timeRange)
+        XCTAssertGreaterThan(recorder.readback.writtenAudioSamples, 0)
+        XCTAssertGreaterThan(audioRange.duration.seconds, 0.02)
+        XCTAssertEqual(videoRange.start.seconds, audioRange.start.seconds, accuracy: 0.02)
+        XCTAssertLessThan(
+            abs(videoRange.duration.seconds - audioRange.duration.seconds),
+            0.06,
+            "synthetic A/V tracks should have comparable durations"
+        )
+    }
+
+    func testVIDHZ913A1PauseResumeDropsPausedFramesAndKeepsTimelineContinuous() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("pause.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: false
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: .zero
+        ))
+        recorder.setPaused(true)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: 1, preferredTimescale: 30)
+        ))
+        recorder.setPaused(false)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: 2, preferredTimescale: 30)
+        ))
+
+        _ = try await recorder.finish()
+        XCTAssertEqual(recorder.readback.receivedVideoFrames, 2)
+        XCTAssertEqual(recorder.readback.writtenVideoFrames, 2)
+
+        let samples = try await readVideoTiming(from: url)
+        guard samples.count == 2 else {
+            XCTFail("pause test must write exactly two video samples")
+            return
+        }
+        let firstPTS = samples[0].seconds
+        let secondPTS = samples[1].seconds
+        XCTAssertEqual(firstPTS, 0, accuracy: 0.01)
+        XCTAssertEqual(secondPTS - firstPTS, 1.0 / 30.0, accuracy: 0.015)
+
+        // Compressed AVAssetReader sample durations may be invalid/NaN. Use
+        // the asset and track time ranges as the authoritative end timing.
+        let asset = AVURLAsset(url: url)
+        let assetDuration = try await asset.load(.duration)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let videoTrack = try XCTUnwrap(videoTracks.first)
+        let videoTimeRange = try await videoTrack.load(.timeRange)
+        let assetDurationSeconds = assetDuration.seconds
+        let trackStartSeconds = videoTimeRange.start.seconds
+        let trackDurationSeconds = videoTimeRange.duration.seconds
+        let trackEndSeconds = trackStartSeconds + trackDurationSeconds
+        guard assetDuration.isNumeric,
+              videoTimeRange.start.isNumeric,
+              videoTimeRange.duration.isNumeric,
+              assetDurationSeconds.isFinite,
+              trackStartSeconds.isFinite,
+              trackDurationSeconds.isFinite,
+              trackEndSeconds.isFinite else {
+            XCTFail("pause recording must expose finite asset and video-track timing")
+            return
+        }
+
+        XCTAssertEqual(trackStartSeconds, firstPTS, accuracy: 0.02)
+        XCTAssertEqual(trackEndSeconds - trackStartSeconds, 2.0 / 30.0, accuracy: 0.02)
+        XCTAssertEqual(trackDurationSeconds, 2.0 / 30.0, accuracy: 0.02)
+        XCTAssertEqual(assetDurationSeconds, 2.0 / 30.0, accuracy: 0.02)
+        XCTAssertEqual(assetDurationSeconds, trackDurationSeconds, accuracy: 0.02)
+        XCTAssertLessThan(assetDurationSeconds, 0.1, "the two-second pause must be removed")
+    }
+
+    func testVIDHZ913A1EnhancedRecorderAdapterCancelsWithoutStaticRotation() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("enhanced-adapter.mov")
+        let recorder = try HorizonLockEnhancedRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: []
+        )
+        recorder.cancel()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VIDHZ913A1-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        guard status == kCVReturnSuccess, let pixelBuffer else {
+            throw HorizonLockRecorderTestError.pixelBuffer
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            let base = baseAddress.assumingMemoryBound(to: UInt8.self)
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let pixel = base.advanced(by: y * bytesPerRow + x * 4)
+                    pixel[0] = UInt8(100 + x % 80)
+                    pixel[1] = UInt8(100 + y % 80)
+                    pixel[2] = 200
+                    pixel[3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+        return pixelBuffer
+    }
+
+    private func makeVideoSample(
+        pixelBuffer: CVPixelBuffer,
+        presentationTimeStamp: CMTime
+    ) throws -> CMSampleBuffer {
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format
+        ) == noErr, let format else {
+            throw HorizonLockRecorderTestError.format
+        }
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: presentationTimeStamp,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr, let sampleBuffer else {
+            throw HorizonLockRecorderTestError.sampleBuffer
+        }
+        return sampleBuffer
+    }
+
+    private func readVideoTiming(
+        from url: URL
+    ) async throws -> [CMTime] {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        guard reader.canAdd(output) else {
+            throw HorizonLockRecorderTestError.reader("video reader output")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw HorizonLockRecorderTestError.reader(
+                reader.error?.localizedDescription ?? "video reader start"
+            )
+        }
+        var samples: [CMTime] = []
+        while let sample = output.copyNextSampleBuffer() {
+            samples.append(CMSampleBufferGetPresentationTimeStamp(sample))
+        }
+        guard reader.status == .completed else {
+            throw HorizonLockRecorderTestError.reader(
+                reader.error?.localizedDescription ?? "video reader did not complete"
+            )
+        }
+        return samples
+    }
+
+    private func makeStereoAudioSample(
+        presentationTimeStamp: CMTime,
+        frameCount: Int
+    ) throws -> CMSampleBuffer {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagsNativeFloatPacked,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size * 2),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size * 2),
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        var status = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &format
+        )
+        guard status == noErr, let format else {
+            throw HorizonLockRecorderTestError.audioFormat
+        }
+
+        var samples = [Float](repeating: 0, count: frameCount * 2)
+        for frame in 0..<frameCount {
+            let phase = Float(2 * Double.pi * 440 * Double(frame) / 48_000)
+            samples[frame * 2] = sin(phase) * 0.25
+            samples[frame * 2 + 1] = sin(phase) * 0.25
+        }
+        let data = samples.withUnsafeBytes { Data($0) }
+        var blockBuffer: CMBlockBuffer?
+        status = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: data.count,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: data.count,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == kCMBlockBufferNoErr, let blockBuffer else {
+            throw HorizonLockRecorderTestError.audioBuffer
+        }
+        status = try data.withUnsafeBytes { bytes in
+            guard let source = bytes.baseAddress else {
+                throw HorizonLockRecorderTestError.audioBuffer
+            }
+            return CMBlockBufferReplaceDataBytes(
+                with: source,
+                blockBuffer: blockBuffer,
+                offsetIntoDestination: 0,
+                dataLength: data.count
+            )
+        }
+        guard status == kCMBlockBufferNoErr else {
+            throw HorizonLockRecorderTestError.audioBuffer
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48_000),
+            presentationTimeStamp: presentationTimeStamp,
+            decodeTimeStamp: .invalid
+        )
+        var sample: CMSampleBuffer?
+        var sampleSize = MemoryLayout<Float>.size * 2
+        status = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: format,
+            sampleCount: frameCount,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sample
+        )
+        guard status == noErr, let sample else {
+            throw HorizonLockRecorderTestError.audioSample
+        }
+        return sample
+    }
+}
+
+private enum HorizonLockRecorderTestError: Error {
+    case pixelBuffer
+    case format
+    case sampleBuffer
+    case reader(String)
+    case audioFormat
+    case audioBuffer
+    case audioSample
+}

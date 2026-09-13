@@ -1,0 +1,295 @@
+@preconcurrency import AVFoundation
+import CoreImage
+import CoreMedia
+import CoreVideo
+import Foundation
+
+enum HorizonLockProcessingError: LocalizedError {
+    case motionUnavailable
+    case motionNotReady
+    case invalidVideoFrame
+    case pixelBufferAllocationFailed
+    case renderFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .motionUnavailable:
+            "Horizon Lock requires Core Motion device-motion support."
+        case .motionNotReady:
+            "Horizon Lock is waiting for a timestamped motion sample."
+        case .invalidVideoFrame:
+            "Horizon Lock received an invalid video frame."
+        case .pixelBufferAllocationFailed:
+            "Horizon Lock could not allocate a rendering buffer."
+        case .renderFailed:
+            "Horizon Lock could not render a compensated video frame."
+        }
+    }
+}
+
+/// Produces one physically compensated pixel buffer per capture frame. The
+/// returned frame is passed unchanged to both the preview sink and recorder,
+/// which makes their transform and timestamp identical.
+final class HorizonLockFrameProcessor: @unchecked Sendable {
+    private let lock = NSLock()
+    private let mode: HorizonLockMode
+    private let motionSource: HorizonLockMotionSource
+    private let timeline = HorizonLockMotionTimeline()
+    private let context: CIContext
+    private let captureClock: CMClock?
+    private var filter: HorizonLockAngleFilter
+    private var pixelBufferPool: CVPixelBufferPool?
+    private var poolSignature: String?
+    private var started = false
+    private var lastTransform: HorizonLockTransform?
+    private var orientation = HorizonLockFrameOrientation()
+
+    init(
+        mode: HorizonLockMode,
+        motionSource: HorizonLockMotionSource = CoreMotionHorizonLockSource(),
+        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        captureClock: CMClock? = nil
+    ) {
+        self.mode = mode
+        self.motionSource = motionSource
+        self.context = context
+        self.captureClock = captureClock
+        filter = HorizonLockAngleFilter(mode: mode)
+    }
+
+    var isAvailable: Bool { motionSource.isAvailable }
+
+    var modeValue: HorizonLockMode { mode }
+
+    var isRunning: Bool {
+        lock.withLock { started }
+    }
+
+    var latestTransform: HorizonLockTransform? {
+        lock.withLock { lastTransform }
+    }
+
+    func setOrientation(baseRotationDegrees: Double, mirrored: Bool) {
+        lock.withLock {
+            orientation = HorizonLockFrameOrientation(
+                baseRotationDegrees: baseRotationDegrees,
+                isMirrored: mirrored
+            )
+        }
+    }
+
+    func start() throws {
+        guard mode != .off else { return }
+        guard motionSource.isAvailable else {
+            throw HorizonLockProcessingError.motionUnavailable
+        }
+        stop()
+        timeline.reset()
+        lock.withLock {
+            filter.reset(mode: mode)
+            lastTransform = nil
+            self.started = true
+        }
+        let didStart = motionSource.start { [weak self] sample in
+            self?.appendMotionSample(sample)
+        }
+        guard didStart else {
+            lock.withLock { self.started = false }
+            throw HorizonLockProcessingError.motionUnavailable
+        }
+    }
+
+    func stop() {
+        motionSource.stop()
+        lock.withLock { started = false }
+    }
+
+    /// Test and platform adapters can feed an already host-aligned sample.
+    /// Production callers use CoreMotionHorizonLockSource automatically.
+    func appendMotionSample(_ sample: HorizonLockMotionSample) {
+        let mappedRoll = lock.withLock {
+            orientation.opticalRollRadians(from: sample.rollRadians)
+        }
+        timeline.append(HorizonLockMotionSample(
+            hostTimestamp: sample.hostTimestamp,
+            rollRadians: mappedRoll
+        ))
+    }
+
+    func process(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame? {
+        guard mode != .off else {
+            let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+            let transform = HorizonLockTransform(
+                presentationTimestamp: timestamp,
+                hostTimestamp: timestamp,
+                rotationDegrees: 0,
+                cropScale: 1,
+                sourceWidth: 0,
+                sourceHeight: 0
+            )
+            return HorizonLockFrame(sampleBuffer: sampleBuffer, transform: transform)
+        }
+        guard lock.withLock({ started }) else { return nil }
+        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
+              CMSampleBufferGetNumSamples(sampleBuffer) > 0 else {
+            recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            return nil
+        }
+        let presentationTimestamp = CMTimeGetSeconds(
+            CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        )
+        guard presentationTimestamp.isFinite else {
+            recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            return nil
+        }
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
+        guard width > 0, height > 0 else {
+            recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            return nil
+        }
+        guard let frameHostTimestamp = hostTimestamp(
+            for: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        ) else {
+            recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            return nil
+        }
+        guard let rollRadians = timeline.rollRadians(at: frameHostTimestamp) else {
+            recordFailure(HorizonLockProcessingError.motionNotReady)
+            return nil
+        }
+
+        lock.lock()
+        var transform = filter.transform(
+            rollRadians: rollRadians,
+            timestamp: frameHostTimestamp,
+            width: width,
+            height: height
+        )
+        lock.unlock()
+        transform = HorizonLockTransform(
+            presentationTimestamp: presentationTimestamp,
+            hostTimestamp: transform.hostTimestamp,
+            rotationDegrees: transform.rotationDegrees,
+            cropScale: transform.cropScale,
+            sourceWidth: transform.sourceWidth,
+            sourceHeight: transform.sourceHeight
+        )
+        guard let rendered = render(source, transform: transform),
+              let output = makeSampleBuffer(rendered, matching: sampleBuffer) else {
+            recordFailure(HorizonLockProcessingError.renderFailed)
+            return nil
+        }
+        lock.withLock { lastTransform = transform }
+        return HorizonLockFrame(sampleBuffer: output, transform: transform)
+    }
+
+    private func render(
+        _ source: CVPixelBuffer,
+        transform: HorizonLockTransform
+    ) -> CVPixelBuffer? {
+        let width = transform.sourceWidth
+        let height = transform.sourceHeight
+        guard let destination = makePixelBuffer(width: width, height: height) else {
+            recordFailure(HorizonLockProcessingError.pixelBufferAllocationFailed)
+            return nil
+        }
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+        let centerX = CGFloat(width) / 2
+        let centerY = CGFloat(height) / 2
+        let affine = CGAffineTransform(translationX: centerX, y: centerY)
+            .rotated(by: CGFloat(transform.rotationDegrees * .pi / 180))
+            .scaledBy(x: CGFloat(transform.cropScale), y: CGFloat(transform.cropScale))
+            .translatedBy(x: -centerX, y: -centerY)
+        let image = CIImage(cvPixelBuffer: source)
+            .clampedToExtent()
+            .transformed(by: affine)
+        let colorSpace = CVImageBufferGetColorSpace(source)?.takeUnretainedValue()
+            ?? CGColorSpace(name: CGColorSpace.sRGB)
+        context.render(image, to: destination, bounds: extent, colorSpace: colorSpace)
+        copyPropagatedAttachments(from: source, to: destination)
+        return destination
+    }
+
+    private func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        let signature = "\(width)x\(height):\(kCVPixelFormatType_32BGRA)"
+        if poolSignature != signature {
+            var pool: CVPixelBufferPool?
+            let status = CVPixelBufferPoolCreate(
+                kCFAllocatorDefault,
+                [kCVPixelBufferPoolMinimumBufferCountKey as String: 2] as CFDictionary,
+                [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: width,
+                    kCVPixelBufferHeightKey as String: height,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                ] as CFDictionary,
+                &pool
+            )
+            guard status == kCVReturnSuccess, let pool else { return nil }
+            pixelBufferPool = pool
+            poolSignature = signature
+        }
+        var pixelBuffer: CVPixelBuffer?
+        guard let pixelBufferPool,
+              CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pixelBufferPool, &pixelBuffer)
+                == kCVReturnSuccess else { return nil }
+        return pixelBuffer
+    }
+
+    private func makeSampleBuffer(
+        _ pixelBuffer: CVPixelBuffer,
+        matching source: CMSampleBuffer
+    ) -> CMSampleBuffer? {
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format
+        ) == noErr,
+        let format else { return nil }
+        var timing = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(source),
+            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(source),
+            decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(source)
+        )
+        var sampleBuffer: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr else { return nil }
+        return sampleBuffer
+    }
+
+    private func copyPropagatedAttachments(from source: CVPixelBuffer, to destination: CVPixelBuffer) {
+        guard let attachments = CVBufferGetAttachments(source, .shouldPropagate)
+            as? [String: Any] else { return }
+        for (key, value) in attachments {
+            CVBufferSetAttachment(destination, key as CFString, value as CFTypeRef, .shouldPropagate)
+        }
+    }
+
+    private func recordFailure(_ error: HorizonLockProcessingError) {
+        CameraDiagnostics.shared.record(error: error, event: "horizon_lock_frame_processing_failed")
+    }
+
+    private func hostTimestamp(for presentationTime: CMTime) -> Double? {
+        guard presentationTime.isNumeric else { return nil }
+        if let captureClock {
+            let converted = CMSyncConvertTime(
+                presentationTime,
+                from: captureClock,
+                to: CMClockGetHostTimeClock()
+            )
+            let seconds = CMTimeGetSeconds(converted)
+            if converted.isNumeric, seconds.isFinite { return seconds }
+        }
+        // Some capture outputs already publish host-clock PTS values. Preserve
+        // that verified domain without adding callback delivery latency.
+        let seconds = CMTimeGetSeconds(presentationTime)
+        return seconds.isFinite ? seconds : nil
+    }
+}

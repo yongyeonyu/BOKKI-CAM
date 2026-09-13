@@ -1,0 +1,537 @@
+import CameraCore
+import LUTKit
+import CoreGraphics
+import CoreImage
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+import UIKit
+@testable import ShotGuide
+
+final class DeferredPhotoProcessingTests: XCTestCase {
+    @MainActor
+    func testTMPEX913A1EnqueuePersistsProcessedOnlyAndRegionalLUT() async throws {
+        let imageData = makeTestImageData()
+        let regionalLUT = RegionLUTSnapshot(
+            person: LUTCatalog.identity3D(size: 2),
+            personIntensity: 0.5,
+            background: nil,
+            backgroundIntensity: 0
+        )
+        let takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                data: imageData,
+                mode: .photo
+            ),
+            lutCube: LUTCatalog.identity3D(size: 2),
+            intensity: 0,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            regionalLUT: regionalLUT
+        )
+        defer { removeJobDirectory(takeID) }
+
+        let manifest = try readManifest(takeID)
+        XCTAssertEqual(manifest["storagePolicy"] as? String, "processedOnly")
+        XCTAssertNotNil(manifest["regionalLUT"] as? [String: Any])
+        XCTAssertEqual((manifest["originalFiles"] as? [String: String])?.count, 1)
+        XCTAssertEqual((manifest["derivativeFiles"] as? [String: String])?.count, 0)
+    }
+
+    @MainActor
+    func testTMPEX913A1BlockedSinglePhotoPriorityThrows() async throws {
+        let imageData = makeTestImageData()
+        let lut = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "priority-blocked"
+        )
+        let takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                data: imageData,
+                mode: .photo
+            ),
+            lutCube: lut,
+            intensity: 1,
+            codec: .raw,
+            backgroundOnly: false,
+            metadataSnapshot: nil
+        )
+        defer { removeJobDirectory(takeID) }
+
+        do {
+            _ = try await DeferredPhotoProcessing.shared.processPriority(takeID: takeID)
+            XCTFail("A blocked single-photo job must throw")
+        } catch {
+            XCTAssertTrue(error is DeferredPhotoProcessingError)
+        }
+    }
+
+    @MainActor
+    func testTMPEX913B3LegacyMigrationPreservesExplicitProcessedOnlyPolicy() async throws {
+        let takeID = "TMPEX913B3-legacy-\(UUID().uuidString)"
+        let legacyDirectory = try legacyJobDirectory(takeID)
+        let asset = MultiPhotoAsset(
+            id: "legacy-asset",
+            role: .backWide,
+            deviceID: "legacy-device",
+            url: URL(fileURLWithPath: "/legacy/backWide.photo"),
+            captureTimestamp: CaptureClock(nanoseconds: 1),
+            commonStart: CaptureClock(nanoseconds: 1)
+        )
+        let take = MultiPhotoTake(
+            takeID: takeID,
+            plan: MultiPhotoCapturePlan(
+                kind: .sequential,
+                phases: [MultiPhotoCapturePhase(
+                    roles: [.backWide],
+                    deviceIDs: ["legacy-device"]
+                )],
+                isExactSimultaneous: false,
+                strategy: .sequential
+            ),
+            commonStart: CaptureClock(nanoseconds: 1),
+            assets: [asset]
+        )
+        let manifest = StoredMultiPhotoStagingManifest(
+            take: take,
+            phaseTimings: [],
+            assetFiles: [asset.id: "backWide.photo"],
+            lutConfiguration: MultiPhotoLUTConfiguration(),
+            outputFormat: .jpeg,
+            saveToPhotos: false,
+            outputStoragePolicy: .processedOnly,
+            photoLibraryIdentifiers: [:],
+            photoLibraryFailures: [:],
+            capturedAt: Date(timeIntervalSince1970: 100)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: legacyDirectory.appendingPathComponent("backWide.photo"))
+        try encoder.encode(manifest).write(
+            to: legacyDirectory.appendingPathComponent("staging.json")
+        )
+        defer { removeLegacyJobArtifacts(takeID) }
+
+        let processing = DeferredPhotoProcessing()
+        let hasPendingJobs = await processing.hasPendingJobs()
+        XCTAssertTrue(hasPendingJobs)
+        XCTAssertEqual(
+            try readManifest(takeID)["storagePolicy"] as? String,
+            "processedOnly"
+        )
+    }
+
+    @MainActor
+    func testTMPEX913B4LegacyLUTSnapshotPersistsExactCube() async throws {
+        let takeID = "TMPEX913B4-exact-\(UUID().uuidString)"
+        let cube = try makeChannelSwapLUT(identifier: "legacy-snapshot-lut")
+        let encoder = JSONEncoder()
+        let legacyDirectory = try writeLegacyStaging(
+            takeID: takeID,
+            lutConfiguration: MultiPhotoLUTConfiguration(
+                identifier: cube.descriptor.identifier,
+                intensity: 1
+            ),
+            snapshotData: try encoder.encode(cube)
+        )
+        defer { removeLegacyJobArtifacts(takeID) }
+
+        let processing = DeferredPhotoProcessing()
+        let hasPendingJobs = await processing.hasPendingJobs()
+        XCTAssertTrue(hasPendingJobs)
+        let migrated = try readManifest(takeID)
+        let lutFile = try XCTUnwrap(migrated["lutFile"] as? String)
+        XCTAssertNil(migrated["missingLUTIdentifier"] as? String)
+        let persisted = try JSONDecoder().decode(
+            CubeLUT.self,
+            from: Data(contentsOf: try jobDirectory(takeID).appendingPathComponent(lutFile))
+        )
+        XCTAssertEqual(persisted, cube)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDirectory.path) == false)
+    }
+
+    @MainActor
+    func testTMPEX913B4MissingLegacyLUTSnapshotRetainsRequestedIdentifier() async throws {
+        let takeID = "TMPEX913B4-missing-\(UUID().uuidString)"
+        let requestedIdentifier = "legacy-missing-lut"
+        _ = try writeLegacyStaging(
+            takeID: takeID,
+            lutConfiguration: MultiPhotoLUTConfiguration(
+                identifier: requestedIdentifier,
+                intensity: 1
+            )
+        )
+        defer { removeLegacyJobArtifacts(takeID) }
+
+        let processing = DeferredPhotoProcessing()
+        let hasPendingJobs = await processing.hasPendingJobs()
+        XCTAssertTrue(hasPendingJobs)
+        let migrated = try readManifest(takeID)
+        XCTAssertNil(migrated["lutFile"] as? String)
+        XCTAssertEqual(
+            migrated["missingLUTIdentifier"] as? String,
+            requestedIdentifier
+        )
+    }
+
+    @MainActor
+    func testTMPEX913B4CorruptLegacyLUTSnapshotDoesNotFallbackToCurrentLibrary() async throws {
+        let takeID = "TMPEX913B4-corrupt-\(UUID().uuidString)"
+        let legacyDirectory = try writeLegacyStaging(
+            takeID: takeID,
+            lutConfiguration: MultiPhotoLUTConfiguration(
+                identifier: "legacy-corrupt-lut",
+                intensity: 1
+            ),
+            snapshotData: Data("not-a-cube".utf8)
+        )
+        defer { removeLegacyJobArtifacts(takeID) }
+
+        let processing = DeferredPhotoProcessing()
+        _ = await processing.hasPendingJobs()
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: legacyDirectory.appendingPathComponent("staging.json").path
+            )
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: try jobDirectory(takeID).path
+            )
+        )
+    }
+
+    @MainActor
+    func testTMPEX913A1PriorityRendersNonIdentityLUTAndIsIdempotentWithoutPhotos() async throws {
+        let imageData = try makeSyntheticJPEG()
+        let lut = try makeChannelSwapLUT(identifier: "priority-pixel-swap")
+        let processing = DeferredPhotoProcessing()
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                data: imageData,
+                mode: .photo
+            ),
+            lutCube: lut,
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            saveToPhotos: false
+        )
+        defer { removeJobDirectory(takeID) }
+
+        let firstIdentifiers = try await processing.processPriority(takeID: takeID)
+        XCTAssertTrue(firstIdentifiers.isEmpty)
+
+        let firstManifest = try readManifest(takeID)
+        let firstDerivativeFiles = try XCTUnwrap(
+            firstManifest["derivativeFiles"] as? [String: String]
+        )
+        XCTAssertEqual(firstDerivativeFiles.count, 1)
+        XCTAssertEqual(firstManifest["stage"] as? String, "completed")
+        let firstDerivativePath = try XCTUnwrap(firstDerivativeFiles["processed"])
+        let firstDerivativeURL = try jobDirectory(takeID)
+            .appendingPathComponent(firstDerivativePath)
+        let firstDerivative = try Data(contentsOf: firstDerivativeURL)
+
+        let originalPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 2, y: 2))
+        let processedPixel = try rgbaPixel(from: firstDerivative, at: CGPoint(x: 2, y: 2))
+        XCTAssertGreaterThan(Int(originalPixel[0]), Int(originalPixel[2]) + 100)
+        XCTAssertGreaterThan(Int(processedPixel[2]), Int(processedPixel[0]) + 100)
+
+        let secondIdentifiers = try await processing.processPriority(takeID: takeID)
+        XCTAssertTrue(secondIdentifiers.isEmpty)
+        let secondManifest = try readManifest(takeID)
+        XCTAssertEqual(
+            secondManifest["derivativeFiles"] as? [String: String],
+            firstDerivativeFiles
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: try jobDirectory(takeID).appendingPathComponent(firstDerivativePath)),
+            firstDerivative
+        )
+    }
+
+    @MainActor
+    func testTMPEX913A1RegionalPriorityChangesPersonSideOnly() async throws {
+        let imageData = try makeSyntheticJPEG()
+        let maskData = try makePersonMattePNG()
+        let personLUT = try makeChannelSwapLUT(identifier: "regional-person-swap")
+        let processing = DeferredPhotoProcessing()
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                mode: .photo,
+                photoPayload: PhotoCapturePayload(
+                    imageData: imageData,
+                    portraitEffectsMatte: maskData
+                )
+            ),
+            lutCube: LUTCatalog.identity3D(),
+            intensity: 0,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            regionalLUT: RegionLUTSnapshot(
+                person: personLUT,
+                personIntensity: 1,
+                background: nil,
+                backgroundIntensity: 0
+            ),
+            saveToPhotos: false
+        )
+        defer { removeJobDirectory(takeID) }
+
+        _ = try await processing.processPriority(takeID: takeID)
+        let manifest = try readManifest(takeID)
+        let derivativeFiles = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
+        let derivativePath = try XCTUnwrap(derivativeFiles["processed"])
+        let derivative = try Data(
+            contentsOf: try jobDirectory(takeID).appendingPathComponent(derivativePath)
+        )
+
+        let originalPersonPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 2, y: 2))
+        let processedPersonPixel = try rgbaPixel(from: derivative, at: CGPoint(x: 2, y: 2))
+        let originalBackgroundPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 13, y: 2))
+        let processedBackgroundPixel = try rgbaPixel(from: derivative, at: CGPoint(x: 13, y: 2))
+        XCTAssertGreaterThan(Int(processedPersonPixel[2]), Int(processedPersonPixel[0]) + 100)
+        XCTAssertEqual(Int(processedBackgroundPixel[0]), Int(originalBackgroundPixel[0]), accuracy: 12)
+        XCTAssertEqual(Int(processedBackgroundPixel[1]), Int(originalBackgroundPixel[1]), accuracy: 12)
+        XCTAssertEqual(Int(processedBackgroundPixel[2]), Int(originalBackgroundPixel[2]), accuracy: 12)
+    }
+
+    @MainActor
+    private func makeTestImageData() -> Data {
+        UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).jpegData(
+            withCompressionQuality: 1
+        ) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+    }
+
+    private func makeChannelSwapLUT(identifier: String) throws -> CubeLUT {
+        try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: identifier
+        )
+    }
+
+    private func makeSyntheticJPEG() throws -> Data {
+        let width = 16
+        let height = 8
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                if x < width / 2 {
+                    pixels[offset] = 255
+                } else {
+                    pixels[offset + 1] = 255
+                }
+                pixels[offset + 3] = 255
+            }
+        }
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, [
+            kCGImageDestinationLossyCompressionQuality: 1.0
+        ] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw NSError(domain: "DeferredPhotoProcessingTests", code: 1)
+        }
+        return output as Data
+    }
+
+    private func makePersonMattePNG() throws -> Data {
+        let width = 16
+        let height = 8
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width / 2 {
+                pixels[y * width + x] = 255
+            }
+        }
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw NSError(domain: "DeferredPhotoProcessingTests", code: 2)
+        }
+        return output as Data
+    }
+
+    private func rgbaPixel(from data: Data, at point: CGPoint) throws -> [UInt8] {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let ciImage = CIImage(cgImage: image)
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: true
+        ]).render(
+            ciImage,
+            toBitmap: &bytes,
+            rowBytes: 4,
+            bounds: CGRect(origin: point, size: CGSize(width: 1, height: 1)),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        )
+        return bytes
+    }
+
+    private func readManifest(_ takeID: String) throws -> [String: Any] {
+        let url = try jobDirectory(takeID).appendingPathComponent("manifest.json")
+        return try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+    }
+
+    private func jobDirectory(_ takeID: String) throws -> URL {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: false
+        )
+        return support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)")
+    }
+
+    private func legacyJobDirectory(_ takeID: String) throws -> URL {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return support
+            .appendingPathComponent("ShotGuide/MultiPhoto/Pending", isDirectory: true)
+            .appendingPathComponent(takeID, isDirectory: true)
+    }
+
+    private func writeLegacyStaging(
+        takeID: String,
+        lutConfiguration: MultiPhotoLUTConfiguration,
+        snapshotData: Data? = nil
+    ) throws -> URL {
+        let legacyDirectory = try legacyJobDirectory(takeID)
+        let asset = MultiPhotoAsset(
+            id: "legacy-asset",
+            role: .backWide,
+            deviceID: "legacy-device",
+            url: URL(fileURLWithPath: "/legacy/backWide.photo"),
+            captureTimestamp: CaptureClock(nanoseconds: 1),
+            commonStart: CaptureClock(nanoseconds: 1)
+        )
+        let take = MultiPhotoTake(
+            takeID: takeID,
+            plan: MultiPhotoCapturePlan(
+                kind: .sequential,
+                phases: [MultiPhotoCapturePhase(
+                    roles: [.backWide],
+                    deviceIDs: ["legacy-device"]
+                )],
+                isExactSimultaneous: false,
+                strategy: .sequential
+            ),
+            commonStart: CaptureClock(nanoseconds: 1),
+            assets: [asset]
+        )
+        let manifest = StoredMultiPhotoStagingManifest(
+            take: take,
+            phaseTimings: [],
+            assetFiles: [asset.id: "backWide.photo"],
+            lutConfiguration: lutConfiguration,
+            outputFormat: .jpeg,
+            saveToPhotos: false,
+            outputStoragePolicy: .processedOnly,
+            photoLibraryIdentifiers: [:],
+            photoLibraryFailures: [:],
+            capturedAt: Date(timeIntervalSince1970: 100)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: legacyDirectory.appendingPathComponent("backWide.photo"))
+        try encoder.encode(manifest).write(
+            to: legacyDirectory.appendingPathComponent("staging.json")
+        )
+        if let snapshotData {
+            try snapshotData.write(to: legacyDirectory.appendingPathComponent("lut-snapshot.json"))
+        }
+        return legacyDirectory
+    }
+
+    private func removeLegacyJobArtifacts(_ takeID: String) {
+        guard let legacyDirectory = try? legacyJobDirectory(takeID) else { return }
+        try? FileManager.default.removeItem(at: legacyDirectory)
+        try? FileManager.default.removeItem(
+            at: legacyDirectory.deletingLastPathComponent()
+                .appendingPathComponent(".migrated-\(takeID)", isDirectory: true)
+        )
+        removeJobDirectory(takeID)
+    }
+
+    private func removeJobDirectory(_ takeID: String) {
+        guard let directory = try? jobDirectory(takeID) else { return }
+        try? FileManager.default.removeItem(at: directory)
+    }
+}

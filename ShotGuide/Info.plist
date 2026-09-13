@@ -26,6 +26,8 @@
 	<string>ShotGuide uses your location for the live camera HUD and can add it to new captures when Location Tagging is enabled.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>ShotGuide can show a recent Apple Watch heart-rate sample in the cycling dashboard when you enable that HUD.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>ShotGuide uses motion sensors to keep the horizon level while recording video and display motion in the camera HUD.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>ShotGuide saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

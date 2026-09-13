@@ -24,10 +24,13 @@ struct ShotGuideApp: App {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
                     CaptureIdleScheduler.cancelCurrentWork()
-                    CaptureIdleScheduler.savePendingOriginalsWhenActive()
+                    CaptureIdleScheduler.resumePriorityWhenActive()
                     presentsCamera = true
                 } else if phase == .background {
+                    CaptureIdleScheduler.cancelPriorityRecovery()
                     CaptureIdleScheduler.schedule()
+                } else if phase == .inactive {
+                    CaptureIdleScheduler.cancelPriorityRecovery()
                 }
             }
         }
@@ -38,6 +41,7 @@ struct ShotGuideApp: App {
 enum CaptureIdleScheduler {
     static let identifier = "com.taption.shotguide.media-processing"
     private static var processingTask: Task<Void, Never>?
+    private static var priorityRecoveryTask: Task<Void, Never>?
 
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
@@ -72,16 +76,21 @@ enum CaptureIdleScheduler {
         processingTask?.cancel()
     }
 
-    static func savePendingOriginalsWhenActive() {
+    static func resumePriorityWhenActive() {
+        priorityRecoveryTask?.cancel()
         let interruptedWork = processingTask
-        Task {
+        priorityRecoveryTask = Task {
             await interruptedWork?.value
-            guard UIApplication.shared.applicationState == .active else { return }
-            await DeferredCaptureProcessing.shared.savePendingOriginals()
-            guard UIApplication.shared.applicationState == .active else { return }
-            await DeferredPhotoProcessing.shared.savePendingOriginals()
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+            await DeferredCaptureProcessing.shared.processPendingPriority()
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+            await DeferredPhotoProcessing.shared.processPendingPriority()
             schedule()
         }
+    }
+
+    static func cancelPriorityRecovery() {
+        priorityRecoveryTask?.cancel()
     }
 
     static func schedule() {

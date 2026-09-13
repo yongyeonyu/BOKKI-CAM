@@ -833,6 +833,117 @@ final class CameraCaptureController: ObservableObject {
     @Published var processingOptions = CameraProcessingOptions()
     @Published private(set) var qualityLabEnabled = false
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
+    @Published private var selectedLUTRegion: LUTEditingTarget = .background
+    @Published private var regionalLUTRevision = 0
+    private var recordingRegionalLUTSnapshot: RegionLUTSnapshot?
+
+    var supportsRegionalLUT: Bool {
+        settings.mode == .portrait || settings.mode == .cinematic
+    }
+
+    var lutEditingTarget: LUTEditingTarget {
+        guard supportsRegionalLUT, regionalLUTPreference.usesRegions else { return .all }
+        return selectedLUTRegion == .all ? .background : selectedLUTRegion
+    }
+
+    private var regionalLUTPreference: RegionalLUTPreference {
+        get {
+            if let data = UserDefaults.standard.data(forKey: "camera.lut.regions.\(settings.mode.rawValue)"),
+               let value = try? JSONDecoder().decode(RegionalLUTPreference.self, from: data) {
+                return value
+            }
+            var value = RegionalLUTPreference()
+            value.backgroundIdentifier = selectedLUTIdentifier
+            value.backgroundIntensity = lutIntensity
+            value.allIdentifier = selectedLUTIdentifier
+            value.allIntensity = lutIntensity
+            return value
+        }
+        set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            UserDefaults.standard.set(data, forKey: "camera.lut.regions.\(settings.mode.rawValue)")
+            regionalLUTRevision &+= 1
+            refreshPreviewFrameDeliveryAfterControlChange()
+        }
+    }
+
+    var editingLUTIdentifier: String {
+        guard supportsRegionalLUT else { return selectedLUTIdentifier }
+        let value = regionalLUTPreference
+        switch lutEditingTarget {
+        case .all: return value.allIdentifier
+        case .person: return value.personIdentifier
+        case .background: return value.backgroundIdentifier
+        }
+    }
+
+    var editingLUTIntensity: Double {
+        guard supportsRegionalLUT else { return lutIntensity }
+        let value = regionalLUTPreference
+        switch lutEditingTarget {
+        case .all: return value.allIntensity
+        case .person: return value.personIntensity
+        case .background: return value.backgroundIntensity
+        }
+    }
+
+    var previewLUTIntensity: Double {
+        supportsRegionalLUT ? regionalLUTPreference.allIntensity : lutIntensity
+    }
+
+    func setLUTEditingTarget(_ target: LUTEditingTarget) {
+        guard !isRecording else { return }
+        selectedLUTRegion = target
+        guard supportsRegionalLUT else { return }
+        var value = regionalLUTPreference
+        value.usesRegions = target != .all
+        regionalLUTPreference = value
+    }
+
+    func selectEditingLUT(_ identifier: String) {
+        guard !isRecording else { return }
+        guard supportsRegionalLUT else { selectLUT(identifier); return }
+        guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        var value = regionalLUTPreference
+        value.usesRegions = lutEditingTarget != .all
+        switch lutEditingTarget {
+        case .all: value.allIdentifier = identifier
+        case .person: value.personIdentifier = identifier
+        case .background: value.backgroundIdentifier = identifier
+        }
+        regionalLUTPreference = value
+    }
+
+    func setEditingLUTIntensity(_ intensity: Double) {
+        guard !isRecording, intensity.isFinite else { return }
+        let amount = min(max(intensity, 0), 1)
+        guard supportsRegionalLUT else { lutIntensity = amount; return }
+        var value = regionalLUTPreference
+        value.usesRegions = lutEditingTarget != .all
+        switch lutEditingTarget {
+        case .all: value.allIntensity = amount
+        case .person: value.personIntensity = amount
+        case .background: value.backgroundIntensity = amount
+        }
+        regionalLUTPreference = value
+    }
+
+    var activeRegionalLUT: RegionLUTSnapshot? {
+        guard supportsRegionalLUT else { return nil }
+        if isRecording { return recordingRegionalLUTSnapshot }
+        let value = regionalLUTPreference
+        guard value.usesRegions else { return nil }
+        return RegionLUTSnapshot(
+            person: availableLUTs.first { $0.id == value.personIdentifier && !$0.isIdentity }?.cube,
+            personIntensity: value.personIntensity,
+            background: availableLUTs.first { $0.id == value.backgroundIdentifier && !$0.isIdentity }?.cube,
+            backgroundIntensity: value.backgroundIntensity
+        )
+    }
+
+    func reportLUTPreviewFailure() {
+        CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer")
+    }
     @Published var selectedLUTIdentifier: String = "identity" {
         didSet {
             guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
@@ -942,6 +1053,12 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     @Published private(set) var recoveryModeAvailable: CameraMode?
     @Published private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
+    @Published private(set) var enhancedMicrophoneStatus = "Off"
+
+    var displayedAudioWaveforms: [AudioWaveformSnapshot] {
+        guard settings.mode == .video && settings.enhancedMicrophoneEnabled else { return audioWaveforms }
+        return EnhancedMicrophonePresentation.snapshots(audioWaveforms)
+    }
     @Published private(set) var reliabilitySoakFinalResultValue = "pending"
     @Published private(set) var reliabilitySoakWaveformValue = "pending"
     @Published private(set) var captureReliabilityReadbackValue = "state=idle"
@@ -995,6 +1112,7 @@ final class CameraCaptureController: ObservableObject {
     private var photoDuringRecordingInFlight = false
     private var lastThermalWarningState: String?
     private var pendingVideoSaveTask: Task<Void, Never>?
+    private var priorityProcessingTasks: [UUID: Task<Void, Never>] = [:]
     private var deferredControlTask: Task<Void, Never>?
     private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var recordingTimer: Timer?
@@ -1454,6 +1572,21 @@ final class CameraCaptureController: ObservableObject {
             ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
             : "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
+        if Self.shouldPersistCapturePreferences(arguments: launchArguments) {
+            var migrated = RegionalLUTPreference()
+            migrated.backgroundIdentifier = selectedLUTIdentifier
+            migrated.backgroundIntensity = lutIntensity
+            migrated.allIdentifier = selectedLUTIdentifier
+            migrated.allIntensity = lutIntensity
+            if let data = try? JSONEncoder().encode(migrated) {
+                for mode in [CameraMode.portrait, .cinematic] {
+                    let key = "camera.lut.regions.\(mode.rawValue)"
+                    if UserDefaults.standard.object(forKey: key) == nil {
+                        UserDefaults.standard.set(data, forKey: key)
+                    }
+                }
+            }
+        }
         locationTaggingStatus = locationService.statusText
         rideLocationAuthorization = locationService.authorizationStatus
         locationService.statusDidChange = { [weak self] status in
@@ -1554,6 +1687,9 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             do {
                 await self.captureService.setAudioWaveformMeter(self.audioWaveformMeter)
+                await self.captureService.setEnhancedMicrophoneObserver { [weak self] status in
+                    Task { @MainActor [weak self] in self?.enhancedMicrophoneStatus = status }
+                }
                 await self.multiCamService.setAudioWaveformMeter(self.audioWaveformMeter)
                 await self.dualAspectLensService.setAudioWaveformMeter(self.audioWaveformMeter)
                 self.availableLUTs = try await self.lutLibrary.load()
@@ -1624,6 +1760,14 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var activePreviewLUT: CameraLUTItem? {
+        if supportsRegionalLUT {
+            let value = regionalLUTPreference
+            if value.usesRegions {
+                return nil
+            }
+            return value.allIntensity > 0
+                ? availableLUTs.first { $0.id == value.allIdentifier && !$0.isIdentity } : nil
+        }
         guard selectedLUTIdentifier != "identity", lutIntensity > 0 else { return nil }
         return availableLUTs.first { $0.id == selectedLUTIdentifier }
     }
@@ -1662,7 +1806,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private var selectedLUTRequiresPreviewFrames: Bool {
-        Self.requiresLUTPreviewFrames(
+        if supportsRegionalLUT {
+            return activeRegionalLUT?.hasEffect == true || activePreviewLUT != nil
+        }
+        return Self.requiresLUTPreviewFrames(
             identifier: selectedLUTIdentifier,
             intensity: lutIntensity
         )
@@ -1684,6 +1831,7 @@ final class CameraCaptureController: ObservableObject {
             && configuration.portraitLightingEffect != .natural
             && configuration.portraitLightingIntensity > 0
         return configuration.mode == .pano
+            || (configuration.mode == .video && configuration.horizonLockMode.isEnabled)
             || selectedLUTRequiresPreviewFrames
             || qualityLabEnabled
             || analysisEnabled
@@ -1814,11 +1962,12 @@ final class CameraCaptureController: ObservableObject {
             courseDegrees: location.course >= 0 ? location.course : nil,
             isFullAccuracy: locationService.isFullAccuracy
         )
-        if let telemetry = rideTelemetryReducer.consume(
+        if var telemetry = rideTelemetryReducer.consume(
             input,
             now: Date(),
             heartRateBPM: latestRideHeartRateBPM
         ) {
+            telemetry.accelerationG = levelMonitor.isAvailable ? levelMonitor.userAccelerationG : nil
             rideTelemetry = telemetry
             if isRecordingRideTelemetry {
                 recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
@@ -1950,6 +2099,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func suspendForBackground() {
+        cancelPriorityProcessing()
         guard isLifecycleActive else { return }
         if isRecording || recordingFinalizeTask != nil {
             beginRecordingFinalizationBackgroundTask()
@@ -2136,17 +2286,20 @@ final class CameraCaptureController: ObservableObject {
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
         if settings.mode == .video,
+           !settings.enhancedMicrophoneEnabled,
            !Self.audioWaveformsMatchVideoCamera(snapshots, position: settings.position) {
             audioWaveforms = []
             return
         }
         guard !snapshots.isEmpty else {
-            let shouldRetainDuringTransition = Self.shouldRetainAudioWaveforms(
+            let enhanced = settings.mode == .video && settings.enhancedMicrophoneEnabled
+            let shouldRetainDuringTransition = !enhanced && Self.shouldRetainAudioWaveforms(
                 duringModeTransition: isModeTransitioning,
                 targetMode: settings.mode,
                 hasDisplayedWaveforms: !audioWaveforms.isEmpty
             )
             let shouldRetainForActiveVideoPresentation = isLifecycleActive
+                && !enhanced
                 && settings.mode.requiresVideoRecording
                 && settings.mode != .timeLapse
                 && !audioWaveforms.isEmpty
@@ -2307,7 +2460,27 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
+        if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
+            let previous = settings
+            Task { [weak self] in
+                guard let self else { return }
+                let support = await captureService.horizonLockSupport(for: updated)
+                guard settings == previous, !isRecording else { return }
+                guard support.isSupported else {
+                    publishError(CaptureError.captureFailed(support.reason ?? "Horizon Lock unavailable"))
+                    return
+                }
+                applyValidatedSettings(updated, retryMultiCamFormat: retryMultiCamFormat)
+            }
+        } else {
+            applyValidatedSettings(updated, retryMultiCamFormat: retryMultiCamFormat)
+        }
+    }
+
+    private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
+        guard !isRecording || (updated.enhancedMicrophoneEnabled == settings.enhancedMicrophoneEnabled
+            && updated.horizonLockMode == settings.horizonLockMode) else { return }
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
             || previous.manualISO != updated.manualISO
@@ -2343,6 +2516,8 @@ final class CameraCaptureController: ObservableObject {
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
             || previous.includeAudio != updated.includeAudio
+            || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
+            || previous.horizonLockMode != updated.horizonLockMode
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || previous.autoMacroEnabled != updated.autoMacroEnabled
             || (updated.mode == .cinematic
@@ -3403,6 +3578,7 @@ final class CameraCaptureController: ObservableObject {
         let colorEffectSnapshot = currentLUTSelectionSnapshot(
             allowsCreativeEffect: settings.photoCodec != .raw
         )
+        let regionalLUTSnapshot = activeRegionalLUT
         updateVideoRotation()
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
@@ -3460,172 +3636,74 @@ final class CameraCaptureController: ObservableObject {
                             lutCube: item.cube,
                             intensity: colorEffectSnapshot.intensity,
                             codec: request.photoCodec,
-                            backgroundOnly: Self.usesBackgroundOnlyPhotoLUT(for: request.mode),
-                            metadataSnapshot: metadataSnapshot
+                            backgroundOnly: regionalLUTSnapshot != nil,
+                            metadataSnapshot: metadataSnapshot,
+                            regionalLUT: regionalLUTSnapshot,
+                            storagePolicy: request.outputStoragePolicy
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
-                        let service = captureService
-                        _ = try await Task {
-                            try await service.saveRecoveredPhotoOriginal(
-                                nativeResult, metadataSnapshot: metadataSnapshot
-                            )
-                        }.value
+                        recentResult = nativeResult
                         throw error
                     }
                     CaptureIdleScheduler.schedule()
-                    var identifiers: [String] = []
-                    let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                    if authorization == .authorized || authorization == .limited {
-                        do {
-                            identifiers = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
-                        } catch {
-                            CameraDiagnostics.shared.record(error: error, event: "photo_original_save_pending")
-                        }
-                    }
                     result = CaptureResult(
-                        kind: nativeResult.kind, data: nativeResult.data,
-                        fileURL: nativeResult.fileURL, pairedVideoURL: nativeResult.pairedVideoURL,
+                        kind: nativeResult.kind,
                         mode: nativeResult.mode, capturedAt: nativeResult.capturedAt,
                         metadata: nativeResult.metadata.merging([
-                            "processingState": "waiting_for_device_idle",
+                            "processingState": "processing_lut",
                             "processingJobID": takeID,
                             "nativeOriginalPreserved": "true"
                         ]) { _, new in new },
-                        photoPayload: nativeResult.photoPayload,
-                        savedToPhotos: !identifiers.isEmpty
+                        savedToPhotos: false
                     )
                 } else if let data = nativeResult.data,
                    request.photoCodec != .raw,
                    let item = selectedPhotoLUT {
-                    var nativeOriginalSaved = false
-                    var processedDerivative: (data: Data, maskSource: String)?
-                    var shouldPreserveNativeOriginal = false
                     let intensity = colorEffectSnapshot.intensity
-                    let usesBackgroundOnlyLUT = Self.usesBackgroundOnlyPhotoLUT(for: request.mode)
-                    do {
-                        let derivativeOutput = try await Task.detached(priority: .userInitiated) {
-                            if Self.usesBackgroundOnlyPhotoLUT(for: request.mode) {
-                                let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
-                                    .flatMap(UInt32.init)
-                                let disparityFormats: Set<OSType> = [
-                                    kCVPixelFormatType_DisparityFloat16,
-                                    kCVPixelFormatType_DisparityFloat32
-                                ]
-                                return try CinematicBackgroundLUTRenderer.apply(
-                                    item,
-                                    intensity: intensity,
-                                    to: data,
-                                    depthData: nativeResult.photoPayload?.depthData,
-                                    depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
-                                    portraitEffectsMatte: nativeResult.photoPayload?.portraitEffectsMatte,
-                                    codec: request.photoCodec
-                                )
-                            }
-                            return (
-                                data: try CameraLUTRenderer.apply(
-                                    item,
-                                    intensity: intensity,
-                                    to: data,
-                                    codec: request.photoCodec
-                                ),
-                                maskSource: "full_frame"
+                    let output = try await Task.detached(priority: .userInitiated) {
+                        if regionalLUTSnapshot != nil {
+                            let pixelFormat = nativeResult.metadata["depthDataPixelFormat"].flatMap(UInt32.init)
+                            let disparityFormats: Set<OSType> = [
+                                kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32
+                            ]
+                            return try CinematicBackgroundLUTRenderer.apply(
+                                item, intensity: intensity, to: data,
+                                depthData: nativeResult.photoPayload?.depthData,
+                                depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
+                                portraitEffectsMatte: nativeResult.photoPayload?.portraitEffectsMatte,
+                                codec: request.photoCodec, regionalLUT: regionalLUTSnapshot
                             )
-                        }.value
-                        let derivative = derivativeOutput.data
-                        processedDerivative = derivativeOutput
-                        shouldPreserveNativeOriginal = shouldSaveFinalPhoto
-                            && (request.outputStoragePolicy == .originalAndProcessed
-                                || usesBackgroundOnlyLUT)
-                            && derivative != data
-                        if shouldPreserveNativeOriginal {
-                            let originalResult = try await captureService.saveProcessedPhoto(
-                                nativeResult.photoPayload?.imageData ?? data,
-                                mode: request.mode,
-                                metadata: nativeResult.metadata.merging([
-                                    "outputRole": "original",
-                                    "nativeOriginalPreserved": "true",
-                                    "portraitLightingApplied": "false",
-                                    "portraitLightingEffect": "natural"
-                                ]) { _, new in new },
-                                saveToPhotos: true,
-                                codec: request.photoCodec,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                            nativeOriginalSaved = originalResult.savedToPhotos
                         }
-                        result = try await captureService.saveProcessedPhoto(
-                            derivative,
-                            mode: request.mode,
-                            metadata: nativeResult.metadata.merging([
-                                "lutIdentifier": item.id,
-                                "lutIntensity": String(intensity),
-                                "lutScope": usesBackgroundOnlyLUT ? "depth_background" : "full_frame",
-                                "backgroundMaskSource": derivativeOutput.maskSource,
-                                "nativeOriginalPreserved": String(nativeOriginalSaved),
-                                "pipeline": usesBackgroundOnlyLUT
-                                    ? "shotguide_depth_background_lut"
-                                    : "shotguide_lut_final"
-                            ]) { _, new in new },
-                            photoPayload: nativeResult.photoPayload,
-                            saveToPhotos: shouldSaveFinalPhoto,
-                            metadataSnapshot: metadataSnapshot
+                        return (
+                            data: try CameraLUTRenderer.apply(
+                                item, intensity: intensity, to: data, codec: request.photoCodec
+                            ),
+                            maskSource: "full_frame"
                         )
-                    } catch {
-                        CameraDiagnostics.shared.record(error: error, event: "lut_photo_derivative_failed")
-                        if nativeOriginalSaved {
-                            result = CaptureResult(
-                                kind: nativeResult.kind,
-                                data: nativeResult.data,
-                                fileURL: nativeResult.fileURL,
-                                pairedVideoURL: nativeResult.pairedVideoURL,
-                                mode: nativeResult.mode,
-                                capturedAt: nativeResult.capturedAt,
-                                metadata: nativeResult.metadata.merging([
-                                    "lutFallback": "native_original_saved",
-                                    "nativeOriginalPreserved": "true"
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                savedToPhotos: true
-                            )
-                        } else if shouldPreserveNativeOriginal,
-                                  let processedDerivative {
-                            result = try await captureService.saveProcessedPhoto(
-                                processedDerivative.data,
-                                mode: request.mode,
-                                metadata: nativeResult.metadata.merging([
-                                    "lutIdentifier": item.id,
-                                    "lutIntensity": String(intensity),
-                                    "lutScope": usesBackgroundOnlyLUT ? "depth_background" : "full_frame",
-                                    "backgroundMaskSource": processedDerivative.maskSource,
-                                    "nativeOriginalPreserved": "false",
-                                    "pipeline": usesBackgroundOnlyLUT
-                                        ? "shotguide_depth_background_lut"
-                                        : "shotguide_lut_final"
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                saveToPhotos: shouldSaveFinalPhoto,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                        } else {
-                            result = try await captureService.saveProcessedPhoto(
-                                data,
-                                mode: request.mode,
-                                metadata: nativeResult.metadata.merging([
-                                    "lutFallback": "apple_default_color",
-                                    "nativeOriginalPreserved": "false"
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                saveToPhotos: shouldSaveFinalPhoto,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                        }
-                    }
+                    }.value
+                    result = try await captureService.saveProcessedPhoto(
+                        output.data, mode: request.mode,
+                        metadata: nativeResult.metadata.merging([
+                            "lutIdentifier": regionalLUTSnapshot?.metadataIdentifier ?? item.id,
+                            "lutIntensity": String(intensity),
+                            "lutScope": regionalLUTSnapshot != nil ? "regions" : "full_frame",
+                            "backgroundMaskSource": output.maskSource,
+                            "nativeOriginalPreserved": "false",
+                            "pipeline": "shotguide_lut_final"
+                        ]) { _, new in new },
+                        photoPayload: nativeResult.photoPayload,
+                        saveToPhotos: false, codec: request.photoCodec,
+                        metadataSnapshot: metadataSnapshot
+                    )
                 }
                 guard captureTaskGeneration == captureGeneration else { return }
                 captureOrientationState = nil
                 updateVideoRotation()
                 recentResult = result
+                if let takeID = result.metadata["processingJobID"] {
+                    schedulePriorityPhotoProcessing(takeID: takeID)
+                }
                 if let data = result.data {
                     recentThumbnail = UIImage(data: data)
                 }
@@ -3785,36 +3863,40 @@ final class CameraCaptureController: ObservableObject {
                             lutLibrary: colorEffectLibrary,
                             outputFormat: outputFormat,
                             compositionRequest: compositionRequest,
-                            metadataSnapshot: metadataSnapshot
+                            metadataSnapshot: metadataSnapshot,
+                            storagePolicy: settings.outputStoragePolicy
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "multi_photo_enqueue_failed")
-                        let service = captureService
-                        try await Task {
-                            for asset in staged.take.assets {
-                                guard let data = staged.dataByAssetID[asset.id] else { continue }
-                                _ = try await service.saveRecoveredPhotoOriginal(
-                                    CaptureResult(kind: .photo, data: data, mode: .multiPhoto),
-                                    metadataSnapshot: metadataSnapshot
-                                )
-                            }
-                        }.value
+                        _ = try await persistMultiPhotoStaging(
+                            staged,
+                            lutConfiguration: lutConfiguration,
+                            lutLibrary: colorEffectLibrary,
+                            outputFormat: outputFormat,
+                            saveToPhotos: true,
+                            outputStoragePolicy: settings.outputStoragePolicy,
+                            compositionRequest: compositionRequest,
+                            metadataSnapshot: metadataSnapshot
+                        )
                         throw error
                     }
                     CaptureIdleScheduler.schedule()
-                    let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                    if authorization == .authorized || authorization == .limited {
-                        do {
-                            _ = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
-                        } catch {
-                            CameraDiagnostics.shared.record(error: error, event: "multi_photo_original_save_pending")
-                        }
-                    }
+                    recentResult = CaptureResult(
+                        kind: .photo, mode: .multiPhoto,
+                        capturedAt: metadataSnapshot.capturedAt,
+                        metadata: [
+                            "processingJobID": takeID,
+                            "processingState": "processing_lut",
+                            "takeID": takeID,
+                            "assetCount": String(staged.take.assets.count)
+                        ], savedToPhotos: false
+                    )
+                    multiPhotoCaptureReadbackValue = "state=processing_lut;take_id=" + takeID
+                    schedulePriorityPhotoProcessing(takeID: takeID)
                     guard clearCaptureTask(if: captureGeneration) else { return }
                     captureOrientationState = nil
                     updateVideoRotation()
                     try validateMultiPhotoCapture(generation: generation)
-                    multiPhotoCaptureReadbackValue = "state=waiting_for_device_idle;take_id=" + takeID
                     countdown = nil
                     multiPhotoProgress = nil
                     isBusy = false
@@ -3954,6 +4036,7 @@ final class CameraCaptureController: ObservableObject {
                 stagingDirectory = try await persistMultiPhotoStaging(
                     staged,
                     lutConfiguration: lutConfiguration,
+                    lutLibrary: lutLibrary,
                     outputFormat: outputFormat,
                     saveToPhotos: saveToPhotos,
                     outputStoragePolicy: outputStoragePolicy,
@@ -4170,6 +4253,7 @@ final class CameraCaptureController: ObservableObject {
     private func persistMultiPhotoStaging(
         _ staged: MultiPhotoStagedResult,
         lutConfiguration: MultiPhotoLUTConfiguration,
+        lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
         saveToPhotos: Bool,
         outputStoragePolicy: CaptureOutputStoragePolicy,
@@ -4203,6 +4287,14 @@ final class CameraCaptureController: ObservableObject {
                     options: .atomic
                 )
                 assetFiles[asset.id] = filename
+            }
+            if let identifier = lutConfiguration.identifier,
+               lutConfiguration.intensity > 0,
+               let cube = lutLibrary.lut(for: identifier) {
+                try JSONEncoder().encode(cube).write(
+                    to: directory.appendingPathComponent("lut-snapshot.json"),
+                    options: .atomic
+                )
             }
             let journal = StoredMultiPhotoStagingManifest(
                 take: staged.take,
@@ -4255,8 +4347,105 @@ final class CameraCaptureController: ObservableObject {
 
     private func resumePendingMultiPhotoProcessingIfNeeded() async {
         guard multiPhotoProcessingTask == nil else { return }
-        await DeferredPhotoProcessing.shared.savePendingOriginals()
+        await DeferredPhotoProcessing.shared.processPendingPriority()
         CaptureIdleScheduler.schedule()
+    }
+
+    private func schedulePriorityPhotoProcessing(takeID: String) {
+        let pending = recentResult?.metadata["processingJobID"] == takeID ? recentResult : nil
+        let taskID = UUID()
+        priorityProcessingTasks[taskID] = Task { [weak self] in
+            defer {
+                self?.priorityProcessingTasks.removeValue(forKey: taskID)
+                CaptureIdleScheduler.schedule()
+            }
+            do {
+                try await Self.requestPhotoLibrarySaveAuthorization()
+                let identifiers = try await DeferredPhotoProcessing.shared.processPriority(takeID: takeID)
+                guard let self else { return }
+                photoLibrarySync.refresh()
+                if multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) {
+                    multiPhotoCaptureReadbackValue = "state=saved;take_id=" + takeID
+                }
+                guard let pending, recentResult?.metadata["processingJobID"] == takeID else { return }
+                let data: Data?
+                if let identifier = identifiers.first,
+                   let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject {
+                    data = await withCheckedContinuation { continuation in
+                        let options = PHImageRequestOptions()
+                        options.version = .current
+                        options.deliveryMode = .highQualityFormat
+                        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) {
+                            data, _, _, _ in continuation.resume(returning: data)
+                        }
+                    }
+                } else { data = nil }
+                guard recentResult?.metadata["processingJobID"] == takeID else { return }
+                let result = CaptureResult(
+                    kind: .photo, data: data, mode: pending.mode, capturedAt: pending.capturedAt,
+                    metadata: pending.metadata.merging([
+                        "processingState": "complete",
+                        "photoLibraryIdentifiers": identifiers.joined(separator: ";")
+                    ]) { _, new in new }, savedToPhotos: true
+                )
+                recentResult = result
+                if let data { recentThumbnail = UIImage(data: data) }
+                updateCaptureReliabilityReadback(for: result)
+            } catch {
+                guard !Task.isCancelled else { return }
+                CameraDiagnostics.shared.record(error: error, event: "priority_photo_processing_failed")
+                self?.publishError(error)
+            }
+        }
+    }
+
+    private func schedulePriorityVideoProcessing(jobID: UUID) {
+        let pending = recentResult
+        let taskID = UUID()
+        priorityProcessingTasks[taskID] = Task { [weak self] in
+            defer {
+                self?.priorityProcessingTasks.removeValue(forKey: taskID)
+                CaptureIdleScheduler.schedule()
+            }
+            do {
+                try await Self.requestPhotoLibrarySaveAuthorization()
+                let urls = try await DeferredCaptureProcessing.shared.processPriority(jobID: jobID)
+                guard let self else { return }
+                photoLibrarySync.refresh()
+                guard let pending, let url = urls.first,
+                      recentResult?.metadata["processingJobID"] == jobID.uuidString else { return }
+                let thumbnail = await Self.videoThumbnail(at: url)
+                guard recentResult?.metadata["processingJobID"] == jobID.uuidString else { return }
+                let result = CaptureResult(
+                    kind: .video, fileURL: url, pairedVideoURL: urls.dropFirst().first,
+                    mode: pending.mode, capturedAt: pending.capturedAt,
+                    metadata: pending.metadata.merging([
+                        "processingState": "sensors_saved",
+                        "backVideoURL": url.path,
+                        "frontVideoURL": urls.dropFirst().first?.path ?? ""
+                    ]) { _, new in new }, savedToPhotos: true
+                )
+                recentResult = result
+                recentThumbnail = thumbnail
+                if pending.mode == .creator { creatorCaptureSet = result }
+                updateCaptureReliabilityReadback(for: result)
+            } catch {
+                guard !Task.isCancelled else { return }
+                CameraDiagnostics.shared.record(error: error, event: "priority_video_processing_failed")
+                self?.publishError(error)
+            }
+        }
+    }
+
+    func cancelPriorityProcessing() {
+        for task in priorityProcessingTasks.values { task.cancel() }
+    }
+
+    private static func requestPhotoLibrarySaveAuthorization() async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard status == .authorized || status == .limited else {
+            throw CaptureError.saveFailed("사진 보관함 권한이 필요합니다. 촬영 원본은 앱에 안전하게 보관되어 있습니다.")
+        }
     }
 
     private func loadPendingMultiPhotoJob() async throws -> RecoveredMultiPhotoJob? {
@@ -4434,22 +4623,17 @@ final class CameraCaptureController: ObservableObject {
 
     func capturePhotoDuringRecording() {
         guard settings.mode.supportsPhotoDuringRecording else {
-            let error = CaptureError.unsupported("현재 모드에서는 녹화 중 사진 촬영을 지원하지 않습니다.")
-            CameraDiagnostics.shared.record(error: error, event: "photo_during_recording_rejected", fields: [
-                "mode": settings.mode.rawValue,
-                "is_recording": String(isRecording)
-            ])
-            publishError(error)
+            publishError(CaptureError.unsupported("현재 모드에서는 녹화 중 사진 촬영을 지원하지 않습니다."))
             return
         }
         guard isRecording, !isBusy, !photoDuringRecordingInFlight else { return }
         photoDuringRecordingInFlight = true
-        let colorEffectSnapshot = currentLUTSelectionSnapshot(
-            allowsCreativeEffect: settings.photoCodec != .raw
-        )
-        let recordingMode = settings.mode
-        let photoCodec = settings.photoCodec
-        let shouldSaveToPhotos = settings.saveToPhotos
+        let colorEffect = currentLUTSelectionSnapshot(allowsCreativeEffect: settings.photoCodec != .raw)
+        let regionalLUT = activeRegionalLUT
+        let mode = settings.mode
+        let codec = settings.photoCodec
+        let saveToPhotos = settings.saveToPhotos
+        let storagePolicy = settings.outputStoragePolicy
         Task { [weak self] in
             guard let self else { return }
             defer { photoDuringRecordingInFlight = false }
@@ -4457,126 +4641,69 @@ final class CameraCaptureController: ObservableObject {
                 let metadataSnapshot = captureMetadataSnapshot(
                     mediaFields: ["captureType": "photoDuringRecording"]
                 )
-                let createsCinematicDerivative = recordingMode == .cinematic
-                    && colorEffectSnapshot.usesCreativeEffect
-                let nativeResult = try await captureService.capturePhotoWhileRecording(
-                    saveToPhotos: createsCinematicDerivative ? false : nil,
+                let native = try await captureService.capturePhotoWhileRecording(
+                    saveToPhotos: colorEffect.item == nil ? nil : false,
                     metadataSnapshot: metadataSnapshot
                 )
-                var result = nativeResult
-                if createsCinematicDerivative,
-                   let data = nativeResult.data,
-                   let item = colorEffectSnapshot.item {
-                    var nativeOriginalSaved = false
-                    var processedDerivative: (data: Data, maskSource: String)?
+                guard let item = colorEffect.item else {
+                    recentResult = native
+                    if let data = native.data { recentThumbnail = UIImage(data: data) }
+                    photoLibrarySync.refresh()
+                    return
+                }
+                if saveToPhotos {
+                    let takeID: String
                     do {
-                        let pixelFormat = nativeResult.metadata["depthDataPixelFormat"]
-                            .flatMap(UInt32.init)
-                        let disparityFormats: Set<OSType> = [
-                            kCVPixelFormatType_DisparityFloat16,
-                            kCVPixelFormatType_DisparityFloat32
-                        ]
-                        let derivativeOutput = try await Task.detached(priority: .userInitiated) {
-                            try CinematicBackgroundLUTRenderer.apply(
-                                item,
-                                intensity: colorEffectSnapshot.intensity,
-                                to: data,
-                                depthData: nativeResult.photoPayload?.depthData,
-                                depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
-                                portraitEffectsMatte: nativeResult.photoPayload?.portraitEffectsMatte,
-                                codec: photoCodec
-                            )
-                        }.value
-                        processedDerivative = derivativeOutput
-                        if shouldSaveToPhotos {
-                            let originalResult = try await captureService.saveProcessedPhoto(
-                                data,
-                                mode: .cinematic,
-                                metadata: nativeResult.metadata.merging([
-                                    "outputRole": "original",
-                                    "nativeOriginalPreserved": "true"
-                                ]) { _, new in new },
-                                saveToPhotos: true,
-                                codec: photoCodec,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                            nativeOriginalSaved = originalResult.savedToPhotos
-                        }
-                        result = try await captureService.saveProcessedPhoto(
-                            derivativeOutput.data,
-                            mode: .cinematic,
-                            metadata: nativeResult.metadata.merging([
-                                "outputRole": "processed",
-                                "lutIdentifier": item.id,
-                                "lutIntensity": String(colorEffectSnapshot.intensity),
-                                "lutScope": "depth_background",
-                                "backgroundMaskSource": derivativeOutput.maskSource,
-                                "nativeOriginalPreserved": String(nativeOriginalSaved),
-                                "pipeline": "shotguide_cinematic_depth_background_lut"
-                            ]) { _, new in new },
-                            photoPayload: nativeResult.photoPayload,
-                            saveToPhotos: shouldSaveToPhotos,
-                            codec: photoCodec,
-                            metadataSnapshot: metadataSnapshot
+                        takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+                            nativeResult: native, lutCube: item.cube,
+                            intensity: colorEffect.intensity, codec: codec,
+                            backgroundOnly: regionalLUT != nil,
+                            metadataSnapshot: metadataSnapshot,
+                            regionalLUT: regionalLUT, storagePolicy: storagePolicy
                         )
                     } catch {
-                        CameraDiagnostics.shared.record(
-                            error: error,
-                            event: "cinematic_photo_derivative_failed"
-                        )
-                        if nativeOriginalSaved {
-                            result = CaptureResult(
-                                kind: nativeResult.kind,
-                                data: nativeResult.data,
-                                fileURL: nativeResult.fileURL,
-                                pairedVideoURL: nativeResult.pairedVideoURL,
-                                mode: nativeResult.mode,
-                                capturedAt: nativeResult.capturedAt,
-                                metadata: nativeResult.metadata.merging([
-                                    "lutFallback": "native_original_saved",
-                                    "nativeOriginalPreserved": "true"
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                savedToPhotos: true
-                            )
-                        } else if shouldSaveToPhotos,
-                                  let processedDerivative {
-                            result = try await captureService.saveProcessedPhoto(
-                                processedDerivative.data,
-                                mode: .cinematic,
-                                metadata: nativeResult.metadata.merging([
-                                    "outputRole": "processed",
-                                    "lutIdentifier": item.id,
-                                    "lutIntensity": String(colorEffectSnapshot.intensity),
-                                    "lutScope": "depth_background",
-                                    "backgroundMaskSource": processedDerivative.maskSource,
-                                    "nativeOriginalPreserved": "false",
-                                    "pipeline": "shotguide_cinematic_depth_background_lut"
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                saveToPhotos: true,
-                                codec: photoCodec,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                        } else {
-                            result = try await captureService.saveProcessedPhoto(
-                                data,
-                                mode: .cinematic,
-                                metadata: nativeResult.metadata.merging([
-                                    "lutFallback": "native_original",
-                                    "nativeOriginalPreserved": String(shouldSaveToPhotos)
-                                ]) { _, new in new },
-                                photoPayload: nativeResult.photoPayload,
-                                saveToPhotos: shouldSaveToPhotos,
-                                codec: photoCodec,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                        }
+                        recentResult = native
+                        throw error
                     }
+                    recentResult = CaptureResult(
+                        kind: .photo, mode: mode, capturedAt: native.capturedAt,
+                        metadata: native.metadata.merging([
+                            "processingState": "processing_lut",
+                            "processingJobID": takeID
+                        ]) { _, new in new }, savedToPhotos: false
+                    )
+                    schedulePriorityPhotoProcessing(takeID: takeID)
+                } else if let data = native.photoPayload?.imageData ?? native.data {
+                    let output = try await Task.detached(priority: .userInitiated) {
+                        if regionalLUT != nil {
+                            let pixelFormat = native.metadata["depthDataPixelFormat"].flatMap(UInt32.init)
+                            let disparityFormats: Set<OSType> = [
+                                kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32
+                            ]
+                            return try CinematicBackgroundLUTRenderer.apply(
+                                item, intensity: colorEffect.intensity, to: data,
+                                depthData: native.photoPayload?.depthData,
+                                depthIsDisparity: pixelFormat.map(disparityFormats.contains) ?? false,
+                                portraitEffectsMatte: native.photoPayload?.portraitEffectsMatte,
+                                codec: codec, regionalLUT: regionalLUT
+                            ).data
+                        }
+                        return try CameraLUTRenderer.apply(
+                            item, intensity: colorEffect.intensity, to: data, codec: codec
+                        )
+                    }.value
+                    recentResult = try await captureService.saveProcessedPhoto(
+                        output, mode: mode,
+                        metadata: native.metadata.merging([
+                            "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
+                            "lutScope": regionalLUT != nil ? "regions" : "full_frame"
+                        ]) { _, new in new },
+                        saveToPhotos: false, codec: codec, metadataSnapshot: metadataSnapshot
+                    )
+                    recentThumbnail = UIImage(data: output)
+                } else {
+                    throw CaptureError.captureFailed("녹화 중 사진 원본이 없습니다.")
                 }
-                recentResult = result
-                if let data = result.data { recentThumbnail = UIImage(data: data) }
-                photoLibrarySync.refresh()
             } catch {
                 publishError(error)
             }
@@ -4729,7 +4856,11 @@ final class CameraCaptureController: ObservableObject {
             do {
                 let result = try await lutLibrary.importCube(from: url)
                 availableLUTs = result.items
-                selectedLUTIdentifier = result.importedIdentifier
+                if supportsRegionalLUT {
+                    selectEditingLUT(result.importedIdentifier)
+                } else {
+                    selectedLUTIdentifier = result.importedIdentifier
+                }
                 reconcileGlobalLUTSelection()
             } catch {
                 publishError(error)
@@ -5810,6 +5941,10 @@ final class CameraCaptureController: ObservableObject {
             simulatedApertureTask = nil
         }
         settings = updated
+        if previousSettings.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled {
+            enhancedMicrophoneStatus = updated.enhancedMicrophoneEnabled ? "Preparing microphone inputs" : "Off"
+            audioWaveforms = []
+        }
         Self.saveSettings(updated)
         refreshPreviewFrameDeliveryAfterControlChange()
         if previousSettings.mode != updated.mode
@@ -6441,6 +6576,7 @@ final class CameraCaptureController: ObservableObject {
             ))
         }
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
+        recordingRegionalLUTSnapshot = activeRegionalLUT
         recordingLUTSnapshot = colorEffectSnapshot
         recordingOutputStoragePolicySnapshot = captureSettings.outputStoragePolicy
         let shouldDeferVideoSave = captureSettings.saveToPhotos
@@ -6666,6 +6802,7 @@ final class CameraCaptureController: ObservableObject {
         isBusy = true
         setCaptureReliabilityState("finalizing", mode: recordingMode)
         let colorEffectSnapshot = recordingLUTSnapshot ?? currentLUTSelectionSnapshot()
+        let regionalLUTSnapshot = recordingRegionalLUTSnapshot
         recordingLUTSnapshot = nil
         let outputStoragePolicySnapshot = recordingOutputStoragePolicySnapshot
             ?? settings.outputStoragePolicy
@@ -6782,7 +6919,7 @@ final class CameraCaptureController: ObservableObject {
                             appliedConfiguration: recordingDualAspectAppliedConfiguration,
                             lutIdentifier: colorEffectSnapshot.item?.id,
                             lutIntensity: colorEffectSnapshot.intensity,
-                            outputStoragePolicy: .originalAndProcessed
+                            outputStoragePolicy: outputStoragePolicySnapshot
                         )
                     } else {
                         sharedPlan = nil
@@ -6804,42 +6941,34 @@ final class CameraCaptureController: ObservableObject {
                         audioPlan: audioPlan,
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
+                        storagePolicy: outputStoragePolicySnapshot,
+                        regionalLUT: regionalLUTSnapshot,
                         pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
                             ? dualPreviewConfigurationSnapshot : nil,
                         hud: hud,
                         denoise: !recordingMode.usesMultiCamSession
-                            && recordingMode != .dualAspect && recordingMode != .timeLapse,
+                            && recordingMode != .dualAspect && recordingMode != .timeLapse
+                            && !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                         dualAspectPlan: sharedPlan,
-                        lutBackgroundOnly: recordingMode == .cinematic,
+                        lutBackgroundOnly: regionalLUTSnapshot != nil,
                         independentDualAspectConfiguration: usesIndependentDualAspect
                             ? dualAspectConfigurationSnapshot : nil,
-                        slowMotion: recordingMode == .slowMotion
+                        slowMotion: recordingMode == .slowMotion,
+                        timeLapse: recordingMode == .timeLapse
                     )
                     try await DeferredCaptureProcessing.shared.enqueue(job)
-                    var identifiers: [String] = []
-                    if !deferPhotoLibrarySave {
-                        let authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                        if authorization == .authorized || authorization == .limited {
-                            do {
-                                identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
-                            } catch {
-                                CameraDiagnostics.shared.record(error: error, event: "capture_original_save_pending")
-                            }
-                        }
-                    }
                     CaptureIdleScheduler.schedule()
-                    captureFields["processingState"] = "waiting_for_device_idle"
+                    captureFields["processingState"] = "processing_lut"
                     captureFields["processingJobID"] = job.id.uuidString
-                    captureFields["photoLibraryVideoIdentifiers"] = identifiers.joined(separator: ";")
+                    captureFields["photoLibraryVideoIdentifiers"] = ""
                     captureFields["nativeOriginalPreserved"] = "true"
                     captureFields["frontVideoURL"] = originals.count > 1 ? originals[1].path : ""
                     captureFields["backVideoURL"] = originals[0].path
                     result = CaptureResult(
-                        kind: .video, fileURL: originals[0],
-                        pairedVideoURL: originals.count > 1 ? originals[1] : nil,
+                        kind: .video,
                         mode: recordingMode, capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                         metadata: captureFields,
-                        savedToPhotos: identifiers.count == originals.count
+                        savedToPhotos: false
                     )
                 } else if recordingMode == .dualAspect, usesIndependentDualAspect {
                     let take = try await dualAspectLensService.stopRecording()
@@ -6916,7 +7045,8 @@ final class CameraCaptureController: ObservableObject {
                                 error: error,
                                 event: "dual_aspect_independent_lut_failed"
                             )
-                            metadata["lutFallback"] = "apple_default_color"
+                            canDeleteStaging = false
+                            throw error
                         }
                     }
                     let audioRenderPlan = take.audioRenderPlan
@@ -7163,7 +7293,8 @@ final class CameraCaptureController: ObservableObject {
                                 error: error,
                                 event: "multicam_lut_derivative_failed"
                             )
-                            metadata["lutFallback"] = "apple_default_color"
+                            canDeleteStaging = false
+                            throw error
                         }
                     }
 
@@ -7173,6 +7304,21 @@ final class CameraCaptureController: ObservableObject {
                        !rideTelemetryTimelineSnapshot.samples.isEmpty {
                         do {
                             let layout = RideHUDVideoLayout.current()
+                            let mapDirectory = FileManager.default.temporaryDirectory
+                                .appendingPathComponent("RideHUDMap-\(UUID().uuidString)", isDirectory: true)
+                            defer { try? FileManager.default.removeItem(at: mapDirectory) }
+                            var mapSnapshots: RideHUDMapSnapshotProvider.Snapshots?
+                            if rideHUDStyleSnapshot == .dashboard,
+                               let size = try await RideHUDVideoProcessor.mapSnapshotSize(
+                                   sourceURL: preferredURL, layout: layout
+                               ) {
+                                let duration = try await AVURLAsset(url: preferredURL).load(.duration)
+                                mapSnapshots = try await RideHUDMapSnapshotProvider.build(
+                                    timeline: rideTelemetryTimelineSnapshot,
+                                    commonStartSeconds: take.manifest.commonStartSeconds,
+                                    duration: duration.seconds, size: size, cacheDirectory: mapDirectory
+                                )
+                            }
                             let derivative = try await rideHUDVideoProcessor.process(
                                 sourceURL: preferredURL,
                                 style: rideHUDStyleSnapshot,
@@ -7180,6 +7326,7 @@ final class CameraCaptureController: ObservableObject {
                                 timeline: rideTelemetryTimelineSnapshot,
                                 commonStartSeconds: take.manifest.commonStartSeconds,
                                 layout: layout,
+                                mapSnapshots: mapSnapshots,
                                 metadataSnapshot: metadataSnapshot
                             )
                             rideHUDDerivedURL = derivative.fileURL
@@ -7403,6 +7550,7 @@ final class CameraCaptureController: ObservableObject {
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
                     if !prioritizeDurableSave,
                        recordingMode != .timeLapse,
+                       !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                        let sourceURL = result.fileURL {
                         do {
                             if shouldSaveToPhotos, !result.savedToPhotos {
@@ -7595,7 +7743,8 @@ final class CameraCaptureController: ObservableObject {
                                         error: error,
                                         event: "dual_aspect_lut_failed"
                                     )
-                                    metadata["lutFallback"] = "apple_default_color"
+                                    canDeleteStaging = false
+                                    throw error
                                 }
                             }
                             let syncManifest = DualAspectCommonEpochManifest(
@@ -7678,15 +7827,8 @@ final class CameraCaptureController: ObservableObject {
                                 event: "dual_aspect_derivative_failed",
                                 fields: ["source_extension": sourceURL.pathExtension.lowercased()]
                             )
-                            publishError(error)
-                            if shouldSaveToPhotos,
-                               FileManager.default.fileExists(atPath: preservedSourceURL.path) {
-                                try await saveVideosToPhotoLibrary(
-                                    [preservedSourceURL],
-                                    metadataSnapshot: metadataSnapshot
-                                )
-                                result.savedToPhotos = true
-                            }
+                            canDeleteStaging = false
+                            throw error
                         }
                     }
                     if !prioritizeDurableSave,
@@ -7700,7 +7842,8 @@ final class CameraCaptureController: ObservableObject {
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
                                 metadataSnapshot: metadataSnapshot,
-                                backgroundOnly: recordingMode == .cinematic
+                                backgroundOnly: regionalLUTSnapshot != nil,
+                                regionalLUT: regionalLUTSnapshot
                             )
                             derivativeGenerated = true
                             stagingFiles.insert(derivative.derivativeURL)
@@ -7712,9 +7855,7 @@ final class CameraCaptureController: ObservableObject {
                             var photoLibraryVideoURLs = Self.videoOutputURLs(
                                 processed: processedVideoURLs,
                                 processingOriginals: [sourceURL],
-                                storagePolicy: recordingMode == .cinematic
-                                    ? .originalAndProcessed
-                                    : outputStoragePolicySnapshot
+                                storagePolicy: outputStoragePolicySnapshot
                             )
                             var metadata = result.metadata
                             var photoLibrarySaveComplete = !shouldSaveToPhotos
@@ -7735,9 +7876,7 @@ final class CameraCaptureController: ObservableObject {
                                 photoLibraryVideoURLs = Self.videoOutputURLs(
                                     processed: [stagedDerivative.url],
                                     processingOriginals: processingOriginals,
-                                    storagePolicy: recordingMode == .cinematic
-                                        ? .originalAndProcessed
-                                        : outputStoragePolicySnapshot
+                                    storagePolicy: outputStoragePolicySnapshot
                                 )
                                 let saveSummary = await saveDualCaptureArtifacts(
                                     videoURLs: photoLibraryVideoURLs,
@@ -7771,9 +7910,7 @@ final class CameraCaptureController: ObservableObject {
                                 ? "depth_background"
                                 : "full_frame"
                             metadata["backgroundMaskSource"] = derivative.backgroundMaskSource
-                            metadata["outputStoragePolicy"] = recordingMode == .cinematic
-                                ? CaptureOutputStoragePolicy.originalAndProcessed.rawValue
-                                : outputStoragePolicySnapshot.rawValue
+                            metadata["outputStoragePolicy"] = outputStoragePolicySnapshot.rawValue
                             metadata["processingOriginalAssetCount"] = String(
                                 processingOriginalAssetCount
                             )
@@ -7798,13 +7935,8 @@ final class CameraCaptureController: ObservableObject {
                             if derivativeGenerated {
                                 canDeleteStaging = false
                             }
-                            if shouldSaveToPhotos {
-                                try await saveVideosToPhotoLibrary(
-                                    [sourceURL],
-                                    metadataSnapshot: metadataSnapshot
-                                )
-                                result.savedToPhotos = true
-                            }
+                            canDeleteStaging = false
+                            throw error
                         }
                     }
                 }
@@ -7836,6 +7968,9 @@ final class CameraCaptureController: ObservableObject {
                 recentResult = result
                 if recordingMode == .creator {
                     creatorCaptureSet = result
+                }
+                if let rawID = result.metadata["processingJobID"], let jobID = UUID(uuidString: rawID) {
+                    schedulePriorityVideoProcessing(jobID: jobID)
                 }
                 updateCaptureReliabilityReadback(for: result)
                 if isLifecycleActive {
@@ -7902,6 +8037,7 @@ final class CameraCaptureController: ObservableObject {
                     : "fail:\(soakCompletion.reason)"
             }
             isRecording = false
+            recordingRegionalLUTSnapshot = nil
             isRecordingPaused = false
             isQuickTake = false
             isBusy = false
@@ -8564,6 +8700,21 @@ final class CameraCaptureController: ObservableObject {
     private func currentLUTSelectionSnapshot(
         allowsCreativeEffect: Bool = true
     ) -> CameraLUTSelectionSnapshot {
+        if allowsCreativeEffect, supportsRegionalLUT {
+            if let regional = activeRegionalLUT, regional.hasEffect {
+                let cube = regional.personIntensity > 0 ? regional.person ?? regional.background : regional.background
+                if let cube {
+                    let item = CameraLUTItem(cube: cube)
+                    return CameraLUTSelectionSnapshot(identifier: item.id, intensity: 1, item: item)
+                }
+            }
+            let preference = regionalLUTPreference
+            if !preference.usesRegions, preference.allIntensity > 0,
+               let item = availableLUTs.first(where: { $0.id == preference.allIdentifier && !$0.isIdentity }) {
+                return CameraLUTSelectionSnapshot(identifier: item.id, intensity: preference.allIntensity, item: item)
+            }
+            return CameraLUTSelectionSnapshot(identifier: "identity", intensity: 0, item: nil)
+        }
         let intensity = min(max(lutIntensity, 0), 1)
         guard allowsCreativeEffect,
               selectedLUTIdentifier != "identity",
@@ -8883,7 +9034,7 @@ final class CameraCaptureController: ObservableObject {
         pendingVideoSaveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { pendingVideoSaveTask = nil }
-            await DeferredCaptureProcessing.shared.savePendingOriginals()
+            await DeferredCaptureProcessing.shared.processPendingPriority()
             CaptureIdleScheduler.schedule()
             if isLifecycleActive { photoLibrarySync.refresh() }
         }
@@ -10565,7 +10716,7 @@ final class CameraCaptureController: ObservableObject {
         })
     }
 
-    private static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
+    static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
         var settings = ShotGuideCaptureSettings.default
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
             settings.mode = mode
@@ -10695,6 +10846,11 @@ final class CameraCaptureController: ObservableObject {
         settings.savePerRouteWAV = defaults.object(
             forKey: "camera.audio.savePerRouteWAV"
         ) as? Bool ?? false
+        settings.enhancedMicrophoneEnabled = defaults.object(
+            forKey: "camera.audio.enhancedMicrophoneEnabled"
+        ) as? Bool ?? false
+        settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
+            .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
         settings.aspectRatio = .fourByThree
         settings.enforceAudioPolicy()
         defaults.removeObject(forKey: "camera.video.includeAudio")
@@ -10702,7 +10858,7 @@ final class CameraCaptureController: ObservableObject {
         return settings
     }
 
-    private static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {
+    static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {
         guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
@@ -10775,6 +10931,8 @@ final class CameraCaptureController: ObservableObject {
             settings.savePerRouteWAV,
             forKey: "camera.audio.savePerRouteWAV"
         )
+        defaults.set(settings.enhancedMicrophoneEnabled, forKey: "camera.audio.enhancedMicrophoneEnabled")
+        defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")
         defaults.removeObject(forKey: "camera.aspectRatio")
     }
 

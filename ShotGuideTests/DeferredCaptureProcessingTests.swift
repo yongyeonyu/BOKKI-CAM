@@ -5,6 +5,24 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
+    func testTMPEX913APriorityUsesCPUOnlyRendererInBackground() {
+        XCTAssertTrue(
+            DeferredCaptureProcessing.usesSoftwareRendererForPriority(
+                applicationState: .background
+            )
+        )
+        XCTAssertFalse(
+            DeferredCaptureProcessing.usesSoftwareRendererForPriority(
+                applicationState: .active
+            )
+        )
+        XCTAssertTrue(
+            DeferredCaptureProcessing.usesSoftwareRendererForPriority(
+                applicationState: .inactive
+            )
+        )
+    }
+
     @MainActor
     func testCAMTUNE913PhotoEnqueuePersistsOriginalAndLUTDespiteCancellation() async throws {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).jpegData(
@@ -77,6 +95,154 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertTrue(decoded.denoise)
         XCTAssertTrue(decoded.lutBackgroundOnly)
         XCTAssertTrue(decoded.slowMotion)
+    }
+
+    func testTMPEX913ANewVideoJobPersistsProcessedOnlyByDefault() throws {
+        let job = DeferredCaptureJob(
+            directory: URL(fileURLWithPath: "/captures/take-new", isDirectory: true),
+            originalVideoURLs: [URL(fileURLWithPath: "/captures/take-new/video.mov")]
+        )
+
+        let data = try JSONEncoder().encode(job)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        XCTAssertEqual(object["storagePolicy"] as? String, "processedOnly")
+        XCTAssertEqual(
+            try JSONDecoder().decode(DeferredCaptureJob.self, from: data).storagePolicy,
+            .processedOnly
+        )
+    }
+
+    func testTMPEX913ALegacyJobWithoutStoragePolicyPreservesOriginals() throws {
+        let job = DeferredCaptureJob(
+            directory: URL(fileURLWithPath: "/captures/take-legacy", isDirectory: true),
+            originalVideoURLs: [URL(fileURLWithPath: "/captures/take-legacy/video.mov")],
+            lutBackgroundOnly: true,
+            slowMotion: true,
+            timeLapse: true
+        )
+        let encoded = try JSONEncoder().encode(job)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        object.removeValue(forKey: "storagePolicy")
+        object.removeValue(forKey: "lutScope")
+        object.removeValue(forKey: "timeLapse")
+        object.removeValue(forKey: "priorityCompleted")
+        object.removeValue(forKey: "idleCompleted")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+
+        let decoded = try JSONDecoder().decode(DeferredCaptureJob.self, from: legacyData)
+        XCTAssertEqual(decoded.storagePolicy, .originalAndProcessed)
+        XCTAssertTrue(decoded.lutBackgroundOnly)
+        XCTAssertTrue(decoded.slowMotion)
+        XCTAssertFalse(decoded.timeLapse)
+        XCTAssertFalse(decoded.priorityCompleted)
+        XCTAssertFalse(decoded.idleCompleted)
+    }
+
+    func testTMPEX913ARegionalLUTSnapshotRoundTripAndEffectContract() throws {
+        let cube = LUTCatalog.identity3D(size: 2, identifier: "person-test")
+        let regional = RegionLUTSnapshot(
+            person: cube,
+            personIntensity: 0.72,
+            background: nil,
+            backgroundIntensity: 1
+        )
+        let job = DeferredCaptureJob(
+            directory: URL(fileURLWithPath: "/captures/take-regional", isDirectory: true),
+            originalVideoURLs: [URL(fileURLWithPath: "/captures/take-regional/video.mov")],
+            lutCube: LUTCatalog.identity3D(size: 2),
+            lutIntensity: 0,
+            regionalLUT: regional,
+            lutScope: .person,
+            slowMotion: true,
+            timeLapse: false
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DeferredCaptureJob.self,
+            from: JSONEncoder().encode(job)
+        )
+        XCTAssertEqual(decoded.regionalLUT, regional)
+        XCTAssertTrue(decoded.regionalLUT?.hasEffect == true)
+        XCTAssertEqual(decoded.lutScope, .person)
+        XCTAssertTrue(decoded.slowMotion)
+        XCTAssertFalse(decoded.timeLapse)
+    }
+
+    func testTMPEX913APrioritySensorContractKeepsRetimeAndDenoiseOutOfIdle() {
+        let job = DeferredCaptureJob(
+            directory: URL(fileURLWithPath: "/captures/take-priority", isDirectory: true),
+            originalVideoURLs: [URL(fileURLWithPath: "/captures/take-priority/video.mov")],
+            denoise: true,
+            slowMotion: true,
+            timeLapse: false
+        )
+
+        XCTAssertTrue(job.priorityRetimeRequired)
+        XCTAssertTrue(job.priorityDenoiseRequired)
+        XCTAssertFalse(job.idleCompositionRequired)
+
+        let timeLapseJob = DeferredCaptureJob(
+            directory: job.directory,
+            originalVideoURLs: job.originalVideoURLs,
+            denoise: false,
+            slowMotion: true,
+            timeLapse: true
+        )
+        XCTAssertFalse(timeLapseJob.priorityRetimeRequired)
+        XCTAssertFalse(timeLapseJob.priorityDenoiseRequired)
+
+        let dualAspectPlan = PendingDualAspectProcessingPlan(
+            sourceURL: job.originalVideoURLs[0],
+            configuration: DualAspectPreviewConfiguration(),
+            rotationTimeline: nil,
+            commonEpoch: 0,
+            appliedConfiguration: nil,
+            lutIdentifier: nil,
+            lutIntensity: 0,
+            outputStoragePolicy: .processedOnly
+        )
+        let dualAspectJob = DeferredCaptureJob(
+            directory: job.directory,
+            originalVideoURLs: job.originalVideoURLs,
+            dualAspectPlan: dualAspectPlan
+        )
+        XCTAssertTrue(dualAspectJob.idleCompositionRequired)
+
+        let multiCamJob = DeferredCaptureJob(
+            directory: job.directory,
+            originalVideoURLs: [
+                job.originalVideoURLs[0],
+                job.directory.appendingPathComponent("front.mov")
+            ],
+            pipConfiguration: .backMain
+        )
+        XCTAssertTrue(multiCamJob.idleCompositionRequired)
+    }
+
+    func testTMPEX913APriorityFinalURLsAndCompletionStateRoundTrip() throws {
+        let directory = URL(fileURLWithPath: "/captures/take-final", isDirectory: true)
+        let finalURL = directory.appendingPathComponent("DeferredOutputs/video-0-final.mov")
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: [directory.appendingPathComponent("source.mov")],
+            completedOutputs: ["video.0.final": finalURL],
+            photoIdentifiers: [finalURL.path: "asset-final"],
+            priorityCompleted: true,
+            idleCompleted: false
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DeferredCaptureJob.self,
+            from: JSONEncoder().encode(job)
+        )
+        XCTAssertEqual(decoded.completedOutputs["video.0.final"], finalURL)
+        XCTAssertEqual(decoded.photoIdentifiers[finalURL.path], "asset-final")
+        XCTAssertTrue(decoded.priorityCompleted)
+        XCTAssertFalse(decoded.idleCompleted)
     }
 
     func testCAMTUNE913PhotosFilenameIsStableAndSeparatesSameNamedTakes() {

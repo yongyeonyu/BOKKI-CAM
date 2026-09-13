@@ -7,12 +7,14 @@ import CameraQualityRender
 import CoreLocation
 import CoreImage
 import struct DualCameraEngine.MultiPhotoStagedResult
+import enum CameraCore.CaptureOutputStoragePolicy
 import Foundation
 import ImageIO
 import ImagePipeline
 import LUTKit
 import Photos
 import UniformTypeIdentifiers
+import UIKit
 
 enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
     case invalidTakeID
@@ -25,6 +27,7 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
     case missingLUT(String)
     case unsupportedRawLUT
     case compositionUnavailable(String)
+    case livePhotoPairUnavailable(String)
 
     var errorDescription: String? {
         switch self {
@@ -48,6 +51,8 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
             return "RAW 원본에는 LUT 파생 이미지를 만들 수 없습니다."
         case .compositionUnavailable(let detail):
             return "멀티사진 합성 결과를 만들 수 없습니다: \(detail)"
+        case .livePhotoPairUnavailable(let detail):
+            return "Live Photo 쌍을 보존할 수 없습니다: \(detail)"
         }
     }
 }
@@ -56,23 +61,42 @@ actor DeferredPhotoProcessing {
     static let shared: DeferredPhotoProcessing = {
         let context = CIContext(options: [
             .cacheIntermediates: false,
-            .useSoftwareRenderer: true
+            .useSoftwareRenderer: false
         ])
         let lutRenderer = CameraLUTRender.CameraLUTRenderer(context: context)
         let qualityRenderer = CameraQualityRenderer(lutRenderer: lutRenderer)
+        let backgroundContext = CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: true
+        ])
+        let backgroundLUTRenderer = CameraLUTRender.CameraLUTRenderer(context: backgroundContext)
+        let backgroundQualityRenderer = CameraQualityRenderer(lutRenderer: backgroundLUTRenderer)
         return DeferredPhotoProcessing(
             imageProcessor: CameraEncodedImageProcessor(
                 qualityRenderer: qualityRenderer,
                 lutRenderer: lutRenderer
             ),
             compositionProcessor: MultiPhotoCompositionProcessor(context: context),
-            processingContext: context
+            processingContext: context,
+            lutVideoProcessor: CameraLUTVideoProcessor(usesSoftwareRenderer: false),
+            backgroundImageProcessor: CameraEncodedImageProcessor(
+                qualityRenderer: backgroundQualityRenderer,
+                lutRenderer: backgroundLUTRenderer
+            ),
+            backgroundCompositionProcessor: MultiPhotoCompositionProcessor(context: backgroundContext),
+            backgroundProcessingContext: backgroundContext,
+            backgroundLUTVideoProcessor: CameraLUTVideoProcessor(usesSoftwareRenderer: true)
         )
     }()
 
     private let imageProcessor: CameraEncodedImageProcessor
+    private let backgroundImageProcessor: CameraEncodedImageProcessor
     private let compositionProcessor: MultiPhotoCompositionProcessor
+    private let backgroundCompositionProcessor: MultiPhotoCompositionProcessor
+    private let lutVideoProcessor: CameraLUTVideoProcessor
+    private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private let processingContext: CIContext
+    private let backgroundProcessingContext: CIContext
     private var activeTakeIDs: Set<String> = []
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -91,7 +115,7 @@ actor DeferredPhotoProcessing {
     }
 
     private struct DeferredPhotoJob: Codable, Sendable {
-        static let currentSchemaVersion = 1
+        static let currentSchemaVersion = 2
 
         let schemaVersion: Int
         let kind: JobKind
@@ -102,6 +126,7 @@ actor DeferredPhotoProcessing {
         let outputFormat: MultiPhotoOutputFormat?
         let compositionRequest: MultiPhotoCompositionRequest?
         let photoCodec: PhotoCodec?
+        let lutIdentifier: String?
         let backgroundOnly: Bool
         let standardIntensity: Double?
         let metadataSnapshot: CaptureMetadataSnapshot?
@@ -111,9 +136,12 @@ actor DeferredPhotoProcessing {
         var lutFile: String?
         let saveToPhotos: Bool
         let createdAt: Date
+        let storagePolicy: CaptureOutputStoragePolicy
+        let regionalLUT: RegionLUTSnapshot?
         let legacyOutputStoragePolicy: String?
 
         var derivativeFiles: [String: String]
+        var derivativePairedVideoFiles: [String: String]
         var compositionFiles: [String: String]
         var originalPhotoLibraryIdentifiers: [String: String]
         var derivativePhotoLibraryIdentifiers: [String: String]
@@ -139,6 +167,7 @@ actor DeferredPhotoProcessing {
             outputFormat: MultiPhotoOutputFormat? = nil,
             compositionRequest: MultiPhotoCompositionRequest? = nil,
             photoCodec: PhotoCodec? = nil,
+            lutIdentifier: String? = nil,
             backgroundOnly: Bool = false,
             standardIntensity: Double? = nil,
             metadataSnapshot: CaptureMetadataSnapshot?,
@@ -148,8 +177,11 @@ actor DeferredPhotoProcessing {
             lutFile: String?,
             saveToPhotos: Bool,
             createdAt: Date,
+            storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+            regionalLUT: RegionLUTSnapshot? = nil,
             legacyOutputStoragePolicy: String? = nil,
             derivativeFiles: [String: String] = [:],
+            derivativePairedVideoFiles: [String: String] = [:],
             compositionFiles: [String: String] = [:],
             originalPhotoLibraryIdentifiers: [String: String] = [:],
             derivativePhotoLibraryIdentifiers: [String: String] = [:],
@@ -167,6 +199,7 @@ actor DeferredPhotoProcessing {
             self.outputFormat = outputFormat
             self.compositionRequest = compositionRequest
             self.photoCodec = photoCodec
+            self.lutIdentifier = lutIdentifier
             self.backgroundOnly = backgroundOnly
             self.standardIntensity = standardIntensity.map { min(max($0.isFinite ? $0 : 0, 0), 1) }
             self.metadataSnapshot = metadataSnapshot
@@ -176,8 +209,11 @@ actor DeferredPhotoProcessing {
             self.lutFile = lutFile
             self.saveToPhotos = saveToPhotos
             self.createdAt = createdAt
+            self.storagePolicy = storagePolicy
+            self.regionalLUT = regionalLUT
             self.legacyOutputStoragePolicy = legacyOutputStoragePolicy
             self.derivativeFiles = derivativeFiles
+            self.derivativePairedVideoFiles = derivativePairedVideoFiles
             self.compositionFiles = compositionFiles
             self.originalPhotoLibraryIdentifiers = originalPhotoLibraryIdentifiers
             self.derivativePhotoLibraryIdentifiers = derivativePhotoLibraryIdentifiers
@@ -186,12 +222,118 @@ actor DeferredPhotoProcessing {
             self.stage = stage
             self.missingLUTIdentifier = missingLUTIdentifier
         }
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion, kind, takeID, multiPhotoTake, phaseTimings
+            case lutConfiguration, outputFormat, compositionRequest, photoCodec
+            case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
+            case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
+            case storagePolicy, regionalLUT, legacyOutputStoragePolicy
+            case derivativeFiles, derivativePairedVideoFiles, compositionFiles
+            case originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers
+            case compositionPhotoLibraryIdentifiers, failures, stage, missingLUTIdentifier
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            schemaVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+            kind = try values.decode(JobKind.self, forKey: .kind)
+            takeID = try values.decode(String.self, forKey: .takeID)
+            multiPhotoTake = try values.decodeIfPresent(MultiPhotoTake.self, forKey: .multiPhotoTake)
+            phaseTimings = try values.decodeIfPresent([MultiPhotoPhaseTiming].self, forKey: .phaseTimings) ?? []
+            lutConfiguration = try values.decodeIfPresent(MultiPhotoLUTConfiguration.self, forKey: .lutConfiguration)
+            outputFormat = try values.decodeIfPresent(MultiPhotoOutputFormat.self, forKey: .outputFormat)
+            compositionRequest = try values.decodeIfPresent(MultiPhotoCompositionRequest.self, forKey: .compositionRequest)
+            photoCodec = try values.decodeIfPresent(PhotoCodec.self, forKey: .photoCodec)
+            lutIdentifier = try values.decodeIfPresent(String.self, forKey: .lutIdentifier)
+            backgroundOnly = try values.decodeIfPresent(Bool.self, forKey: .backgroundOnly) ?? false
+            standardIntensity = try values.decodeIfPresent(Double.self, forKey: .standardIntensity)
+            metadataSnapshot = try values.decodeIfPresent(CaptureMetadataSnapshot.self, forKey: .metadataSnapshot)
+            nativeMetadata = try values.decodeIfPresent([String: String].self, forKey: .nativeMetadata) ?? [:]
+            originalFiles = try values.decodeIfPresent([String: String].self, forKey: .originalFiles) ?? [:]
+            auxiliaryFiles = try values.decodeIfPresent([String: String].self, forKey: .auxiliaryFiles) ?? [:]
+            lutFile = try values.decodeIfPresent(String.self, forKey: .lutFile)
+            saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
+            createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
+            let decodedSchema = schemaVersion
+            storagePolicy = try values.decodeIfPresent(
+                CaptureOutputStoragePolicy.self,
+                forKey: .storagePolicy
+            ) ?? Self.legacyDefaultStoragePolicy(for: decodedSchema)
+            regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
+            legacyOutputStoragePolicy = try values.decodeIfPresent(
+                String.self,
+                forKey: .legacyOutputStoragePolicy
+            )
+            derivativeFiles = try values.decodeIfPresent([String: String].self, forKey: .derivativeFiles) ?? [:]
+            derivativePairedVideoFiles = try values.decodeIfPresent(
+                [String: String].self,
+                forKey: .derivativePairedVideoFiles
+            ) ?? [:]
+            compositionFiles = try values.decodeIfPresent([String: String].self, forKey: .compositionFiles) ?? [:]
+            originalPhotoLibraryIdentifiers = try values.decodeIfPresent(
+                [String: String].self,
+                forKey: .originalPhotoLibraryIdentifiers
+            ) ?? [:]
+            derivativePhotoLibraryIdentifiers = try values.decodeIfPresent(
+                [String: String].self,
+                forKey: .derivativePhotoLibraryIdentifiers
+            ) ?? [:]
+            compositionPhotoLibraryIdentifiers = try values.decodeIfPresent(
+                [String: String].self,
+                forKey: .compositionPhotoLibraryIdentifiers
+            ) ?? [:]
+            failures = try values.decodeIfPresent([String: String].self, forKey: .failures) ?? [:]
+            stage = try values.decodeIfPresent(JobStage.self, forKey: .stage) ?? .originalsPersisted
+            missingLUTIdentifier = try values.decodeIfPresent(String.self, forKey: .missingLUTIdentifier)
+        }
+
+        static func legacyDefaultStoragePolicy(for schemaVersion: Int) -> CaptureOutputStoragePolicy {
+            schemaVersion >= currentSchemaVersion ? .processedOnly : .originalAndProcessed
+        }
+
+        var expectedDerivativeKeys: [String] {
+            switch kind {
+            case .multiPhoto:
+                guard let configuration = lutConfiguration else { return [] }
+                return storagePolicy == .processedOnly || DeferredPhotoProcessing.requestsLUT(configuration)
+                    ? originalKeys
+                    : []
+            case .singlePhoto:
+                guard let intensity = standardIntensity else {
+                    return storagePolicy == .processedOnly ? ["processed"] : []
+                }
+                let requestsLUT = (lutIdentifier.map {
+                    DeferredPhotoProcessing.requestsLUT(
+                        intensity: intensity,
+                        identifier: $0
+                    )
+                } ?? (intensity.isFinite && intensity > 0))
+                    || regionalLUT?.hasEffect == true
+                return storagePolicy == .processedOnly || requestsLUT ? ["processed"] : []
+            }
+        }
+
+        var expectedCompositionKeys: [String] {
+            compositionRequest.map { [$0.targetFOV.rawValue] } ?? []
+        }
     }
 
     private struct PhotoLibraryItem: Sendable {
         let key: String
         let relativePath: String
         let identifier: String?
+        let pairedVideoRelativePath: String?
+    }
+
+    private struct LivePhotoStillImageTime: Equatable, Sendable {
+        let seconds: Double
+        let value: String
+    }
+
+    private struct LivePhotoPairContract: Equatable, Sendable {
+        let assetIdentifier: String
+        let stillImageTime: LivePhotoStillImageTime
     }
 
     private struct PhotoSaveItem {
@@ -208,11 +350,38 @@ actor DeferredPhotoProcessing {
     init(
         imageProcessor: CameraEncodedImageProcessor = CameraEncodedImageProcessor(),
         compositionProcessor: MultiPhotoCompositionProcessor = MultiPhotoCompositionProcessor(),
-        processingContext: CIContext? = nil
+        processingContext: CIContext? = nil,
+        lutVideoProcessor: CameraLUTVideoProcessor = CameraLUTVideoProcessor(),
+        backgroundImageProcessor: CameraEncodedImageProcessor? = nil,
+        backgroundCompositionProcessor: MultiPhotoCompositionProcessor? = nil,
+        backgroundProcessingContext: CIContext? = nil,
+        backgroundLUTVideoProcessor: CameraLUTVideoProcessor? = nil
     ) {
         self.imageProcessor = imageProcessor
+        let foregroundContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
+        let softwareContext = backgroundProcessingContext ?? CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: true
+        ])
         self.compositionProcessor = compositionProcessor
-        self.processingContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
+        self.backgroundImageProcessor = backgroundImageProcessor ?? Self.makeImageProcessor(
+            context: softwareContext
+        )
+        self.backgroundCompositionProcessor = backgroundCompositionProcessor
+            ?? MultiPhotoCompositionProcessor(context: softwareContext)
+        self.lutVideoProcessor = lutVideoProcessor
+        self.backgroundLUTVideoProcessor = backgroundLUTVideoProcessor
+            ?? CameraLUTVideoProcessor(usesSoftwareRenderer: true)
+        self.processingContext = foregroundContext
+        self.backgroundProcessingContext = softwareContext
+    }
+
+    private static func makeImageProcessor(context: CIContext) -> CameraEncodedImageProcessor {
+        let lutRenderer = CameraLUTRender.CameraLUTRenderer(context: context)
+        return CameraEncodedImageProcessor(
+            qualityRenderer: CameraQualityRenderer(lutRenderer: lutRenderer),
+            lutRenderer: lutRenderer
+        )
     }
 
     func enqueue(
@@ -221,7 +390,8 @@ actor DeferredPhotoProcessing {
         lutLibrary: LUTLibrary,
         outputFormat: MultiPhotoOutputFormat,
         compositionRequest: MultiPhotoCompositionRequest?,
-        metadataSnapshot: CaptureMetadataSnapshot?
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly
     ) async throws -> String {
         let takeID = try validatedTakeID(staged.take.takeID)
         await acquireTakeLock(takeID)
@@ -264,11 +434,13 @@ actor DeferredPhotoProcessing {
             lutConfiguration: lutConfiguration,
             outputFormat: outputFormat,
             compositionRequest: compositionRequest,
+            lutIdentifier: lutConfiguration.identifier,
             metadataSnapshot: metadataSnapshot,
             originalFiles: originalFiles,
             lutFile: lutFile,
             saveToPhotos: true,
             createdAt: metadataSnapshot?.capturedAt ?? Date(),
+            storagePolicy: storagePolicy,
             missingLUTIdentifier: missingLUTIdentifier
         )
         try Self.persist(job, at: directory)
@@ -281,7 +453,10 @@ actor DeferredPhotoProcessing {
         intensity: Double,
         codec: CapturePhotoCodec,
         backgroundOnly: Bool,
-        metadataSnapshot: CaptureMetadataSnapshot?
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        regionalLUT: RegionLUTSnapshot? = nil,
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        saveToPhotos: Bool = true
     ) async throws -> String {
         guard nativeResult.kind == .photo else {
             throw DeferredPhotoProcessingError.invalidJob("photo result required")
@@ -340,11 +515,15 @@ actor DeferredPhotoProcessing {
 
         let journalCodec = PhotoCodec(rawValue: codec.rawValue) ?? .heif
         let unsupportedRawLUT = journalCodec == .raw
-            && Self.requestsLUT(intensity: intensity, identifier: lutCube.descriptor.identifier)
+            && (
+                Self.requestsLUT(intensity: intensity, identifier: lutCube.descriptor.identifier)
+                    || regionalLUT?.hasEffect == true
+            )
         let job = DeferredPhotoJob(
             kind: .singlePhoto,
             takeID: takeID,
             photoCodec: journalCodec,
+            lutIdentifier: lutCube.descriptor.identifier,
             backgroundOnly: backgroundOnly,
             standardIntensity: intensity,
             metadataSnapshot: metadataSnapshot,
@@ -352,8 +531,10 @@ actor DeferredPhotoProcessing {
             originalFiles: ["original": originalPath],
             auxiliaryFiles: auxiliaryFiles,
             lutFile: try Self.persistLUT(lutCube, in: directory),
-            saveToPhotos: true,
+            saveToPhotos: saveToPhotos,
             createdAt: metadataSnapshot?.capturedAt ?? nativeResult.capturedAt,
+            storagePolicy: storagePolicy,
+            regionalLUT: regionalLUT,
             stage: unsupportedRawLUT ? .blocked : .originalsPersisted,
             missingLUTIdentifier: nil
         )
@@ -394,35 +575,173 @@ actor DeferredPhotoProcessing {
     func hasPendingJobs() -> Bool {
         migrateLegacyJobsIfNeeded()
         return jobDirectories()?.contains { directory in
-            (try? Self.loadJob(at: directory))?.isRunnable == true
+            guard let job = try? Self.loadJob(at: directory) else { return true }
+            if job.stage == .completed {
+                return !Self.pendingOutputsAreComplete(
+                    for: job,
+                    at: directory,
+                    includeComposition: true
+                )
+            }
+            return job.isRunnable
         } ?? false
     }
 
     func processPending() async -> Bool {
         migrateLegacyJobsIfNeeded()
-        guard !Self.heavyWorkIsDeferred() else { return false }
         guard let directories = jobDirectories() else { return true }
 
         var allComplete = true
         for directory in directories {
-            guard let job = try? Self.loadJob(at: directory), job.isRunnable else { continue }
-            let finished = await processPendingJob(jobID: job.takeID, at: directory)
+            guard var job = try? Self.loadJob(at: directory) else {
+                allComplete = false
+                continue
+            }
+            if job.stage == .completed {
+                guard !Self.pendingOutputsAreComplete(
+                    for: job,
+                    at: directory,
+                    includeComposition: true
+                ) else { continue }
+                job.stage = .outputsPersisted
+                try? Self.persist(job, at: directory)
+            }
+            guard job.isRunnable else {
+                allComplete = false
+                continue
+            }
+            let finished = await processPendingJob(
+                jobID: job.takeID,
+                at: directory,
+                includeComposition: true
+            )
             if Task.isCancelled { return false }
             if !finished { allComplete = false }
-            guard !Self.heavyWorkIsDeferred() else { return false }
         }
         return allComplete
     }
 
-    private func process(job: inout DeferredPhotoJob, at directory: URL) async throws {
+    /// Processes photo derivatives at caller priority. Composition remains
+    /// gated by the device-idle check inside `processMultiPhoto`.
+    @discardableResult
+    func processPendingPriority() async -> Bool {
+        migrateLegacyJobsIfNeeded()
+        guard let directories = jobDirectories() else { return true }
+
+        var allComplete = true
+        for directory in directories {
+            guard var job = try? Self.loadJob(at: directory) else {
+                allComplete = false
+                continue
+            }
+            if job.stage == .completed {
+                guard !Self.pendingOutputsAreComplete(
+                    for: job,
+                    at: directory,
+                    includeComposition: false
+                ) else { continue }
+                job.stage = .outputsPersisted
+                try? Self.persist(job, at: directory)
+            }
+            guard job.isRunnable else {
+                allComplete = false
+                continue
+            }
+            let finished = await processPendingJob(
+                jobID: job.takeID,
+                at: directory,
+                includeComposition: false
+            )
+            if Task.isCancelled { return false }
+            if !finished { allComplete = false }
+        }
+        return allComplete
+    }
+
+    /// Runs one persisted photo job immediately and returns the identifiers of
+    /// the final Photos resources produced by the photo stage. A pending
+    /// composition is intentionally excluded from the completion contract and
+    /// remains for the idle-only pass.
+    func processPriority(takeID: String) async throws -> [String] {
+        migrateLegacyJobsIfNeeded()
+        let validatedID = try validatedTakeID(takeID)
+        await acquireTakeLock(validatedID)
+        defer { releaseTakeLock(validatedID) }
+        try Task.checkCancellation()
+        let directory = try jobDirectory(for: validatedID, create: false)
+        var job = try Self.loadJob(at: directory)
+        guard job.stage != .completed else {
+            guard Self.priorityOutputsAreComplete(for: job, at: directory) else {
+                throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(
+                    job.takeID
+                )
+            }
+            return Self.finalPhotoLibraryIdentifiers(for: job)
+        }
+        guard job.isRunnable else {
+            throw DeferredPhotoProcessingError.invalidJob(
+                job.failures.values.first ?? "photo job is blocked"
+            )
+        }
+        do {
+            if job.saveToPhotos, job.storagePolicy == .originalAndProcessed {
+                _ = try await saveOriginals(&job, at: directory)
+                try Task.checkCancellation()
+            }
+            let usesSoftwareRenderer = await Self.usesSoftwareRendererForPriority()
+            try Task.checkCancellation()
+            try await process(
+                job: &job,
+                at: directory,
+                includeComposition: false,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            )
+            try Task.checkCancellation()
+            try Self.persist(job, at: directory)
+        } catch {
+            try? Self.persist(job, at: directory)
+            throw error
+        }
+        if job.stage == .blocked {
+            throw DeferredPhotoProcessingError.invalidJob(
+                job.failures.values.first ?? "photo job is blocked"
+            )
+        }
+        let identifiers = Self.finalPhotoLibraryIdentifiers(for: job)
+        guard Self.priorityOutputsAreComplete(for: job, at: directory) else {
+            if !Self.photosAuthorizationIsGranted() {
+                throw DeferredPhotoProcessingError.photosAuthorizationRequired
+            }
+            throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(
+                job.takeID
+            )
+        }
+        return identifiers
+    }
+
+    private func process(
+        job: inout DeferredPhotoJob,
+        at directory: URL,
+        includeComposition: Bool,
+        usesSoftwareRenderer: Bool
+    ) async throws {
         if job.lutFile == nil, job.missingLUTIdentifier != nil {
             guard await resolveMissingLUT(&job, at: directory) else { return }
         }
         switch job.kind {
         case .multiPhoto:
-            try await processMultiPhoto(&job, at: directory)
+            try await processMultiPhoto(
+                &job,
+                at: directory,
+                includeComposition: includeComposition,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            )
         case .singlePhoto:
-            try await processSinglePhoto(&job, at: directory)
+            try await processSinglePhoto(
+                &job,
+                at: directory,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            )
         }
     }
 
@@ -460,14 +779,16 @@ actor DeferredPhotoProcessing {
 
     private func processMultiPhoto(
         _ job: inout DeferredPhotoJob,
-        at directory: URL
+        at directory: URL,
+        includeComposition: Bool,
+        usesSoftwareRenderer: Bool
     ) async throws {
         guard let take = job.multiPhotoTake,
               let configuration = job.lutConfiguration,
               let outputFormat = job.outputFormat else {
             throw DeferredPhotoProcessingError.invalidJob("multi-photo settings")
         }
-        if job.compositionRequest != nil,
+        if includeComposition, job.compositionRequest != nil,
            (!Self.supportsExactComposition(take.plan)
                 || Set(take.assets.map(\.role)) != Self.requiredCompositionRoles) {
             job.stage = .blocked
@@ -478,13 +799,15 @@ actor DeferredPhotoProcessing {
         let wantsLUT = Self.requestsLUT(configuration)
         let cube = wantsLUT ? try loadLUT(for: job, at: directory) : nil
         let originalData = try Self.loadFiles(job.originalFiles, from: directory)
+        let requiresDerivatives = job.storagePolicy == .processedOnly || wantsLUT
 
-        if wantsLUT, let cube {
-            let library = LUTLibrary([cube])
-            let processor = MultiPhotoImageProcessor(processor: imageProcessor)
+        if requiresDerivatives {
+            let library = cube.map { LUTLibrary([$0]) }
+            let processor = MultiPhotoImageProcessor(
+                processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
+            )
             for asset in take.assets.sorted(by: { $0.id < $1.id }) {
                 try Task.checkCancellation()
-                guard !Self.heavyWorkIsDeferred() else { return }
                 if let existing = job.derivativeFiles[asset.id],
                    Self.fileExists(existing, in: directory) {
                     continue
@@ -492,34 +815,48 @@ actor DeferredPhotoProcessing {
                 guard let original = originalData[asset.id] else {
                     throw DeferredPhotoProcessingError.missingOriginalData
                 }
-                let selection = MultiPhotoLUTSelection(
-                    role: asset.role,
-                    identifier: configuration.identifier,
-                    intensity: configuration.intensity
-                )
                 job.stage = .processing
                 try Self.persist(job, at: directory)
-                let result = try processor.process(
-                    originalData: original,
-                    selection: selection,
-                    library: library,
-                    outputFormat: outputFormat
-                )
-                try Task.checkCancellation()
-                guard !Self.heavyWorkIsDeferred() else { return }
-                let outputData = Self.embedMetadata(
-                    result.data,
-                    snapshot: job.metadataSnapshot,
-                    codec: outputFormat == .jpeg ? .jpeg : .heif,
-                    fields: [
+                let outputData: Data
+                let metadataFields: [String: String]
+                if wantsLUT, let cube, let library {
+                    let selection = MultiPhotoLUTSelection(
+                        role: asset.role,
+                        identifier: configuration.identifier,
+                        intensity: configuration.intensity
+                    )
+                    let result = try processor.process(
+                        originalData: original,
+                        selection: selection,
+                        library: library,
+                        outputFormat: outputFormat
+                    )
+                    outputData = result.data
+                    metadataFields = [
                         "outputRole": "processed",
                         "lutIdentifier": result.lutIdentifier,
                         "lutIntensity": String(result.lutIntensity),
                         "pipeline": "shotguide_deferred_multiphoto_lut"
                     ]
+                } else {
+                    outputData = original
+                    metadataFields = [
+                        "outputRole": "processed",
+                        "lutIdentifier": "identity",
+                        "lutIntensity": "0",
+                        "pipeline": "shotguide_deferred_multiphoto_identity"
+                    ]
+                }
+                try Task.checkCancellation()
+                let processed = Self.embedMetadata(
+                    outputData,
+                    snapshot: job.metadataSnapshot,
+                    codec: outputFormat == .jpeg ? .jpeg : .heif,
+                    fields: metadataFields
                 )
-                let relativePath = "derivatives/ShotGuide-\(safeFilename(asset.id))-lut.\(Self.fileExtension(for: outputData))"
-                try Self.write(outputData, to: directory.appendingPathComponent(relativePath))
+                let suffix = wantsLUT ? "lut" : "processed"
+                let relativePath = "derivatives/ShotGuide-\(safeFilename(asset.id))-\(suffix).\(Self.fileExtension(for: processed))"
+                try Self.write(processed, to: directory.appendingPathComponent(relativePath))
                 job.derivativeFiles[asset.id] = relativePath
                 job.stage = .processing
                 try Self.persist(job, at: directory)
@@ -527,9 +864,12 @@ actor DeferredPhotoProcessing {
             }
         }
 
-        if let request = job.compositionRequest {
+        if includeComposition, let request = job.compositionRequest {
             try Task.checkCancellation()
-            guard !Self.heavyWorkIsDeferred() else { return }
+            guard !Self.heavyWorkIsDeferred() else {
+                try await saveOutputs(&job, at: directory)
+                return
+            }
             let compositionKey = request.targetFOV.rawValue
             if job.compositionFiles[compositionKey] == nil
                 || !Self.fileExists(job.compositionFiles[compositionKey] ?? "", in: directory) {
@@ -540,7 +880,7 @@ actor DeferredPhotoProcessing {
                     originalData: originalData,
                     derivativeFiles: job.derivativeFiles,
                     directory: directory,
-                    requiresDerivatives: wantsLUT
+                    requiresDerivatives: requiresDerivatives
                 )
                 let result: (data: Data, asset: MultiPhotoCompositionAsset)
                 do {
@@ -548,7 +888,8 @@ actor DeferredPhotoProcessing {
                         take: take,
                         dataByAssetID: compositionDataByAssetID,
                         request: request,
-                        outputFormat: outputFormat
+                        outputFormat: outputFormat,
+                        usesSoftwareRenderer: usesSoftwareRenderer
                     )
                 } catch let error as DeferredPhotoProcessingError {
                     if case .compositionUnavailable = error {
@@ -560,7 +901,6 @@ actor DeferredPhotoProcessing {
                     throw error
                 }
                 try Task.checkCancellation()
-                guard !Self.heavyWorkIsDeferred() else { return }
                 let outputData = Self.embedMetadata(
                     result.data,
                     snapshot: job.metadataSnapshot,
@@ -586,7 +926,8 @@ actor DeferredPhotoProcessing {
 
     private func processSinglePhoto(
         _ job: inout DeferredPhotoJob,
-        at directory: URL
+        at directory: URL,
+        usesSoftwareRenderer: Bool
     ) async throws {
         guard let codec = job.photoCodec,
               let intensity = job.standardIntensity,
@@ -595,6 +936,8 @@ actor DeferredPhotoProcessing {
         }
         let cube = try Self.loadLUT(at: lutURL, directory: directory)
         let wantsLUT = Self.requestsLUT(intensity: intensity, identifier: cube.descriptor.identifier)
+            || job.regionalLUT?.hasEffect == true
+        let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT
         if codec == .raw && wantsLUT {
             job.stage = .blocked
             job.failures["lut"] = DeferredPhotoProcessingError.unsupportedRawLUT.localizedDescription
@@ -603,6 +946,9 @@ actor DeferredPhotoProcessing {
         }
         let originalURL = try Self.fileURL(for: "original", files: job.originalFiles, directory: directory)
         let original = try Data(contentsOf: originalURL, options: .mappedIfSafe)
+        guard !original.isEmpty else {
+            throw DeferredPhotoProcessingError.missingOriginalData
+        }
         let processingInput = if let nativeInputPath = job.auxiliaryFiles["nativeInput"] {
             try Data(
                 contentsOf: directory.appendingPathComponent(
@@ -613,7 +959,28 @@ actor DeferredPhotoProcessing {
         } else {
             original
         }
-        if wantsLUT && job.derivativeFiles["processed"] == nil {
+        let pairedVideoURL: URL?
+        if let pairedVideoPath = job.auxiliaryFiles["pairedVideo"] {
+            pairedVideoURL = directory.appendingPathComponent(
+                try Self.validatedRelativePath(pairedVideoPath)
+            )
+            guard Self.fileExists(pairedVideoPath, in: directory) else {
+                throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                    "paired video data"
+                )
+            }
+        } else {
+            pairedVideoURL = nil
+        }
+        let hasPairedDerivative = pairedVideoURL == nil || (
+            job.derivativePairedVideoFiles["processed"].map {
+                Self.fileExists($0, in: directory)
+            } == true
+        )
+        let hasDerivative = job.derivativeFiles["processed"].map {
+            Self.fileExists($0, in: directory)
+        } == true && hasPairedDerivative
+        if requiresDerivative && !hasDerivative {
             let depthData = job.auxiliaryFiles["depth"].flatMap {
                 Self.optionalData(at: $0, in: directory)
             }
@@ -629,7 +996,9 @@ actor DeferredPhotoProcessing {
             ]
             let depthIsDisparity = depthPixelFormat.map(disparityFormats.contains) ?? false
             let output: Data
-            if job.backgroundOnly {
+            if !wantsLUT {
+                output = original
+            } else if job.backgroundOnly || job.regionalLUT?.hasEffect == true {
                 let item = CameraLUTItem(cube: cube)
                 output = try CinematicBackgroundLUTRenderer.apply(
                     item,
@@ -638,10 +1007,15 @@ actor DeferredPhotoProcessing {
                     depthData: depthData,
                     depthIsDisparity: depthIsDisparity,
                     portraitEffectsMatte: matteData,
-                    codec: Self.captureCodec(for: codec)
+                    codec: Self.captureCodec(for: codec),
+                    usesSoftwareRenderer: usesSoftwareRenderer,
+                    regionalLUT: job.regionalLUT
                 ).data
             } else {
-                output = try imageProcessor.process(
+                let processor = usesSoftwareRenderer
+                    ? backgroundImageProcessor
+                    : imageProcessor
+                output = try processor.process(
                     originalData: processingInput,
                     lut: cube,
                     intensity: intensity,
@@ -649,21 +1023,47 @@ actor DeferredPhotoProcessing {
                 ).data
             }
             try Task.checkCancellation()
-            guard !Self.heavyWorkIsDeferred() else { return }
-            let processed = Self.embedMetadata(
+            var processed = Self.embedMetadata(
                 output,
                 snapshot: job.metadataSnapshot,
                 codec: codec,
                 fields: [
                     "outputRole": "processed",
-                    "lutIdentifier": cube.descriptor.identifier,
-                    "lutIntensity": String(intensity),
-                    "lutScope": job.backgroundOnly ? "depth_background" : "full_frame",
+                    "lutIdentifier": job.regionalLUT?.metadataIdentifier
+                        ?? cube.descriptor.identifier,
+                    "lutIntensity": String(
+                        job.regionalLUT?.maximumIntensity ?? intensity
+                    ),
+                    "lutScope": job.regionalLUT?.hasEffect == true
+                        ? "regional"
+                        : (job.backgroundOnly ? "depth_background" : "full_frame"),
                     "pipeline": job.backgroundOnly
                         ? "shotguide_deferred_cinematic_background_lut"
-                        : "shotguide_deferred_lut"
+                        : (wantsLUT ? "shotguide_deferred_lut" : "shotguide_deferred_identity")
                 ]
             )
+            if pairedVideoURL != nil {
+                let pairPath = "derivatives/ShotGuide-\(safeFilename(job.takeID))-processed-paired.mov"
+                let pairContract = try await processPairedVideo(
+                    sourceURL: pairedVideoURL!,
+                    destinationPath: pairPath,
+                    directory: directory,
+                    cube: cube,
+                    intensity: intensity,
+                    backgroundOnly: job.backgroundOnly,
+                    wantsLUT: wantsLUT,
+                    photoData: original,
+                    metadataSnapshot: job.metadataSnapshot,
+                    regionalLUT: job.regionalLUT,
+                    usesSoftwareRenderer: usesSoftwareRenderer
+                )
+                processed = try Self.preserveLivePhotoImageMetadata(
+                    sourceData: original,
+                    processedData: processed,
+                    assetIdentifier: pairContract.assetIdentifier
+                )
+                job.derivativePairedVideoFiles["processed"] = pairPath
+            }
             let relativePath = "derivatives/ShotGuide-\(safeFilename(job.takeID))-processed.\(Self.fileExtension(for: processed))"
             try Self.write(processed, to: directory.appendingPathComponent(relativePath))
             job.derivativeFiles["processed"] = relativePath
@@ -674,12 +1074,97 @@ actor DeferredPhotoProcessing {
         try await saveOutputs(&job, at: directory)
     }
 
+    private func processPairedVideo(
+        sourceURL: URL,
+        destinationPath: String,
+        directory: URL,
+        cube: CubeLUT,
+        intensity: Double,
+        backgroundOnly: Bool,
+        wantsLUT: Bool,
+        photoData: Data,
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        regionalLUT: RegionLUTSnapshot?,
+        usesSoftwareRenderer: Bool
+    ) async throws -> LivePhotoPairContract {
+        let contract = try await Self.livePhotoPairMetadata(
+            photoData: photoData,
+            videoURL: sourceURL
+        )
+        let outputURL: URL
+        if wantsLUT {
+            let processor = usesSoftwareRenderer
+                ? backgroundLUTVideoProcessor
+                : lutVideoProcessor
+            let result = try await processor.process(
+                sourceURL: sourceURL,
+                item: CameraLUTItem(cube: cube),
+                intensity: intensity,
+                metadataSnapshot: metadataSnapshot,
+                backgroundOnly: backgroundOnly,
+                regionalLUT: regionalLUT
+            )
+            outputURL = result.derivativeURL
+        } else {
+            outputURL = sourceURL
+        }
+
+        let destinationURL = directory.appendingPathComponent(
+            try Self.validatedRelativePath(destinationPath)
+        )
+        let candidateURL: URL
+        if try await Self.livePhotoVideoMetadata(
+            in: outputURL,
+            matches: contract
+        ) {
+            candidateURL = outputURL
+        } else {
+            guard outputURL != sourceURL else {
+                throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                    "paired video assetIdentifier/still-image-time"
+                )
+            }
+            let remuxPath = "derivatives/ShotGuide-\(safeFilename(directory.lastPathComponent))-live-photo-remux.mov"
+            let remuxURL = directory.appendingPathComponent(
+                try Self.validatedRelativePath(remuxPath)
+            )
+            try await Self.remuxLivePhotoMetadata(
+                from: sourceURL,
+                onto: outputURL,
+                destinationURL: remuxURL
+            )
+            guard try await Self.livePhotoVideoMetadata(
+                in: remuxURL,
+                matches: contract
+            ) else {
+                throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                    "processed paired video lost assetIdentifier/still-image-time"
+                )
+            }
+            candidateURL = remuxURL
+        }
+        let pairedData = try Data(contentsOf: candidateURL, options: .mappedIfSafe)
+        guard !pairedData.isEmpty else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "processed paired video is empty"
+            )
+        }
+        try Self.write(pairedData, to: destinationURL)
+        if candidateURL != sourceURL {
+            try? FileManager.default.removeItem(at: candidateURL)
+        }
+        return contract
+    }
+
     private func saveOriginals(
         _ job: inout DeferredPhotoJob,
         at directory: URL
     ) async throws -> [String: String] {
         guard job.stage != .completed else {
             return job.originalPhotoLibraryIdentifiers
+        }
+        guard job.storagePolicy == .originalAndProcessed else {
+            return [:]
         }
         guard job.saveToPhotos else {
             return job.originalPhotoLibraryIdentifiers
@@ -717,6 +1202,9 @@ actor DeferredPhotoProcessing {
                 contentsOf: directory.appendingPathComponent(safePath),
                 options: .mappedIfSafe
             )
+            guard !data.isEmpty else {
+                throw DeferredPhotoProcessingError.missingOriginalData
+            }
             let filename = URL(fileURLWithPath: safePath).lastPathComponent
             let pairedVideoData: Data?
             let pairedVideoFilename: String?
@@ -726,6 +1214,11 @@ actor DeferredPhotoProcessing {
                     contentsOf: directory.appendingPathComponent(safePairedPath),
                     options: .mappedIfSafe
                 )
+                guard let pairedVideoData, !pairedVideoData.isEmpty else {
+                    throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                        "empty original paired video"
+                    )
+                }
                 pairedVideoFilename = URL(fileURLWithPath: safePairedPath).lastPathComponent
             } else {
                 pairedVideoData = nil
@@ -816,30 +1309,45 @@ actor DeferredPhotoProcessing {
         }
     }
 
-    private func processPendingJob(jobID: String, at directory: URL) async -> Bool {
+    private func processPendingJob(
+        jobID: String,
+        at directory: URL,
+        includeComposition: Bool
+    ) async -> Bool {
         guard let validatedID = try? validatedTakeID(jobID) else { return false }
         await acquireTakeLock(validatedID)
         defer { releaseTakeLock(validatedID) }
         guard var job = try? Self.loadJob(at: directory), job.isRunnable else { return true }
         do {
             try Task.checkCancellation()
-            guard !Self.heavyWorkIsDeferred() else { return false }
-            if job.saveToPhotos {
+            if job.saveToPhotos, job.storagePolicy == .originalAndProcessed {
                 _ = try await saveOriginals(&job, at: directory)
                 try Task.checkCancellation()
             }
             try Self.persist(job, at: directory)
-            try await process(job: &job, at: directory)
+            try await process(
+                job: &job,
+                at: directory,
+                includeComposition: includeComposition,
+                usesSoftwareRenderer: true
+            )
             try Task.checkCancellation()
             try Self.persist(job, at: directory)
         } catch is CancellationError {
             try? Self.persist(job, at: directory)
             return false
         } catch {
+            if job.stage == .processing {
+                job.stage = .blocked
+            }
             job.failures["processing"] = String(describing: error)
             try? Self.persist(job, at: directory)
         }
-        return !job.isRunnable
+        if includeComposition {
+            return job.stage == .completed
+        }
+        return job.stage != .blocked
+            && Self.priorityOutputsAreComplete(for: job, at: directory)
     }
 
     private func acquireTakeLock(_ takeID: String) async {
@@ -868,7 +1376,9 @@ actor DeferredPhotoProcessing {
         at directory: URL
     ) async throws {
         guard job.saveToPhotos else {
-            job.stage = .completed
+            job.stage = Self.localArtifactsAreComplete(for: job, at: directory)
+                ? .completed
+                : .outputsPersisted
             try Self.persist(job, at: directory)
             return
         }
@@ -878,40 +1388,69 @@ actor DeferredPhotoProcessing {
             return
         }
         var firstError: Error?
-        let items = job.derivativeFiles.map { key, relativePath in
+        let expectedDerivativeKeys = Set(job.expectedDerivativeKeys)
+        let expectedCompositionKeys = Set(job.expectedCompositionKeys)
+        let items = job.derivativeFiles.filter { expectedDerivativeKeys.contains($0.key) }.map { key, relativePath in
             PhotoLibraryItem(
                 key: "derivative:\(key)",
                 relativePath: relativePath,
-                identifier: job.derivativePhotoLibraryIdentifiers[key]
+                identifier: job.derivativePhotoLibraryIdentifiers[key],
+                pairedVideoRelativePath: job.derivativePairedVideoFiles[key]
             )
-        } + job.compositionFiles.map { key, relativePath in
+        } + job.compositionFiles.filter { expectedCompositionKeys.contains($0.key) }.map { key, relativePath in
             PhotoLibraryItem(
                 key: "composition:\(key)",
                 relativePath: relativePath,
-                identifier: job.compositionPhotoLibraryIdentifiers[key]
+                identifier: job.compositionPhotoLibraryIdentifiers[key],
+                pairedVideoRelativePath: nil
             )
         }
         for item in items.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
-            let safePath = try Self.validatedRelativePath(item.relativePath)
-            let filename = URL(fileURLWithPath: safePath).lastPathComponent
-            if let identifier = item.identifier,
-               Self.validPhotoIdentifier(
-                   identifier,
-                   filenames: [filename] + Self.legacyOutputFilenames(for: item, job: job)
-               ) {
-                continue
-            }
             do {
+                let safePath = try Self.validatedRelativePath(item.relativePath)
+                let filename = URL(fileURLWithPath: safePath).lastPathComponent
+                let pairedPath = try item.pairedVideoRelativePath.map(Self.validatedRelativePath)
+                let pairedFilename = pairedPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+                if let identifier = item.identifier,
+                   Self.validPhotoIdentifier(
+                       identifier,
+                       filenames: [filename] + Self.legacyOutputFilenames(for: item, job: job),
+                       pairedFilename: pairedFilename
+                   ) {
+                    continue
+                }
                 let data = try Data(
                     contentsOf: directory.appendingPathComponent(safePath),
                     options: .mappedIfSafe
                 )
+                guard !data.isEmpty else {
+                    throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(
+                        "empty output: \(item.key)"
+                    )
+                }
+                let pairedVideoData: Data?
+                if let pairedPath {
+                    let data = try Data(
+                        contentsOf: directory.appendingPathComponent(pairedPath),
+                        options: .mappedIfSafe
+                    )
+                    guard !data.isEmpty else {
+                        throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                            "empty paired output: \(item.key)"
+                        )
+                    }
+                    pairedVideoData = data
+                } else {
+                    pairedVideoData = nil
+                }
                 let identifier = try await Self.savePhoto(
                     data: data,
                     filename: filename,
                     capturedAt: job.createdAt,
-                    location: job.metadataSnapshot?.photoLibraryLocation
+                    location: job.metadataSnapshot?.photoLibraryLocation,
+                    pairedVideoData: pairedVideoData,
+                    pairedVideoFilename: pairedFilename
                 )
                 if item.key.hasPrefix("derivative:") {
                     job.derivativePhotoLibraryIdentifiers[item.key.dropFirst("derivative:".count).description] = identifier
@@ -929,37 +1468,141 @@ actor DeferredPhotoProcessing {
                 try? Self.persist(job, at: directory)
             }
         }
-        let derivativeComplete = job.derivativeFiles.keys.allSatisfy {
-            guard let identifier = job.derivativePhotoLibraryIdentifiers[$0],
-                  let path = job.derivativeFiles[$0],
-                  let safePath = try? Self.validatedRelativePath(path) else { return false }
-            return Self.validPhotoIdentifier(
-                identifier,
-                filename: URL(fileURLWithPath: safePath).lastPathComponent
-            )
-        }
-        let compositionComplete = job.compositionFiles.keys.allSatisfy {
-            guard let identifier = job.compositionPhotoLibraryIdentifiers[$0],
-                  let path = job.compositionFiles[$0],
-                  let safePath = try? Self.validatedRelativePath(path) else { return false }
-            let item = PhotoLibraryItem(
-                key: "composition:\($0)",
-                relativePath: path,
-                identifier: identifier
-            )
-            return Self.validPhotoIdentifier(
-                identifier,
-                filenames: [URL(fileURLWithPath: safePath).lastPathComponent]
-                    + Self.legacyOutputFilenames(for: item, job: job)
-            )
-        }
-        if derivativeComplete && compositionComplete {
+        let localArtifactsComplete = Self.localArtifactsAreComplete(
+            for: job,
+            at: directory
+        )
+        let outputsComplete = Self.photoLibraryOutputsAreComplete(for: job)
+        let originalsComplete = Self.originalsAreComplete(for: job)
+        if localArtifactsComplete && outputsComplete && originalsComplete {
             job.stage = .completed
         } else {
             job.stage = .outputsPersisted
         }
         try Self.persist(job, at: directory)
         if let firstError { throw firstError }
+    }
+
+    private static func localArtifactsAreComplete(
+        for job: DeferredPhotoJob,
+        at directory: URL
+    ) -> Bool {
+        let derivativesComplete = derivativeArtifactsAreComplete(for: job, at: directory)
+        let compositionsComplete = job.expectedCompositionKeys.allSatisfy { key in
+            guard let path = job.compositionFiles[key] else { return false }
+            return fileExists(path, in: directory)
+        }
+        return derivativesComplete && compositionsComplete
+    }
+
+    private static func derivativeArtifactsAreComplete(
+        for job: DeferredPhotoJob,
+        at directory: URL
+    ) -> Bool {
+        job.expectedDerivativeKeys.allSatisfy { key in
+            guard let path = job.derivativeFiles[key],
+                  fileExists(path, in: directory) else { return false }
+            guard let pairedPath = job.derivativePairedVideoFiles[key] else { return true }
+            return fileExists(pairedPath, in: directory)
+        }
+    }
+
+    private static func priorityOutputsAreComplete(
+        for job: DeferredPhotoJob,
+        at directory: URL
+    ) -> Bool {
+        guard derivativeArtifactsAreComplete(for: job, at: directory) else {
+            return false
+        }
+        guard job.saveToPhotos else { return true }
+        return job.expectedDerivativeKeys.allSatisfy { key in
+            guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
+                  let path = job.derivativeFiles[key],
+                  let safePath = try? validatedRelativePath(path) else { return false }
+            let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
+                try? validatedRelativePath($0)
+            }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            return validPhotoIdentifier(
+                identifier,
+                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                pairedFilename: pairedFilename
+            )
+        }
+    }
+
+    private static func pendingOutputsAreComplete(
+        for job: DeferredPhotoJob,
+        at directory: URL,
+        includeComposition: Bool
+    ) -> Bool {
+        guard priorityOutputsAreComplete(for: job, at: directory) else { return false }
+        guard includeComposition else { return true }
+        return localArtifactsAreComplete(for: job, at: directory)
+            && photoLibraryOutputsAreComplete(for: job)
+            && originalsAreComplete(for: job)
+    }
+
+    private static func photoLibraryOutputsAreComplete(
+        for job: DeferredPhotoJob
+    ) -> Bool {
+        let derivativesComplete = job.expectedDerivativeKeys.allSatisfy { key in
+            guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
+                  let path = job.derivativeFiles[key],
+                  let safePath = try? validatedRelativePath(path) else { return false }
+            let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
+                try? validatedRelativePath($0)
+            }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            return validPhotoIdentifier(
+                identifier,
+                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                pairedFilename: pairedFilename
+            )
+        }
+        let compositionsComplete = job.expectedCompositionKeys.allSatisfy { key in
+            guard let identifier = job.compositionPhotoLibraryIdentifiers[key],
+                  let path = job.compositionFiles[key],
+                  let safePath = try? validatedRelativePath(path) else { return false }
+            let item = PhotoLibraryItem(
+                key: "composition:\(key)",
+                relativePath: path,
+                identifier: identifier,
+                pairedVideoRelativePath: nil
+            )
+            return validPhotoIdentifier(
+                identifier,
+                filenames: [URL(fileURLWithPath: safePath).lastPathComponent]
+                    + legacyOutputFilenames(for: item, job: job)
+            )
+        }
+        return derivativesComplete && compositionsComplete
+    }
+
+    private static func originalsAreComplete(for job: DeferredPhotoJob) -> Bool {
+        guard job.storagePolicy == .originalAndProcessed else { return true }
+        guard job.saveToPhotos else { return true }
+        return job.originalKeys.allSatisfy { key in
+            guard let identifier = job.originalPhotoLibraryIdentifiers[key],
+                  let path = job.originalFiles[key],
+                  let safePath = try? validatedRelativePath(path) else { return false }
+            let pairedFilename = key == "original" ? pairedVideoFilename(for: job) : nil
+            return validPhotoIdentifier(
+                identifier,
+                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                pairedFilename: pairedFilename
+            )
+        }
+    }
+
+    private static func finalPhotoLibraryIdentifiers(
+        for job: DeferredPhotoJob
+    ) -> [String] {
+        let derivativeIdentifiers = job.expectedDerivativeKeys.compactMap {
+            job.derivativePhotoLibraryIdentifiers[$0]
+        }
+        if !derivativeIdentifiers.isEmpty || job.storagePolicy == .processedOnly {
+            return derivativeIdentifiers
+        }
+        return job.originalKeys.compactMap { job.originalPhotoLibraryIdentifiers[$0] }
     }
 
     private func loadLUT(for job: DeferredPhotoJob, at directory: URL) throws -> CubeLUT {
@@ -1020,6 +1663,11 @@ actor DeferredPhotoProcessing {
                 let requestedLUT = Self.requestsLUT(legacy.lutConfiguration)
                     ? legacy.lutConfiguration.identifier
                     : nil
+                let migratedLUTFile = try Self.persistLegacyLUTSnapshot(
+                    requestedIdentifier: requestedLUT,
+                    from: legacyDirectory,
+                    to: destination
+                )
                 var originalPhotoLibraryIdentifiers: [String: String] = [:]
                 var derivativePhotoLibraryIdentifiers: [String: String] = [:]
                 var compositionPhotoLibraryIdentifiers: [String: String] = [:]
@@ -1066,25 +1714,48 @@ actor DeferredPhotoProcessing {
                     lutConfiguration: legacy.lutConfiguration,
                     outputFormat: legacy.outputFormat,
                     compositionRequest: legacy.compositionRequest,
+                    lutIdentifier: legacy.lutConfiguration.identifier,
                     metadataSnapshot: legacy.metadataSnapshot,
                     originalFiles: originalFiles,
-                    lutFile: nil,
+                    lutFile: migratedLUTFile,
                     saveToPhotos: legacy.saveToPhotos,
                     createdAt: legacy.capturedAt,
+                    storagePolicy: legacy.outputStoragePolicy,
                     legacyOutputStoragePolicy: legacy.outputStoragePolicy.rawValue,
                     originalPhotoLibraryIdentifiers: originalPhotoLibraryIdentifiers,
                     derivativePhotoLibraryIdentifiers: derivativePhotoLibraryIdentifiers,
                     compositionPhotoLibraryIdentifiers: compositionPhotoLibraryIdentifiers,
                     failures: migratedFailures,
-                    missingLUTIdentifier: requestedLUT
+                    missingLUTIdentifier: migratedLUTFile == nil ? requestedLUT : nil
                 )
                 job.stage = .originalsPersisted
                 try Self.persist(job, at: destination)
                 moveLegacyDirectoryAside(legacyDirectory, takeID: takeID)
             } catch {
+                if !FileManager.default.fileExists(
+                    atPath: destination.appendingPathComponent("manifest.json").path
+                ) {
+                    try? FileManager.default.removeItem(at: destination)
+                }
                 continue
             }
         }
+    }
+
+    private static func persistLegacyLUTSnapshot(
+        requestedIdentifier: String?,
+        from legacyDirectory: URL,
+        to destination: URL
+    ) throws -> String? {
+        guard let requestedIdentifier else { return nil }
+        let snapshotURL = legacyDirectory.appendingPathComponent("lut-snapshot.json")
+        guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return nil }
+        let snapshotData = try Data(contentsOf: snapshotURL, options: .mappedIfSafe)
+        let cube = try JSONDecoder().decode(CubeLUT.self, from: snapshotData)
+        guard cube.descriptor.identifier == requestedIdentifier else {
+            throw DeferredPhotoProcessingError.missingLUT(requestedIdentifier)
+        }
+        return try persistLUT(cube, in: destination)
     }
 
     private func moveLegacyDirectoryAside(_ directory: URL, takeID: String) {
@@ -1256,25 +1927,34 @@ actor DeferredPhotoProcessing {
         var result: [String: Data] = [:]
         for (key, relativePath) in files {
             let safePath = try validatedRelativePath(relativePath)
-            result[key] = try Data(
+            let data = try Data(
                 contentsOf: directory.appendingPathComponent(safePath),
                 options: .mappedIfSafe
             )
+            guard !data.isEmpty else {
+                throw DeferredPhotoProcessingError.missingOriginalData
+            }
+            result[key] = data
         }
         return result
     }
 
     private static func optionalData(at relativePath: String, in directory: URL) -> Data? {
         guard let safePath = try? validatedRelativePath(relativePath) else { return nil }
-        return try? Data(
+        guard let data = try? Data(
             contentsOf: directory.appendingPathComponent(safePath),
             options: .mappedIfSafe
-        )
+        ), !data.isEmpty else { return nil }
+        return data
     }
 
     private static func fileExists(_ relativePath: String, in directory: URL) -> Bool {
         guard let safePath = try? validatedRelativePath(relativePath) else { return false }
-        return FileManager.default.fileExists(atPath: directory.appendingPathComponent(safePath).path)
+        let url = directory.appendingPathComponent(safePath)
+        guard FileManager.default.fileExists(atPath: url.path),
+              let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+              let size = values.fileSize else { return false }
+        return size > 0
     }
 
     private static let requiredCompositionRoles: Set<MultiCameraRole> = [
@@ -1328,7 +2008,8 @@ actor DeferredPhotoProcessing {
         take: MultiPhotoTake,
         dataByAssetID: [String: Data],
         request: MultiPhotoCompositionRequest,
-        outputFormat: MultiPhotoOutputFormat
+        outputFormat: MultiPhotoOutputFormat,
+        usesSoftwareRenderer: Bool
     ) throws -> (data: Data, asset: MultiPhotoCompositionAsset) {
         guard Set(take.assets.map(\.role)) == Self.requiredCompositionRoles else {
             throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
@@ -1340,7 +2021,9 @@ actor DeferredPhotoProcessing {
 
         if request.targetFOV == .telephoto,
            request.calibration.version != "baseline-v1" {
-            let result = try TelephotoPanoramaExpansionCore(context: processingContext).process(
+            let result = try TelephotoPanoramaExpansionCore(
+                context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+            ).process(
                 take: take,
                 dataByAssetID: dataByAssetID,
                 calibration: request.calibration,
@@ -1356,7 +2039,9 @@ actor DeferredPhotoProcessing {
 
         if request.targetFOV == .ultraWide,
            request.calibration.version != "baseline-v1" {
-            let result = try RearUltraWideDetailFusionCore(context: processingContext).process(
+            let result = try RearUltraWideDetailFusionCore(
+                context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+            ).process(
                 take: take,
                 dataByAssetID: dataByAssetID,
                 calibration: request.calibration,
@@ -1370,7 +2055,10 @@ actor DeferredPhotoProcessing {
             return (result.data, asset)
         }
 
-        let result = try compositionProcessor.process(
+        let processor = usesSoftwareRenderer
+            ? backgroundCompositionProcessor
+            : compositionProcessor
+        let result = try processor.process(
             originalDataByRole: dataByRole,
             assetIDsByRole: assetIDsByRole,
             request: request,
@@ -1396,6 +2084,244 @@ actor DeferredPhotoProcessing {
             in: data,
             codec: captureCodec(for: codec)
         ) ?? data
+    }
+
+    private static func livePhotoPairMetadata(
+        photoData: Data,
+        videoURL: URL
+    ) async throws -> LivePhotoPairContract {
+        guard let assetIdentifier = imageAssetIdentifier(from: photoData) else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image assetIdentifier"
+            )
+        }
+        let asset = AVURLAsset(url: videoURL)
+        guard let videoIdentifier = try? await livePhotoAssetIdentifier(in: asset),
+              videoIdentifier == assetIdentifier else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "assetIdentifier mismatch"
+            )
+        }
+        let stillImageTime = try await livePhotoStillImageTime(in: asset)
+        return LivePhotoPairContract(
+            assetIdentifier: assetIdentifier,
+            stillImageTime: stillImageTime
+        )
+    }
+
+    private static func livePhotoVideoMetadata(
+        in url: URL,
+        matches contract: LivePhotoPairContract
+    ) async throws -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let identifier = try? await livePhotoAssetIdentifier(in: asset),
+              identifier == contract.assetIdentifier,
+              let stillImageTime = try? await livePhotoStillImageTime(in: asset) else {
+            return false
+        }
+        return abs(stillImageTime.seconds - contract.stillImageTime.seconds) <= 0.001
+            && stillImageTime.value == contract.stillImageTime.value
+    }
+
+    private static func livePhotoAssetIdentifier(in asset: AVAsset) async throws -> String? {
+        let metadata = try await asset.load(.metadata)
+        return metadata.first {
+            metadataIdentifierMatches($0, containing: "content.identifier")
+        }.flatMap(metadataStringValue)
+    }
+
+    private static func livePhotoStillImageTime(
+        in asset: AVAsset
+    ) async throws -> LivePhotoStillImageTime {
+        let metadataTracks = try await asset.loadTracks(withMediaType: .metadata)
+        for track in metadataTracks {
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            let adaptor = AVAssetReaderOutputMetadataAdaptor(
+                assetReaderTrackOutput: output
+            )
+            let reader = try AVAssetReader(asset: asset)
+            guard reader.canAdd(output) else { continue }
+            reader.add(output)
+            guard reader.startReading() else { continue }
+            while let group = adaptor.nextTimedMetadataGroup() {
+                for item in group.items where metadataIdentifierMatches(
+                    item,
+                    containing: "still-image-time"
+                ) {
+                    let seconds = CMTimeGetSeconds(group.timeRange.start)
+                    guard seconds.isFinite else { continue }
+                    return LivePhotoStillImageTime(
+                        seconds: seconds,
+                        value: metadataStringValue(item) ?? ""
+                    )
+                }
+            }
+        }
+        throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+            "still-image-time metadata"
+        )
+    }
+
+    private static func metadataIdentifierMatches(
+        _ item: AVMetadataItem,
+        containing value: String
+    ) -> Bool {
+        item.identifier?.rawValue.localizedCaseInsensitiveContains(value) == true
+    }
+
+    private static func metadataStringValue(_ item: AVMetadataItem) -> String? {
+        if let value = item.stringValue, !value.isEmpty { return value }
+        if let value = item.numberValue { return value.stringValue }
+        if let value = item.dataValue, let string = String(data: value, encoding: .utf8) {
+            return string
+        }
+        return nil
+    }
+
+    private static func imageAssetIdentifier(from data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? NSDictionary,
+              let makerApple = properties[kCGImagePropertyMakerAppleDictionary] as? NSDictionary else {
+            return nil
+        }
+        for (key, value) in makerApple {
+            guard String(describing: key) == "17" else { continue }
+            if let value = value as? String, !value.isEmpty { return value }
+            if let value = value as? NSData,
+               let string = String(data: value as Data, encoding: .utf8),
+               !string.isEmpty {
+                return string
+            }
+        }
+        return nil
+    }
+
+    private static func preserveLivePhotoImageMetadata(
+        sourceData: Data,
+        processedData: Data,
+        assetIdentifier: String
+    ) throws -> Data {
+        guard let source = CGImageSourceCreateWithData(sourceData as CFData, nil),
+              let processedSource = CGImageSourceCreateWithData(processedData as CFData, nil),
+              let type = CGImageSourceGetType(processedSource) else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image metadata source"
+            )
+        }
+        guard imageAssetIdentifier(from: sourceData) == assetIdentifier else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image assetIdentifier changed"
+            )
+        }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            type,
+            1,
+            nil
+        ) else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image metadata encoder"
+            )
+        }
+        var properties = CGImageSourceCopyPropertiesAtIndex(processedSource, 0, nil)
+            as? [CFString: Any] ?? [:]
+        if let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+            as? [CFString: Any],
+           let makerApple = sourceProperties[kCGImagePropertyMakerAppleDictionary] {
+            properties[kCGImagePropertyMakerAppleDictionary] = makerApple
+        }
+        properties[kCGImagePropertyOrientation] = 1
+        CGImageDestinationAddImageFromSource(
+            destination,
+            processedSource,
+            0,
+            properties as CFDictionary
+        )
+        guard CGImageDestinationFinalize(destination) else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image metadata finalization"
+            )
+        }
+        let result = output as Data
+        guard imageAssetIdentifier(from: result) == assetIdentifier else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "still image assetIdentifier preservation"
+            )
+        }
+        return result
+    }
+
+    private static func remuxLivePhotoMetadata(
+        from sourceURL: URL,
+        onto processedURL: URL,
+        destinationURL: URL
+    ) async throws {
+        let source = AVURLAsset(url: sourceURL)
+        let processed = AVURLAsset(url: processedURL)
+        let processedDuration = try await processed.load(.duration)
+        let sourceDuration = try await source.load(.duration)
+        guard processedDuration.isNumeric, sourceDuration.isNumeric,
+              processedDuration.seconds > 0, sourceDuration.seconds > 0 else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "Live Photo duration"
+            )
+        }
+        let composition = AVMutableComposition()
+        for mediaType in [AVMediaType.video, .audio] {
+            guard let sourceTrack = try await processed.loadTracks(withMediaType: mediaType).first,
+                  let targetTrack = composition.addMutableTrack(
+                      withMediaType: mediaType,
+                      preferredTrackID: kCMPersistentTrackID_Invalid
+                  ) else { continue }
+            try targetTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: processedDuration),
+                of: sourceTrack,
+                at: .zero
+            )
+            if mediaType == .video {
+                targetTrack.preferredTransform = try await sourceTrack.load(.preferredTransform)
+            }
+        }
+        let metadataDuration = min(sourceDuration.seconds, processedDuration.seconds)
+        let metadataRange = CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: metadataDuration, preferredTimescale: 600)
+        )
+        for sourceTrack in try await source.loadTracks(withMediaType: .metadata) {
+            guard let targetTrack = composition.addMutableTrack(
+                withMediaType: .metadata,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { continue }
+            try targetTrack.insertTimeRange(metadataRange, of: sourceTrack, at: .zero)
+        }
+        try? FileManager.default.removeItem(at: destinationURL)
+        guard let exporter = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ) else {
+            throw DeferredPhotoProcessingError.livePhotoPairUnavailable(
+                "Live Photo remux exporter"
+            )
+        }
+        exporter.metadata = try await source.load(.metadata)
+        do {
+            try Task.checkCancellation()
+            try await withTaskCancellationHandler {
+                try await exporter.export(to: destinationURL, as: .mov)
+            } onCancel: {
+                exporter.cancelExport()
+            }
+            try Task.checkCancellation()
+        } catch {
+            exporter.cancelExport()
+            try? FileManager.default.removeItem(at: destinationURL)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
     }
 
     private static func photosAuthorizationIsGranted() -> Bool {
@@ -1563,6 +2489,12 @@ actor DeferredPhotoProcessing {
         return processInfo.isLowPowerModeEnabled
             || processInfo.thermalState == .serious
             || processInfo.thermalState == .critical
+    }
+
+    private static func usesSoftwareRendererForPriority() async -> Bool {
+        await MainActor.run {
+            UIApplication.shared.applicationState != .active
+        }
     }
 
     private static func requestsLUT(_ configuration: MultiPhotoLUTConfiguration) -> Bool {

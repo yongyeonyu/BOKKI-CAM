@@ -1,3 +1,42 @@
+## 2026-09-13 TMPEX913A1 — 통합 구현 검증 / 배포 전
+
+- 최종 source 검증 `build/validation/TMPEX913A1/models-r5.xcresult`: 307 executed / 305 passed / 2 skipped / 0 failures, `TEST SUCCEEDED`. 복구 `processedOnly` 보존·정확한 LUT cube migration·없는 snapshot 요청 유지·corrupt snapshot 대체 금지 4개 추가 회귀 모두 통과. UI 9 pass와 합계 314 pass / 2 skip / 0 fail. 최종 `git diff --check` 통과.
+- 최종 UI `build/validation/TMPEX913A1/ui-r3.xcresult`: 9 executed / 0 failed / 0 skipped, exit 0. HUD 개별 드래그·핀치·재실행 복원, custom layout 복원/메뉴 터치, Creator 상단 Prompt, MultiPhoto 해상도/선택/설정 통합, Enhanced Mic Video-only, Horizon Video-only, LUT All/Person/Background identity 선택 유지 검증. r1/r2 실패 원인은 HUD `.position` 뒤 전체-canvas hit region과 테스트의 AX element 타입/상속 ID 조회였고 수정 후 전체 재실행했다. HUD/Creator/Horizon PNG를 직접 확인했다(검은 미리보기는 Simulator demo).
+- MultiPhoto 최종 `recentResult`/thumbnail도 priority 최종 asset과 연결했다. enqueue 실패는 raw Photos 성공으로 대체하지 않고 legacy staging에 출력 정책·촬영 당시 LUT cube sidecar를 기록한다. migration은 명시된 정책과 cube를 보존하며 corrupt snapshot은 현재 library로 대체하지 않는다. 새 회귀 테스트는 models-r5에서 실행한다.
+- 수평잠금/HUD 센서 목적의 `NSMotionUsageDescription` 추가. [Apple Motion usage description](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmotionusagedescription) 확인. 실제 Core Motion/권한 동작은 실기기 검증 전이다.
+- `build/validation/TMPEX913A1/models-r4.xcresult`: 303 executed, 2 skipped, 0 failures (301 passed), `TEST EXECUTE SUCCEEDED`. r17 build-for-testing 성공. 실제 LUT 사진 픽셀·인물/배경 분리·journal 멱등성, 영상 LUT 실패 전파, 수평잠금 native 크기·중심/코너·450도 연속 회전·오디오 track·pause 시간축, HUD geometry/persistence·지도 PNG cache 검증 포함.
+- 저장 계약: 촬영 당시 LUT/region/output policy를 journal에 보존하고 센서별 최종 처리본을 우선 Photos 저장. Processed Only에서는 원본/중간본을 저장하지 않는다. 실패 시 ungraded 성공 fallback 제거. 녹화 중 사진도 동일 최종 처리 경로를 사용한다.
+- 유휴 합성: PIP/HUD/audio는 BGProcessingTask에서 CPU 렌더링. 지도는 foreground에서 job 소유 PNG cache와 atomic manifest를 준비하고 idle export는 캐시만 읽는다. 비활성 전환 시 GPU priority/map task 취소, 다음 foreground/idle에서 journal 재개. iOS GPU 제한 근거: https://developer.apple.com/documentation/metal/preparing-your-metal-app-to-run-in-the-background
+- MapLibre cancel은 completion을 보장하지 않으므로 continuation을 한 번만 종료하는 gate를 둔다. 없는 PNG와 손상 PNG를 구분하고 지도 누락을 export 성공으로 처리하지 않는다. Provider cache는 최대600개/64MiB, LUT/region과 별도로 재시도한다.
+- OpenCV 배포 binary가 static archive여서 Xcode의 static executable 제거 후 빈 framework가 남는 Simulator 설치 실패를 재현했다. 기존 normalize build phase에서 static resource만 `OpenCVResources.bundle`로 보존하고 잘못된 generated framework를 제거한다. 동적 framework 경로는 기존 서명/최소OS 처리 유지. r8 이후 앱 설치 및 XCTest 실행 성공.
+- 실기기: 2026-09-13 devicectl iPhone14Pro/iPad/Watch unavailable. 실제 LUT 미리보기/Photos 색차, Live Photo 재생/metadata, Horizon 회전·발열·실제 FPS, 다중 마이크 청취, 잠금 중 idle 처리·저장시간은 아직 검증되지 않았다. Simulator PASS와 분리한다.
+- UI touch/render, main commit/push, 새 TestFlight upload/processed/Internal group/browser readback은 진행 중이며 아래 90910 배포 기록과 구분한다.
+
+## 2026-09-13 LAYMN913A1 / LAYMR913A2 — 상단 레이아웃 메뉴 통합
+
+- `MPLAY913A1`: MultiPhoto의 Three rear cameras / 2 by 2 grid 상단 메뉴에도 동일 통합 요구를 확인했다. 현재 구현은 `multiPhotoLayoutMenu`의 공통 `CameraTopLayoutMenu`에 Custom Layout 동작을 주입하고 기존 플로팅 버튼을 제거하므로 이미 포함된다.
+- 사진으로 명확해진 대상은 Overlay/Grid가 아니라 Portrait on Top / Equal Split 상단 바다. 공통 CameraTopLayoutMenu에 Custom·Edit/Done·Reset·Use Preset을 넣었으며 MultiCam/DualAspect/MultiPhoto에 기존 지원 범위로 연결했다. Creator의 기존 custom 미지원은 유지한다.
+- 플로팅 진입점, 위치 AppStorage 참조 및 드래그 helper 제거. 기존 저장 레이아웃 데이터는 삭제하지 않았다. 상단 swap 버튼/콜백만 제거하고 하단 flip·지도/HUD·PIP mask는 유지한다. 녹화 중 custom action 잠금도 유지한다.
+- 레이아웃 편집 영역보다 상단 메뉴를 위에 표시해 Done 접근을 보존한다. Luna 읽기 전용 검토도 편집 중 Done 접근, 지원 모드, 하단 flip 유지와 기존 플로팅 테스트 교체를 확인 항목으로 제시했다.
+- `build/validation/LAYMN913A1/ui-r1.xcresult`: iOS 26.5 simulator 앱 컴파일 및 UI 3 pass / 0 fail / 0 skip, exit 0. MultiPhoto 이동·크기·재실행 복원, MultiCam 편집 메뉴 터치, 상단 통합 진입점/하단 flip 존재 확인. `ui-r1-attachments/FE04FD99-BA05-4107-AB4C-71D986B68BFB.png` 육안 확인: 흰색 custom 항목·프리셋이 하나의 상단 popover에 있으며 상단 swap 없음.
+- 최종 z-order 보완과 DualAspect fixture를 포함한 `ui-r2.xcresult`: 3 pass / 0 fail / 0 skip, exit 0. `ui-r2-attachments/6665F264-2B36-401F-BDFF-6105DFBBBD42.png`에서 Portrait on Top 메뉴 통합/상단 swap 제거도 육안 확인했다. 실기기 녹화 잠금·회전·HUD 동시 편집 확인은 남아 있다. 커밋·푸시·TestFlight 미실행.
+
+## 2026-09-13 MODSN913A1 — 모드 스냅 강화
+
+- 기존 release threshold 50% → 28%, 작은 흔들림 10% 미만은 유지. 같은 방향의 짧은 flick 예측은 한 칸으로 제한하고 실제 긴 드래그는 여러 모드 탐색을 유지한다.
+- UI 실제 간격 88pt를 resolver에 전달해 기본 70pt와의 불일치를 수정했다. 실제 짧은 드래그 전환 기준은 약 24.64pt. 정착 spring response 0.16 → 0.12초, damping 0.9 → 1. 손을 뗄 때 강하게 정착하며 드래그 중에는 손가락을 직접 따라가는 동작을 보존했다.
+- `swift test --package-path ShotGuideCameraKit --filter CameraInteractionReducerTests`: 10 pass / 0 fail / 0 skip, exit 0. 로그 `/tmp/MODSN913A1-tests.log`. 좌우 임계값·잡음·예측 폭주·반대 방향 예측·긴 드래그·끝 경계·88pt 간격 및 기존 reducer/visual state 회귀 통과. `git diff --check` 통과.
+- 기존 MICEN913A1 수정 보존. 앱 전체 iOS 빌드·실기기 손맛·UI 테스트·커밋·푸시·TestFlight는 이번 작업에서 미실행.
+
+## 2026-09-13 MICEN913A1 — 일반 Video Enhanced Microphone 구현·자동 검증 완료
+
+- 승인 계약: 기본 Off·마지막 선택 저장, 일반 Video만 영어 메뉴, 녹화 중 변경 잠금. On은 실제 공개 방향별 포트로 실시간 voice-first 합성·주변음 보존, 입력 제한/외장 우선 상태 표시. Off는 실제 전후면 data source 선택.
+- main 작업 소스: 단일 영상 센서를 유지하는 MultiCam 세션 및 표준 세션 fallback, native 영상 버퍼/추천 codec 설정, 기본 AAC 합성 트랙. 입력 변경은 실제 currentRoute 확인 후 적용하고 동일 외장 입력의 중복 합성을 막는다. Enhanced에서 기존 사후 denoise를 재실행하지 않는다.
+- 최종 `build/validation/MICEN913A1/models-r4.xcresult`: 252 pass / 2 skip / 0 fail, xcodebuild exit 0. `ui-r3.xcresult`: 1 pass / 0 skip / 0 fail, exit 0. iOS 26.5 simulator; 총 253 pass / 2 skip / 0 fail. 기존 실기기 전용 4K60/Photo LUT 건너뜀은 실기기 PASS가 아니다.
+- recorder 8개 테스트는 44.1k/48k → stereo AAC·영상 크기 보존, 시작 전 오디오 및 epoch 교차, 3개 입력에서 외장으로 교체, 반대 위상 stereo 디코딩 에너지, 중복 route 및 가용 입력 fallback, 공통 pause offset, 오디오 누락 실패, 취소·기존 파일 보존을 검증했다. 기존 ClearScene 잡음/클리핑/중복/주변음 회귀도 통과했다.
+- UI에서 영어 메뉴 On/Off의 값 변화 및 Photo에서 숨김을 검증. `ui-r2-attachments/29CF9A66-277F-4EBA-8365-82F3CCBC53B7.png`를 직접 확인했다. 시뮬레이터 입력은 N/A이며 실마이크 파형으로 표시하지 않는다. 초기 build r1 오류 및 ui-r1의 Toggle 쿼리/상속 identifier 문제는 수정 후 재검증했으며 실패 근거도 보존한다.
+- iPhone 14 Pro / iPad / Watch: devicectl unavailable. 실제 조용한 음성·팬 소음·야외 주변음 청취, 외장 연결/해제, 실제 해상도/HDR/FPS·pause/resume 동기·저장 속도는 미검증. 이번 범위는 커밋·푸시·TestFlight 제외, 기존 90910 배포 근거와 분리한다.
+
 ## 2026-09-13 TFREL913A1 — TestFlight 90910 Internal 배포·브라우저 확인 완료
 
 - BOTTOM913A·MCFIX913B1·COLPTH913A 통합 수정 및 최종 모델/처리 241 pass·2 skip·0 fail, UI 2 pass·0 fail을 배포 대상으로 확정했다. 앱·확장·Watch의 build 번호를 90910으로 동기화했다.
