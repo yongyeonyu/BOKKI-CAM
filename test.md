@@ -1195,3 +1195,14 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - HUD/커스텀 레이아웃 편집 중에는 모드 레일만 입력 가능하다. 모드 선택 시 현재 배치를 동기 저장하고 편집 overlay를 제거한 다음 모드를 전환하며, 외부 모드 변경 observer도 동일한 정리 경로를 사용한다.
 - 자동 검증: focused **3/3**, Creator·편집 UI **7/7**, 관련 단위 테스트 **257 passed / 2 skipped / 0 failed**. 근거: `build/validation/VIDLOG914A-CREMAX914A/focused-r2.xcresult`, `ui-r3.xcresult`, `ui-r8.xcresult`, `ui-r9.xcresult`, `unit-classes-r1.xcresult`. `git diff --check` 통과.
 - iPhone 14 Pro가 unavailable이므로 수정 소스의 실제 Video 진입·적용 포맷, HUD 실터치 및 Creator 실화면은 물리 기기 검증 대기다. 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않았다.
+
+## 2026-09-14 VIDREL914B — Video/Horizon Lock review and TestFlight 90915
+
+- 다면 리뷰에서 Video + Enhanced Microphone의 4032×3024 exact-format 강제가 3개 방향성 마이크용 MultiCam 포맷 협상을 막는 진입 결함을 확인했다. 이 조합만 요청 해상도를 유지한 채 가장 가까운 MultiCam 호환 포맷으로 협상하고, 일반 Video 및 다른 모드의 exact-format 정책은 유지했다. 전·후면 자동 기기 선택도 동일한 호환 포맷 조건으로 정렬했다.
+- 수평 유지는 Core Motion의 중력 벡터와 capture PTS를 host clock으로 변환한 동일 시간축을 사용한다. 마지막 motion sample을 0.25초까지만 보간하고 0.5초 이상 중단되면 readiness를 failed로 전환한다. 녹화 중 실패는 파일을 안전하게 마감한 뒤, 대기/모드 전환 중 실패는 기존 settings defer queue를 통해 Horizon Lock을 자동 해제하고 Video를 유지하도록 복구했다. 15°/360°의 native fixed crop과 원본 프레임레이트 유지 정책은 변경하지 않았다.
+- HUD Dashboard의 개별 위젯 선택·드래그·핀치·VoiceOver 이동/크기 조절, custom/HUD 편집 중 모드 rail 외 입력 차단, 모드 변경 전 동기 저장·편집 종료, Creator full-preview 레이아웃을 함께 회귀 검토하고 보완했다. 지연 사진 처리의 deprecated metadata load 및 비-Sendable export cancellation 캡처도 현재 API로 정리했다.
+- 정적 검증: `build/validation/VIDREL914B/analyze-r6.log` **ANALYZE SUCCEEDED**, 앱 코드 warning 0. 카메라 패키지 8개 manifest 해석, dependency cycle 0, prohibited ownership/import 0. `git diff --check` 통과.
+- 최종 Simulator XCTest `build/validation/VIDREL914B/unit-r3.xcresult`: **326 실행 / 324 성공 / 2 skip / 0 실패**. 수평 유지 stale-motion 실패, 중력 roll/15°/360° crop·프레임 writer, Enhanced Mic 해상도 fallback, Video 모드 설정 회귀를 포함한다. UI `ui-r2.xcresult`: **9 실행 / 9 성공 / 0 실패**, Video 진입·Horizon/Enhanced 메뉴·3개 파형·HUD/custom 편집 저장·Creator 전체 화면을 확인했다.
+- source `main@e807cc4935f1785abaa586a03e4e1e03b0c45ace`를 origin/main에 push했다. archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-14/ShotGuide-build90915-VIDREL914B.xcarchive`는 **1.0.0 (90915)**이며 archive, deep/strict codesign, export/upload가 모두 성공했다. 기존 공급 프레임워크 MapLibre/OpenCV dSYM 누락 경고만 남는다.
+- ASC build `26686f27-aacf-42ef-a217-5486f5611002`는 **VALID / READY_FOR_BETA_TESTING**. `ShotGuide Internal` 연결 **204**, 그룹 API **88 builds 중 90915 포함**, tester API **1명 / INSTALLED**를 확인했다. TestFlight-client의 90915 설치 여부는 주장하지 않는다.
+- iPhone 14 Pro, iPad Pro, Watch가 모두 unavailable이라 실제 Core Motion 가속도/중력 센서, 프레임 유지·crop, 3마이크, 저장 파일 readback은 물리 기기 게이트로 남는다. Chrome App Store Connect도 세션 만료 후 패스키/암호 재인증 대기라 그룹의 실제 빌드·테스터 화면 readback은 아직 완료되지 않았다.
