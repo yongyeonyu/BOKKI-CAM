@@ -302,6 +302,15 @@ struct SensorPreviewMenuView: View {
 
             Divider()
 
+            if ["resolution", "resolution.low", "fps"].contains(identifier), let appliedStatus {
+                Text(appliedStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Metrics.horizontalPadding)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).appliedFormat")
+            }
+
             ForEach(options) { option in
                 Button {
                     isPresented = false
@@ -361,7 +370,8 @@ struct SensorPreviewMenuView: View {
         }
         let statusRows: Int
         switch page {
-        case .root: statusRows = appliedStatus == nil ? 0 : 1
+        case .root, .resolution, .lowResolution, .frameRate:
+            statusRows = appliedStatus == nil ? 0 : 1
         default: statusRows = 0
         }
         return min(Metrics.maximumHeight, CGFloat(rowCount + statusRows) * Metrics.rowHeight + 16)

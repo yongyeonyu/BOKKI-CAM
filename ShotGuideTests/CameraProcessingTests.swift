@@ -1,6 +1,8 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import CameraContracts
 import CameraCore
+import CameraMediaProcessing
 import CoreVideo
 import CameraQualityCore
 import ImageIO
@@ -1577,26 +1579,23 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(linearHDR.colorContract.output.bitDepth, .sixteenFloat)
     }
 
-    func testMCT9120102CompositePreviewsMatchTheirSavedColorContracts() {
+    func testCOLPTH913ACommonPreviewPreservesInputAndUsesDisplayP3ForSDR() {
         let sdr = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.input, sdr.colorContract.input)
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
-        XCTAssertEqual(sdr.multiCamPreviewColorContract.output, .rec709SDR8Video)
-        XCTAssertEqual(sdr.multiPhotoPreviewColorContract.working, .displayP3SDR8Full)
-        XCTAssertEqual(sdr.multiPhotoPreviewColorContract.output, .displayP3SDR8Full)
-        XCTAssertNotEqual(sdr.multiCamPreviewColorContract.output, sdr.multiPhotoPreviewColorContract.output)
+        XCTAssertEqual(sdr.sdrPreviewColorContract.input, sdr.colorContract.input)
+        XCTAssertEqual(sdr.sdrPreviewColorContract.working, .displayP3SDR8Full)
+        XCTAssertEqual(sdr.sdrPreviewColorContract.output, .displayP3SDR8Full)
         let hdr = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_2020,
             transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
         )
-        XCTAssertEqual(hdr.multiCamPreviewColorContract.input, hdr.colorContract.input)
-        XCTAssertEqual(hdr.multiCamPreviewColorContract.working, .rec709SDR8Video)
-        XCTAssertEqual(hdr.multiCamPreviewColorContract.output, .rec709SDR8Video)
+        XCTAssertEqual(hdr.sdrPreviewColorContract.input, hdr.colorContract.input)
+        XCTAssertEqual(hdr.sdrPreviewColorContract.working, .displayP3SDR8Full)
+        XCTAssertEqual(hdr.sdrPreviewColorContract.output, .displayP3SDR8Full)
         XCTAssertEqual(
             MultiCamCaptureService.preferredVideoPixelFormats(forHDR: false),
             [
@@ -1639,7 +1638,7 @@ final class CameraProcessingTests: XCTestCase {
         ]
 
         for profile in profiles {
-            let preview = profile.multiPhotoPreviewColorContract
+            let preview = profile.sdrPreviewColorContract
             XCTAssertEqual(preview.input, profile.colorContract.input)
             XCTAssertEqual(preview.working, .displayP3SDR8Full)
             XCTAssertEqual(preview.output, .displayP3SDR8Full)
@@ -1669,7 +1668,7 @@ final class CameraProcessingTests: XCTestCase {
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
-        let preview = MultiPhotoPreview.previewImage(from: buffer, colorProfile: profile)
+        let preview = CameraPreviewDisplayColorPlan.previewImage(from: buffer, profile: profile, toneMapHDRInput: false)
         let canonical = CIImage(cvPixelBuffer: buffer)
         XCTAssertEqual(preview.extent, canonical.extent)
         for point in [CGPoint(x: 1, y: 1), CGPoint(x: 6, y: 1), CGPoint(x: 1, y: 6), CGPoint(x: 6, y: 6)] {
@@ -1707,7 +1706,7 @@ final class CameraProcessingTests: XCTestCase {
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
 
-        let preview = MultiPhotoPreview.previewImage(from: buffer, colorProfile: profile)
+        let preview = CameraPreviewDisplayColorPlan.previewImage(from: buffer, profile: profile, toneMapHDRInput: false)
 
         XCTAssertEqual(preview.colorSpace?.name, CGColorSpace.itur_709)
         XCTAssertNotEqual(preview.colorSpace?.name, conflictingColorSpace.name)
@@ -1741,11 +1740,15 @@ final class CameraProcessingTests: XCTestCase {
         ))
 
         for intensity in [0.0, 0.5, 1.0] {
+            let plan = CameraPreviewDisplayColorPlan.resolve(
+                profile: profile, usesVideoColorProfile: false,
+                supportsExtendedDynamicRangeContent: false
+            )
             let preview = try XCTUnwrap(CameraLUTRenderer.filteredImage(
                 source,
                 item: item,
                 intensity: intensity,
-                colorContract: profile.multiPhotoPreviewColorContract
+                colorContract: plan.colorContract
             ))
             let saved = try XCTUnwrap(CIImage(data: CameraLUTRenderer.apply(
                 item,
@@ -1755,12 +1758,19 @@ final class CameraProcessingTests: XCTestCase {
             )))
             let previewPixel = try pixel(from: preview)
             let savedPixel = try pixel(from: saved)
+            let multiPhoto = try MultiPhotoImageProcessor().process(
+                originalData: original,
+                selection: MultiPhotoLUTSelection(role: .backWide, identifier: cube.descriptor.identifier, intensity: intensity),
+                library: LUTLibrary([cube]), outputFormat: .jpeg
+            )
+            let multiPhotoPixel = try pixel(from: XCTUnwrap(CIImage(data: multiPhoto.data)))
             for channel in 0..<3 {
                 XCTAssertEqual(
                     Int(previewPixel[channel]),
                     Int(savedPixel[channel]),
                     accuracy: 5
                 )
+                XCTAssertEqual(Int(multiPhotoPixel[channel]), Int(savedPixel[channel]), accuracy: 5)
             }
         }
     }

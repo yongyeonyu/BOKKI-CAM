@@ -2915,28 +2915,65 @@ enum CameraLUTRenderer {
     }
 }
 
+/// One display policy for single- and multi-sensor previews; capture layout does not alter color.
+struct CameraPreviewDisplayColorPlan: Equatable {
+    let colorContract: CameraImageColorContract
+    let toneMapHDRInput: Bool
+    let usesExtendedDynamicRangeContent: Bool
+
+    static func resolve(
+        profile: CameraVideoColorProfile,
+        usesVideoColorProfile: Bool,
+        supportsExtendedDynamicRangeContent: Bool
+    ) -> Self {
+        let inputIsHDR = profile.colorContract.input.dynamicRange == .hdr
+        guard usesVideoColorProfile, inputIsHDR, supportsExtendedDynamicRangeContent else {
+            return Self(
+                colorContract: profile.sdrPreviewColorContract,
+                toneMapHDRInput: inputIsHDR,
+                usesExtendedDynamicRangeContent: false
+            )
+        }
+        return Self(
+            colorContract: profile.colorContract,
+            toneMapHDRInput: false,
+            usesExtendedDynamicRangeContent: true
+        )
+    }
+
+    static func previewImage(
+        from pixelBuffer: CVPixelBuffer,
+        profile: CameraVideoColorProfile,
+        toneMapHDRInput: Bool
+    ) -> CIImage {
+        var options: [CIImageOption: Any] = [.toneMapHDRtoSDR: toneMapHDRInput]
+        if let sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(for: pixelBuffer, profile: profile) {
+            options[.colorSpace] = sourceColorSpace
+        }
+        return CIImage(cvPixelBuffer: pixelBuffer, options: options)
+    }
+
+    static func renderColorSpace(
+        for plan: Self,
+        displayColorSpace: CGColorSpace,
+        hdrColorSpace: CGColorSpace
+    ) -> CGColorSpace {
+        guard plan.usesExtendedDynamicRangeContent else { return displayColorSpace }
+        return (try? SharedCameraLUTRenderer.shared.colorSpace(for: plan.colorContract.output)) ?? hdrColorSpace
+    }
+}
+
 struct CameraVideoColorProfile: Equatable, Sendable {
     let colorContract: CameraImageColorContract
     let colorPrimaries: String
     let transferFunction: String
     let yCbCrMatrix: String
 
-    var multiPhotoPreviewColorContract: CameraImageColorContract {
+    var sdrPreviewColorContract: CameraImageColorContract {
         CameraImageColorContract(
             input: colorContract.input,
             working: .displayP3SDR8Full,
             output: .displayP3SDR8Full
-        )
-    }
-
-    /// MultiCam and Creator use Rec.709/video-range for SDR video saves. Keep
-    /// the software preview on that same contract; HDR inputs are tone-mapped
-    /// before render.
-    var multiCamPreviewColorContract: CameraImageColorContract {
-        CameraImageColorContract(
-            input: colorContract.input,
-            working: .rec709SDR8Video,
-            output: .rec709SDR8Video
         )
     }
 

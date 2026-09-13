@@ -535,7 +535,56 @@ final class CameraFeatureModelsTests: XCTestCase {
         let preview = LUTCameraPreviewView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
         let metalView = try XCTUnwrap(preview.subviews.compactMap { $0 as? MTKView }.first)
         XCTAssertEqual((metalView.layer as? CAMetalLayer)?.colorspace?.name, CGColorSpace.displayP3)
-        XCTAssertEqual(metalView.colorPixelFormat, .bgra8Unorm_srgb)
+        XCTAssertEqual(metalView.colorPixelFormat, .bgra8Unorm)
+    }
+
+    @MainActor
+    func testMCFIX913B1PreviewTextureMatchesSavedBitmapWithoutDoubleGamma() throws {
+        let preview = LUTCameraPreviewView(frame: CGRect(x: 0, y: 0, width: 4, height: 4))
+        let view = try XCTUnwrap(preview.subviews.compactMap { $0 as? MTKView }.first)
+        let dualPreview = DualAspectPreviewView(frame: CGRect(x: 0, y: 0, width: 4, height: 4))
+        func metalViews(in parent: UIView) -> [MTKView] {
+            parent.subviews.flatMap { child in
+                if let metal = child as? MTKView { return [metal] }
+                return metalViews(in: child)
+            }
+        }
+        let previewSurfaces = [view] + metalViews(in: dualPreview)
+        XCTAssertEqual(previewSurfaces.count, 3)
+        let device = try XCTUnwrap(view.device)
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let context = CIContext(mtlDevice: device)
+        let colorSpace = try XCTUnwrap((view.layer as? CAMetalLayer)?.colorspace)
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        for color in [CIColor(red: 0.25, green: 0.25, blue: 0.25),
+                      CIColor(red: 0.72, green: 0.28, blue: 0.12),
+                      CIColor(red: 0.03, green: 0.65, blue: 0.9)] {
+            let source = CIImage(color: color).cropped(to: bounds)
+            var saved = [UInt8](repeating: 0, count: 64)
+            context.render(source, toBitmap: &saved, rowBytes: 16, bounds: bounds,
+                           format: .BGRA8, colorSpace: colorSpace)
+            for surface in previewSurfaces {
+                XCTAssertEqual(surface.colorPixelFormat, .bgra8Unorm)
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: surface.colorPixelFormat, width: 4, height: 4, mipmapped: false
+                )
+                descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+                descriptor.storageMode = .shared
+                let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                context.render(source, to: texture, commandBuffer: command,
+                               bounds: bounds, colorSpace: colorSpace)
+                command.commit()
+                command.waitUntilCompleted()
+                XCTAssertEqual(command.status, .completed)
+                var displayed = [UInt8](repeating: 0, count: 64)
+                texture.getBytes(&displayed, bytesPerRow: 16,
+                                 from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
+                for channel in 0..<4 {
+                    XCTAssertEqual(Double(displayed[channel]), Double(saved[channel]), accuracy: 1)
+                }
+            }
+        }
     }
 
     @MainActor
@@ -4302,6 +4351,27 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(readback.applied.resolution(for: .front), .hd1080)
         XCTAssertEqual(readback.requested.frameRate(for: .front), 60)
         XCTAssertEqual(readback.applied.frameRate(for: .front), 30)
+        XCTAssertTrue(readback.hasRequestedFormatMismatch)
+    }
+
+    func testMCFIX913B1FormatRetryIgnoresEncodingOnlyFallback() {
+        let requested = DualCaptureVideoConfiguration(resolution: .uhd4K, frameRate: 30, codec: .hevc)
+        let applied = DualCaptureVideoConfiguration(
+            resolution: .uhd4K, frameRate: 30, codec: .hevc, encodingQuality: .economy
+        )
+        let qualityOnly = DualCaptureAppliedVideoConfiguration(
+            requested: requested, applied: applied,
+            frontWidth: 3840, frontHeight: 2160, backWidth: 3840, backHeight: 2160,
+            didFallback: true, fallbackReasons: ["resource_thermal_fair"]
+        )
+        XCTAssertFalse(qualityOnly.hasRequestedFormatMismatch)
+        let lowerResolution = DualCaptureAppliedVideoConfiguration(
+            requested: requested,
+            applied: DualCaptureVideoConfiguration(resolution: .hd1080, frameRate: 30, codec: .hevc),
+            frontWidth: 1920, frontHeight: 1080, backWidth: 1920, backHeight: 1080,
+            didFallback: true
+        )
+        XCTAssertTrue(lowerResolution.hasRequestedFormatMismatch)
     }
 
     private func makeJPEGFixture() throws -> Data {
@@ -4437,32 +4507,31 @@ final class CameraFeatureModelsTests: XCTestCase {
         } == true)
     }
 
-    func testLUTPreviewColorPlanKeepsMultiCamRec709ScopedToMultiCam() {
+    func testCOLPTH913ASDRPhotoAndVideoShareDisplayContract() {
         let profile = CameraVideoColorProfile.resolve(
             colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             transferFunction: AVVideoTransferFunction_ITU_R_709_2,
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2
         )
 
-        let multiCam = LUTCameraPreviewView.previewColorPlan(
+        let photo = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
-            usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: true,
+            usesVideoColorProfile: false,
             supportsExtendedDynamicRangeContent: false
         )
-        XCTAssertEqual(multiCam.colorContract.output, .rec709SDR8Video)
-        XCTAssertFalse(multiCam.usesExtendedDynamicRangeContent)
+        XCTAssertEqual(photo.colorContract.input, profile.colorContract.input)
+        XCTAssertEqual(photo.colorContract.output, .displayP3SDR8Full)
 
-        let singleCamera = LUTCameraPreviewView.previewColorPlan(
+        let singleCamera = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
             usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: false,
             supportsExtendedDynamicRangeContent: false
         )
         XCTAssertEqual(singleCamera.colorContract.working, .displayP3SDR8Full)
         XCTAssertEqual(singleCamera.colorContract.output, .displayP3SDR8Full)
         XCTAssertFalse(singleCamera.toneMapHDRInput)
         XCTAssertFalse(singleCamera.usesExtendedDynamicRangeContent)
+        XCTAssertEqual(photo, singleCamera)
     }
 
     func testLUTPreviewHDRDisplayPlanUsesEDROrExplicitSDRToneMap() throws {
@@ -4472,32 +4541,36 @@ final class CameraFeatureModelsTests: XCTestCase {
             yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
         )
 
-        let edr = LUTCameraPreviewView.previewColorPlan(
+        let edr = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
             usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: false,
             supportsExtendedDynamicRangeContent: true
         )
         XCTAssertEqual(edr.colorContract.output, profile.colorContract.output)
         XCTAssertTrue(edr.usesExtendedDynamicRangeContent)
         XCTAssertFalse(edr.toneMapHDRInput)
 
-        let sdr = LUTCameraPreviewView.previewColorPlan(
+        let sdr = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
             usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: false,
             supportsExtendedDynamicRangeContent: false
         )
         XCTAssertEqual(sdr.colorContract.output, .displayP3SDR8Full)
         XCTAssertFalse(sdr.usesExtendedDynamicRangeContent)
         XCTAssertTrue(sdr.toneMapHDRInput)
 
+        let photo = CameraPreviewDisplayColorPlan.resolve(
+            profile: profile, usesVideoColorProfile: false,
+            supportsExtendedDynamicRangeContent: true
+        )
+        XCTAssertEqual(photo, sdr, "Photo and MultiPhoto remain SDR even on an EDR display")
+
         let displayColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
         let fallbackHDRColorSpace = try XCTUnwrap(
             CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
         )
         XCTAssertEqual(
-            LUTCameraPreviewView.renderColorSpace(
+            CameraPreviewDisplayColorPlan.renderColorSpace(
                 for: sdr,
                 displayColorSpace: displayColorSpace,
                 hdrColorSpace: fallbackHDRColorSpace
@@ -4506,7 +4579,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         let expectedHDRColorSpace = try CameraLUTRenderer().colorSpace(for: edr.colorContract.output)
         XCTAssertEqual(
-            LUTCameraPreviewView.renderColorSpace(
+            CameraPreviewDisplayColorPlan.renderColorSpace(
                 for: edr,
                 displayColorSpace: displayColorSpace,
                 hdrColorSpace: fallbackHDRColorSpace
@@ -4565,24 +4638,22 @@ final class CameraFeatureModelsTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(pixels, [])
 
         let profile = CameraVideoColorProfile.read(from: pixels)
-        let edrPlan = LUTCameraPreviewView.previewColorPlan(
+        let edrPlan = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
             usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: false,
             supportsExtendedDynamicRangeContent: true
         )
-        let sdrPlan = LUTCameraPreviewView.previewColorPlan(
+        let sdrPlan = CameraPreviewDisplayColorPlan.resolve(
             profile: profile,
             usesVideoColorProfile: true,
-            usesMultiCamPreviewColorContract: false,
             supportsExtendedDynamicRangeContent: false
         )
-        let edrImage = LUTCameraPreviewView.previewImage(
+        let edrImage = CameraPreviewDisplayColorPlan.previewImage(
             from: pixels,
             profile: profile,
             toneMapHDRInput: edrPlan.toneMapHDRInput
         )
-        let sdrImage = LUTCameraPreviewView.previewImage(
+        let sdrImage = CameraPreviewDisplayColorPlan.previewImage(
             from: pixels,
             profile: profile,
             toneMapHDRInput: sdrPlan.toneMapHDRInput

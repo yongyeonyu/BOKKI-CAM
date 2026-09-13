@@ -2306,7 +2306,7 @@ final class CameraCaptureController: ObservableObject {
         audioWaveformMeter.reset()
     }
 
-    func applySettings(_ updated: ShotGuideCaptureSettings) {
+    func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
         let updated = updated.enforcingAudioPolicy()
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
@@ -2317,7 +2317,11 @@ final class CameraCaptureController: ObservableObject {
             || previous.whiteBalanceControlMode != updated.whiteBalanceControlMode
             || previous.whiteBalanceTemperature != updated.whiteBalanceTemperature
             || previous.whiteBalanceTint != updated.whiteBalanceTint
-        let needsReconfiguration = previous.mode != updated.mode
+        // A repeated explicit selection must retry a resource-limited format,
+        // even when the stored request already equals the user's selection.
+        let needsReconfiguration = (retryMultiCamFormat && updated.mode.usesMultiCamSession
+                && appliedDualVideoConfiguration?.hasRequestedFormatMismatch == true)
+            || previous.mode != updated.mode
             || previous.position != updated.position
             || previous.lensID != updated.lensID
             || previous.videoResolution != updated.videoResolution

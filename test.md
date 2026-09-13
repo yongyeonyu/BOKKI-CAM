@@ -1,3 +1,40 @@
+## 2026-09-13 TFREL913A1 — TestFlight 90910 배포 진행
+
+- BOTTOM913A·MCFIX913B1·COLPTH913A 통합 수정 및 최종 모델/처리 241 pass·2 skip·0 fail, UI 2 pass·0 fail을 배포 대상으로 확정했다. 앱·확장·Watch의 build 번호를 90910으로 동기화했다.
+- main commit/push 후 해당 소스로 archive/upload한다. ASC 처리·Internal 그룹·브라우저 빌드/테스터 readback은 완료 후 아래 갱신한다. 실기기 색상/해상도/전환과 TestFlight-client 설치는 별도 게이트다.
+
+## 2026-09-13 COLPTH913A — 일반 사진/비디오 색상 경로 공통화
+
+- COLSEP913A를 통합 실행. 일반 LUT preview의 입력 색공간 해석·HDR tone-map/EDR 정책·출력 색공간을 `CameraPreviewDisplayColorPlan`으로 옮겨 일반 Photo/Video와 MultiPhoto/MultiCam/Creator/DualAspect가 공유하도록 했다. 일반 경로의 기존 정책은 유지하고 MultiCam 전용 Rec.709/강제 SDR 분기는 제거했다.
+- MultiPhoto와 DualAspect의 SDR Metal target도 `.bgra8Unorm`으로 일치시켜 CI의 Display P3 인코딩 뒤 `_srgb` target에서 다시 gamma 인코딩되던 경로를 제거했다. 분석 오버레이는 범위 밖으로 유지했다. DualAspect는 색상 계획을 프레임과 함께 보관하고, 화면 EDR 지원 변경 전의 프레임을 폐기한다.
+- 저장 경로 검토: MultiPhotoImageProcessor 기본 계약은 일반 사진과 같은 `.displayP3SDR`; MultiCam writer는 실제 HDR 적용 시 BT.2020 HLG, SDR 시 Rec.709 태그를 쓴다. 원본 우선 저장·LUT 후처리·유휴 합성 정책, 다중 센서와 레이아웃은 변경하지 않았다. 디스플레이 색공간과 파일 인코딩 색공간의 이름이 다르다는 사실만으로 색상 오류를 판정하지 않는다.
+- 최종 `build/validation/COLPATH913A/models-r2.xcresult`: **241 passed / 2 skipped / 0 failed**, xcodebuild exit 0, iOS 26.5 Simulator. 일반/멀티사진 LUT 강도 0·0.5·1의 저장 픽셀 비교, 일반·DualAspect Metal surface의 bitmap 대비 gamma, SDR/HDR/EDR 정책, 기존 처리 회귀 통과. 2 skip은 기존 demo-host PHLUT 및 실기기 4K60 항목이다. 1차 models-r1도 같은 집계로 통과했다.
+- 최종 `build/validation/COLPATH913A/ui-r1.xcresult`: **2 passed / 0 skipped / 0 failed**, xcodebuild exit 0. MultiCam 공용 레이아웃·센서 메뉴 및 MultiPhoto 5개 레이아웃의 설정/센서 메뉴 회귀 통과. 최종 합계 **243 passed / 2 skipped / 0 failed**. Luna xHigh 읽기 전용 리뷰에서 추가로 입증된 회귀는 없었다. 완료 구현은 temp.md에서 제거하고 실기기 확인만 유지했다.
+- 실기기 동일 장면·같은 LUT/강도·처리본의 preview/save 대조는 별도 검증이다. LUT 미적용 원본과 LUT 처리 preview를 직접 비교해 완료 판정하지 않는다. commit/push/TestFlight는 이번 요청 범위에 없어 수행하지 않았다.
+
+## 2026-09-13 MCFIX913B1 — 해상도/전환/미리보기 색상 로컬 수정 완료
+
+- SDR 미리보기의 이중 gamma 인코딩 재현: `CIContext.render(... colorSpace: DisplayP3)`의 이미 인코딩된 값을 `.bgra8Unorm_srgb` Metal target에 쓰면 회색 64가 137이 된다. 같은 CIImage의 bitmap과 `.bgra8Unorm`은 둘 다 64. 재현 스크립트 `build/validation/MCFIX913B1/color-probe.swift`.
+- MultiCam/Creator가 공유하는 LUTCameraPreviewView의 SDR target을 `.bgra8Unorm`으로 바꾸고 Display P3 layer 태그를 유지했다. HDR `.rgba16Float`/EDR 경로는 보존했다. 임의 노출/대비/LUT 강도 보정 없음.
+- `color-r1.xcresult`: 실제 Metal texture와 저장용 bitmap의 gray/skin/chromatic 픽셀 비교, display color space, HDR display policy **3 passed / 0 failed / 0 skipped**, xcodebuild exit 0. iOS 26.5 Simulator. 실제 촬영 원본과 화면 비교는 별도 실기기 게이트다.
+- Apple API 참고: https://developer.apple.com/documentation/coreimage/cicontext/render(_:to:commandbuffer:bounds:colorspace:) 및 https://developer.apple.com/documentation/metalkit/mtkview/colorspace . 원인 확정 근거는 문서 추정이 아닌 위 GPU readback이다.
+- 해상도 재선택: requested=4K/applied=1080 fallback에서 같은4K를 다시 선택해도 기존 applySettings는 설정값 차이가 없어 reconfigure를 생략했다. 명시적 센서 해상도/FPS 선택에서만 실제 format mismatch를 재시도한다. 품질/codec-only fallback은 불필요한 재설정을 유발하지 않는다. 4K upscale이나 보호 정책 우회 없음.
+- 녹화용 front/back AVCaptureVideoDataOutput의 자동 preview-size 축소도 비활성화해 activeFormat 크기의 원본 버퍼를 요구했다. 기존 기본값 true는 작은 preview 버퍼를 허용한다(Apple: https://developer.apple.com/documentation/avfoundation/avcapturevideodataoutput/automaticallyconfiguresoutputbufferdimensions). 실제 첨부 영상의 축소 원인 확정과는 구분한다. 출력 진단에 front/back preview-sized 여부를 추가했다.
+- 상단은 requested→applied 긴 문자열이 잘려 requested만 보이던 표시를 실제 applied 우선으로 바꿨다. 메뉴 체크도 실제 applied를 유지하고 해상도/FPS 페이지에 기존 Applied/제한 상태 안내를 노출했다.
+- 전환: 실행 중 preflight의 후보 activeFormat 프레임이 preview로 전달되는 경로를 차단했다. warm start 전체와 직접 format recovery 검사 중에는 session을 정지하고 video callback queue를 drain한 뒤 최종 포맷에서 재개한다. 기존 graph의 실패/취소 시에도 configured 상태면 재개하여 정지 잔류를 방지한다. 녹화 중 재설정은 거절한다. Luna 리뷰의 취소/실패 정지 우려를 반영했다.
+- iCloud에 현재 확인 가능한 마지막 export는 `ShotGuideLogs-20260911-222252.jsonl`; 포함된 warm 재설정 증거는 90902/90903 과거 세션이고 마지막 앱 로그는 90907이다. 이번 첨부 촬영의 runtime fallback 이유를 확정하는 자료로 사용하지 않는다. 현재 소스에서도 같은 live preflight 경로를 확인했다.
+- 최종 source model/processing `models-r1.xcresult`: **241 passed / 2 skipped / 0 failed**, exit 0. skip은 demo-host 전용 PHLUT 전환 및 실기기4K60 capability. 실제 iPhone/iPad unavailable. 촬영 원본 영상(화면녹화 제외)을 요청했고 색상/해상도 메타데이터 및 최신 기기 전환 확인은 대기.
+- `ui-r1.xcresult`: **2 passed / 0 failed / 0 skipped**, exit 0. 통합 멀티 레이아웃/센서 메뉴 및 해상도 마지막 옵션 선택/유지 회귀. native-output 명시 추가 전 UI source 검증이며 UI source는 이후 변경하지 않았다.
+- native-output까지 포함한 최종 source `models-r2.xcresult`: **241 passed / 2 skipped / 0 failed**, exit 0 / TEST SUCCEEDED. UI 포함 총 **243 passed / 2 skipped / 0 failed**(중복 color-r1 제외). `git diff --check` 통과. commit/push/TestFlight는 요청 범위에 없어 수행하지 않았다.
+
+## 2026-09-13 BOTTOM913A — 멀티 모드 하단 메뉴 높이 통일
+
+- 첨부 비교에서 MultiPhoto 하단 rail이 MultiCam보다 33pt 위에 있었다. MultiPhoto는 lensStrip(50pt)+spacing(16pt)을 숨기면서 218pt 컨테이너를 유지해, 152pt를 쓰는 MultiCam과 중앙 정렬 차이가 발생했다.
+- CameraControlsView에서 MultiPhoto에도 compact 152pt 높이를 적용하고 ShotGuideCameraView의 하단 메뉴 경계 계산을 동일 조건으로 맞췄다. 촬영/색감/저장 로직은 변경하지 않았다.
+- 기존 모드별 geometry 테스트의 simulatorDemoModeIDs가 MultiPhoto를 제외하던 누락을 보완했다. MultiPhoto reliability fixture를 추가하고 다른 모드와 recent/capture/flip의 midX/midY를 1pt 허용 오차로 비교한다. Luna xhigh 읽기 전용 리뷰도 coverage 누락을 확인했다.
+- `build/validation/BOTTOM913A/ui-r1.xcresult`: 2 passed / 0 failed / 0 skipped, xcodebuild exit 0. 모드별 하단 좌표 비교 및 MultiPhoto 5개 레이아웃의 설정/센서 메뉴 회귀 통과. iPhone 17 Pro Simulator iOS 26.5.
+- 실기기 iPhone/iPad unavailable로 첨부 기기의 재확인은 대기. 이번 요청은 로컬 수정이며 commit/push/TestFlight 배포는 수행하지 않았다.
+
 ## 2026-09-12 MCSAV91204 — Multi Camera 저장 지연 수정·리팩토링·리뷰
 
 - 최신 iCloud 90907 로그의 동일 저장 흐름은 `multicam_recording_finished`(05:32:20, append drain 0.026 ms) 뒤 `clearscene_final_mix_rendered`(05:32:41, 664,051 frames)까지 약 21초, 6개 Photos 자산 저장 완료까지 추가 약 2초가 걸렸다. writer append 정리가 아니라 10 ms PCM block마다 파일을 쓰는 ClearScene 동반 오디오 생성과 자산별 PhotoKit 트랜잭션이 주 병목이었다.

@@ -656,6 +656,14 @@ struct DualCaptureAppliedVideoConfiguration: Codable, Equatable, Sendable {
 
     var fallbackReason: String? { fallbackReasons.first }
 
+    var hasRequestedFormatMismatch: Bool {
+        [DualCaptureCameraSide.front, .back].contains { side in
+            let resolution = requested.resolution(for: side)
+            return (!resolution.isAutomatic && resolution != applied.resolution(for: side))
+                || abs(requested.frameRate(for: side) - applied.frameRate(for: side)) > 0.1
+        }
+    }
+
     init(
         requested: DualCaptureVideoConfiguration,
         applied: DualCaptureVideoConfiguration,
@@ -3502,6 +3510,11 @@ actor MultiCamCaptureService {
 
     init() {
         session = AVCaptureMultiCamSession()
+        // These outputs feed the movie writers, not just the display.
+        for output in [frontOutput, backOutput] {
+            output.automaticallyConfiguresOutputBufferDimensions = false
+            output.deliversPreviewSizedOutputBuffers = false
+        }
     }
 
     func attachPreviewConnections(
@@ -3677,6 +3690,13 @@ actor MultiCamCaptureService {
         }
         try await requestAuthorization()
         try await checkpoint()
+        guard !isRecording else { throw CaptureError.alreadyRecording }
+        let resumesExistingPreview = session.isRunning
+        defer {
+            // A failed/cancelled warm update must not strand the existing graph.
+            // stop() clears configured when the lifecycle actually ends.
+            if resumesExistingPreview, configured, !session.isRunning { session.startRunning() }
+        }
         let previousRequestedVideoConfiguration = requestedVideoConfiguration
         do {
             if configured,
@@ -3685,6 +3705,13 @@ actor MultiCamCaptureService {
                 throw CaptureError.configurationFailed("카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
             }
             try await checkpoint()
+            // Keep candidate formats out of both native and software previews.
+            // Resume only after the final resource-constrained plan is applied.
+            if session.isRunning {
+                session.stopRunning()
+                frontQueue.sync { }
+                backQueue.sync { }
+            }
             requestedFrontDeviceID = frontDeviceID
             requestedBackDeviceID = backDeviceID
             try configureIfNeeded(
@@ -5442,6 +5469,16 @@ actor MultiCamCaptureService {
         guard !isRecording,
               let front = frontInput?.device,
               let back = backInput?.device else { throw CaptureError.notConfigured }
+        // Format recovery also calls this directly on an already running graph.
+        let resumesPreview = session.isRunning
+        if resumesPreview {
+            session.stopRunning()
+            frontQueue.sync { }
+            backQueue.sync { }
+        }
+        defer {
+            if resumesPreview, configured, !session.isRunning { session.startRunning() }
+        }
         if front === back {
             return try await applySharedDeviceVideoConfiguration(
                 requested,
@@ -5855,6 +5892,8 @@ actor MultiCamCaptureService {
         }
         CameraDiagnostics.shared.record("multicam_video_output_pixel_format", fields: [
             "selected": pixelFormat.map(String.init) ?? "native",
+            "front_preview_sized": String(frontOutput.deliversPreviewSizedOutputBuffers),
+            "back_preview_sized": String(backOutput.deliversPreviewSizedOutputBuffers),
             "front_available": frontPixelFormats.sorted().map(String.init).joined(separator: ","),
             "back_available": backPixelFormats.sorted().map(String.init).joined(separator: ",")
         ])

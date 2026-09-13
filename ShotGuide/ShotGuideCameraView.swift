@@ -262,7 +262,7 @@ struct GuideEditorView: View {
                 safeBottom: proxy.safeAreaInsets.bottom,
                 keyboardHeight: keyboardHeight
             )
-            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession
+            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto
                 ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
                 : CameraUIControlMetrics.bottomControlsHeight
             let sensorMenuMaximumY = min(
@@ -947,7 +947,6 @@ struct GuideEditorView: View {
                         portraitLightingIntensity: Double(camera.settings.portraitLightingIntensity),
                         intensity: camera.lutIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
-                        usesMultiCamPreviewColorContract: false,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
@@ -1242,7 +1241,7 @@ struct GuideEditorView: View {
                             updated.videoResolution = resolution
                             updated.frameRate = selectedRate
                         }
-                        camera.applySettings(updated)
+                        camera.applySettings(updated, retryMultiCamFormat: dual)
                     }
                 }
             },
@@ -1254,7 +1253,7 @@ struct GuideEditorView: View {
                     if dual && multiPane == .front { updated.dualFrontFrameRate = rate }
                     else if dual { updated.dualBackFrameRate = rate }
                     else { updated.frameRate = rate }
-                    camera.applySettings(updated)
+                    camera.applySettings(updated, retryMultiCamFormat: dual)
                 }
             },
             onRotationSelected: { id in

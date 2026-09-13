@@ -2501,9 +2501,12 @@ final class ShotGuideUITests: XCTestCase {
         try XCTSkipUnless(isSimulator)
         var referenceControls: [CGRect]?
         var referenceLensStrip: CGRect?
-        for mode in simulatorDemoModeIDs {
+        for mode in simulatorDemoModeIDs + ["multiPhoto"] {
             app.terminate()
             app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
+            if mode == "multiPhoto" {
+                app.launchArguments += ["-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability"]
+            }
             launchAndAssertSurface()
             dismissDeviceStatusAlertIfNeeded()
             let controls = ["shotguide.camera.recent", "shotguide.capture", "shotguide.camera.flip"]

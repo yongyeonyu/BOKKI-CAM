@@ -62,24 +62,6 @@ struct MultiPhotoPreview: View {
     @State private var previewInstanceID = UUID()
     @State private var repositioningRole: MultiCameraRole?
 
-    static func previewImage(
-        from pixelBuffer: CVPixelBuffer,
-        colorProfile: CameraVideoColorProfile
-    ) -> CIImage {
-        let input = colorProfile.colorContract.input
-        let sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(
-            for: pixelBuffer,
-            profile: colorProfile
-        )
-        var options: [CIImageOption: Any] = [
-            .toneMapHDRtoSDR: input.dynamicRange == .hdr
-        ]
-        if let sourceColorSpace {
-            options[.colorSpace] = sourceColorSpace
-        }
-        return CIImage(cvPixelBuffer: pixelBuffer, options: options)
-    }
-
     init(
         service: MultiPhotoCaptureService,
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
@@ -1085,7 +1067,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.device = device
         view.delegate = self
         view.framebufferOnly = false
-        view.colorPixelFormat = .bgra8Unorm_srgb
+        view.colorPixelFormat = .bgra8Unorm
         if let layer = view.layer as? CAMetalLayer {
             layer.colorspace = colorSpace
             layer.wantsExtendedDynamicRangeContent = false
@@ -1216,7 +1198,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
                 accepted = true
                 if previousProfile != candidate.colorProfile {
                     let input = candidate.colorProfile.colorContract.input
-                    let output = candidate.colorProfile.multiPhotoPreviewColorContract.output
+                    let output = candidate.colorProfile.sdrPreviewColorContract.output
                     colorProfileReport = [
                         "role": role.rawValue,
                         "color_primaries": candidate.colorProfile.colorPrimaries,
@@ -1467,7 +1449,11 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         }
         guard let renderState else { return }
         let frame = renderState.0
-        let colorContract = frame.colorProfile.multiPhotoPreviewColorContract
+        let colorPlan = CameraPreviewDisplayColorPlan.resolve(
+            profile: frame.colorProfile, usesVideoColorProfile: false,
+            supportsExtendedDynamicRangeContent: false
+        )
+        let colorContract = colorPlan.colorContract
         guard let imageContext,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -1483,9 +1469,10 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
             }
             return
         }
-        let textureImage = MultiPhotoPreview.previewImage(
+        let textureImage = CameraPreviewDisplayColorPlan.previewImage(
             from: frame.pixelBuffer,
-            colorProfile: frame.colorProfile
+            profile: frame.colorProfile,
+            toneMapHDRInput: colorPlan.toneMapHDRInput
         )
         // Core Image imports the pixel buffer in canonical image coordinates;
         // only the immutable role-specific display transform remains.
