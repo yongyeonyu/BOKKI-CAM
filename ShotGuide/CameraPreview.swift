@@ -2050,6 +2050,23 @@ struct LUTCameraPreview: UIViewRepresentable {
 }
 
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
+    private struct SegmentationFrame {
+        let source: CIImage
+        let timestamp: CMTime
+        let sequence: UInt64
+        let rotationAngle: CGFloat
+        let mirrored: Bool
+        let colorPlan: CameraPreviewDisplayColorPlan
+        let inputUptime: TimeInterval
+        let maximumAnalysisDimension: CGFloat
+    }
+
+    private struct SegmentationSample {
+        let frame: SegmentationFrame
+        let backgroundMask: CIImage
+        let source: String
+    }
+
     private var portraitLighting: PortraitLightingEffect = .natural
     private var portraitLightingIntensity: Double = 1
     private let lightingStatusLabel = UILabel()
@@ -2068,7 +2085,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private let renderLock = NSLock()
     private let segmentationQueue = DispatchQueue(
         label: "com.taption.shotguide.cinematic-segmentation",
-        qos: .utility
+        qos: .userInitiated
     )
     private let metalView: MTKView
     private let context: CIContext?
@@ -2087,7 +2104,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var regionalLUT: RegionLUTSnapshot?
     private var preparedPersonCubeData: CameraPreparedLUTCube?
     private var preparedBackgroundCubeData: CameraPreparedLUTCube?
-    private var latestBackgroundMask: CIImage?
+    private var latestSegmentationSample: SegmentationSample?
+    private var pendingSegmentationFrame: SegmentationFrame?
     private var latestBackgroundMaskSource = "unavailable"
     private var latestValidDisplayImage: CIImage?
     private var segmentationInFlight = false
@@ -2204,7 +2222,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || self.usesHorizonLevelRotation != usesHorizonLevelRotation
             || self.mirrored != mirrored
         let regionalChanged = self.regionalLUT != regionalLUT
-        let scopeChanged = self.backgroundOnly != backgroundOnly || regionalChanged
+        let scopeChanged = self.backgroundOnly != backgroundOnly
+        let maskRequirementChanged = scopeChanged
+            || (self.regionalLUT?.hasEffect == true) != (regionalLUT?.hasEffect == true)
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
@@ -2213,6 +2233,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let visualConfigurationChanged = itemChanged
             || transformChanged
             || scopeChanged
+            || regionalChanged
             || intensityChanged
             || fillChanged
             || colorProfileChanged
@@ -2238,9 +2259,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
             }
         }
-        if scopeChanged || transformChanged || driverChanged {
+        if maskRequirementChanged || transformChanged || driverChanged || colorProfileChanged {
             segmentationGeneration &+= 1
-            latestBackgroundMask = nil
+            latestSegmentationSample = nil
+            pendingSegmentationFrame = nil
             latestBackgroundMaskSource = "unavailable"
             segmentationInFlight = false
             if transformChanged { latestValidDisplayImage = nil }
@@ -2324,7 +2346,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         sensorDriver = nil
         segmentationGeneration &+= 1
         latestImage = nil
-        latestBackgroundMask = nil
+        latestSegmentationSample = nil
+        pendingSegmentationFrame = nil
         latestBackgroundMaskSource = "unavailable"
         segmentationInFlight = false
         acceptedFrameCount = 0
@@ -2452,7 +2475,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let frameOrientation = sourceDriver.orientationResolutionSnapshot
         if latestOrientation?.orientationEpoch != frameOrientation?.orientationEpoch {
             segmentationGeneration &+= 1
-            latestBackgroundMask = nil
+            latestSegmentationSample = nil
+            pendingSegmentationFrame = nil
             segmentationInFlight = false
         }
         latestOrientation = frameOrientation
@@ -2463,63 +2487,73 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             supportsExtendedDynamicRangeContent: displaySupportsExtendedDynamicRangeContent
         )
         latestDisplayColorPlan = colorPlan
-        latestImage = CameraPreviewDisplayColorPlan.previewImage(
+        let previewImage = CameraPreviewDisplayColorPlan.previewImage(
             from: pixelBuffer,
             profile: latestColorProfile,
             toneMapHDRInput: colorPlan.toneMapHDRInput
         )
+        latestImage = previewImage
         latestImageUptime = now
         let requiresRegionalMask = regionalLUT?.hasEffect == true
-        let shouldSegment = (backgroundOnly || requiresRegionalMask)
-            && acceptedFrameCount % cadence.segmentationSampleStride == 1
-            && !segmentationInFlight
-        let segmentationSource = shouldSegment ? latestImage : nil
-        let segmentationDepth = shouldSegment
-            ? sourceDriver.currentDepthFrame(
-                matching: timestamp
-              )?.pixelBuffer
-            : nil
-        let segmentationRotation = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? self.rotationAngle
-        let segmentationMirrored = latestOrientation?.mirror ?? self.mirrored
+        let requiresMask = backgroundOnly || requiresRegionalMask
+        let segmentationFrame = SegmentationFrame(
+            source: previewImage,
+            timestamp: timestamp,
+            sequence: UInt64(acceptedFrameCount),
+            rotationAngle: frameOrientation.map { CGFloat($0.previewRotationDegrees) } ?? rotationAngle,
+            mirrored: frameOrientation?.mirror ?? mirrored,
+            colorPlan: colorPlan,
+            inputUptime: now,
+            maximumAnalysisDimension: cadence.maximumSegmentationDimension
+        )
         let segmentationGeneration = self.segmentationGeneration
-        if shouldSegment { segmentationInFlight = true }
+        var segmentationFrameToSchedule: SegmentationFrame?
+        var changedMaskSource: String?
+        if requiresMask {
+            let depth = sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer
+            if let depth,
+               let sample = Self.depthSegmentationSample(
+                   frame: segmentationFrame,
+                   normalizedDepth: depth
+               ) {
+                if (latestSegmentationSample?.frame.sequence ?? 0) <= sample.frame.sequence {
+                    if latestBackgroundMaskSource != sample.source {
+                        changedMaskSource = sample.source
+                    }
+                    latestSegmentationSample = sample
+                    latestBackgroundMaskSource = sample.source
+                    pendingSegmentationFrame = nil
+                }
+            } else if cadence.samplesSegmentation(frameIndex: acceptedFrameCount) {
+                if segmentationInFlight {
+                    pendingSegmentationFrame = segmentationFrame
+                } else {
+                    segmentationInFlight = true
+                    segmentationFrameToSchedule = segmentationFrame
+                }
+            }
+        }
+        let requestsDisplay: Bool
         if renderInFlight {
             droppedFrameCount += 1
             redrawAfterFlight = true
-            renderLock.unlock()
-            scheduleSegmentation(
-                source: segmentationSource,
-                normalizedDepth: segmentationDepth,
-                rotationAngle: segmentationRotation,
-                mirrored: segmentationMirrored,
-                generation: segmentationGeneration
-            )
-            recordHeartbeatIfNeeded()
-            return
-        }
-        guard !displayRequestPending else {
+            requestsDisplay = false
+        } else if displayRequestPending {
             droppedFrameCount += 1
-            renderLock.unlock()
-            scheduleSegmentation(
-                source: segmentationSource,
-                normalizedDepth: segmentationDepth,
-                rotationAngle: segmentationRotation,
-                mirrored: segmentationMirrored,
-                generation: segmentationGeneration
-            )
-            recordHeartbeatIfNeeded()
-            return
+            requestsDisplay = false
+        } else {
+            displayRequestPending = true
+            requestsDisplay = true
         }
-        displayRequestPending = true
         renderLock.unlock()
-        scheduleSegmentation(
-            source: segmentationSource,
-            normalizedDepth: segmentationDepth,
-            rotationAngle: segmentationRotation,
-            mirrored: segmentationMirrored,
-            generation: segmentationGeneration
-        )
+        if let changedMaskSource {
+            CameraDiagnostics.shared.record("lut_preview_background_mask_source", fields: [
+                "source": changedMaskSource
+            ])
+        }
+        scheduleSegmentation(frame: segmentationFrameToSchedule, generation: segmentationGeneration)
         recordHeartbeatIfNeeded()
+        guard requestsDisplay else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.renderLock.lock()
@@ -2541,21 +2575,25 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         renderInFlight = true
-        let source = latestImage
         let item = item
         let preparedCubeData = preparedCubeData
         let regionalLUT = regionalLUT
         let preparedPersonCubeData = preparedPersonCubeData
         let preparedBackgroundCubeData = preparedBackgroundCubeData
         let intensity = intensity
-        let rotationAngle = latestOrientation.map { CGFloat($0.previewRotationDegrees) } ?? self.rotationAngle
-        let mirrored = latestOrientation?.mirror ?? self.mirrored
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
-        let backgroundMask = latestBackgroundMask
+        let requiresMask = backgroundOnly || regionalLUT?.hasEffect == true
+        let segmentationSample = requiresMask ? latestSegmentationSample : nil
+        let source = segmentationSample?.frame.source ?? latestImage
+        let rotationAngle = segmentationSample?.frame.rotationAngle
+            ?? latestOrientation.map { CGFloat($0.previewRotationDegrees) }
+            ?? self.rotationAngle
+        let mirrored = segmentationSample?.frame.mirrored ?? latestOrientation?.mirror ?? self.mirrored
+        let backgroundMask = segmentationSample?.backgroundMask
         let previousValidDisplayImage = latestValidDisplayImage
-        let sourceInputUptime = latestImageUptime
-        let colorPlan = latestDisplayColorPlan
+        let sourceInputUptime = segmentationSample?.frame.inputUptime ?? latestImageUptime
+        let colorPlan = segmentationSample?.frame.colorPlan ?? latestDisplayColorPlan
         let colorContract = colorPlan.colorContract
         inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
@@ -2701,60 +2739,105 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     private func scheduleSegmentation(
-        source: CIImage?,
-        normalizedDepth: CVPixelBuffer?,
-        rotationAngle: CGFloat,
-        mirrored: Bool,
+        frame: SegmentationFrame?,
         generation: UInt64
     ) {
-        guard let source else { return }
+        guard let frame else { return }
         segmentationQueue.async { [weak self] in
             guard let self else { return }
             let oriented = Self.orientedImage(
-                source,
-                rotationAngle: rotationAngle,
-                mirrored: mirrored
+                frame.source,
+                rotationAngle: frame.rotationAngle,
+                mirrored: frame.mirrored
             )
-            let depthMask = normalizedDepth.flatMap {
-                let orientedDepth = Self.orientedImage(
-                    CIImage(cvPixelBuffer: $0),
-                    rotationAngle: rotationAngle,
-                    mirrored: mirrored
-                )
-                return CinematicBackgroundLUTRenderer.depthBackgroundMask(
-                    orientedDepth,
-                    threshold: 0.5,
-                    isDisparity: false,
-                    to: oriented.extent
-                )
+            let analysisImage = Self.segmentationInputImage(
+                oriented,
+                maximumDimension: frame.maximumAnalysisDimension
+            )
+            let mask = CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                for: analysisImage,
+                quality: .fast
+            ).map {
+                CinematicBackgroundLUTRenderer.normalizedMask($0, to: oriented.extent)
             }
-            let visionMask = depthMask == nil
-                ? CinematicBackgroundLUTRenderer.visionBackgroundMask(
-                    for: oriented,
-                    quality: .fast
-                )
-                : nil
-            let mask = depthMask ?? visionMask
-            let maskSource = depthMask != nil
-                ? "avdepthdata_preview"
-                : visionMask != nil ? "vision_person_segmentation" : "unavailable"
+            var nextFrame: SegmentationFrame?
+            var didPublish = false
+            var sourceChanged = false
             self.renderLock.lock()
             guard self.segmentationGeneration == generation,
                   self.backgroundOnly || self.regionalLUT?.hasEffect == true else {
                 self.renderLock.unlock()
                 return
             }
-            let sourceChanged = self.latestBackgroundMaskSource != maskSource
-            self.latestBackgroundMask = mask
-            self.latestBackgroundMaskSource = maskSource
-            self.segmentationInFlight = false
+            if let mask,
+               (self.latestSegmentationSample?.frame.sequence ?? 0) <= frame.sequence {
+                let sample = SegmentationSample(
+                    frame: frame,
+                    backgroundMask: mask,
+                    source: "vision_person_segmentation"
+                )
+                sourceChanged = self.latestBackgroundMaskSource != sample.source
+                self.latestSegmentationSample = sample
+                self.latestBackgroundMaskSource = sample.source
+                didPublish = true
+            }
+            if let pending = self.pendingSegmentationFrame,
+               pending.sequence > frame.sequence,
+               pending.sequence > (self.latestSegmentationSample?.frame.sequence ?? 0) {
+                nextFrame = pending
+            }
+            self.pendingSegmentationFrame = nil
+            self.segmentationInFlight = nextFrame != nil
             self.renderLock.unlock()
             if sourceChanged {
                 CameraDiagnostics.shared.record("lut_preview_background_mask_source", fields: [
-                    "source": maskSource
+                    "source": "vision_person_segmentation"
                 ])
             }
+            if didPublish {
+                DispatchQueue.main.async { [weak self] in
+                    self?.metalView.setNeedsDisplay()
+                }
+            }
+            self.scheduleSegmentation(frame: nextFrame, generation: generation)
         }
+    }
+
+    private static func depthSegmentationSample(
+        frame: SegmentationFrame,
+        normalizedDepth: CVPixelBuffer
+    ) -> SegmentationSample? {
+        let oriented = orientedImage(
+            frame.source,
+            rotationAngle: frame.rotationAngle,
+            mirrored: frame.mirrored
+        )
+        let orientedDepth = orientedImage(
+            CIImage(cvPixelBuffer: normalizedDepth),
+            rotationAngle: frame.rotationAngle,
+            mirrored: frame.mirrored
+        )
+        guard let mask = CinematicBackgroundLUTRenderer.depthBackgroundMask(
+            orientedDepth,
+            threshold: 0.5,
+            isDisparity: false,
+            to: oriented.extent
+        ) else { return nil }
+        return SegmentationSample(
+            frame: frame,
+            backgroundMask: mask,
+            source: "avdepthdata_preview"
+        )
+    }
+
+    static func segmentationInputImage(
+        _ image: CIImage,
+        maximumDimension: CGFloat
+    ) -> CIImage {
+        let largestDimension = max(image.extent.width, image.extent.height)
+        guard largestDimension > maximumDimension, maximumDimension > 0 else { return image }
+        let scale = maximumDimension / largestDimension
+        return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
     }
 
     static func orientedImage(

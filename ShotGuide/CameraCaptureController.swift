@@ -1093,6 +1093,8 @@ final class CameraCaptureController: ObservableObject {
     private let locationService = CameraLocationService()
     private let rideHeartRateProvider = RideHeartRateProviderFactory.make()
     private var startupTask: Task<Void, Never>?
+    private var horizonLockPreflightTask: Task<Void, Never>?
+    private var horizonLockPreflightGeneration: UInt64 = 0
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var captureTaskGeneration: UInt64 = 0
@@ -2112,6 +2114,7 @@ final class CameraCaptureController: ObservableObject {
 
     func suspendForBackground() {
         cancelPriorityProcessing()
+        invalidateHorizonLockPreflight()
         guard isLifecycleActive else { return }
         if isRecording || recordingFinalizeTask != nil {
             beginRecordingFinalizationBackgroundTask()
@@ -2175,6 +2178,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func stop() {
+        invalidateHorizonLockPreflight()
         if isRecording || recordingFinalizeTask != nil {
             beginRecordingFinalizationBackgroundTask()
         }
@@ -2409,6 +2413,7 @@ final class CameraCaptureController: ObservableObject {
 
     func setMode(_ mode: CameraMode) {
         let resolvedMode = mode == .dualCapture ? multiCameraLayout.engineMode : mode
+        invalidateHorizonLockPreflight()
         if isBusy || isModeTransitioning,
            !isRecording,
            !isPanoramaCapturing,
@@ -2467,27 +2472,69 @@ final class CameraCaptureController: ObservableObject {
                 dualAspectPreviewConfiguration = configuration
             }
         }
-        applySettings(updated, requiresReconfiguration: true)
+        applySettings(updated)
         audioWaveformMeter.reset()
     }
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
+        invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
-            Task { [weak self] in
+            let generation = horizonLockPreflightGeneration
+            horizonLockPreflightTask = Task { [weak self] in
+                defer {
+                    if let self, self.horizonLockPreflightGeneration == generation {
+                        self.horizonLockPreflightTask = nil
+                    }
+                }
                 guard let self else { return }
                 let support = await captureService.horizonLockSupport(for: updated)
-                guard settings == previous, !isRecording else { return }
-                guard support.isSupported else {
-                    publishError(CaptureError.captureFailed(support.reason ?? "Horizon Lock unavailable"))
-                    return
+                guard !Task.isCancelled,
+                      horizonLockPreflightGeneration == generation,
+                      settings == previous,
+                      !isRecording else { return }
+                if support.isSupported {
+                    if !previous.horizonLockMode.isEnabled
+                        || UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") == nil {
+                        let unlockedFrameRate = previous.mode.requiresVideoRecording
+                            ? previous.frameRate
+                            : updated.frameRate
+                        if unlockedFrameRate.isFinite, unlockedFrameRate > 0 {
+                            UserDefaults.standard.set(
+                                unlockedFrameRate,
+                                forKey: "camera.video.horizonUnlockedFrameRate"
+                            )
+                        }
+                    }
+                    var resolved = updated
+                    resolved.frameRate = support.frameRate
+                    CameraDiagnostics.shared.record("horizon_lock_preflight_supported", fields: [
+                        "generation": String(generation),
+                        "frame_rate": String(support.frameRate)
+                    ])
+                    applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
+                } else {
+                    let storedRate = UserDefaults.standard.object(
+                        forKey: "camera.video.horizonUnlockedFrameRate"
+                    ) as? Double
+                    let restoredRate = storedRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                        ?? (updated.frameRate.isFinite && updated.frameRate > 0 ? updated.frameRate : nil)
+                    let resolved = Self.settingsAfterHorizonLockFailure(
+                        updated,
+                        unlockedFrameRate: restoredRate
+                    )
+                    let reason = support.reason ?? "Horizon Lock unavailable"
+                    CameraDiagnostics.shared.record("horizon_lock_preflight_disabled", fields: [
+                        "generation": String(generation),
+                        "reason": reason,
+                        "restored_frame_rate": String(resolved.frameRate),
+                        "mode": resolved.mode.rawValue
+                    ])
+                    applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
+                    publishDiagnosticsStatus(
+                        "Horizon Lock was disabled: " + reason + " Video is ready."
+                    )
                 }
-                if !previous.horizonLockMode.isEnabled {
-                    UserDefaults.standard.set(previous.frameRate, forKey: "camera.video.horizonUnlockedFrameRate")
-                }
-                var resolved = updated
-                resolved.frameRate = support.frameRate
-                applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
             }
         } else {
             var resolved = updated
@@ -2497,6 +2544,24 @@ final class CameraCaptureController: ObservableObject {
             }
             applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
+    }
+
+    nonisolated static func settingsAfterHorizonLockFailure(
+        _ settings: ShotGuideCaptureSettings,
+        unlockedFrameRate: Double?
+    ) -> ShotGuideCaptureSettings {
+        var resolved = settings
+        resolved.horizonLockMode = .off
+        if let unlockedFrameRate, unlockedFrameRate.isFinite, unlockedFrameRate > 0 {
+            resolved.frameRate = unlockedFrameRate
+        }
+        return resolved
+    }
+
+    private func invalidateHorizonLockPreflight() {
+        horizonLockPreflightGeneration &+= 1
+        horizonLockPreflightTask?.cancel()
+        horizonLockPreflightTask = nil
     }
 
     private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
@@ -5823,14 +5888,20 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         if settings.mode == .video, settings.horizonLockMode.isEnabled {
+            invalidateHorizonLockPreflight()
             await resetAllCaptureResources(reason: "horizon_lock_start_failed")
             guard isLifecycleActive, lifecycleGeneration == generation else { return }
-            settings.horizonLockMode = .off
-            if let previousRate = UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") as? Double {
-                settings.frameRate = previousRate
-            }
+            let storedRate = UserDefaults.standard.object(
+                forKey: "camera.video.horizonUnlockedFrameRate"
+            ) as? Double
+            settings = Self.settingsAfterHorizonLockFailure(
+                settings,
+                unlockedFrameRate: storedRate
+            )
             Self.saveSettings(settings)
-            publishError(error)
+            publishDiagnosticsStatus(
+                "Horizon Lock was disabled: " + error.localizedDescription + " Video is ready."
+            )
             CameraDiagnostics.shared.record(error: error, event: "horizon_lock_start_failed_video_preserved")
             startupTask = nil
             isBusy = false
@@ -5937,6 +6008,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
+        invalidateHorizonLockPreflight()
         let updated = updated.enforcingAudioPolicy()
         guard !(isBusy && requiresReconfiguration) else { return }
         let previousSettings = settings
@@ -9906,6 +9978,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func recoverCameraGraphToPhoto(after error: Error, source: String) {
+        // A pending Horizon Lock probe may have captured the same photo settings
+        // used by recovery. Invalidate it before any recovery guard so it cannot
+        // re-apply Video after the graph has fallen back to Photo.
+        invalidateHorizonLockPreflight()
         guard isLifecycleActive, !isRecording else { return }
         guard !isGraphRecoveryInProgress else {
             CameraDiagnostics.shared.record("camera_graph_recovery_coalesced", fields: [

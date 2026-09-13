@@ -50,6 +50,17 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(phone.multiCameraBarTop, 147)
         XCTAssertLessThan(phone.previewTop, phone.bottomControlsTop)
 
+        let multiCamera = CameraUILayoutSnapshot(
+            size: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            bottomControlsHeight: 152
+        )
+        XCTAssertEqual(
+            multiCamera.bottomControlsTop - phone.bottomControlsTop,
+            CameraUIControlMetrics.bottomControlsHeight - 152
+        )
+
         let compact = CameraUILayoutSnapshot(
             size: CGSize(width: 852, height: 393),
             safeTop: 0,

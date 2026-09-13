@@ -47,6 +47,53 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CaptureGraphDescriptor.forSettings(settings).videoDataOutput)
     }
 
+    func testVIDEN914A1HorizonFailureKeepsVideoAndRestoresUnlockedFrameRate() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .lock360
+        settings.frameRate = 60
+
+        let resolved = CameraCaptureController.settingsAfterHorizonLockFailure(
+            settings,
+            unlockedFrameRate: 30
+        )
+
+        XCTAssertEqual(resolved.mode, .video)
+        XCTAssertEqual(resolved.horizonLockMode, .off)
+        XCTAssertEqual(resolved.frameRate, 30)
+    }
+
+    func testVIDEN914A1HorizonFailurePreservesRequestedFrameRateWithoutStoredValue() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .level15
+        settings.frameRate = 60
+
+        let resolved = CameraCaptureController.settingsAfterHorizonLockFailure(
+            settings,
+            unlockedFrameRate: nil
+        )
+
+        XCTAssertEqual(resolved.mode, .video)
+        XCTAssertEqual(resolved.horizonLockMode, .off)
+        XCTAssertEqual(resolved.frameRate, 60)
+    }
+
+    func testVIDEN914A1PersistedHorizonLockDoesNotBlockVideoModeSelection() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        settings.horizonLockMode = .lock360
+
+        let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
+            .video,
+            from: settings.contractSettings
+        )
+        settings.applyModeSelection(selection)
+
+        XCTAssertEqual(settings.mode, .video)
+        XCTAssertEqual(settings.horizonLockMode, .lock360)
+    }
+
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
         var preference = RegionalLUTPreference()
         preference.personIdentifier = "cool"
@@ -962,10 +1009,18 @@ final class CameraFeatureModelsTests: XCTestCase {
         let normalSize = nominal.drawableSize(bounds: bounds, scale: 3)
         XCTAssertLessThan(hotSize.width * hotSize.height * serious.maximumFramesPerSecond,
                           normalSize.width * normalSize.height * nominal.maximumFramesPerSecond)
-        XCTAssertLessThanOrEqual(serious.maximumFramesPerSecond / Double(serious.segmentationSampleStride), 1)
+        XCTAssertEqual(nominal.segmentationSampleStride, 1)
+        XCTAssertEqual(lowPower.segmentationSampleStride, 1)
+        XCTAssertEqual(fair.segmentationSampleStride, 1)
+        XCTAssertEqual(serious.segmentationSampleStride, 1)
+        XCTAssertEqual(critical.segmentationSampleStride, 1)
+        XCTAssertTrue(nominal.samplesSegmentation(frameIndex: 1))
+        XCTAssertTrue(nominal.samplesSegmentation(frameIndex: 2))
+        XCTAssertFalse(nominal.samplesSegmentation(frameIndex: 0))
+        XCTAssertLessThan(serious.maximumSegmentationDimension, nominal.maximumSegmentationDimension)
+        XCTAssertLessThan(critical.maximumSegmentationDimension, serious.maximumSegmentationDimension)
 
         XCTAssertGreaterThan(critical.analysisSampleStride, nominal.analysisSampleStride)
-        XCTAssertGreaterThan(critical.segmentationSampleStride, nominal.segmentationSampleStride)
         var nextEligibleUptime: TimeInterval?
         XCTAssertTrue(nominal.acceptsFrame(
             at: 10,

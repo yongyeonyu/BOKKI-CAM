@@ -75,7 +75,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var keyboardHeight: CGFloat = 0
     @State private var uiScreenInstanceID = UUID()
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
-    @State private var portraitControlsCanvasSize: CGSize?
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var multiPhotoRoleOrder = CameraCaptureController.multiPhotoProductionRoles
@@ -261,27 +260,28 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var cameraSurface: some View {
         GeometryReader { proxy in
             let portraitLayout = proxy.size.height >= proxy.size.width
-            let controlsCanvasSize = portraitControlsCanvasSize ?? CGSize(
+            let controlsCanvasSize = CGSize(
                 width: min(proxy.size.width, proxy.size.height),
                 height: max(proxy.size.width, proxy.size.height)
             )
             let safeTop = proxy.safeAreaInsets.top
             let safeLeading = proxy.safeAreaInsets.leading
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
+            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto
+                ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
+                : CameraUIControlMetrics.bottomControlsHeight
             let cameraLayout = CameraUILayoutSnapshot(
                 size: controlsCanvasSize,
                 safeTop: safeTop,
                 safeBottom: proxy.safeAreaInsets.bottom,
-                keyboardHeight: keyboardHeight
+                keyboardHeight: camera.settings.mode == .creator && creatorPromptEditing
+                    ? keyboardHeight
+                    : 0,
+                bottomControlsHeight: activeBottomControlsHeight
             )
-            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto
-                ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
-                : CameraUIControlMetrics.bottomControlsHeight
             let sensorMenuMaximumY = min(
                 proxy.size.height,
                 cameraLayout.bottomControlsTop
-                    + CameraUIControlMetrics.bottomControlsHeight
-                    - activeBottomControlsHeight
                     + CameraUIControlMetrics.bottomControlsVerticalOffset
                     - 4
             )
@@ -568,14 +568,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
                         onSelectRideHUDStyle: setRideHUDStyle,
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
-                        onToggleRideHUDEditing: {
-                            guard camera.settings.rideHUDEnabled else { return }
-                            if isRideHUDEditing {
-                                endRideHUDEditing()
-                            } else {
-                                beginRideHUDEditing()
-                            }
-                        },
+                        onBeginRideHUDEditing: beginRideHUDEditing,
+                        onEndRideHUDEditing: endRideHUDEditing,
                         onSetRideHUDOpacity: setRideHUDOpacity,
                         onPromptEdit: {
                             guard camera.settings.mode == .creator, !camera.isRecording else { return }
@@ -945,11 +939,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .environment(\.sensorPreviewMenuMaximumY, sensorMenuMaximumY)
             .environment(\.sensorPreviewMenuMinimumY, cameraLayout.previewTop + 4)
             .onAppear {
-                if portraitControlsCanvasSize == nil {
-                    portraitControlsCanvasSize = portraitLayout
-                        ? proxy.size
-                        : CGSize(width: proxy.size.height, height: proxy.size.width)
-                }
                 recordCameraViewport(proxy, reason: "appear")
             }
             .onChange(of: proxy.size) { _, _ in
@@ -1148,13 +1137,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let selectedSensorID = multiPane.map { $0 == .front ? camera.settings.dualFrontLensID : camera.settings.dualBackLensID } ?? selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
         let portrait = pane.map { $0 == .vertical } ?? (Int((multiPane.map { camera.dualPaneRotationAngle(for: $0) } ?? camera.previewRotationAngle(for: role)).rounded()) % 180 != 0)
         let options = multiPane.map { $0 == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions } ?? sensorVideoOptions(for: role, pane: pane)
-        let appliedSide: DualCaptureCameraSide = multiPane == .front ? .front : .back
         let videoResolution = pane.map { camera.dualAspectPreviewConfiguration.resolution(for: $0) }
-            ?? (dual ? (camera.appliedDualVideoConfiguration?.applied.resolution(for: appliedSide)
-                ?? (multiPane == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution)) : camera.settings.videoResolution)
+            ?? (dual
+                ? (multiPane == .front
+                    ? camera.settings.dualFrontVideoResolution
+                    : camera.settings.dualBackVideoResolution)
+                : camera.settings.videoResolution)
         let frameRate = pane.map { camera.dualAspectPreviewConfiguration.frameRate(for: $0) }
-            ?? (dual ? (camera.appliedDualVideoConfiguration?.applied.frameRate(for: appliedSide)
-                ?? (multiPane == .front ? camera.settings.dualFrontFrameRate : camera.settings.dualBackFrameRate)) : camera.settings.frameRate)
+            ?? (dual
+                ? (multiPane == .front
+                    ? camera.settings.dualFrontFrameRate
+                    : camera.settings.dualBackFrameRate)
+                : camera.settings.frameRate)
         let photoResolution = multiPhoto ? camera.multiPhotoResolution(for: role) : camera.settings.photoResolution
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
         let resolutionGroups = Dictionary(grouping: options) { option in
@@ -1241,6 +1235,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             updated.videoResolution = resolution
                             updated.frameRate = selectedRate
                         }
+                        if dual {
+                            updated.videoPerformancePolicy = .resolutionAndFrameRatePriority
+                        }
                         camera.applySettings(updated, retryMultiCamFormat: dual)
                     }
                 }
@@ -1253,6 +1250,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     if dual && multiPane == .front { updated.dualFrontFrameRate = rate }
                     else if dual { updated.dualBackFrameRate = rate }
                     else { updated.frameRate = rate }
+                    if dual {
+                        updated.videoPerformancePolicy = .resolutionAndFrameRatePriority
+                    }
                     camera.applySettings(updated, retryMultiCamFormat: dual)
                 }
             },
@@ -1619,6 +1619,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             creatorPromptEditing = false
             creatorEditorFocused = false
         }
+        if newMode != .dualCapture && newMode != .dualAspect {
+            endRideHUDEditing()
+        }
         recordCameraScreenEvent("camera_ui_mode_changed", fields: [
             "old_mode": oldMode.rawValue,
             "new_mode": newMode.rawValue
@@ -1939,7 +1942,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func beginRideHUDEditing() {
-        guard !isRideHUDEditing else { return }
+        guard !isRideHUDEditing,
+              !camera.isRecording,
+              camera.settings.mode == .dualCapture || camera.settings.mode == .dualAspect else { return }
+        if !camera.settings.rideHUDEnabled {
+            var updated = camera.settings
+            updated.rideHUDEnabled = true
+            camera.applySettings(updated)
+        }
         isRideHUDEditing = true
         CameraDiagnostics.shared.record("ride_hud_editing_changed", fields: [
             "state": "entered"
@@ -2641,7 +2651,8 @@ private struct DualPreviewLayoutBar: View {
     let onToggleRideHUD: () -> Void
     let onSelectRideHUDStyle: (RideHUDStyle) -> Void
     let onToggleRideHUDDerivedOutput: () -> Void
-    let onToggleRideHUDEditing: () -> Void
+    let onBeginRideHUDEditing: () -> Void
+    let onEndRideHUDEditing: () -> Void
     let onSetRideHUDOpacity: (Double) -> Void
     let onPromptEdit: () -> Void
     let onPromptOpenTextFile: () -> Void
@@ -2792,13 +2803,14 @@ private struct DualPreviewLayoutBar: View {
                     systemImage: rideHUDEnabled ? "map.fill" : "map"
                 )
             }
-            Button(action: toggleRideHUDEditingAndDismiss) {
+            .disabled(isRecording || isRideHUDEditing)
+            Button(action: performRideHUDEditingAction) {
                 Label(
                     isRideHUDEditing ? "Done Editing HUD" : "Edit HUD",
                     systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
                 )
             }
-            .disabled(!rideHUDEnabled || isRecording)
+            .disabled(isRecording)
             if rideHUDEnabled {
                 Section("HUD Style") {
                     ForEach(RideHUDStyle.allCases, id: \.self) { style in
@@ -2874,8 +2886,12 @@ private struct DualPreviewLayoutBar: View {
         isRideHUDMenuPresented = false
     }
 
-    private func toggleRideHUDEditingAndDismiss() {
-        onToggleRideHUDEditing()
+    private func performRideHUDEditingAction() {
+        if isRideHUDEditing {
+            onEndRideHUDEditing()
+        } else {
+            onBeginRideHUDEditing()
+        }
         isRideHUDMenuPresented = false
     }
 

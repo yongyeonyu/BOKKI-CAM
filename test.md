@@ -1169,3 +1169,9 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 최종 ASC build **71bfe8b2-ecef-4b76-8273-b619b9d6cc50 / 90909 / VALID**. `ShotGuide Internal` 추가 **204**, 그룹 API는 **82개 빌드 중 90909 포함**, 테스터 API **1명 / INSTALLED**. 근거는 `asc-build-90909.json`, `asc-association-90909.json`, `asc-group-builds-90909.json`, `asc-testers-90909.json`.
 - Chrome 브라우저 readback 완료: ShotGuide Internal **1명의 테스터·82개의 빌드**, 빌드 행 **1.0.0 (90909) / 테스트 중 / 90일 후 만료**를 실제 화면에서 확인했다. 테스터 탭의 1명 행과 기기 표시도 실제 화면에서 확인했으며, 설치 버전은 **90908**이다. 따라서 90909 TestFlight-client 설치/실행은 완료로 표시하지 않는다.
 - 최종 자동 검증 합계: **252건 중 250 성공·2 skip·실패 0**. 남은 실기기 게이트: 동일 장면 색감/화질, 저장 지연, Photos 권한·디스크 실패 복구/중복, 잠금 중 유휴 합성/중단 재개, 600초·동일 조건5회·발열, iPad, 90909 client 설치/실행. `temp.md`에서 유지한다.
+## 2026-09-14 CRRES914A1 — Creator 해상도 선택·전체 화면 레이아웃
+
+- Creator/MultiCam의 실제 152pt 하단 컨트롤 높이를 레이아웃 계산에 반영해 카메라·프롬프트 캔버스가 하단 컨트롤 직전까지 채워지도록 수정했다. 키보드 높이는 Creator 프롬프트 편집 중에만 적용한다.
+- 센서 메뉴는 사용자가 요청한 해상도/FPS를 선택값으로 유지하고, 하드웨어 협상 결과가 다르면 상단에 `요청 → 적용`으로 표시한다. 명시적 선택 시 해상도·프레임 우선 정책으로 재구성한다.
+- Simulator UI 2건(해상도 선택 유지, Creator 하단 여백) 0 실패, CameraUI 레이아웃 단위 테스트 1건 0 실패, 기존 최대 FPS 선택 회귀 1건 0 실패. `git diff --check` 통과.
+- iPhone 14 Pro가 unavailable이므로 실센서 요청→적용 결과와 저장 파일 픽셀 해상도 readback은 미완료이며 기존 통합 실기기 검증 큐에서 확인한다. 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않았다.

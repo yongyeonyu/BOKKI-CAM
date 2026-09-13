@@ -588,9 +588,7 @@ struct CameraControlsView: View {
 
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
         let title = side == .front ? "Front" : "Rear"
-        let resolution = appliedDualResolution(for: side) ?? dualResolution(for: side)
-        let rate = appliedDualFrameRate(for: side) ?? dualFrameRate(for: side)
-        return "\(title) \(videoResolutionLabel(resolution)) · \(Int(rate))"
+        return "\(title) \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side))"
     }
 
     private var exposureStatus: some View {

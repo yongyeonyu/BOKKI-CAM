@@ -43,6 +43,30 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testVIDEN914A1UnsupportedPersistedHorizonLockStillEntersVideo() throws {
+        try XCTSkipUnless(isSimulator, "Simulator provides the unsupported Device Motion fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode", "cinematic",
+            "-camera.video.horizonLockMode", "360_lock"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertEqual(modePicker.value as? String, "cinematic")
+        let video = app.buttons["shotguide.camera.mode.video"]
+        XCTAssertTrue(video.waitForExistence(timeout: 5))
+        XCTAssertTrue(video.isHittable)
+        video.tap()
+
+        XCTAssertEqual(waitForValueChange(in: modePicker, from: "cinematic", timeout: 10), "video")
+        XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
+        keepScreenshot("VIDEN914A1-video-entry-after-horizon-fallback")
+    }
+
     func testMICEN913A1EnhancedMicrophoneMenuIsVideoOnly() throws {
         try XCTSkipUnless(isSimulator, "Menu rendering fixture; not physical microphone evidence")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "video",
@@ -251,6 +275,42 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.backgroundColor"].exists)
         keepScreenshot("CRPMT913A1-creator-prompt-menu")
+    }
+
+    func testCRRES914A1CreatorResolutionSelectionKeepsRequestedFormat() throws {
+        try XCTSkipUnless(isSimulator, "Creator format menu fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestVideoFormatMenus",
+            "-ShotGuideInitialMode",
+            "creator"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let front = app.buttons["shotguide.sensorMenu.front"]
+        XCTAssertTrue(front.waitForExistence(timeout: 10))
+        let sensorMenus = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+        ).allElementsBoundByIndex
+        guard let back = sensorMenus.first(where: { $0.identifier != front.identifier }) else {
+            XCTFail("Creator rear sensor menu is missing")
+            return
+        }
+
+        back.tap()
+        app.buttons["\(back.identifier).resolution"].tap()
+        let fourK = app.buttons["\(back.identifier).resolution.3840x2160"]
+        XCTAssertTrue(fourK.waitForExistence(timeout: 5))
+        fourK.tap()
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "3840"), object: back
+        )], timeout: 10), .completed)
+        let summary = app.descendants(matching: .any)["camera.dual.video.format.summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(summary.label.contains("3840"), summary.label)
+        keepScreenshot("CRRES914A1-creator-resolution-selection")
     }
 
     func testALLNEW0908TimeLapseIntervalInSensorMenu() throws {
@@ -1281,6 +1341,85 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("GPSPOP0908-downward-menu")
     }
 
+    func testHUDED914A1EditHUDFromOffEnablesHUD() throws {
+        try XCTSkipUnless(isSimulator, "HUD edit command fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-camera.multicam.layout", "portraitOnTop"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(hudMenu.waitForExistence(timeout: 10))
+        hudMenu.tap()
+        let turnOff = app.buttons["Turn GPS HUD Off"]
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+        XCTAssertTrue(turnOff.isHittable)
+        turnOff.tap()
+
+        hudMenu.tap()
+        let editHUD = app.buttons["Edit HUD"]
+        XCTAssertTrue(editHUD.waitForExistence(timeout: 5))
+        XCTAssertTrue(editHUD.isHittable)
+        XCTAssertTrue(editHUD.isEnabled, "Edit HUD must remain available while HUD is Off")
+        editHUD.tap()
+
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
+            .firstMatch
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+        hudMenu.tap()
+        XCTAssertTrue(app.buttons["Turn GPS HUD Off"].waitForExistence(timeout: 5))
+        let doneEditing = app.buttons["Done Editing HUD"]
+        XCTAssertTrue(doneEditing.waitForExistence(timeout: 5))
+        XCTAssertTrue(doneEditing.isHittable)
+        doneEditing.tap()
+        XCTAssertFalse(deselect.waitForExistence(timeout: 3))
+    }
+
+    func testHUDED914A1SpeedometerEditAndDone() throws {
+        try XCTSkipUnless(isSimulator, "HUD speedometer edit fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-camera.multicam.layout", "portraitOnTop"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(hudMenu.waitForExistence(timeout: 10))
+        hudMenu.tap()
+        let speedometer = app.buttons["Speedometer"]
+        XCTAssertTrue(speedometer.waitForExistence(timeout: 5))
+        XCTAssertTrue(speedometer.isHittable)
+        speedometer.tap()
+
+        hudMenu.tap()
+        let editHUD = app.buttons["Edit HUD"]
+        XCTAssertTrue(editHUD.waitForExistence(timeout: 5))
+        XCTAssertTrue(editHUD.isHittable)
+        editHUD.tap()
+
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
+            .firstMatch
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+        let speedHUD = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud")
+            .firstMatch
+        XCTAssertTrue(speedHUD.exists)
+
+        hudMenu.tap()
+        let doneEditing = app.buttons["Done Editing HUD"]
+        XCTAssertTrue(doneEditing.waitForExistence(timeout: 5))
+        XCTAssertTrue(doneEditing.isHittable)
+        doneEditing.tap()
+        XCTAssertFalse(deselect.waitForExistence(timeout: 3))
+    }
+
     func testRideDashboardHUDPreviewShowsSelectedTelemetryLayout() throws {
         try XCTSkipUnless(isSimulator, "대시보드 HUD 시각 검증은 simulator fixture에서 실행합니다.")
         app.launchArguments = [
@@ -1313,6 +1452,7 @@ final class ShotGuideUITests: XCTestCase {
         hudMenu.tap()
         let editHUD = app.buttons["Edit HUD"]
         XCTAssertTrue(editHUD.waitForExistence(timeout: 5))
+        XCTAssertTrue(editHUD.isHittable)
         editHUD.tap()
 
         let deselect = app.descendants(matching: .any)
@@ -1376,6 +1516,7 @@ final class ShotGuideUITests: XCTestCase {
         menu.tap()
         let edit = app.buttons["Edit HUD"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.isHittable)
         edit.tap()
 
         let deselect = app.descendants(matching: .any)
@@ -1593,7 +1734,9 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideControlsExpanded",
             "-ShotGuideCameraDemo",
             "-ShotGuideInitialMode",
-            "creator"
+            "creator",
+            "-shotguide.creator.prompt.layout",
+            "bottom"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -1628,6 +1771,11 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.modePicker")
             .firstMatch
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
+        XCTAssertLessThan(
+            modePicker.frame.minY - surface.frame.maxY,
+            screen.height * 0.2,
+            "Creator camera and prompt canvas left excessive unused space above the controls"
+        )
         modePicker.swipeRight()
         XCTAssertNotEqual(waitForValueChange(in: modePicker, from: "creator", timeout: 10), "creator")
         keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")

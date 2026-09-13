@@ -5,6 +5,7 @@ struct CameraPreviewProcessingCadence: Equatable {
     let maximumFramesPerSecond: Double
     let analysisSampleStride: Int
     let segmentationSampleStride: Int
+    let maximumSegmentationDimension: CGFloat
     var maximumDrawableDimension: CGFloat? = nil
 
     func drawableSize(bounds: CGSize, scale: CGFloat) -> CGSize {
@@ -35,6 +36,11 @@ struct CameraPreviewProcessingCadence: Equatable {
         return true
     }
 
+    func samplesSegmentation(frameIndex: Int) -> Bool {
+        guard frameIndex > 0 else { return false }
+        return (frameIndex - 1) % max(1, segmentationSampleStride) == 0
+    }
+
     static func resolve(
         thermalState: ProcessInfo.ThermalState,
         lowPowerMode: Bool
@@ -44,37 +50,47 @@ struct CameraPreviewProcessingCadence: Equatable {
             CameraPreviewProcessingCadence(
                 maximumFramesPerSecond: 10,
                 analysisSampleStride: 10,
-                segmentationSampleStride: 20, maximumDrawableDimension: 720
+                segmentationSampleStride: 1,
+                maximumSegmentationDimension: 256,
+                maximumDrawableDimension: 720
             )
         case .serious:
             CameraPreviewProcessingCadence(
                 maximumFramesPerSecond: 24,
                 analysisSampleStride: 12,
-                segmentationSampleStride: 24, maximumDrawableDimension: 960
+                segmentationSampleStride: 1,
+                maximumSegmentationDimension: 320,
+                maximumDrawableDimension: 960
             )
         case .fair:
             CameraPreviewProcessingCadence(
                 maximumFramesPerSecond: 30,
                 analysisSampleStride: 8,
-                segmentationSampleStride: 15, maximumDrawableDimension: 1440
+                segmentationSampleStride: 1,
+                maximumSegmentationDimension: 448,
+                maximumDrawableDimension: 1440
             )
         case .nominal:
             lowPowerMode
                 ? CameraPreviewProcessingCadence(
                     maximumFramesPerSecond: 20,
                     analysisSampleStride: 5,
-                    segmentationSampleStride: 10, maximumDrawableDimension: 1280
+                    segmentationSampleStride: 1,
+                    maximumSegmentationDimension: 384,
+                    maximumDrawableDimension: 1280
                 )
                 : CameraPreviewProcessingCadence(
                     maximumFramesPerSecond: 30,
                     analysisSampleStride: 6,
-                    segmentationSampleStride: 6
+                    segmentationSampleStride: 1,
+                    maximumSegmentationDimension: 512
                 )
         @unknown default:
             CameraPreviewProcessingCadence(
                 maximumFramesPerSecond: 15,
                 analysisSampleStride: 6,
-                segmentationSampleStride: 15
+                segmentationSampleStride: 1,
+                maximumSegmentationDimension: 320
             )
         }
     }

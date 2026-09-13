@@ -168,6 +168,18 @@ final class RegionLUTTests: XCTestCase {
         XCTAssertGreaterThan(Int(pixel[2]), Int(pixel[0]) + 60)
     }
 
+    @MainActor
+    func testCILAG914A1SegmentationInputPreservesAspectRatioAtTrackingResolution() {
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1_920, height: 1_080))
+        let input = LUTCameraPreviewView.segmentationInputImage(
+            source,
+            maximumDimension: 512
+        )
+
+        XCTAssertEqual(max(input.extent.width, input.extent.height), 512, accuracy: 0.001)
+        XCTAssertEqual(input.extent.width / input.extent.height, 16.0 / 9.0, accuracy: 0.001)
+    }
+
     func testTMPEX913A1VideoProcessorRejectsNilFilteredFrameAndRemovesDerivative() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideRegionLUTFailureTests-\(UUID().uuidString)", isDirectory: true)

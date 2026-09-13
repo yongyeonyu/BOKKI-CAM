@@ -401,7 +401,8 @@ public struct CameraUILayoutSnapshot: Equatable, Sendable {
         size: CGSize,
         safeTop: CGFloat,
         safeBottom: CGFloat,
-        keyboardHeight: CGFloat = 0
+        keyboardHeight: CGFloat = 0,
+        bottomControlsHeight: CGFloat = CameraUIControlMetrics.bottomControlsHeight
     ) {
         let portrait = size.height >= size.width
         let resolvedBottom = max(safeBottom, keyboardHeight)
@@ -410,7 +411,7 @@ public struct CameraUILayoutSnapshot: Equatable, Sendable {
         multiCameraBarTop = safeTop + (portrait ? 88 : 32)
         bottomControlsTop = max(
             previewTop,
-            size.height - resolvedBottom - CameraUIControlMetrics.bottomControlsHeight
+            size.height - resolvedBottom - bottomControlsHeight
         )
     }
 }
