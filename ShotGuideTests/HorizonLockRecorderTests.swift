@@ -7,7 +7,7 @@ import XCTest
 @testable import ShotGuide
 
 final class HorizonLockRecorderTests: XCTestCase {
-    func testVIDHZ913A1IncludeAudioOffWritesVideoOnlyWithSelectedDimensions() async throws {
+    func testVIDHZ913A1IncludeAudioOffUsesProcessedCropDimensionsWithoutUpscale() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("video-only.mov")
@@ -21,7 +21,15 @@ final class HorizonLockRecorderTests: XCTestCase {
             metadata: [],
             includeAudio: false
         )
-        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        let outputDimensions = HorizonLockGeometry.outputDimensions(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: HorizonLockMode.level15.fixedCropMaximumDegrees
+        )
+        let pixelBuffer = try makePixelBuffer(
+            width: outputDimensions.width,
+            height: outputDimensions.height
+        )
         recorder.appendVideo(try makeVideoSample(
             pixelBuffer: pixelBuffer,
             presentationTimeStamp: .zero
@@ -33,8 +41,8 @@ final class HorizonLockRecorderTests: XCTestCase {
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let videoTrack = try XCTUnwrap(videoTracks.first)
         let naturalSize = try await videoTrack.load(.naturalSize)
-        XCTAssertEqual(naturalSize.width, 160, accuracy: 1)
-        XCTAssertEqual(naturalSize.height, 120, accuracy: 1)
+        XCTAssertEqual(naturalSize.width, CGFloat(outputDimensions.width), accuracy: 1)
+        XCTAssertEqual(naturalSize.height, CGFloat(outputDimensions.height), accuracy: 1)
         XCTAssertTrue(audioTracks.isEmpty)
         XCTAssertEqual(recorder.readback.writtenVideoFrames, 1)
     }

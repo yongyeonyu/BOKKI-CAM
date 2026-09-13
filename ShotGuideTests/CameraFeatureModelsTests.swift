@@ -766,6 +766,49 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
+    func testCIBLK913A1InactiveRegionalLUTKeepsNativePreview() {
+        let controller = CameraCaptureController(capability: .init(hasBackCamera: true))
+        for mode: CameraMode in [.cinematic, .portrait] {
+            controller.settings.mode = mode
+            // No available regional cubes means no processed frames are requested.
+            // The view must therefore keep the native preview, not an empty Metal view.
+            XCTAssertNil(controller.activeRegionalLUT)
+            XCTAssertNil(controller.activePreviewLUT)
+        }
+    }
+
+    @MainActor
+    func testCIBLK913A1RegionalPreviewTracksEffectiveSelection() async throws {
+        let defaults = UserDefaults.standard
+        let key = "camera.lut.regions.\(CameraMode.cinematic.rawValue)"
+        let original = defaults.object(forKey: key)
+        defer {
+            if let original { defaults.set(original, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+        defaults.set(try JSONEncoder().encode(RegionalLUTPreference()), forKey: key)
+        let controller = CameraCaptureController(capability: .init(hasBackCamera: true))
+        controller.settings.mode = .cinematic
+        for _ in 0..<200 where controller.availableLUTs.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let item = try XCTUnwrap(controller.availableLUTs.first { !$0.isIdentity })
+        XCTAssertNil(controller.activeRegionalLUT)
+        controller.selectEditingLUT(item.id)
+        XCTAssertTrue(controller.activeRegionalLUT?.hasEffect == true)
+        controller.setEditingLUTIntensity(0)
+        XCTAssertNil(controller.activeRegionalLUT)
+        controller.setEditingLUTIntensity(1)
+        XCTAssertTrue(controller.activeRegionalLUT?.hasEffect == true)
+        controller.selectEditingLUT("identity")
+        XCTAssertNil(controller.activeRegionalLUT)
+        controller.setLUTEditingTarget(.all)
+        controller.selectEditingLUT(item.id)
+        XCTAssertNil(controller.activeRegionalLUT)
+        XCTAssertEqual(controller.activePreviewLUT?.id, item.id)
+    }
+
+    @MainActor
     func testSelectingCurrentModePreservesPreviewControlsWithoutReconfiguration() {
         let controller = CameraCaptureController(capability: .init(hasBackCamera: true))
         var settings = controller.settings

@@ -1,3 +1,41 @@
+## 2026-09-13 TMPIN913A1 — 승인 계획 통합 구현·검증 중
+
+- 인터뷰 확정: Creator Prompt Top/Bottom/Side 3종, 선택 센서 입력 해상도에서 최대 FPS, main 커밋/푸시 및 TestFlight Internal까지. 원본+LUT 동시 저장과 정상 색감은 유지한다. 이전 Processed Only 강제 초안보다 LUTOK913A1 최신 확인이 우선하며, 사용자가 고른 저장 옵션을 그대로 따른다.
+- HZFIX913A1: Core Motion 시작 직후 isDeviceMotionActive 조회를 유효 timestamp 샘플 readiness로 변경. 초기 오류는 Video를 유지하고 잠금만 해제한다. 입력 해상도 유지·지원 최대 FPS를 선택하며 출력은 고정 안전 영역을 짝수 픽셀로 크롭하고 업스케일하지 않는다. preview와 writer는 동일 처리 sampleBuffer를 소비한다.
+- MCROT913A1: 독립 DualAspect의 동일 native 프레임에서 previewRotation과 captureRotation이 달랐던 저장 기준을 preview 기준+pane offset으로 통일. 순수 회전 계산은 기존 CameraPreviewKit에 공통화했다. 원본→DualAspect 처리→LUT derivative의 실제 decoded marker 방향 및 LUT 색변화 회귀 추가.
+- HUDED913A1: 편집/선택 상태 분리, 선택 위젯만 강조·이동·핀치/handle 크기 조절. 바깥 탭은 선택만 해제하고 메뉴 Done Editing HUD로 종료. 선택·최종 드래그/크기 로그 추가. CRLAY913A1: 기존 CameraOverlayKit에서 prompt/남은 camera rect 함께 계산하고 상단 layout 메뉴에 3종 추가, 설정 기억.
+- MultiPhoto 출력 메뉴의 고정 Processed Only 표시를 실제 저장 옵션과 일치시켰다. CIBLK913A1의 효과 없는 regional snapshot 조건 수정과 기존 LUT 사진·영상 픽셀 회귀는 보존했다. 새 패키지·외부 의존성·감마 보정 없음.
+- 로그 추가 검토: 90911 09:40:15Z scene phase 변경/capture_session_interrupted 뒤 Creator frame sequence 정지. 이 구간을 별도 영구 렌더링 결함으로 단정하지 않았다.
+- CameraPreviewKit swift test 3/3, CameraOverlayKit 7/7 통과. 통합 models-r3: 316 실행 / 314 pass / 2 skip / 0 fail, TEST SUCCEEDED. r1 정수형 변환·r2 NormalizedRect 모듈명 충돌 컴파일 오류는 수정했다. 90912 번호 예약(ASC 최신90911 VALID 확인), 아직 배포하지 않음.
+- UI r1 테스트 소스의 줄바꿈 subscript 컴파일 오류 수정. ui-r2: 10 실행 중 7 pass / 3 fail. Creator 키보드 편집창 높이1·가로 화면 밖 frame, HUD resize handle이 위치까지 이동하는 회귀를 실제 재현했으며 수정 중이다. 테스트 기대값을 단순 완화하지 않는다.
+- crop 후 source CleanAperture/DisplayDimensions/DisplayMask의 잘못된 geometry attachment 전파를 제외하고 색상 태그는 보존하도록 추가 보완; 다음 최종 모델 재실행 대상이다. 기기 iPhone14Pro/iPad/Watch unavailable로 실촬영은 대기.
+- 최종 모델 models-r4: 316 실행 / 314 pass / 2 skip / 0 fail, TEST SUCCEEDED. 크롭 geometry attachment 제거·Rec.709 색상 태그 보존 회귀 포함. ui-r2의 세 가지 결함은 keyboard safe-area 중복 차감 제거, 프롬프트 위치가 아닌 내용만 회전, handle 시작 위치 기반 body drag 제외로 수정했으며 ui-r3 검증 중이다. Creator 배치 3종은 Prompt 메뉴가 아니라 상단 Layout 메뉴에 통합했다.
+- ui-r3: 9 pass / 1 fail. HUD 손잡이 조절 시 위치 불변·drag/pinch·재실행 복원, 바깥 선택 해제·메뉴 종료, Creator 키보드와 상단 Layout의 Prompt 3종 선택 통과. 실패는 Simulator 방향 알림이 portrait에 머무른 구간이며 orientation-r4에서도 실제 readback portrait 확인. 같은 시뮬레이터만 재시작 후 방향 정상 수신. orientation-r6의 남은 실패는 화면(0,0,402,874) 대비 prompt x=-5.684341886080802e-14, y242, w402, h121.333으로 부동소수점 경계 오차임을 스크린샷/좌표로 확인해 UI containment 검사에 0.5pt 허용값을 적용했다. 제품 배치 기준은 완화하지 않았다. HUD·Creator PNG 직접 확인(검은 카메라는 Simulator demo).
+- orientation-r7: 좌/우 가로 전환·프롬프트 화면 내부 배치 1/1 pass, TEST SUCCEEDED. ui-r3의 나머지9 pass와 합쳐 최종 대상 UI10개 모두 통과했으며, 한 번에 UI10 통과한 결과로 혼동하지 않는다. 실제 센서 방향/색상/Horizon·마이크·장시간 저장은 실기기 연결 후 별도 검증. 소스 검토·diff check·pbx lint 통과, main 커밋/푸시와 90912 배포 진행.
+
+## 2026-09-13 LOGRV913A1 — 추가 iCloud 로그 읽기 분석
+
+- 원본: iCloud ShotGuideLogs/ShotGuideLogs-20260913-164958.jsonl, 13,713 events. 혼합90908~90911 중 최신90911 2,194 events(09:31:03Z~09:49:58Z)만 이번 보고에 사용. iPhone15,2 / Apple A16 기록으로 90911 실행 확인. UI 캡처 시계와 UTC 로그 시간을 같은 시간대로 단정하지 않는다.
+- HZFIX913A1: 09:39:49Z Core Motion 지원 오류로 Video 시작이 Photo fallback으로 전환됨. 미동작 경로 확인, 지원 조회가 실패한 근본 원인은 미확정.
+- MCROT913A1: 독립 DualAspect 두 차례 녹화에서 physical portrait 대비 vertical landscapeRight / horizontal portraitUpsideDown 기록. 실제 파일 preferredTransform과 픽셀 회전 대조 필요.
+- LUT preview 오류76건: render_resources_unavailable50건(최대 연속4), sensor_frame_stalled26건(최대 연속12). 전자는 전환 시 일시 발생일 수 있으며 전부 영구 오류로 판단하지 않는다. 저장 LUT 미적용 증거가 아니다. MultiPhoto runtime -11872 이벤트6건도 있으나 중복 콜백 가능성이 있어 독립 실패6회로 단정하지 않는다.
+- HUD 전용 조작 이벤트 없음. 구현·빌드·배포는 하지 않고 관련 temp 분석에 근거만 추가했다. 원본 로그는 수정/삭제하지 않았다.
+
+## 2026-09-13 LUTOK913A1 — 사진·영상 LUT 저장 대표님 확인
+
+- 대표님이 사진에 이어 동영상도 원본과 LUT 적용본이 각각 저장됨을 확인하고, 앞선 미적용 보고를 정정했다. LUTRG913A1 저장 미적용 항목을 종료하고 temp.md에서 제거했다.
+- 원본+LUT 저장 방식·정상 색처리 경로는 유지한다. 새로운 오류가 확인된 부분만 최소 수정하며 추측에 따른 renderer 변경은 하지 않는다.
+- CIBLK913A1 미리보기 상태 불일치 소스 수정은 별도 유지한다. Creator 배치 CRLAY913A1은 이전 요청대로 선택 답변 대기이며 이번 LUT 확인으로 취소하지 않는다. 설치 빌드나 모든 모드별 검증 완료를 추가로 추정하지 않는다.
+
+## 2026-09-13 LUTRG913A1 / CIBLK913A1 — 재발 조사·미리보기 수정 (아래는 정정 전 이력)
+
+- 대표님 최신 확인: 사진에서 원본과 LUT 적용본이 각각 저장되며 이 방식을 유지하는 것이 맞다. 기존 원본+LUT 출력 선택을 보존하고, 저장 정책 변경·기존 Photos 삭제는 하지 않았다. 이 사진 확인을 영상 전체 PASS로 확대하지 않는다.
+- CIBLK913A1 원인: `activeRegionalLUT`가 효과 없는 snapshot까지 반환해 View는 Metal preview를 선택했지만 `selectedLUTRequiresPreviewFrames`는 hasEffect=false로 프레임을 끄는 상태 불일치. 실제 효과가 있는 regional snapshot만 활성화하도록 수정. identity/강도0/미로드 cube는 native preview를 사용하고 유효 LUT는 유지한다.
+- `build/validation/LUTRG913A1/models-r1.xcresult`: 308 executed / 306 passed / 2 skipped / 0 failed. `selection-r2.xcresult`: 실제 LUT library를 로드하고 Background 선택·강도0/1·identity·All 전환 검사 1 pass. `photo-r3.xcresult`: 내장5종 LUT를 중간톤 JPEG에 deferred priority 적용한 뒤 encoded JPEG를 다시 읽어 RGB 변화 검사 1 pass.
+- 최종 `models-r4.xcresult`: 311 executed / 309 passed / 2 skipped / 0 failed. 내장 Teal Punch를 실제 MOV로 export한 뒤 `AVAssetReader`로 원본/처리본 RGB 차이 검사 통과. 이는 Simulator 처리본 픽셀 검증이며 실기기 센서·Photos 저장/선택 경로 검증을 대신하지 않는다. `git diff --check` 통과.
+- 공용 renderer 감마 변환 변경 제안은 검증된 원인으로 채택하지 않았다. `CIColorCubeWithColorSpace`의 지정 working space와 cube 해석을 구분하지 않은 일괄 선형화는 적용하지 않았다. 이번 production 변경은 Controller의 활성 regional snapshot 조건뿐이다.
+- 실기기 iPhone/iPad/Watch unavailable. 최신 설치 빌드 미확인; 실제 Cinematic 최초 프레임·지속 preview·녹화 시작/종료 및 영상 LUT 최종 파일 readback은 남아 있다. 커밋·푸시·TestFlight 재배포는 이번 작업에서 하지 않았다.
+
 ## 2026-09-13 TMPEX913A1 — 통합 구현·검증·TestFlight 90911 완료 / 실기기 대기
 
 - 배포 source `main b7942de2a0fce1fb7e5486e4849aa2bd07accf59`, origin/main 일치·clean 확인 후 archive. `1.0.0 (90911)` archive/서명/export-upload 모두 exit 0. 18:18 KST 업로드 성공, Apple `VALID / APP_STORE_ELIGIBLE`, Internal 추가 후 `IN_BETA_TESTING` 확인. build ID `2c5179b8-09fe-4c88-bda2-831215d1dd09`.

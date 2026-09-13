@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
 import CameraContracts
+import CameraPreviewKit
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
@@ -4644,8 +4645,10 @@ final class DualAspectPreviewView: UIView {
         let defaultOrientation: CameraPhysicalOrientation = pane == .vertical
             ? .portrait
             : .landscapeRight
-        let orientationOffset = currentConfiguration.orientation(for: configurationPane).modeTextRotationAngle
-            - defaultOrientation.modeTextRotationAngle
+        let orientationOffset = DualAspectFrameRotation.offset(
+            orientation: currentConfiguration.orientation(for: configurationPane),
+            defaultOrientation: defaultOrientation
+        )
         let recordingRotationDegrees = currentUsesSharedSensor
             ? currentRecordingRotationDegrees.map {
                 CGFloat($0) + CGFloat(orientationOffset)

@@ -20,6 +20,63 @@ final class HorizonLockTests: XCTestCase {
             accuracy: 0.000_001
         )
         XCTAssertNil(CoreMotionHorizonLockSource.rollRadians(gravityX: 0.01, gravityY: 0.01))
+        let flatRoll = try XCTUnwrap(
+            CoreMotionHorizonLockSource.resolvedRollRadians(
+                gravityX: 0.01,
+                gravityY: 0.01,
+                fallback: nil
+            )
+        )
+        XCTAssertEqual(flatRoll, 0, accuracy: 0.000_001)
+        let heldRoll = try XCTUnwrap(
+            CoreMotionHorizonLockSource.resolvedRollRadians(
+                gravityX: 0.01,
+                gravityY: 0.01,
+                fallback: .pi / 6
+            )
+        )
+        XCTAssertEqual(heldRoll, .pi / 6, accuracy: 0.000_001)
+    }
+
+    func testVIDHZ913A1MotionStartReportsStartingUntilValidSampleAndPropagatesFailure() throws {
+        let source = TestMotionSource(startReadiness: .starting)
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let observed = ReadinessRecorder()
+        processor.setReadinessObserver { observed.append($0) }
+
+        let startReadiness = try processor.start()
+        XCTAssertEqual(startReadiness, .starting)
+        XCTAssertEqual(processor.readiness, .starting)
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: .nan, rollRadians: 0))
+        XCTAssertEqual(processor.readiness, .starting)
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        XCTAssertEqual(processor.readiness, .ready)
+
+        source.fail()
+        XCTAssertEqual(processor.readiness, .failed)
+        XCTAssertFalse(processor.isRunning)
+        XCTAssertTrue(observed.values.contains(.starting))
+        XCTAssertTrue(observed.values.contains(.ready))
+        XCTAssertTrue(observed.values.contains(.failed))
+    }
+
+    func testVIDHZ913A1MotionStartFailureIsNotReportedAsUnavailable() {
+        let source = TestMotionSource(startReadiness: .failed)
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+
+        XCTAssertThrowsError(try processor.start()) { error in
+            guard let processingError = error as? HorizonLockProcessingError else {
+                XCTFail("unexpected Horizon Lock startup error: \(error)")
+                return
+            }
+            guard case .motionStartFailed = processingError else {
+                XCTFail("startup failure must remain distinct from unavailable hardware")
+                return
+            }
+        }
+        XCTAssertEqual(processor.readiness, .failed)
     }
 
     func testVIDHZ913A1PortraitAndLandscapeCardinalReferencesIgnoreConnectionAngle() {
@@ -64,7 +121,60 @@ final class HorizonLockTests: XCTestCase {
         )
 
         XCTAssertEqual(transform.rotationDegrees, -15, accuracy: 0.000_001)
-        XCTAssertGreaterThan(transform.cropScale, 1)
+        XCTAssertEqual(
+            transform.cropScale,
+            HorizonLockGeometry.fixedCropScale(
+                width: 160,
+                height: 120,
+                maximumCorrectionDegrees: 15
+            ),
+            accuracy: 0.000_001
+        )
+    }
+
+    func testVIDHZ913A1FixedCropIsAppliedAtAlignedRollWithoutBreathing() {
+        var filter = HorizonLockAngleFilter(mode: .level15)
+        let expectedScale = HorizonLockGeometry.fixedCropScale(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: 15
+        )
+
+        let aligned = filter.transform(
+            rollRadians: 0,
+            timestamp: 0,
+            width: 160,
+            height: 120
+        )
+        let tilted = filter.transform(
+            rollRadians: 10 * .pi / 180,
+            timestamp: 1,
+            width: 160,
+            height: 120
+        )
+
+        XCTAssertEqual(aligned.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(aligned.cropScale, expectedScale, accuracy: 0.000_001)
+        XCTAssertEqual(tilted.cropScale, expectedScale, accuracy: 0.000_001)
+    }
+
+    func testVIDHZ913A1OutputDimensionsUseEvenFixedCrop() {
+        let cropScale = HorizonLockGeometry.fixedCropScale(
+            width: 3840,
+            height: 2160,
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
+        )
+        let output = HorizonLockGeometry.outputDimensions(
+            width: 3840,
+            height: 2160,
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
+        )
+        XCTAssertEqual(output.width, Int(floor(3840.0 / cropScale)) / 2 * 2)
+        XCTAssertEqual(output.height, Int(floor(2160.0 / cropScale)) / 2 * 2)
+        XCTAssertLessThan(output.width, 3840)
+        XCTAssertLessThan(output.height, 2160)
+        XCTAssertEqual(output.width % 2, 0)
+        XCTAssertEqual(output.height % 2, 0)
     }
 
     func testVIDHZ913A1FullTurnRemainsContinuousPast360Degrees() {
@@ -95,7 +205,7 @@ final class HorizonLockTests: XCTestCase {
         )
     }
 
-    func testVIDHZ913A1InitialTiltRendersNativeDimensionsWithoutBlackCorners() throws {
+    func testVIDHZ913A1InitialTiltRendersReducedDimensionsWithoutBlackCorners() throws {
         let motion = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
@@ -107,11 +217,42 @@ final class HorizonLockTests: XCTestCase {
         ))
 
         let source = try makePatternSample(width: 160, height: 120, timestamp: .zero)
+        let sourcePixels = try XCTUnwrap(CMSampleBufferGetImageBuffer(source))
+        let geometryKeys = [kCVImageBufferCleanApertureKey, kCVImageBufferPreferredCleanApertureKey,
+                            kCVImageBufferDisplayDimensionsKey, kCVImageBufferDisplayMaskRectangleKey]
+        for key in geometryKeys {
+            CVBufferSetAttachment(sourcePixels, key, ["Width": 160, "Height": 120] as CFDictionary, .shouldPropagate)
+        }
+        CVBufferSetAttachment(sourcePixels, kCVImageBufferColorPrimariesKey,
+                              kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         let frame = try XCTUnwrap(processor.process(source))
         let output = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
-        XCTAssertEqual(CVPixelBufferGetWidth(output), 160)
-        XCTAssertEqual(CVPixelBufferGetHeight(output), 120)
+        for key in geometryKeys {
+            XCTAssertNil(CVBufferGetAttachment(output, key, nil))
+        }
+        XCTAssertEqual(CVBufferGetAttachment(output, kCVImageBufferColorPrimariesKey, nil)?
+            .takeUnretainedValue() as? String, kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
+        let expectedDimensions = HorizonLockGeometry.outputDimensions(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: 15
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
+        XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
+        XCTAssertLessThan(expectedDimensions.width, 160)
+        XCTAssertLessThan(expectedDimensions.height, 120)
+        XCTAssertEqual(frame.transform.outputDimensions.width, expectedDimensions.width)
+        XCTAssertEqual(frame.transform.outputDimensions.height, expectedDimensions.height)
         XCTAssertEqual(frame.transform.rotationDegrees, -15, accuracy: 0.000_001)
+        XCTAssertEqual(
+            frame.transform.cropScale,
+            HorizonLockGeometry.fixedCropScale(
+                width: 160,
+                height: 120,
+                maximumCorrectionDegrees: 15
+            ),
+            accuracy: 0.000_001
+        )
         assertCenterMarkerAndVisibleCorners(in: output)
     }
 
@@ -137,8 +278,17 @@ final class HorizonLockTests: XCTestCase {
         let finalFrame = try XCTUnwrap(frame)
         XCTAssertEqual(finalFrame.transform.rotationDegrees, -450, accuracy: 0.000_001)
         let output = try XCTUnwrap(CMSampleBufferGetImageBuffer(finalFrame.sampleBuffer))
-        XCTAssertEqual(CVPixelBufferGetWidth(output), 160)
-        XCTAssertEqual(CVPixelBufferGetHeight(output), 120)
+        let expectedDimensions = HorizonLockGeometry.outputDimensions(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: 180
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
+        XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
+        XCTAssertLessThan(expectedDimensions.width, 160)
+        XCTAssertLessThan(expectedDimensions.height, 120)
+        XCTAssertEqual(finalFrame.transform.outputDimensions.width, expectedDimensions.width)
+        XCTAssertEqual(finalFrame.transform.outputDimensions.height, expectedDimensions.height)
         assertCenterMarkerAndVisibleCorners(in: output)
     }
 
@@ -252,14 +402,55 @@ private enum HorizonLockTestError: Error {
 private final class TestMotionSource: HorizonLockMotionSource {
     var isAvailable = true
     private var handler: ((HorizonLockMotionSample) -> Void)?
+    private var readinessHandler: ((HorizonLockMotionReadiness) -> Void)?
+    private let startReadiness: HorizonLockMotionReadiness
+    private(set) var readiness: HorizonLockMotionReadiness = .stopped
+
+    init(startReadiness: HorizonLockMotionReadiness = .starting) {
+        self.startReadiness = startReadiness
+    }
 
     @discardableResult
-    func start(_ handler: @escaping (HorizonLockMotionSample) -> Void) -> Bool {
+    func start(
+        _ handler: @escaping (HorizonLockMotionSample) -> Void,
+        readinessHandler: @escaping (HorizonLockMotionReadiness) -> Void
+    ) -> HorizonLockMotionReadiness {
         self.handler = handler
-        return true
+        self.readinessHandler = readinessHandler
+        readiness = startReadiness
+        readinessHandler(startReadiness)
+        return startReadiness
+    }
+
+    func emit(_ sample: HorizonLockMotionSample) {
+        handler?(sample)
+        if sample.hostTimestamp.isFinite, sample.rollRadians.isFinite {
+            readiness = .ready
+            readinessHandler?(.ready)
+        }
+    }
+
+    func fail() {
+        readiness = .failed
+        readinessHandler?(.failed)
     }
 
     func stop() {
         handler = nil
+        readinessHandler = nil
+        readiness = .stopped
+    }
+}
+
+private final class ReadinessRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedValues: [HorizonLockMotionReadiness] = []
+
+    func append(_ value: HorizonLockMotionReadiness) {
+        lock.withLock { recordedValues.append(value) }
+    }
+
+    var values: [HorizonLockMotionReadiness] {
+        lock.withLock { recordedValues }
     }
 }

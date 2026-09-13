@@ -1,4 +1,13 @@
-# ShotGuide 새 채팅 인계 — TMPEX913A1
+# ShotGuide 새 채팅 인계 — TMPIN913A1
+
+## 2026-09-13 TMPIN913A1 최신 우선 계약
+
+- 대표님이 사진·영상 원본+LUT 저장을 모두 확인하고 유지 승인했다. 아래 과거 Processed Only 강제 문구는 폐기하며, 실제 선택된 저장 옵션을 보존한다. 색감 일괄 변경 금지.
+- 승인 실행: 수평잠금 readiness/업스케일 없는 자동 출력 crop/선택 입력 해상도 최대 FPS, 독립 DualAspect 저장 회전, HUD 선택 편집, Creator Prompt Top/Bottom/Side. 기존6개 패키지 재사용, 새 의존성 없음. main 단일 builder·Luna xHigh 병렬, 임시 브랜치 없음.
+- 90912 소스 검증 완료: models-r4 314 pass/2 skip/0 fail, CameraPreviewKit3/CameraOverlayKit7 pass. ui-r3의9 pass + orientation-r7의 좌/우 가로1 pass로 대상 UI10개 검증 완료. Creator keyboard/회전/HUD handle 결함 수정 및 Simulator 방향 stale 재시작·AX 경계 오차0.5pt 처리를 test.md에 구분 기록했다. 다음은 main push 및 TestFlight ShotGuide Internal API/브라우저 build/tester readback이다.
+- iPhone14Pro/iPad/Watch unavailable. 자동 PASS와 Core Motion·센서·Photos/TestFlight-client 실촬영 PASS를 구분한다.
+
+## 아래는 이전 배포 이력 — 최신 계약을 대체하지 않음
 
 ## 2026-09-13 통합 실행 최신 상태
 

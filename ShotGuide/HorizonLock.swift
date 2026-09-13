@@ -45,6 +45,13 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
+struct HorizonLockOutputDimensions: Equatable, Sendable {
+    let width: Int
+    let height: Int
+
+    var isValid: Bool { width > 0 && height > 0 }
+}
+
 struct HorizonLockSupport: Equatable, Sendable {
     let mode: HorizonLockMode
     let isSupported: Bool
@@ -52,6 +59,20 @@ struct HorizonLockSupport: Equatable, Sendable {
     let sourceWidth: Int
     let sourceHeight: Int
     let frameRate: Double
+
+    /// Horizon rendering is a fixed crop from the selected source dimensions;
+    /// it never creates a larger/upscaled output buffer.
+    var outputDimensions: HorizonLockOutputDimensions {
+        let dimensions = HorizonLockGeometry.outputDimensions(
+            width: sourceWidth,
+            height: sourceHeight,
+            maximumCorrectionDegrees: mode.fixedCropMaximumDegrees
+        )
+        return HorizonLockOutputDimensions(
+            width: dimensions.width,
+            height: dimensions.height
+        )
+    }
 
     static func supported(
         mode: HorizonLockMode,
@@ -88,22 +109,36 @@ struct HorizonLockTransform: Equatable, Sendable {
     let hostTimestamp: Double
     /// The physical roll correction rendered into the pixel buffer.
     let rotationDegrees: Double
-    /// A fixed per-session overscan. It never changes with the current roll.
+    /// A fixed per-session safe-crop factor. It never changes with the current
+    /// roll and determines the reduced output raster dimensions.
     let cropScale: Double
     let sourceWidth: Int
     let sourceHeight: Int
+
+    var outputDimensions: HorizonLockOutputDimensions {
+        let dimensions = HorizonLockGeometry.outputDimensions(
+            width: sourceWidth,
+            height: sourceHeight,
+            cropScale: cropScale
+        )
+        return HorizonLockOutputDimensions(
+            width: dimensions.width,
+            height: dimensions.height
+        )
+    }
 
     var isIdentity: Bool {
         abs(rotationDegrees) < 0.000_001 && abs(cropScale - 1) < 0.000_001
     }
 
     var affineTransform: CGAffineTransform {
-        let centerX = CGFloat(sourceWidth) / 2
-        let centerY = CGFloat(sourceHeight) / 2
-        return CGAffineTransform(translationX: centerX, y: centerY)
+        let sourceCenterX = CGFloat(sourceWidth) / 2
+        let sourceCenterY = CGFloat(sourceHeight) / 2
+        let outputCenterX = CGFloat(outputDimensions.width) / 2
+        let outputCenterY = CGFloat(outputDimensions.height) / 2
+        return CGAffineTransform(translationX: outputCenterX, y: outputCenterY)
             .rotated(by: CGFloat(rotationDegrees * .pi / 180))
-            .scaledBy(x: CGFloat(cropScale), y: CGFloat(cropScale))
-            .translatedBy(x: -centerX, y: -centerY)
+            .translatedBy(x: -sourceCenterX, y: -sourceCenterY)
     }
 }
 
@@ -132,10 +167,22 @@ struct HorizonLockMotionSample: Equatable, Sendable {
     }
 }
 
+enum HorizonLockMotionReadiness: String, Equatable, Sendable {
+    case stopped
+    case unavailable
+    case starting
+    case ready
+    case failed
+}
+
 protocol HorizonLockMotionSource: AnyObject {
     var isAvailable: Bool { get }
+    var readiness: HorizonLockMotionReadiness { get }
     @discardableResult
-    func start(_ handler: @escaping (HorizonLockMotionSample) -> Void) -> Bool
+    func start(
+        _ handler: @escaping (HorizonLockMotionSample) -> Void,
+        readinessHandler: @escaping (HorizonLockMotionReadiness) -> Void
+    ) -> HorizonLockMotionReadiness
     func stop()
 }
 
@@ -168,6 +215,9 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     private let manager = CMMotionManager()
     private let lock = NSLock()
     private var handler: ((HorizonLockMotionSample) -> Void)?
+    private var readinessHandler: ((HorizonLockMotionReadiness) -> Void)?
+    private var motionReadiness: HorizonLockMotionReadiness = .stopped
+    private var lastRollRadians: Double?
     private lazy var queue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "com.taption.shotguide.horizon-lock.motion"
@@ -178,33 +228,76 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
 
     var isAvailable: Bool { manager.isDeviceMotionAvailable }
 
+    var readiness: HorizonLockMotionReadiness {
+        lock.withLock { motionReadiness }
+    }
+
     @discardableResult
-    func start(_ handler: @escaping (HorizonLockMotionSample) -> Void) -> Bool {
-        guard isAvailable else { return false }
+    func start(
+        _ handler: @escaping (HorizonLockMotionSample) -> Void,
+        readinessHandler: @escaping (HorizonLockMotionReadiness) -> Void
+    ) -> HorizonLockMotionReadiness {
         stop()
+        guard isAvailable else {
+            let callback = lock.withLock { () -> ((HorizonLockMotionReadiness) -> Void)? in
+                motionReadiness = .unavailable
+                self.readinessHandler = readinessHandler
+                return self.readinessHandler
+            }
+            callback?(.unavailable)
+            return .unavailable
+        }
         lock.withLock {
             self.handler = handler
+            self.readinessHandler = readinessHandler
+            motionReadiness = .starting
+            lastRollRadians = nil
         }
+        readinessHandler(.starting)
         manager.deviceMotionUpdateInterval = 1.0 / 120.0
-        manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] motion, _ in
-            guard let self, let motion,
-                  let roll = Self.rollRadians(
+        manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] motion, error in
+            guard let self else { return }
+            if error != nil {
+                let callback = self.lock.withLock { () -> ((HorizonLockMotionReadiness) -> Void)? in
+                    self.motionReadiness = .failed
+                    return self.readinessHandler
+                }
+                callback?(.failed)
+                return
+            }
+            guard let motion,
+                  motion.timestamp.isFinite,
+                  let roll = Self.resolvedRollRadians(
                     gravityX: motion.gravity.x,
-                    gravityY: motion.gravity.y
+                    gravityY: motion.gravity.y,
+                    fallback: self.lock.withLock { self.lastRollRadians }
                   ) else { return }
-            let callback = self.lock.withLock { self.handler }
-            callback?(HorizonLockMotionSample(
+            let callbacks = self.lock.withLock {
+                () -> (
+                    sample: ((HorizonLockMotionSample) -> Void)?,
+                    readiness: ((HorizonLockMotionReadiness) -> Void)?
+                )? in
+                guard self.motionReadiness != .stopped else { return nil }
+                self.lastRollRadians = roll
+                self.motionReadiness = .ready
+                return (self.handler, self.readinessHandler)
+            }
+            callbacks?.sample?(HorizonLockMotionSample(
                 hostTimestamp: motion.timestamp,
                 rollRadians: roll
             ))
+            callbacks?.readiness?(.ready)
         }
-        return manager.isDeviceMotionActive
+        return readiness
     }
 
     func stop() {
         manager.stopDeviceMotionUpdates()
         lock.withLock {
             handler = nil
+            readinessHandler = nil
+            motionReadiness = .stopped
+            lastRollRadians = nil
         }
     }
 
@@ -213,6 +306,22 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
         let magnitude = hypot(gravityX, gravityY)
         guard magnitude >= 0.1 else { return nil }
         return atan2(-gravityX, -gravityY)
+    }
+
+    /// A flat device can provide a valid timestamped device-motion sample
+    /// while gravity has no usable image-plane projection. Keep the last
+    /// valid roll (or level for the first sample) so readiness is not blocked.
+    static func resolvedRollRadians(
+        gravityX: Double,
+        gravityY: Double,
+        fallback: Double?
+    ) -> Double? {
+        guard gravityX.isFinite, gravityY.isFinite else { return nil }
+        if let roll = rollRadians(gravityX: gravityX, gravityY: gravityY) {
+            return roll
+        }
+        guard let fallback, fallback.isFinite else { return 0 }
+        return fallback
     }
 }
 
@@ -280,6 +389,39 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
 }
 
 struct HorizonLockGeometry {
+    /// Returns the even, reduced pixel dimensions delivered to preview and
+    /// recording after the fixed crop. The selected sensor/input dimensions
+    /// remain unchanged; only the rendered output raster is cropped.
+    static func outputDimensions(
+        width: Int,
+        height: Int,
+        maximumCorrectionDegrees: Double
+    ) -> (width: Int, height: Int) {
+        outputDimensions(
+            width: width,
+            height: height,
+            cropScale: fixedCropScale(
+                width: width,
+                height: height,
+                maximumCorrectionDegrees: maximumCorrectionDegrees
+            )
+        )
+    }
+
+    static func outputDimensions(
+        width: Int,
+        height: Int,
+        cropScale: Double
+    ) -> (width: Int, height: Int) {
+        guard width > 0, height > 0, cropScale.isFinite, cropScale >= 1 else {
+            return (width: 0, height: 0)
+        }
+        return (
+            width: evenFloor(Double(width) / cropScale),
+            height: evenFloor(Double(height) / cropScale)
+        )
+    }
+
     static func fixedCropScale(
         width: Int,
         height: Int,
@@ -308,6 +450,12 @@ struct HorizonLockGeometry {
             (width * cosine + height * sine) / width,
             (width * sine + height * cosine) / height
         )
+    }
+
+    private static func evenFloor(_ value: Double) -> Int {
+        guard value.isFinite, value > 0 else { return 0 }
+        let floored = Int(floor(value))
+        return floored - floored % 2
     }
 }
 

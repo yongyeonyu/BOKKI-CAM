@@ -55,6 +55,102 @@ public struct OverlayLayoutEngine: Sendable {
     }
 }
 
+/// The prompt placement choices are intentionally independent from the camera
+/// pane layout. They are persisted by the Creator screen only and are not a
+/// video-rendering setting.
+public enum CreatorPromptLayout: String, Codable, CaseIterable, Identifiable, Sendable {
+    case top
+    case bottom
+    case side
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .top: "Prompt Top"
+        case .bottom: "Prompt Bottom"
+        case .side: "Prompt Side"
+        }
+    }
+}
+
+public struct CreatorPromptLayoutGeometry: Equatable, Sendable {
+    public let prompt: NormalizedRect
+    public let camera: NormalizedRect
+
+    public init(prompt: NormalizedRect, camera: NormalizedRect) {
+        self.prompt = prompt
+        self.camera = camera
+    }
+}
+
+/// Places the Creator prompt inside the area left after the camera controls,
+/// menu, and keyboard have been removed by the caller.
+public struct CreatorPromptLayoutEngine: Sendable {
+    public init() {}
+
+    public func geometry(
+        for layout: CreatorPromptLayout,
+        in available: NormalizedRect
+    ) -> CreatorPromptLayoutGeometry {
+        let prompt = promptRect(for: layout, in: available)
+        let camera: NormalizedRect
+        switch layout {
+        case .top:
+            camera = NormalizedRect(
+                x: available.x,
+                y: available.y + prompt.height,
+                width: available.width,
+                height: available.height - prompt.height
+            )
+        case .bottom:
+            camera = NormalizedRect(
+                x: available.x,
+                y: available.y,
+                width: available.width,
+                height: available.height - prompt.height
+            )
+        case .side:
+            camera = NormalizedRect(
+                x: available.x,
+                y: available.y,
+                width: available.width - prompt.width,
+                height: available.height
+            )
+        }
+        return CreatorPromptLayoutGeometry(prompt: prompt, camera: camera)
+    }
+
+    public func promptRect(
+        for layout: CreatorPromptLayout,
+        in available: NormalizedRect
+    ) -> NormalizedRect {
+        switch layout {
+        case .top:
+            return NormalizedRect(
+                x: available.x,
+                y: available.y,
+                width: available.width,
+                height: available.height * 0.35
+            )
+        case .bottom:
+            return NormalizedRect(
+                x: available.x,
+                y: available.y + available.height * 0.65,
+                width: available.width,
+                height: available.height * 0.35
+            )
+        case .side:
+            return NormalizedRect(
+                x: available.x + available.width * 0.60,
+                y: available.y,
+                width: available.width * 0.40,
+                height: available.height
+            )
+        }
+    }
+}
+
 public struct CropRect: Codable, Equatable, Sendable {
     public let x: Double
     public let y: Double

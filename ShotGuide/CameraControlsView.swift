@@ -184,6 +184,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
     let maxHeight: CGFloat
     @State private var isPresented = false
     let customLayoutMenu: ((@escaping () -> Void) -> AnyView)?
+    let additionalMenuContent: ((@escaping () -> Void) -> AnyView)?
 
     init(
         title: String,
@@ -195,7 +196,8 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         onSelect: @escaping (Layout) -> Void,
         accessibilityIdentifier: String,
         maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
-        customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil
+        customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil,
+        additionalMenuContent: ((@escaping () -> Void) -> AnyView)? = nil
     ) {
         self.title = title
         self.selected = selected
@@ -207,6 +209,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         self.accessibilityIdentifier = accessibilityIdentifier
         self.maxHeight = maxHeight
         self.customLayoutMenu = customLayoutMenu
+        self.additionalMenuContent = additionalMenuContent
     }
 
     var body: some View {
@@ -249,6 +252,9 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
                     .accessibilityIdentifier(
                         "\(accessibilityIdentifier).option.\(optionIdentifier(option))"
                     )
+                }
+                if let additionalMenuContent {
+                    additionalMenuContent { isPresented = false }
                 }
             }
             .frame(minWidth: 220, maxWidth: 340)
@@ -817,7 +823,7 @@ struct CameraControlsView: View {
                     title: cameraUIString("camera.output.storagePolicy"),
                     value: outputStoragePolicyTitle
                 ) {
-                    ForEach(mode == .multiPhoto ? [.processedOnly] : CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
+                    ForEach(CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
                         Button(outputStoragePolicyTitle(policy)) {
                             settings.outputStoragePolicy = policy
                             notifySettingsChanged()
@@ -885,7 +891,7 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.horizonLock")
                     .disabled(isRecording)
                     if settings.horizonLockMode.isEnabled {
-                        Text("Fixed crop · Upscaled to selected resolution")
+                        Text("Fixed crop · \(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle) FPS · No upscale")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.72))
                     }
@@ -2621,7 +2627,7 @@ struct CameraControlsView: View {
     }
 
     private var outputStoragePolicyTitle: String {
-        outputStoragePolicyTitle(mode == .multiPhoto ? .processedOnly : settings.outputStoragePolicy)
+        outputStoragePolicyTitle(settings.outputStoragePolicy)
     }
 
     private func outputStoragePolicyTitle(_ policy: CaptureOutputStoragePolicy) -> String {
@@ -2725,6 +2731,16 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
+        if mode == .video, settings.horizonLockMode.isEnabled,
+           let source = (capability.activeVideoResolution ?? settings.videoResolution).dimensions {
+            let output = HorizonLockGeometry.outputDimensions(
+                width: Int(source.width), height: Int(source.height),
+                maximumCorrectionDegrees: settings.horizonLockMode.fixedCropMaximumDegrees
+            )
+            let width = outputIsPortrait ? min(output.width, output.height) : max(output.width, output.height)
+            let height = outputIsPortrait ? max(output.width, output.height) : min(output.width, output.height)
+            return "\(width) × \(height) · Crop"
+        }
         let requested = videoResolutionLabel(settings.videoResolution)
         guard !mode.usesMultiCamSession,
               let applied = capability.activeVideoResolution,

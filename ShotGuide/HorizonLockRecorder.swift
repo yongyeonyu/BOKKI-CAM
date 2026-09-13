@@ -269,11 +269,22 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         try? FileManager.default.removeItem(at: outputURL)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.metadata = metadata
-        var settings = requestedVideoSettings
-        if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            settings[AVVideoWidthKey] = CVPixelBufferGetWidth(pixelBuffer)
-            settings[AVVideoHeightKey] = CVPixelBufferGetHeight(pixelBuffer)
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            throw HorizonLockRecorderError.invalidSample
         }
+        let outputDimensions = HorizonLockOutputDimensions(
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer)
+        )
+        guard outputDimensions.isValid else {
+            throw HorizonLockRecorderError.invalidSample
+        }
+        var settings = requestedVideoSettings
+        // The frame processor has already applied the fixed crop. Preserve
+        // that reduced native raster even when callers requested larger
+        // settings; never upscale it in the writer.
+        settings[AVVideoWidthKey] = outputDimensions.width
+        settings[AVVideoHeightKey] = outputDimensions.height
         if settings[AVVideoCodecKey] == nil { settings[AVVideoCodecKey] = AVVideoCodecType.h264 }
         let videoInput = AVAssetWriterInput(
             mediaType: .video,

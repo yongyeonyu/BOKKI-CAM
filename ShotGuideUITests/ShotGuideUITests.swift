@@ -201,6 +201,18 @@ final class ShotGuideUITests: XCTestCase {
         for label in ["Edit Prompt", "Open Text File", "Display Settings"] {
             XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5), "Prompt menu item missing: \(label)")
         }
+        prompt.tap()
+        let layout = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 5))
+        layout.tap()
+        for label in ["Prompt Top", "Prompt Bottom", "Prompt Side"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5), "Layout menu item missing: \(label)")
+        }
+        app.buttons["Prompt Side"].tap()
+        layout.tap()
+        XCTAssertEqual(app.buttons["Prompt Side"].value as? String, "Selected")
+        app.buttons["Prompt Top"].tap()
+        prompt.tap()
         app.buttons["Display Settings"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.backgroundColor"].exists)
@@ -344,6 +356,14 @@ final class ShotGuideUITests: XCTestCase {
         prompt.tap()
         let layout = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(layout.isHittable)
+        layout.tap()
+        XCTAssertTrue(app.buttons["Prompt Top"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Prompt Bottom"].exists)
+        XCTAssertTrue(app.buttons["Prompt Side"].exists)
+        app.buttons["Prompt Bottom"].tap()
+        layout.tap()
+        XCTAssertEqual(app.buttons["Prompt Bottom"].value as? String, "Selected")
+        app.buttons["Prompt Top"].tap()
         layout.tap()
         let equal = app.buttons["shotguide.camera.dual.layout.option.equalSplit"]
         XCTAssertTrue(equal.waitForExistence(timeout: 5))
@@ -1239,13 +1259,13 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(editHUD.waitForExistence(timeout: 5))
         editHUD.tap()
 
-        let finishEditing = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.ride.hud.finishEditing")
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
             .firstMatch
-        XCTAssertTrue(finishEditing.waitForExistence(timeout: 5))
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
 
         altitude.tap()
-        XCTAssertTrue(finishEditing.exists, "HUD 내부 단일탭이 편집을 종료하면 안 됩니다.")
+        XCTAssertTrue(deselect.exists, "HUD 내부 단일탭이 편집을 종료하면 안 됩니다.")
 
         let map = app.descendants(matching: .any)
             .matching(identifier: "shotguide.ride.hud.map")
@@ -1253,7 +1273,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(map.waitForExistence(timeout: 5))
         XCTAssertTrue(map.isHittable)
         map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(finishEditing.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
+        XCTAssertTrue(deselect.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
         let startPosition = map.value as? String
         let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
         start.press(
@@ -1267,19 +1287,20 @@ final class ShotGuideUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         XCTAssertNotEqual(map.value as? String, startPosition, "지도 HUD의 위치 값이 변경되어야 합니다.")
-        XCTAssertTrue(finishEditing.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
+        XCTAssertTrue(deselect.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
 
         let settings = app.buttons["shotguide.camera.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let deadline = Date().addingTimeInterval(5)
-        while finishEditing.exists && Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        XCTAssertFalse(finishEditing.exists, "HUD 바깥탭 후 편집 상태가 종료되어야 합니다.")
+        XCTAssertTrue(deselect.exists, "HUD 바깥탭은 선택만 해제해야 합니다.")
+        hudMenu.tap()
+        let doneEditing = app.buttons["Done Editing HUD"]
+        XCTAssertTrue(doneEditing.waitForExistence(timeout: 5))
+        doneEditing.tap()
+        XCTAssertFalse(deselect.waitForExistence(timeout: 3), "Done Editing HUD가 편집을 종료해야 합니다.")
         XCTAssertFalse(app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.expandedPanel")
-            .firstMatch.exists, "편집 종료 탭이 설정 패널을 열면 안 됩니다.")
+            .firstMatch.exists, "HUD 편집 종료 후 설정 패널이 열리면 안 됩니다.")
         keepScreenshot("HUD831DSH1-selected-dashboard")
     }
 
@@ -1301,11 +1322,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
 
-        let finishEditing = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.ride.hud.finishEditing")
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
             .firstMatch
         XCTAssertTrue(
-            finishEditing.waitForExistence(timeout: 5),
+            deselect.waitForExistence(timeout: 5),
             "HUD 편집 모드가 활성화되어야 개별 위젯 제스처를 검증할 수 있습니다."
         )
 
@@ -1318,7 +1339,29 @@ final class ShotGuideUITests: XCTestCase {
         }
 
         let altitude = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
-        let initialAltitudeValue = altitude.value as? String ?? ""
+        altitude.tap()
+        let altitudeHandle = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude.resizeHandle"]
+        XCTAssertTrue(altitudeHandle.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].exists)
+        let initialHandleValue = altitude.value as? String ?? ""
+        let initialHandlePosition = String(initialHandleValue.split(separator: ";", maxSplits: 1).first ?? "")
+        let handleStart = altitudeHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handleStart.press(
+            forDuration: 0.05,
+            thenDragTo: handleStart.withOffset(CGVector(dx: 20, dy: -20)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let handleValue = try XCTUnwrap(
+            waitForValueChange(in: altitude, from: initialHandleValue, timeout: 3)
+        )
+        XCTAssertEqual(
+            String(handleValue.split(separator: ";", maxSplits: 1).first ?? ""),
+            initialHandlePosition,
+            "Resize handle must not move the selected widget."
+        )
+        XCTAssertNotEqual(handleValue, initialHandleValue, "Resize handle must change the scale.")
+        let initialAltitudeValue = handleValue
         let altitudeStart = altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         altitudeStart.press(
             forDuration: 0.05,
@@ -1337,6 +1380,8 @@ final class ShotGuideUITests: XCTestCase {
 
         let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"]
         let initialMapValue = map.value as? String ?? ""
+        map.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].waitForExistence(timeout: 5))
         let mapStart = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         mapStart.press(
             forDuration: 0.05,
@@ -1518,7 +1563,8 @@ final class ShotGuideUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
         XCTAssertEqual(surface.frame.minX, screen.minX, accuracy: 2)
         XCTAssertEqual(surface.frame.width, screen.width, accuracy: 2)
-        XCTAssertGreaterThan(surface.frame.height, screen.height * 0.30)
+        XCTAssertGreaterThan(surface.frame.height, screen.height * 0.15)
+        XCTAssertLessThanOrEqual(surface.frame.maxY, screen.maxY + 2)
 
         dismissKeyboard.tap()
         XCTAssertFalse(dismissKeyboard.waitForExistence(timeout: 3))
@@ -1540,7 +1586,9 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideCameraDemo",
             "-ShotGuideInitialMode",
             "creator",
-            "-ShotGuideUITestOrientation"
+            "-ShotGuideUITestOrientation",
+            "-camera.orientation.lock", "automatic",
+            "-shotguide.creator.prompt.layout", "top"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -1551,14 +1599,22 @@ final class ShotGuideUITests: XCTestCase {
         let readback = app.staticTexts["shotguide.camera.orientationReadback"]
         XCTAssertTrue(prompter.waitForExistence(timeout: 10))
         XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        XCTAssertNotNil(waitForAccessibilityValuePrefix("portrait|0|", in: readback, timeout: 10))
 
         for (orientation, valuePrefix) in [
             (UIDeviceOrientation.landscapeLeft, "landscapeLeft|90|"),
             (UIDeviceOrientation.landscapeRight, "landscapeRight|-90|")
         ] {
             XCUIDevice.shared.orientation = orientation
-            XCTAssertNotNil(waitForAccessibilityValuePrefix(valuePrefix, in: readback, timeout: 10))
-            XCTAssertTrue(app.windows.firstMatch.frame.contains(prompter.frame))
+            XCTAssertNotNil(
+                waitForAccessibilityValuePrefix(valuePrefix, in: readback, timeout: 10),
+                "Expected \(valuePrefix); actual \(String(describing: readback.value))"
+            )
+            keepScreenshot("CRLAY913A1-prompt-\(valuePrefix)")
+            let screenFrame = app.windows.firstMatch.frame
+            // Quarter-turn AX bounds can report -5e-14 at the screen edge.
+            XCTAssertTrue(screenFrame.insetBy(dx: -0.5, dy: -0.5).contains(prompter.frame),
+                          "screen=\(screenFrame) prompt=\(prompter.frame)")
         }
     }
 

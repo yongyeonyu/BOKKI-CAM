@@ -3,6 +3,7 @@ import CoreImage
 import CameraContracts
 import CameraCore
 import CameraMediaProcessing
+import CameraPreviewKit
 import CoreVideo
 import CameraQualityCore
 import ImageIO
@@ -1819,6 +1820,186 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(profile.colorContract.output, .rec709SDR8Video)
     }
 
+    func testLUTVideoProcessorBakesBundledLUTIntoDecodedPixels() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideLUTVideoPixelTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let sourceURL = rootURL.appendingPathComponent("source.mov")
+        let fixture = try makePixelBuffer(width: 64, height: 48)
+        CVPixelBufferLockBaseAddress(fixture, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(fixture) {
+            let rowBytes = CVPixelBufferGetBytesPerRow(fixture)
+            for y in 0..<48 {
+                let row = baseAddress.advanced(by: y * rowBytes)
+                    .assumingMemoryBound(to: UInt8.self)
+                for x in 0..<64 {
+                    let pixel = row.advanced(by: x * 4)
+                    pixel[0] = 24
+                    pixel[1] = 96
+                    pixel[2] = 224
+                    pixel[3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(fixture, [])
+        try makeVideo(
+            at: sourceURL,
+            width: 64,
+            height: 48,
+            transform: .identity,
+            pixelBuffer: fixture
+        )
+
+        let bundledItems = try await CameraLUTLibrary().load()
+        let item = try XCTUnwrap(
+            bundledItems.first {
+                $0.id == "shotguide-teal_punch"
+                    && !$0.isIdentity
+                    && !$0.isUserImported
+                    && $0.cube.descriptor.dimension == .threeD
+            }
+        )
+        let result = try await CameraLUTVideoProcessor().process(
+            sourceURL: sourceURL,
+            item: item,
+            intensity: 1
+        )
+        defer { try? FileManager.default.removeItem(at: result.derivativeURL) }
+
+        let sourcePixel = try await firstVideoPixel(at: sourceURL)
+        let derivativePixel = try await firstVideoPixel(at: result.derivativeURL)
+        let pixelDelta = zip(sourcePixel, derivativePixel).dropLast().reduce(0) {
+            $0 + abs(Int($1.0) - Int($1.1))
+        }
+
+        XCTAssertNotEqual(result.derivativeURL.standardizedFileURL, sourceURL.standardizedFileURL)
+        XCTAssertGreaterThan(
+            pixelDelta,
+            8,
+            "The bundled LUT must be baked into decoded video pixels, not only metadata."
+        )
+    }
+
+    func testMCROT913A1WriterPreviewRotationSurvivesDualAspectAndLUTDerivative() async throws {
+        let cube = try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: "MCROT913A1-channel-swap"
+        )
+        let lutItem = CameraLUTItem(cube: cube)
+
+        for previewAngle in [90.0, 180.0, 270.0, 0.0] {
+            let rootURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "ShotGuideMCROT913A1-\(Int(previewAngle))-\(UUID().uuidString)",
+                    isDirectory: true
+                )
+            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: rootURL) }
+
+            let fixture = try makeAsymmetricNativeFixture()
+            let sensor = SensorUprightSnapshot(
+                position: .back,
+                deviceType: "MCROT913A1-fixture",
+                previewAngle: previewAngle,
+                captureAngle: previewAngle + 90,
+                orientationEpoch: 1
+            )
+            let resolution = CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .portrait,
+                mirror: false,
+                physicalOrientation: .portrait,
+                previewRotationDegrees: previewAngle,
+                captureRotationDegrees: previewAngle + 90
+            )
+            XCTAssertNotEqual(resolution.previewRotationDegrees, resolution.captureRotationDegrees)
+            let resolvedRotation = DualAspectFrameRotation.degrees(
+                source: resolution,
+                fallback: 0,
+                orientation: .portrait,
+                defaultOrientation: .portrait
+            )
+            let expectedPreviewRotation = previewAngle
+            XCTAssertEqual(resolvedRotation, expectedPreviewRotation, accuracy: 0.001)
+
+            let manifest = try await makeDualCaptureWriterFixture(
+                rootURL: rootURL,
+                pixelBuffer: fixture,
+                frontRotation: expectedPreviewRotation,
+                backRotation: expectedPreviewRotation
+            )
+            let expectedURL = rootURL.appendingPathComponent("expected.mov")
+            try makeVideo(
+                at: expectedURL,
+                width: 192,
+                height: 108,
+                transform: orientationTransform(
+                    degrees: expectedPreviewRotation,
+                    width: 192,
+                    height: 108
+                ),
+                pixelBuffer: fixture
+            )
+
+            let writerMarker = try displayedMarkerSignature(at: manifest.frontVideoURL)
+            let expectedMarker = try displayedMarkerSignature(at: expectedURL)
+            XCTAssertEqual(
+                markerQuadrant(writerMarker),
+                markerQuadrant(expectedMarker),
+                "Decoded writer pixels must use the preview rotation for \(previewAngle) degrees."
+            )
+            XCTAssertEqual(writerMarker.width, expectedMarker.width)
+            XCTAssertEqual(writerMarker.height, expectedMarker.height)
+
+            let derivatives = try await DualAspectVideoProcessor(usesSoftwareRenderer: true).process(
+                verticalSourceURL: manifest.frontVideoURL,
+                horizontalSourceURL: manifest.backVideoURL,
+                verticalResolution: CaptureVideoResolution(width: 90, height: 160),
+                horizontalResolution: CaptureVideoResolution(width: 160, height: 90)
+            )
+            let derivativeDirectory = derivatives.vertical.fileURL.deletingLastPathComponent()
+            defer { try? FileManager.default.removeItem(at: derivativeDirectory) }
+
+            let dualAspectMarker = try displayedMarkerSignature(at: derivatives.vertical.fileURL)
+            XCTAssertEqual(
+                markerQuadrant(dualAspectMarker),
+                markerQuadrant(writerMarker),
+                "Dual-aspect decoding must retain the writer's displayed direction."
+            )
+
+            let lutResult = try await CameraLUTVideoProcessor(usesSoftwareRenderer: true).process(
+                sourceURL: derivatives.vertical.fileURL,
+                item: lutItem,
+                intensity: 1
+            )
+            defer { try? FileManager.default.removeItem(at: lutResult.derivativeURL) }
+
+            let lutMarker = try displayedMarkerSignature(at: lutResult.derivativeURL)
+            XCTAssertEqual(
+                markerQuadrant(lutMarker),
+                markerQuadrant(dualAspectMarker),
+                "A LUT derivative must retain the decoded orientation."
+            )
+            XCTAssertGreaterThan(
+                markerColorDistance(dualAspectMarker, lutMarker),
+                40,
+                "The LUT derivative must change decoded marker pixels, not only metadata."
+            )
+        }
+    }
+
     func testRideHUDVideoProcessorUsesCaptureEpochAndPreservesSourceMovie() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideRideHUDTests-\(UUID().uuidString)", isDirectory: true)
@@ -2979,7 +3160,8 @@ final class CameraProcessingTests: XCTestCase {
         at url: URL,
         width: Int,
         height: Int,
-        transform: CGAffineTransform
+        transform: CGAffineTransform,
+        pixelBuffer: CVPixelBuffer? = nil
     ) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(
@@ -3002,7 +3184,12 @@ final class CameraProcessingTests: XCTestCase {
             throw writer.error ?? CaptureError.captureFailed("fixture video writer를 시작할 수 없습니다.")
         }
         writer.startSession(atSourceTime: .zero)
-        let frame = try makePixelBuffer(width: width, height: height)
+        let frame: CVPixelBuffer
+        if let pixelBuffer {
+            frame = pixelBuffer
+        } else {
+            frame = try makePixelBuffer(width: width, height: height)
+        }
         guard let formatDescription = makeFormatDescription(for: frame) else {
             throw CaptureError.captureFailed("fixture video format을 만들 수 없습니다.")
         }
@@ -3037,6 +3224,217 @@ final class CameraProcessingTests: XCTestCase {
               writer.status == .completed else {
             throw writer.error ?? CaptureError.captureFailed("fixture video를 종료할 수 없습니다.")
         }
+    }
+
+    private func makeDualCaptureWriterFixture(
+        rootURL: URL,
+        pixelBuffer: CVPixelBuffer,
+        frontRotation: Double,
+        backRotation: Double
+    ) async throws -> DualCaptureSyncManifest {
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: rootURL.appendingPathComponent("front.mov"),
+            backURL: rootURL.appendingPathComponent("back.mov"),
+            audioRoutes: [],
+            frontAudioRouteID: nil,
+            backAudioRouteID: nil,
+            stemURLs: [:],
+            videoCodec: .h264,
+            hdrEnabled: false,
+            frontFrameRate: 30,
+            backFrameRate: 30,
+            videoRotationAngle: CGFloat(frontRotation),
+            frontVideoRotationAngle: CGFloat(frontRotation),
+            backVideoRotationAngle: CGFloat(backRotation)
+        )
+        let formatDescription = try XCTUnwrap(makeFormatDescription(for: pixelBuffer))
+        for index in 0..<3 {
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30),
+                decodeTimeStamp: .invalid
+            )
+            var sampleBuffer: CMSampleBuffer?
+            let status = CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescription: formatDescription,
+                sampleTiming: &timing,
+                sampleBufferOut: &sampleBuffer
+            )
+            guard status == noErr, let sampleBuffer else {
+                throw CaptureError.captureFailed("MCROT913A1 fixture sample을 만들 수 없습니다.")
+            }
+            coordinator.appendVideo(sampleBuffer, side: .front)
+            coordinator.appendVideo(sampleBuffer, side: .back)
+        }
+        return try await coordinator.finish()
+    }
+
+    private func makeAsymmetricNativeFixture() throws -> CVPixelBuffer {
+        let width = 192
+        let height = 108
+        let buffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return buffer }
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<height {
+            let row = baseAddress.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<width {
+                let pixel = row.advanced(by: x * 4)
+                pixel[0] = 92
+                pixel[1] = 92
+                pixel[2] = 92
+                pixel[3] = 255
+            }
+        }
+        for y in 8..<28 {
+            let row = baseAddress.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
+            for x in 74..<94 {
+                let pixel = row.advanced(by: x * 4)
+                pixel[0] = 240
+                pixel[1] = 24
+                pixel[2] = 24
+                pixel[3] = 255
+            }
+        }
+        return buffer
+    }
+
+    private func orientationTransform(degrees: Double, width: Int, height: Int) -> CGAffineTransform {
+        let normalized = ((Int(degrees.rounded()) % 360) + 360) % 360
+        switch normalized {
+        case 90:
+            return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(height), ty: 0)
+        case 180:
+            return CGAffineTransform(
+                a: -1,
+                b: 0,
+                c: 0,
+                d: -1,
+                tx: CGFloat(width),
+                ty: CGFloat(height)
+            )
+        case 270:
+            return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: CGFloat(width))
+        default:
+            return .identity
+        }
+    }
+
+    private struct DisplayedMarkerSignature {
+        let centroid: CGPoint
+        let color: [UInt8]
+        let width: Int
+        let height: Int
+    }
+
+    private enum MarkerQuadrant: Equatable {
+        case topLeft
+        case topRight
+        case bottomLeft
+        case bottomRight
+    }
+
+    private func displayedMarkerSignature(at url: URL) throws -> DisplayedMarkerSignature {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try generator.copyCGImage(at: .zero, actualTime: nil)
+        let width = image.width
+        let height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        CIContext(options: [.cacheIntermediates: false]).render(
+            CIImage(cgImage: image),
+            toBitmap: &bytes,
+            rowBytes: width * 4,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        )
+
+        var sumX = 0.0
+        var sumY = 0.0
+        var sumR = 0
+        var sumG = 0
+        var sumB = 0
+        var count = 0
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let red = bytes[offset]
+                let green = bytes[offset + 1]
+                let blue = bytes[offset + 2]
+                let maximum = max(red, max(green, blue))
+                let minimum = min(red, min(green, blue))
+                guard maximum > 130, Int(maximum) - Int(minimum) > 50 else { continue }
+                sumX += Double(x)
+                sumY += Double(y)
+                sumR += Int(red)
+                sumG += Int(green)
+                sumB += Int(blue)
+                count += 1
+            }
+        }
+        guard count > 0 else {
+            throw CaptureError.captureFailed("MCROT913A1 decoded marker를 찾을 수 없습니다.")
+        }
+        return DisplayedMarkerSignature(
+            centroid: CGPoint(x: sumX / Double(count), y: sumY / Double(count)),
+            color: [
+                UInt8(sumR / count),
+                UInt8(sumG / count),
+                UInt8(sumB / count)
+            ],
+            width: width,
+            height: height
+        )
+    }
+
+    private func markerQuadrant(_ marker: DisplayedMarkerSignature) -> MarkerQuadrant {
+        let isLeft = marker.centroid.x < CGFloat(marker.width) / 2
+        let isTop = marker.centroid.y < CGFloat(marker.height) / 2
+        switch (isLeft, isTop) {
+        case (true, true): return .topLeft
+        case (false, true): return .topRight
+        case (true, false): return .bottomLeft
+        case (false, false): return .bottomRight
+        }
+    }
+
+    private func markerColorDistance(
+        _ lhs: DisplayedMarkerSignature,
+        _ rhs: DisplayedMarkerSignature
+    ) -> Int {
+        zip(lhs.color, rhs.color).reduce(0) {
+            $0 + abs(Int($1.0) - Int($1.1))
+        }
+    }
+
+    private func firstVideoPixel(at url: URL) async throws -> [UInt8] {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+        let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let baseAddress = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let pixel = baseAddress.advanced(by: 8 * CVPixelBufferGetBytesPerRow(buffer) + 8 * 4)
+        return [pixel[0], pixel[1], pixel[2], pixel[3]]
     }
 
     private func makeTimelineVideo(

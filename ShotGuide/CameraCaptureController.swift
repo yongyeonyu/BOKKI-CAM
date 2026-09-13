@@ -930,15 +930,18 @@ final class CameraCaptureController: ObservableObject {
 
     var activeRegionalLUT: RegionLUTSnapshot? {
         guard supportsRegionalLUT else { return nil }
-        if isRecording { return recordingRegionalLUTSnapshot }
+        if isRecording {
+            return recordingRegionalLUTSnapshot?.hasEffect == true ? recordingRegionalLUTSnapshot : nil
+        }
         let value = regionalLUTPreference
         guard value.usesRegions else { return nil }
-        return RegionLUTSnapshot(
+        let snapshot = RegionLUTSnapshot(
             person: availableLUTs.first { $0.id == value.personIdentifier && !$0.isIdentity }?.cube,
             personIntensity: value.personIntensity,
             background: availableLUTs.first { $0.id == value.backgroundIdentifier && !$0.isIdentity }?.cube,
             backgroundIntensity: value.backgroundIntensity
         )
+        return snapshot.hasEffect ? snapshot : nil
     }
 
     func reportLUTPreviewFailure() {
@@ -2470,10 +2473,20 @@ final class CameraCaptureController: ObservableObject {
                     publishError(CaptureError.captureFailed(support.reason ?? "Horizon Lock unavailable"))
                     return
                 }
-                applyValidatedSettings(updated, retryMultiCamFormat: retryMultiCamFormat)
+                if !previous.horizonLockMode.isEnabled {
+                    UserDefaults.standard.set(previous.frameRate, forKey: "camera.video.horizonUnlockedFrameRate")
+                }
+                var resolved = updated
+                resolved.frameRate = support.frameRate
+                applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
             }
         } else {
-            applyValidatedSettings(updated, retryMultiCamFormat: retryMultiCamFormat)
+            var resolved = updated
+            if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled,
+               let previousRate = UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") as? Double {
+                resolved.frameRate = previousRate
+            }
+            applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
     }
 
@@ -5795,6 +5808,23 @@ final class CameraCaptureController: ObservableObject {
             startupTask = nil
             isBusy = false
             isModeTransitioning = false
+            startCapture(resourcesAlreadyReset: true)
+            return
+        }
+        if settings.mode == .video, settings.horizonLockMode.isEnabled {
+            await resetAllCaptureResources(reason: "horizon_lock_start_failed")
+            guard isLifecycleActive, lifecycleGeneration == generation else { return }
+            settings.horizonLockMode = .off
+            if let previousRate = UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") as? Double {
+                settings.frameRate = previousRate
+            }
+            Self.saveSettings(settings)
+            publishError(error)
+            CameraDiagnostics.shared.record(error: error, event: "horizon_lock_start_failed_video_preserved")
+            startupTask = nil
+            isBusy = false
+            isModeTransitioning = false
+            isGraphRecoveryInProgress = false
             startCapture(resourcesAlreadyReset: true)
             return
         }

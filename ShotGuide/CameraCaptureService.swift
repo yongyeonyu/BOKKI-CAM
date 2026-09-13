@@ -555,6 +555,7 @@ actor CameraCaptureService {
             throw CaptureError.cameraUnavailable
         }
         refreshMicrophoneDirection()
+        try await waitForHorizonLockReadiness()
         CameraDiagnostics.shared.record("single_session_start_running_completed", fields: [
             "mode": settings.mode.rawValue
         ])
@@ -570,7 +571,7 @@ actor CameraCaptureService {
     /// Rebuilds the active single-camera graph in place. Authorization and
     /// physical-device discovery were already completed by `start`, so normal
     /// mode and lens transitions keep the same session and frame sink alive.
-    func reconfigure(settings: ShotGuideCaptureSettings) throws -> CaptureCapability {
+    func reconfigure(settings: ShotGuideCaptureSettings) async throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
@@ -589,6 +590,7 @@ actor CameraCaptureService {
             lifecycle = .failed
             throw CaptureError.cameraUnavailable
         }
+        try await waitForHorizonLockReadiness()
         lifecycle = .ready
         return discoverCapabilities()
     }
@@ -853,10 +855,12 @@ actor CameraCaptureService {
                 reason: "The selected video dimensions are unavailable without a resolution downgrade."
             )
         }
-        let requestedFrameRate = requested.frameRate > 0 ? requested.frameRate : 30
-        guard format.videoSupportedFrameRateRanges.contains(where: {
-            $0.minFrameRate <= requestedFrameRate && requestedFrameRate <= $0.maxFrameRate
-        }) else {
+        let requestedFrameRate = device.formats.filter {
+            let size = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            return size.width == dimensions.width && size.height == dimensions.height
+        }.flatMap(\.videoSupportedFrameRateRanges).map(\.maxFrameRate).max()
+            ?? (requested.frameRate > 0 ? requested.frameRate : 30)
+        guard requestedFrameRate.isFinite, requestedFrameRate > 0 else {
             return .unsupported(
                 mode,
                 reason: "The selected frame rate is unsupported by the selected video format."
@@ -880,11 +884,11 @@ actor CameraCaptureService {
     /// Main normally changes `ShotGuideCaptureSettings` and calls
     /// `reconfigure(settings:)`. This convenience keeps preview-only clients
     /// on the same settings-driven path without introducing another model.
-    func setHorizonLockMode(_ mode: HorizonLockMode) throws {
+    func setHorizonLockMode(_ mode: HorizonLockMode) async throws {
         var settings = currentSettings
         settings.horizonLockMode = mode
         if isConfigured {
-            _ = try reconfigure(settings: settings)
+            _ = try await reconfigure(settings: settings)
         } else {
             currentSettings = settings
         }
@@ -897,6 +901,30 @@ actor CameraCaptureService {
             baseRotationDegrees: baseRotationDegrees,
             mirrored: mirrored
         )
+    }
+
+    private func waitForHorizonLockReadiness() async throws {
+        guard currentSettings.mode == .video, currentSettings.horizonLockMode.isEnabled,
+              let processor = horizonLockProcessor else { return }
+        for _ in 0..<200 {
+            try Task.checkCancellation()
+            guard horizonLockProcessor === processor else {
+                throw CaptureError.cancelled
+            }
+            switch processor.readiness {
+            case .ready:
+                CameraDiagnostics.shared.record("horizon_lock_motion_ready", fields: [
+                    "mode": currentSettings.horizonLockMode.rawValue
+                ])
+                return
+            case .failed: throw HorizonLockProcessingError.motionStartFailed
+            case .unavailable: throw HorizonLockProcessingError.motionUnavailable
+            case .stopped: throw CaptureError.cancelled
+            case .starting: break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw HorizonLockProcessingError.motionNotReady
     }
 
     func setHorizonLockTransformObserver(
@@ -1746,6 +1774,7 @@ actor CameraCaptureService {
         let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
         if horizon {
             try prepareHorizonLockVideoDataOutput()
+            try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
                 throw CaptureError.configurationFailed("Horizon Lock processor")
             }

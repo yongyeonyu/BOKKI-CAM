@@ -8,6 +8,52 @@ import CameraContracts
     #expect(rect.y + rect.height == 1)
 }
 
+@Test func creatorPromptLayoutReservesRequestedProportionalRegion() {
+    let available = NormalizedRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
+    let engine = CreatorPromptLayoutEngine()
+
+    let top = engine.promptRect(for: .top, in: available)
+    #expect(top.x == available.x)
+    #expect(top.y == available.y)
+    #expect(top.width == available.width)
+    #expect(top.height == available.height * 0.35)
+
+    let bottom = engine.promptRect(for: .bottom, in: available)
+    #expect(bottom.x == available.x)
+    #expect(bottom.y == available.y + available.height * 0.65)
+    #expect(bottom.width == available.width)
+    #expect(bottom.height == available.height * 0.35)
+
+    let side = engine.promptRect(for: .side, in: available)
+    #expect(side.x == available.x + available.width * 0.60)
+    #expect(side.y == available.y)
+    #expect(side.width == available.width * 0.40)
+    #expect(side.height == available.height)
+}
+
+@Test func creatorPromptLayoutLeavesTheRemainingCameraRegion() {
+    let available = NormalizedRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
+    let engine = CreatorPromptLayoutEngine()
+
+    let top = engine.geometry(for: .top, in: available)
+    #expect(top.camera.x == available.x)
+    #expect(top.camera.y == available.y + available.height * 0.35)
+    #expect(top.camera.width == available.width)
+    #expect(top.camera.height == available.height * 0.65)
+
+    let bottom = engine.geometry(for: .bottom, in: available)
+    #expect(bottom.camera.x == available.x)
+    #expect(bottom.camera.y == available.y)
+    #expect(bottom.camera.width == available.width)
+    #expect(bottom.camera.height == available.height * 0.65)
+
+    let side = engine.geometry(for: .side, in: available)
+    #expect(side.camera.x == available.x)
+    #expect(side.camera.y == available.y)
+    #expect(side.camera.width == available.width * 0.60)
+    #expect(side.camera.height == available.height)
+}
+
 @Test func vectorProjectorUsesPaneBoundsRotationAndMirroring() {
     let document = OverlayVectorDocument(paths: [
         .init(

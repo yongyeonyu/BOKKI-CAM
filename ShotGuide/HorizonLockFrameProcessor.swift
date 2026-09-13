@@ -6,6 +6,7 @@ import Foundation
 
 enum HorizonLockProcessingError: LocalizedError {
     case motionUnavailable
+    case motionStartFailed
     case motionNotReady
     case invalidVideoFrame
     case pixelBufferAllocationFailed
@@ -15,6 +16,8 @@ enum HorizonLockProcessingError: LocalizedError {
         switch self {
         case .motionUnavailable:
             "Horizon Lock requires Core Motion device-motion support."
+        case .motionStartFailed:
+            "Horizon Lock could not start Core Motion device-motion updates."
         case .motionNotReady:
             "Horizon Lock is waiting for a timestamped motion sample."
         case .invalidVideoFrame:
@@ -41,6 +44,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolSignature: String?
     private var started = false
+    private var motionReadiness: HorizonLockMotionReadiness = .stopped
+    private var readinessObserver: (@Sendable (HorizonLockMotionReadiness) -> Void)?
     private var lastTransform: HorizonLockTransform?
     private var orientation = HorizonLockFrameOrientation()
 
@@ -65,6 +70,24 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock { started }
     }
 
+    var readiness: HorizonLockMotionReadiness {
+        lock.withLock { motionReadiness }
+    }
+
+    /// Delivers the asynchronous Core Motion readiness transition. A source
+    /// can be `.starting` immediately after start and become `.ready` only
+    /// after its first valid timestamped sample. A later source error is
+    /// delivered as `.failed` without being mistaken for unsupported hardware.
+    func setReadinessObserver(
+        _ observer: (@Sendable (HorizonLockMotionReadiness) -> Void)?
+    ) {
+        let current = lock.withLock {
+            readinessObserver = observer
+            return motionReadiness
+        }
+        observer?(current)
+    }
+
     var latestTransform: HorizonLockTransform? {
         lock.withLock { lastTransform }
     }
@@ -78,9 +101,14 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         }
     }
 
-    func start() throws {
-        guard mode != .off else { return }
+    @discardableResult
+    func start() throws -> HorizonLockMotionReadiness {
+        guard mode != .off else {
+            stop()
+            return .stopped
+        }
         guard motionSource.isAvailable else {
+            publishReadiness(.unavailable)
             throw HorizonLockProcessingError.motionUnavailable
         }
         stop()
@@ -88,25 +116,41 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock {
             filter.reset(mode: mode)
             lastTransform = nil
-            self.started = true
+            started = true
         }
-        let didStart = motionSource.start { [weak self] sample in
-            self?.appendMotionSample(sample)
-        }
-        guard didStart else {
-            lock.withLock { self.started = false }
+        publishReadiness(.starting)
+        let sourceReadiness = motionSource.start(
+            { [weak self] sample in
+                self?.appendMotionSample(sample)
+            },
+            readinessHandler: { [weak self] state in
+                self?.handleMotionReadiness(state)
+            }
+        )
+        switch sourceReadiness {
+        case .starting:
+            return readiness
+        case .ready:
+            publishReadiness(.ready)
+            return readiness
+        case .unavailable:
+            publishReadiness(.unavailable)
             throw HorizonLockProcessingError.motionUnavailable
+        case .failed, .stopped:
+            publishReadiness(.failed)
+            throw HorizonLockProcessingError.motionStartFailed
         }
     }
 
     func stop() {
         motionSource.stop()
-        lock.withLock { started = false }
+        publishReadiness(.stopped)
     }
 
     /// Test and platform adapters can feed an already host-aligned sample.
     /// Production callers use CoreMotionHorizonLockSource automatically.
     func appendMotionSample(_ sample: HorizonLockMotionSample) {
+        guard sample.hostTimestamp.isFinite, sample.rollRadians.isFinite else { return }
         let mappedRoll = lock.withLock {
             orientation.opticalRollRadians(from: sample.rollRadians)
         }
@@ -114,6 +158,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             hostTimestamp: sample.hostTimestamp,
             rollRadians: mappedRoll
         ))
+        let shouldPublishReady = lock.withLock {
+            started && motionReadiness == .starting
+        }
+        if shouldPublishReady {
+            publishReadiness(.ready)
+        }
     }
 
     func process(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame? {
@@ -130,6 +180,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return HorizonLockFrame(sampleBuffer: sampleBuffer, transform: transform)
         }
         guard lock.withLock({ started }) else { return nil }
+        if motionSource.readiness == .failed {
+            publishReadiness(.failed)
+            recordFailure(HorizonLockProcessingError.motionStartFailed)
+            return nil
+        }
         guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
               CMSampleBufferGetNumSamples(sampleBuffer) > 0 else {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
@@ -188,22 +243,23 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         _ source: CVPixelBuffer,
         transform: HorizonLockTransform
     ) -> CVPixelBuffer? {
-        let width = transform.sourceWidth
-        let height = transform.sourceHeight
-        guard let destination = makePixelBuffer(width: width, height: height) else {
+        let dimensions = transform.outputDimensions
+        guard dimensions.isValid,
+              let destination = makePixelBuffer(
+                width: dimensions.width,
+                height: dimensions.height
+              ) else {
             recordFailure(HorizonLockProcessingError.pixelBufferAllocationFailed)
             return nil
         }
-        let extent = CGRect(x: 0, y: 0, width: width, height: height)
-        let centerX = CGFloat(width) / 2
-        let centerY = CGFloat(height) / 2
-        let affine = CGAffineTransform(translationX: centerX, y: centerY)
-            .rotated(by: CGFloat(transform.rotationDegrees * .pi / 180))
-            .scaledBy(x: CGFloat(transform.cropScale), y: CGFloat(transform.cropScale))
-            .translatedBy(x: -centerX, y: -centerY)
+        let extent = CGRect(
+            x: 0,
+            y: 0,
+            width: dimensions.width,
+            height: dimensions.height
+        )
         let image = CIImage(cvPixelBuffer: source)
-            .clampedToExtent()
-            .transformed(by: affine)
+            .transformed(by: transform.affineTransform)
         let colorSpace = CVImageBufferGetColorSpace(source)?.takeUnretainedValue()
             ?? CGColorSpace(name: CGColorSpace.sRGB)
         context.render(image, to: destination, bounds: extent, colorSpace: colorSpace)
@@ -268,12 +324,46 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         guard let attachments = CVBufferGetAttachments(source, .shouldPropagate)
             as? [String: Any] else { return }
         for (key, value) in attachments {
+            // Source display geometry is invalid after the native-pixel crop.
+            if key == kCVImageBufferCleanApertureKey as String
+                || key == kCVImageBufferPreferredCleanApertureKey as String
+                || key == kCVImageBufferDisplayDimensionsKey as String
+                || key == kCVImageBufferDisplayMaskRectangleKey as String { continue }
             CVBufferSetAttachment(destination, key as CFString, value as CFTypeRef, .shouldPropagate)
         }
     }
 
     private func recordFailure(_ error: HorizonLockProcessingError) {
         CameraDiagnostics.shared.record(error: error, event: "horizon_lock_frame_processing_failed")
+    }
+
+    private func handleMotionReadiness(_ state: HorizonLockMotionReadiness) {
+        switch state {
+        case .stopped:
+            publishReadiness(.stopped)
+        case .unavailable:
+            publishReadiness(.unavailable)
+        case .starting:
+            let isStarted = lock.withLock { started }
+            if isStarted { publishReadiness(.starting) }
+        case .ready:
+            let isStarted = lock.withLock { started }
+            if isStarted { publishReadiness(.ready) }
+        case .failed:
+            publishReadiness(.failed)
+        }
+    }
+
+    private func publishReadiness(_ state: HorizonLockMotionReadiness) {
+        let observer = lock.withLock { () -> (@Sendable (HorizonLockMotionReadiness) -> Void)? in
+            if state == .failed || state == .unavailable || state == .stopped {
+                started = false
+            }
+            guard motionReadiness != state else { return nil }
+            motionReadiness = state
+            return readinessObserver
+        }
+        observer?(state)
     }
 
     private func hostTimestamp(for presentationTime: CMTime) -> Double? {
@@ -286,6 +376,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
             let seconds = CMTimeGetSeconds(converted)
             if converted.isNumeric, seconds.isFinite { return seconds }
+            return nil
         }
         // Some capture outputs already publish host-clock PTS values. Preserve
         // that verified domain without adding callback delivery latency.

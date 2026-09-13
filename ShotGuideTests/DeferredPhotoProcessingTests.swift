@@ -11,6 +11,37 @@ import UIKit
 
 final class DeferredPhotoProcessingTests: XCTestCase {
     @MainActor
+    func testLUTRG913A1BundledLUTChangesEncodedPriorityPhotoPixels() async throws {
+        let source = CIImage(color: CIColor(red: 0.55, green: 0.40, blue: 0.30))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let imageData = try XCTUnwrap(CIContext().jpegRepresentation(
+            of: source, colorSpace: colorSpace, options: [:]
+        ))
+        let originalPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 16, y: 16))
+        let items = try await CameraLUTLibrary().load().filter { !$0.isIdentity && !$0.isUserImported }
+        XCTAssertEqual(items.count, 5)
+        for item in items {
+            let processing = DeferredPhotoProcessing()
+            let takeID = try await processing.enqueueSinglePhoto(
+                nativeResult: CaptureResult(kind: .photo, data: imageData, mode: .photo),
+                lutCube: item.cube, intensity: 1, codec: .jpeg,
+                backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false
+            )
+            defer { removeJobDirectory(takeID) }
+            _ = try await processing.processPriority(takeID: takeID)
+            let manifest = try readManifest(takeID)
+            let files = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
+            let path = try XCTUnwrap(files["processed"])
+            let data = try Data(contentsOf: jobDirectory(takeID).appendingPathComponent(path))
+            let pixel = try rgbaPixel(from: data, at: CGPoint(x: 16, y: 16))
+            let delta = (0..<3).map { abs(Int(pixel[$0]) - Int(originalPixel[$0])) }.max() ?? 0
+            XCTAssertGreaterThan(delta, 5, "LUT missing from encoded photo: \(item.name)")
+            XCTAssertEqual(manifest["stage"] as? String, "completed")
+        }
+    }
+
+    @MainActor
     func testTMPEX913A1EnqueuePersistsProcessedOnlyAndRegionalLUT() async throws {
         let imageData = makeTestImageData()
         let regionalLUT = RegionLUTSnapshot(

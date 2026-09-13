@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraPreviewKit
 import CameraHardwareKit
 import CoreMedia
 import CoreImage
@@ -7023,6 +7024,16 @@ actor DualAspectLensCaptureService {
             ),
             storagePolicy: storagePolicy
         )
+        let verticalFrameRotation = DualAspectFrameRotation.degrees(
+            source: verticalSensorDriver.orientationResolutionSnapshot,
+            fallback: Double(rotationAngle), orientation: verticalOrientation,
+            defaultOrientation: .portrait
+        )
+        let horizontalFrameRotation = DualAspectFrameRotation.degrees(
+            source: horizontalSensorDriver.orientationResolutionSnapshot,
+            fallback: Double(rotationAngle), orientation: horizontalOrientation,
+            defaultOrientation: .landscapeRight
+        )
         let coordinator = DualCaptureRecordingCoordinator(
             frontURL: verticalURL,
             backURL: horizontalURL,
@@ -7035,22 +7046,8 @@ actor DualAspectLensCaptureService {
             frontFrameRate: verticalFrameRate,
             backFrameRate: horizontalFrameRate,
             videoRotationAngle: rotationAngle,
-            frontVideoRotationAngle: CGFloat(
-                adjustedCaptureRotation(
-                    verticalSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
-                        ?? Double(rotationAngle),
-                    orientation: verticalOrientation,
-                    defaultOrientation: .portrait
-                )
-            ),
-            backVideoRotationAngle: CGFloat(
-                adjustedCaptureRotation(
-                    horizontalSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
-                        ?? Double(rotationAngle),
-                    orientation: horizontalOrientation,
-                    defaultOrientation: .landscapeRight
-                )
-            ),
+            frontVideoRotationAngle: CGFloat(verticalFrameRotation),
+            backVideoRotationAngle: CGFloat(horizontalFrameRotation),
             frontVideoMirrored: verticalMirror,
             backVideoMirrored: horizontalMirror,
             metadataSnapshot: metadataSnapshot,
@@ -7091,6 +7088,8 @@ actor DualAspectLensCaptureService {
         }
         isRecording = true
         CameraDiagnostics.shared.record("dual_aspect_lens_recording_started", fields: [
+            "vertical_frame_rotation": String(verticalFrameRotation),
+            "horizontal_frame_rotation": String(horizontalFrameRotation),
             "vertical_lens_id": verticalInput?.device.uniqueID ?? "none",
             "horizontal_lens_id": horizontalInput?.device.uniqueID ?? "none",
             "common_epoch": recordingCommonEpoch.map(String.init) ?? "none",
@@ -7108,14 +7107,6 @@ actor DualAspectLensCaptureService {
             "unused_audio_routes": audioStoragePlan.unusedRouteIDs.joined(separator: ","),
             "wav_export_routes": audioStoragePlan.exportedWAVRouteIDs.joined(separator: ",")
         ])
-    }
-
-    private func adjustedCaptureRotation(
-        _ base: Double,
-        orientation: CameraPhysicalOrientation,
-        defaultOrientation: CameraPhysicalOrientation
-    ) -> Double {
-        base + orientation.modeTextRotationAngle - defaultOrientation.modeTextRotationAngle
     }
 
     func stopRecording() async throws -> DualCaptureTake {
