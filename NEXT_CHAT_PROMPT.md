@@ -3,11 +3,11 @@
 ## 2026-09-13 통합 실행 최신 상태
 
 - 대표님 인터뷰·전체 실행 승인에 따라 LUT 최종본 저장/유휴 합성, Portrait/Cinematic 인물·배경 독립 LUT, Video Horizon Lock, HUD 개별 편집, Creator Prompt·TXT/MD, MultiPhoto 해상도 통합을 구현했다. 아래 과거 원본 우선 저장 계약은 이번 `Processed Only` 최종본 계약으로 대체된다. 기존 Photos 항목은 삭제하지 않는다.
-- main 단일 checkout, Luna xHigh 병렬 검토. 기존 MICEN/MODSN/LAYMN 변경도 보존해 이번 배포에 포함한다. 버전 1.0.0 (90911), 아직 업로드 전이며 90910 배포와 구분한다.
+- main 단일 checkout, Luna xHigh 병렬 검토. 기존 MICEN/MODSN/LAYMN 변경도 보존해 배포했다. **source b7942de / TestFlight 1.0.0 (90911)** archive·서명·업로드·VALID·ShotGuide Internal 연결 완료. 후속 문서 커밋이 있으므로 HEAD는 직접 확인한다. 동일 source를 재배포하지 않는다.
 - `build/validation/TMPEX913A1/models-r4.xcresult`: 303 실행 / 2 skip / 0 실패. Photo 실제 LUT 픽셀·region·멱등성, Horizon native 크기/450도/오디오/pause 시간축, HUD 저장 배치·지도 cache 검증 포함. 지도는 foreground에서 준비·영속화하고 background에서는 CPU만 사용한다.
 - 최종 `models-r5.xcresult`: 307 실행 / 305 pass / 2 skip / 0 fail. `ui-r3.xcresult`: 9 pass / 0 fail. HUD `.position` 뒤 전체 화면 hit region을 제거하고 global drag delta 적용 후 개별 드래그/핀치/재실행 복원 통과. 멀티포토 최종 recentResult 및 fallback의 출력 정책·정확한 LUT cube snapshot 보존도 수정·검증했다. 실패 이력과 최종 스크린샷을 보존한다.
 - iPhone 14 Pro/iPad/Watch unavailable. 실제 센서 LUT·HDR/SDR 색감, 프레임/마이크/저장 시간, Core Motion 수평잠금, TestFlight-client 설치는 별도 기기 검증으로 남긴다.
-- 다음 단계: main commit/push → 90911 archive/upload/VALID → ShotGuide Internal 그룹 및 브라우저 빌드/테스터 readback. 배포 완료 여부는 최신 `test.md`를 확인한다.
+- build ID `2c5179b8-09fe-4c88-bda2-831215d1dd09`, Internal group `6a07ae25-4122-4f8d-b215-16874a39683b`. API `IN_BETA_TESTING`, 브라우저 **90911 테스트 중 / 90일 후 만료**, 그룹 84개 빌드·1명 확인 완료. 테스터 설치는 90910으로 90911 client 설치/촬영 검증은 별도다. 다음 단계는 기기 연결 후 temp.md의 물리 검증이며 추가 배포는 요청 없이 수행하지 않는다.
 
 ## 이전 LAYMN913A1 / LAYMR913A2 기록
 
