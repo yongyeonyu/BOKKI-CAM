@@ -8,7 +8,7 @@
 - BOTTOM913A 하단 위치, MCFIX913B1 실제 해상도·재선택·native-size 출력·preflight 전환, COLPTH913A 일반/멀티 공통 색상 경로·중복 gamma 제거 포함. 최종 `build/validation/COLPATH913A/models-r2.xcresult` 241pass/2skip/0fail 및 ui-r1 2pass/0fail, 모두 exit0. 배포 근거는 `build/validation/TFREL913A1/`.
 - `build/validation/CAMTUNE913/models-r11.xcresult`: 247건 중 245 성공·2 skip·실패 0, exit0. 취소 상태 원본/LUT 저장 회귀 포함. `ui-r3.xcresult`는 5/5 성공, exit0. 합계 250 성공·2 skip·실패0.
 - iPhone14Pro/iPadPro unavailable: 실기기 색감·저장 시간·Photos 복구·잠금 중 유휴 합성·600초/5회/발열·TestFlight-client 검증은 남아 있다. 모델 테스트로 이를 완료 처리하지 않는다.
-- Chrome ShotGuide 그룹 탭 새로고침에서 세션 만료로 Apple 로그인 빈 폼(authResult=FAILED)이 나왔다. **로그인 후90910 그룹 빌드/테스터 화면 최종 readback이 남아 있다.** 기존90909 화면은90910 증거가 아니다. API INSTALLED도90910 client 설치 증거가 아니며, 실제 설치·실행은 별도다. 최종 기록은 `test.md`.
+- 후속 ㄱㄱ에서 Chrome 로그인 복구 및 **90910 그룹 빌드 `테스트 중 / 90일 후 만료`, 그룹83개 빌드·테스터1명 화면 readback 완료**. 테스터 설치 버전은90909이므로90910 client 설치·실행 및 실기기 동작은 별도 확인한다. 최종 기록은 `test.md`.
 - main 단일 워크트리, Luna 병렬, SOL 금지, 공유 `/tmp/.taption-build.lock` 준수. 원본/실패 staging/검증 로그/xcresult/archive 보존. 미완료 항목은 `temp.md`, 검증 이력은 `test.md`.
 
 ---

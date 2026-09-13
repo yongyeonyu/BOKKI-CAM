@@ -1,10 +1,10 @@
-## 2026-09-13 TFREL913A1 — TestFlight 90910 API 배포 완료 / 브라우저 로그인 대기
+## 2026-09-13 TFREL913A1 — TestFlight 90910 Internal 배포·브라우저 확인 완료
 
 - BOTTOM913A·MCFIX913B1·COLPTH913A 통합 수정 및 최종 모델/처리 241 pass·2 skip·0 fail, UI 2 pass·0 fail을 배포 대상으로 확정했다. 앱·확장·Watch의 build 번호를 90910으로 동기화했다.
 - 배포 소스 `main b008d6d7c4ea1228f99b4c8776d334b8e9d7ce36` commit/push 후 archive·codesign verify·export/upload 모두 exit 0. archive 앱의 bundle ID `com.taption.shotguide`, build `90910` readback. 원격 main 일치와 단일 worktree clean 확인. 후속 문서 커밋은 앱 소스를 바꾸지 않는다.
 - archive: `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-13/ShotGuide-build90910-TFREL913A1.xcarchive`. 로그/API 근거 `build/validation/TFREL913A1/`. MapLibre/OpenCV 공급 프레임워크 dSYM 누락 경고는 남았으나 업로드 성공했다.
 - ASC build `3ec0357c-df40-4949-ba6a-1c8abedd6a44`: `VALID`, `READY_FOR_BETA_TESTING`. ShotGuide Internal 연결 POST 204 및 그룹 83개 빌드 중90910 포함 확인. 테스터 API는 1명 `INSTALLED`이지만90910 클라이언트 설치를 뜻하지 않는다.
-- 브라우저 그룹 페이지 새로고침 시 로그인으로 이동(authResult=FAILED); 이메일 빈 로그인 폼이며 자동완성도 표시되지 않는다. 기존90909 화면은90910 증거로 사용하지 않았다. 사용자 Apple 로그인 후90910 그룹 빌드 `테스트 중` 및 테스터 화면 readback이 남아 있어 전체 배포 검증 완료로 보고하지 않는다. 실기기 색상/해상도/전환과 TestFlight-client 설치도 별도 게이트다.
+- 후속 ㄱㄱ에서 Chrome 로그인 복구 확인. ShotGuide Internal 그룹83개 빌드 중 `1.0.0 (90910)`의 `테스트 중 / 90일 후 만료` 표시 및 테스터 탭1명 노출을 직접 readback했다. 테스터 설치 버전은 `1.0.0 (90909)`로 표시되어90910 클라이언트 설치·실행은 미확인이다. 브라우저 로그인 대기 게이트는 해소됐으며 실기기 색상/해상도/전환은 별도로 남긴다.
 
 ## 2026-09-13 COLPTH913A — 일반 사진/비디오 색상 경로 공통화
 
