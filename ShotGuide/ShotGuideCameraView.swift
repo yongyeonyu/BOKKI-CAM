@@ -1137,6 +1137,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
         let dual = camera.settings.mode.usesMultiCamSession
+        let showsRotationMenu: Bool
+        switch camera.settings.mode {
+        case .video, .slowMotion, .timeLapse, .cinematic:
+            showsRotationMenu = false
+        default:
+            showsRotationMenu = true
+        }
         let sensors = previewSensorLenses(for: role, pane: pane)
         let selectedSensorID = multiPane.map { $0 == .front ? camera.settings.dualFrontLensID : camera.settings.dualBackLensID } ?? selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
         let portrait = pane.map { $0 == .vertical } ?? (Int((multiPane.map { camera.dualPaneRotationAngle(for: $0) } ?? camera.previewRotationAngle(for: role)).rounded()) % 180 != 0)
@@ -1182,6 +1189,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             appliedStatus: pane.flatMap { camera.dualAspectAppliedStatus(for: $0) }
                 ?? multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
             showsFrameRate: !photo,
+            showsRotation: showsRotationMenu,
             onSensorSelected: { id in
                 guard let lens = sensors.first(where: { $0.id == id }) else { return }
                 if let pane {

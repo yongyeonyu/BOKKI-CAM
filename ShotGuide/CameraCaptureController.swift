@@ -1482,6 +1482,15 @@ final class CameraCaptureController: ObservableObject {
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
         }
+#if targetEnvironment(simulator)
+        if launchArguments.contains("-ShotGuideUITestEnhancedMicrophone") {
+            settings.mode = .video
+            settings.enhancedMicrophoneEnabled = true
+            settings.enforceAudioPolicy()
+            pendingRecoverySettings = nil
+            recoveryModeAvailable = nil
+        }
+#endif
         if launchArguments.contains("-ShotGuideUITestRideHUDPreview") {
             settings.mode = .dualCapture
             settings.rideHUDEnabled = true
@@ -5160,7 +5169,9 @@ final class CameraCaptureController: ObservableObject {
                     activeCaptureSignature = plan.signature
                     levelMonitor.start()
                     if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAudioLevelMeters") {
-                        audioWaveforms = Self.simulatorAudioLevelMeterSnapshots
+                        audioWaveforms = Self.simulatorAudioLevelMeterSnapshots(
+                            enhanced: settings.mode == .video && settings.enhancedMicrophoneEnabled
+                        )
                     }
                 } catch {
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -11040,11 +11051,16 @@ final class CameraCaptureController: ObservableObject {
     }
 
 #if targetEnvironment(simulator)
-    private static var simulatorAudioLevelMeterSnapshots: [AudioWaveformSnapshot] {
-        [
+    private static func simulatorAudioLevelMeterSnapshots(
+        enhanced: Bool = false
+    ) -> [AudioWaveformSnapshot] {
+        let routes = enhanced
+            ? [("enhanced.front", "Front"), ("enhanced.back", "Rear"), ("enhanced.omni", "Omni")]
+            : [("front", "Front"), ("back", "Rear"), ("unused", "Unused")]
+        return [
             AudioWaveformSnapshot(
-                routeID: "front",
-                label: "Front",
+                routeID: routes[0].0,
+                label: routes[0].1,
                 samples: Array(repeating: 0.12, count: 48),
                 rmsDecibels: -18,
                 peakDecibels: -8,
@@ -11055,8 +11071,8 @@ final class CameraCaptureController: ObservableObject {
                 updateSequence: 1
             ),
             AudioWaveformSnapshot(
-                routeID: "back",
-                label: "Rear",
+                routeID: routes[1].0,
+                label: routes[1].1,
                 samples: Array(repeating: 0.07, count: 48),
                 rmsDecibels: -24,
                 peakDecibels: -14,
@@ -11067,8 +11083,8 @@ final class CameraCaptureController: ObservableObject {
                 updateSequence: 1
             ),
             AudioWaveformSnapshot(
-                routeID: "unused",
-                label: "Unused",
+                routeID: routes[2].0,
+                label: routes[2].1,
                 samples: Array(repeating: 0.03, count: 48),
                 rmsDecibels: -32,
                 peakDecibels: -22,

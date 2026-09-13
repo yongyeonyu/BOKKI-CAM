@@ -87,6 +87,7 @@ struct SensorPreviewMenuView: View {
     let selectedRotationID: String?
     var appliedStatus: String? = nil
     let showsFrameRate: Bool
+    let showsRotation: Bool
     let onSensorSelected: (String) -> Void
     let onResolutionSelected: (String) -> Void
     let onFrameRateSelected: (String) -> Void
@@ -129,6 +130,11 @@ struct SensorPreviewMenuView: View {
             .frame(width: Metrics.menuWidth, height: popoverHeight)
             .background(.regularMaterial)
             .presentationCompactAdaptation(.popover)
+        }
+        .onChange(of: showsRotation) { _, isVisible in
+            if !isVisible, page == .rotation {
+                page = .root
+            }
         }
     }
 
@@ -176,13 +182,15 @@ struct SensorPreviewMenuView: View {
                     categoryButton("Interval", value: "\(interval.formatted()) s",
                         identifier: "interval", page: .interval, enabled: true)
                 }
-                categoryButton(
-                    "Rotation",
-                    value: selectedValue(in: rotationOptions, selectedID: selectedRotationID),
-                    identifier: "rotation",
-                    page: .rotation,
-                    enabled: !rotationOptions.isEmpty
-                )
+                if showsRotation {
+                    categoryButton(
+                        "Rotation",
+                        value: selectedValue(in: rotationOptions, selectedID: selectedRotationID),
+                        identifier: "rotation",
+                        page: .rotation,
+                        enabled: !rotationOptions.isEmpty
+                    )
+                }
             }
         case .sourceFraming:
             optionPage(title: "Source", identifier: "source",
@@ -357,7 +365,8 @@ struct SensorPreviewMenuView: View {
 
     private var popoverHeight: CGFloat {
         let rowCount = switch page {
-        case .root: 3 + (showsFrameRate ? 1 : 0) + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1)
+        case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
+            + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1)
         case .sensor: sensorOptions.count + 1
         case .resolution:
             resolutionOptions.filter { $0.group == .standard }.count
@@ -383,7 +392,9 @@ struct SensorPreviewMenuView: View {
         if showsFrameRate {
             values.append(selectedTitle(in: frameRateOptions, selectedID: selectedFrameRateID))
         }
-        values.append(selectedTitle(in: rotationOptions, selectedID: selectedRotationID))
+        if showsRotation {
+            values.append(selectedTitle(in: rotationOptions, selectedID: selectedRotationID))
+        }
         return values.joined(separator: ", ")
     }
 

@@ -3700,6 +3700,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(routed[2].availabilityLabel, "External")
     }
 
+    func testMICWF913A1EnhancedMicrophoneRequiresThreeGenuineLiveRoutes() {
+        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([]))
+        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
+            "enhanced.omni", "enhanced.omni", "enhanced.omni"
+        ]))
+        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
+            "enhanced.front", "enhanced.back"
+        ]))
+        XCTAssertTrue(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
+            "enhanced.front", "enhanced.back", "enhanced.omni"
+        ]))
+
+        let snapshots = [
+            ("enhanced.front", "Front", Float(0.18), 11.0),
+            ("enhanced.back", "Rear", Float(0.12), 11.2),
+            ("enhanced.omni", "Omni", Float(0.08), 11.4)
+        ].enumerated().map { index, value in
+            AudioWaveformSnapshot(
+                routeID: value.0, label: value.1,
+                samples: Array(repeating: value.2, count: 48),
+                rmsDecibels: -Float(18 + index * 4), peakDecibels: -10,
+                peakHoldDecibels: -8, isClipping: false, isShared: false,
+                presentationTime: value.3, updateSequence: UInt64(index + 1)
+            )
+        }
+        let presented = EnhancedMicrophonePresentation.snapshots(snapshots)
+        XCTAssertEqual(presented.map(\.routeID), [
+            "enhanced.front", "enhanced.back", "enhanced.omni"
+        ])
+        XCTAssertTrue(presented.allSatisfy {
+            $0.samples.count == 48 && $0.updateSequence > 0 && $0.availabilityLabel == nil
+        })
+    }
+
     func testEnhancedMicrophoneWriterIsLimitedToNormalVideo() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

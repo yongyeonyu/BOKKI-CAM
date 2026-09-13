@@ -1,3 +1,21 @@
+## 2026-09-13 ROTMN913A1 — 단일 영상 모드 회전 메뉴 제거
+
+- Video, Slow Motion, Time Lapse, Cinematic의 센서 플로팅 메뉴에서 Rotation 항목·선택값 요약을 숨겼다. Photo·Portrait·Multi Camera·Multi Photo·Creator 등 나머지 모드와 실제 preview/저장 방향 계산은 변경하지 않았다.
+- `build/validation/ROTMN913A1/ui-r1.xcresult`: 네 대상 모드 Rotation 비노출, Video Resolution/FPS 동작, Photo Rotation 선택·preview aspect 회귀 **3 실행 / 0 실패**, `TEST SUCCEEDED`.
+- `build/validation/ROTMN913A1/ui-multicam-r1.xcresult`: Multi Camera의 Front/Rear 독립 Rotation 선택 유지 **1 실행 / 0 실패**, `TEST SUCCEEDED`.
+- 최종 `git diff --check` 통과. 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않아 수행하지 않았다.
+
+## 2026-09-13 MICWF913A1 — Enhanced Video 실제 3마이크 파형·녹화 준비 검증
+
+- 원인: 일반 Video의 Enhanced 모드가 선택 포맷에서 MultiCam audio graph를 만들지 못하면 표준 세션의 단일 Omni만 실제 입력으로 남아 Front/Rear가 `N/A`였다. 동일 신호를 세 카드로 복제하지 않는 기존 안전 정책은 유지했다.
+- 수정: Enhanced Video의 포맷 선택을 MultiCam 지원 포맷으로 제한하고, `AVCaptureMultiCamSession`의 Front/Rear/Omni audio port를 각각 별도 output/delegate에 연결한다. 녹화 시작은 세 고유 route의 실제 첫 sample이 모두 1초 freshness 안에 들어온 경우에만 허용하며, 부족하면 입력 수·live 수를 표시하고 녹화를 막는다. 외장 마이크는 기존처럼 Omni 한 route만 사용하고 Off의 전후면 기본 선택은 변경하지 않았다.
+- `build/validation/MICWF913A1/models-r2.xcresult`: CameraFeatureModels + EnhancedMicrophoneRecorder **184 실행 / 2 skip / 0 실패**, `TEST SUCCEEDED`. 세 고유 route 판정, 실제 snapshot 3개, AAC writer·external 우선·중복 route·pause 시간축 회귀 포함. 외장 route 전환 지연 보완 후 `focused-r2.xcresult`도 최종 소스 컴파일·1 pass.
+- `build/validation/MICWF913A1/fusion-r1.xcresult`: ClearScene 실제 Front/Rear/Omni 3 route 선택·중복 beam 제거 회귀 **2 실행 / 0 실패**, `TEST SUCCEEDED`.
+- `build/validation/MICWF913A1/ui-r3.xcresult`: Enhanced Video의 Front/Rear/Omni 카드와 각 `samples=48` live 파형 **1 실행 / 0 실패**, `TEST SUCCEEDED`. PNG `build/validation/MICWF913A1/ui-r3-attachments/2CA88CD9-1550-4FF3-82B5-F579E7317A55.png` 육안 확인.
+- `build/validation/MICWF913A1/ui-regression-r1.xcresult`: 일반 Video의 기존 Front/Rear/Unused 파형·세로 배치 **2 실행 / 0 실패**, `TEST SUCCEEDED`. 첫 ui-r2 실패는 제품 결함이 아니라 launch argument가 Bool로 복원되지 않아 일반 fixture가 열린 테스트 구성 문제였고 전용 simulator flag로 수정했다.
+- Apple 공개 API의 MultiCam audio port별 `sourceDevicePosition` 계약과 WWDC의 omni/front/back 동시 audio port 설명을 기준으로 구현했다. 다만 Simulator fixture는 표시 경로 검증일 뿐 실제 내장 마이크 증거가 아니다. iPhone14Pro/iPad/Watch가 unavailable이라 고유 물리 port·실파형·저장 파일 청취/A-V sync는 temp.md 통합 실기기 큐에 남겼다.
+- 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않아 수행하지 않았다.
+
 ## 2026-09-13 TMPIN913A1 — 승인 계획 구현·자동 검증 완료
 
 - 후속 브라우저 readback 완료: 기존 로그인 오류 URL 대신 대상 그룹에 재접속하여 인증된 화면 확인. ShotGuide Internal 빌드 목록에 `1.0.0 (90912) / 테스트 중 / 90일 후 만료`, 그룹 `1명의 테스터 / 85개의 빌드` 표시. 테스터 탭에도1명 표시되고 설치 버전은90911이다. 따라서90912 배포/그룹/브라우저 게이트는 완료,90912 client 설치와 실촬영은 아직 별도다. temp.md의 완료된 배포 항목을 제거했다.

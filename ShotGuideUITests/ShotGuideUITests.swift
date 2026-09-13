@@ -68,6 +68,40 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(app.switches["shotguide.camera.enhancedMicrophone"].exists)
     }
 
+    func testMICWF913A1EnhancedVideoShowsThreeLiveMicrophoneWaveforms() throws {
+        try XCTSkipUnless(isSimulator, "Three-route waveform rendering fixture, not physical microphone proof")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestEnhancedMicrophone",
+            "-ShotGuideUITestAudioLevelMeters"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let meters = ["front", "back", "omni"].map {
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.audio.waveform.\($0)")
+                .firstMatch
+        }
+        for meter in meters {
+            XCTAssertTrue(meter.waitForExistence(timeout: 10))
+        }
+        let liveWaveforms = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertEqual(liveWaveforms.count, 3)
+        XCTAssertTrue(liveWaveforms.allElementsBoundByIndex.allSatisfy {
+            guard let value = $0.value as? String else { return false }
+            return value.contains("samples=48") && value.contains(" update ") && !value.contains("N/A")
+        })
+        let labels = liveWaveforms.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(labels.contains { $0.contains("Front") })
+        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Omni") })
+        keepScreenshot("MICWF913A1-three-live-waveforms")
+    }
+
     func testALLNEW0908CustomPreviewEditsAndRestores() throws {
         try XCTSkipUnless(isSimulator, "Preview interaction fixture")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestMultiPhotoReliability"]
@@ -508,7 +542,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(panel.isHittable)
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
         XCTAssertTrue(fps.exists)
-        XCTAssertTrue(rotation.exists)
+        XCTAssertFalse(rotation.exists)
         XCTAssertTrue(sensorSelection.exists)
 
         fps.tap()
@@ -538,6 +572,28 @@ final class ShotGuideUITests: XCTestCase {
             object: sensor
         )], timeout: 10), .completed)
         keepScreenshot("SENMENU971-video-fps-hd-disclosure")
+    }
+
+    func testROTMN913A1SingleVideoModesHideRotationMenu() throws {
+        try XCTSkipUnless(isSimulator, "Sensor menus use the simulator demo.")
+        for mode in ["video", "slowMotion", "timeLapse", "cinematic"] {
+            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+
+            let sensor = app.buttons.matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")
+            ).firstMatch
+            XCTAssertTrue(sensor.waitForExistence(timeout: 10), "Sensor menu missing in \(mode)")
+            let prefix = sensor.identifier
+            sensor.tap()
+            XCTAssertTrue(
+                app.buttons["\(prefix).resolution"].waitForExistence(timeout: 5),
+                "Resolution menu missing in \(mode)"
+            )
+            XCTAssertFalse(app.buttons["\(prefix).rotation"].exists, "Rotation menu shown in \(mode)")
+            app.terminate()
+        }
     }
 
     func testVID4K60NewResolutionDefaultsToSensorMaximum() throws {

@@ -163,6 +163,7 @@ actor CameraCaptureService {
     private static let focusTimeoutNanoseconds: UInt64 = 3_000_000_000
     private static let movieStartTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
+    private static let enhancedMicrophoneReadyTimeoutNanoseconds: UInt64 = 2_000_000_000
 
     nonisolated static func requestsDepthData(for mode: CameraMode) -> Bool {
         mode == .portrait
@@ -1763,6 +1764,9 @@ actor CameraCaptureService {
             try addAudioInputIfNeeded()
         }
         guard session.isRunning else { throw CaptureError.notConfigured }
+        if requested.mode == .video && requested.enhancedMicrophoneEnabled {
+            try await waitForEnhancedMicrophoneReadiness()
+        }
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
             settings: requested
@@ -3810,8 +3814,11 @@ actor CameraCaptureService {
         settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
+        let requiresDirectionalMicrophones = settings.mode == .video
+            && settings.enhancedMicrophoneEnabled
         let candidates = device.formats.filter { format in
             guard nearestSupportedFrameRate(for: format, requested: settings.frameRate) != nil else { return false }
+            guard !requiresDirectionalMicrophones || format.isMultiCamSupported else { return false }
             guard settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) else { return true }
             let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return size.width == 4_032 && size.height == 3_024
@@ -4745,9 +4752,81 @@ actor CameraCaptureService {
             enhancedAudioOutputs.append(output)
             enhancedAudioDelegates.append(delegate)
         }
-        enhancedMicrophoneObserver?(enhancedAudioDelegates.count > 1
-            ? "Voice priority · \(enhancedAudioDelegates.count) inputs"
-            : "Voice priority · Single input fallback")
+        let routeIDs = enhancedAudioDelegates.map(\.routeID)
+        let complete = EnhancedMicrophonePresentation.hasAllBuiltInRoutes(routeIDs)
+        enhancedMicrophoneObserver?(complete
+            ? "Preparing 3 microphone waveforms"
+            : "3-mic recording unavailable · \(routeIDs.count)/3 inputs")
+        CameraDiagnostics.shared.record("enhanced_microphone_routes_configured", fields: [
+            "session": session is AVCaptureMultiCamSession ? "multi" : "single",
+            "route_ids": routeIDs.sorted().joined(separator: ","),
+            "required_count": "3",
+            "complete": String(complete)
+        ])
+    }
+
+    private func waitForEnhancedMicrophoneReadiness() async throws {
+        let configuredRouteIDs = enhancedAudioDelegates.map(\.routeID)
+        let audioSession = AVAudioSession.sharedInstance()
+        let externalAvailable = audioSession.currentRoute.inputs.contains {
+            $0.portType != .builtInMic
+        } || audioSession.availableInputs?.contains {
+            $0.portType != .builtInMic
+        } == true
+        guard externalAvailable || EnhancedMicrophonePresentation.hasAllBuiltInRoutes(configuredRouteIDs) else {
+            enhancedMicrophoneObserver?(
+                "3-mic recording unavailable · \(configuredRouteIDs.count)/3 inputs"
+            )
+            throw CaptureError.unsupported(
+                "Enhanced Microphone requires Front, Rear, and Omni inputs at the selected format."
+            )
+        }
+
+        let deadline = DispatchTime.now().uptimeNanoseconds
+            &+ Self.enhancedMicrophoneReadyTimeoutNanoseconds
+        var lastLiveCount = -1
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            try Task.checkCancellation()
+            let liveRouteIDs = Set(enhancedAudioDelegates.compactMap { $0.liveRouteID() })
+            let externalLive = liveRouteIDs.contains("enhanced.external")
+            if externalLive || EnhancedMicrophonePresentation.hasAllBuiltInRoutes(liveRouteIDs) {
+                enhancedMicrophoneObserver?(
+                    externalLive ? "External microphone waveform live" : "3 microphone waveforms live"
+                )
+                CameraDiagnostics.shared.record("enhanced_microphone_routes_live", fields: [
+                    "route_ids": liveRouteIDs.sorted().joined(separator: ","),
+                    "route_count": String(liveRouteIDs.count),
+                    "external": String(externalLive)
+                ])
+                return
+            }
+            if liveRouteIDs.count != lastLiveCount {
+                lastLiveCount = liveRouteIDs.count
+                enhancedMicrophoneObserver?(externalAvailable
+                    ? "Preparing external microphone waveform"
+                    : "Preparing microphone waveforms · \(lastLiveCount)/3")
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        let liveRouteIDs = Set(enhancedAudioDelegates.compactMap { $0.liveRouteID() })
+        let externalExpected = externalAvailable || audioSession.currentRoute.inputs.contains {
+            $0.portType != .builtInMic
+        }
+        enhancedMicrophoneObserver?(externalExpected
+            ? "External microphone signal unavailable"
+            : "3-mic signal unavailable · \(liveRouteIDs.count)/3 live")
+        CameraDiagnostics.shared.record("enhanced_microphone_routes_not_live", fields: [
+            "configured_route_ids": configuredRouteIDs.sorted().joined(separator: ","),
+            "live_route_ids": liveRouteIDs.sorted().joined(separator: ","),
+            "required_count": externalExpected ? "1" : "3",
+            "external": String(externalExpected)
+        ])
+        throw CaptureError.configurationFailed(
+            externalExpected
+                ? "The external microphone signal is not ready."
+                : "Front, Rear, and Omni microphone signals are not all ready."
+        )
     }
 
     private func refreshMicrophoneDirection() {
@@ -4808,9 +4887,11 @@ actor CameraCaptureService {
                 for delegate in enhancedAudioDelegates {
                     delegate.setExternal(actualExternal, enabled: !actualExternal || delegate === externalRoute)
                 }
+                let routeIDs = enhancedAudioDelegates.map(\.routeID)
                 enhancedMicrophoneObserver?(actualExternal ? "External microphone · Voice priority"
-                    : "Voice priority · \(enhancedAudioDelegates.count) input(s)"
-                        + (enhancedAudioDelegates.count < 3 ? " · Limited" : ""))
+                    : EnhancedMicrophonePresentation.hasAllBuiltInRoutes(routeIDs)
+                        ? "Preparing 3 microphone waveforms"
+                        : "3-mic recording unavailable · \(routeIDs.count)/3 inputs")
             } else { configureAudioWaveformDelegate() }
             CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
                 "enhanced": String(enhanced), "external": String(actualExternal),
@@ -6434,6 +6515,7 @@ private final class EnhancedMicrophoneAudioDelegate: NSObject, AVCaptureAudioDat
     private var horizonSink: HorizonLockMediaSink?
     private var enabled = true
     private var external = false
+    private var lastSampleUptime: TimeInterval = 0
 
     init(routeID: String, label: String, meter: AudioWaveformMeter?) {
         self.routeID = routeID
@@ -6458,12 +6540,28 @@ private final class EnhancedMicrophoneAudioDelegate: NSObject, AVCaptureAudioDat
     }
 
     func setExternal(_ external: Bool, enabled: Bool) {
-        lock.withLock { self.external = external; self.enabled = enabled }
+        lock.withLock {
+            if self.external != external || self.enabled != enabled {
+                lastSampleUptime = 0
+            }
+            self.external = external
+            self.enabled = enabled
+        }
+    }
+
+    func liveRouteID(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> String? {
+        lock.withLock {
+            guard enabled, lastSampleUptime > 0, now - lastSampleUptime < 1 else { return nil }
+            return external ? "enhanced.external" : routeID
+        }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        let state = lock.withLock { (recorder, horizonSink, enabled, external, meter, generation) }
+        let state = lock.withLock {
+            if enabled { lastSampleUptime = ProcessInfo.processInfo.systemUptime }
+            return (recorder, horizonSink, enabled, external, meter, generation)
+        }
         guard state.2 else { return }
         let id = state.3 ? "enhanced.external" : routeID
         state.4?.consume(sampleBuffer, routeID: id, label: state.3 ? "External" : label,

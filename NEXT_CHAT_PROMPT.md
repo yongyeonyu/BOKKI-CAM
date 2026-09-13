@@ -1,5 +1,16 @@
 # ShotGuide 새 채팅 인계 — TMPIN913A1
 
+## 2026-09-13 ROTMN913A1 최신 변경
+
+- Video·Slow Motion·Time Lapse·Cinematic의 센서 플로팅 메뉴에서 Rotation 항목만 제거했다. Photo·Portrait·Multi Camera·Multi Photo·Creator의 Rotation과 preview/저장 방향 알고리즘은 유지했다.
+- Simulator UI 검증은 대상 모드+Photo 3 pass, Multi Camera 독립 Rotation 1 pass, 실패 0. 근거는 `build/validation/ROTMN913A1/`이며 상세는 `test.md`다. 이번 변경은 미커밋이고 배포 요청은 없었다.
+
+## 2026-09-13 MICWF913A1 최신 변경
+
+- 일반 Video Enhanced가 Front/Rear/Omni 실제 3개의 MultiCam audio port와 첫 live sample을 모두 확보한 경우에만 녹화를 시작하도록 수정했다. 없는 입력을 복제하지 않으며 미지원 포맷/입력은 명시적으로 막는다. 외장·Off 정책은 유지했다.
+- 자동 검증: models-r2 184 실행/2 skip/0 fail, 최종 외장 route 보완 focused-r2 1 pass, fusion-r1 2 pass, ui-r3 1 pass, 기존 파형 ui-regression-r1 2 pass. 세 live 카드 PNG는 `build/validation/MICWF913A1/ui-r3-attachments/`에 있다.
+- Simulator는 실제 마이크 증거가 아니다. temp.md의 MICEN913A1/MICWF913A1 통합 실기기 청취·route/PTS·A/V sync 게이트를 유지한다. 이번 변경은 미커밋이며 배포 요청은 없었다.
+
 ## 2026-09-13 TMPIN913A1 최신 우선 계약
 
 - 후속 완료: 브라우저 인증 복구 후90912 `테스트 중`·Internal85빌드/테스터1명 및 테스터 화면 직접 확인. 아래 로그인 대기는 해소됐다. 테스터 설치 표시는90911이므로90912 client 설치/실촬영은 미확인. 배포 재실행 없이 temp.md의 남은 실기기 검증만 진행한다.

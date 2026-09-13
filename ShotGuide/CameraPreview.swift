@@ -132,9 +132,17 @@ struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
 }
 
 enum EnhancedMicrophonePresentation {
+    static let requiredBuiltInRouteIDs: Set<String> = [
+        "enhanced.front", "enhanced.back", "enhanced.omni"
+    ]
+
+    static func hasAllBuiltInRoutes<S: Sequence>(_ routeIDs: S) -> Bool where S.Element == String {
+        requiredBuiltInRouteIDs.isSubset(of: Set(routeIDs))
+    }
+
     static func snapshots(_ received: [AudioWaveformSnapshot]) -> [AudioWaveformSnapshot] {
         let newest = received.map(\.presentationTime).max() ?? 0
-        let live = received.filter { $0.routeID.hasPrefix("enhanced.") && newest - $0.presentationTime < 0.3 }
+        let live = received.filter { $0.routeID.hasPrefix("enhanced.") && newest - $0.presentationTime < 1 }
         let external = live.first { $0.routeID == "enhanced.external" }
         return [("front", "Front"), ("back", "Rear"), ("omni", "Omni")].map { id, label in
             if external == nil, let actual = live.first(where: { $0.routeID == "enhanced.\(id)" }) { return actual }
@@ -920,6 +928,9 @@ private struct AdjustableAudioWaveformCard: View {
         }
         if snapshot.routeID.localizedCaseInsensitiveContains("unused") {
             return "shotguide.audio.waveform.unused"
+        }
+        if snapshot.routeID.localizedCaseInsensitiveContains("omni") {
+            return "shotguide.audio.waveform.omni"
         }
         return "shotguide.audio.waveform.shared"
     }
