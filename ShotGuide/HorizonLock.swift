@@ -361,14 +361,22 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
         }
     }
 
-    func rollRadians(at timestamp: Double) -> Double? {
+    func rollRadians(
+        at timestamp: Double,
+        maximumExtrapolationSeconds: Double = .infinity
+    ) -> Double? {
         guard timestamp.isFinite else { return nil }
+        guard maximumExtrapolationSeconds >= 0 else { return nil }
         lock.lock()
         defer { lock.unlock() }
         guard let first = entries.first else { return nil }
         guard timestamp > first.timestamp else { return first.unwrappedRoll }
         guard let last = entries.last else { return nil }
-        guard timestamp < last.timestamp else { return last.unwrappedRoll }
+        guard timestamp < last.timestamp else {
+            return timestamp - last.timestamp <= maximumExtrapolationSeconds
+                ? last.unwrappedRoll
+                : nil
+        }
         guard let upperIndex = entries.firstIndex(where: { $0.timestamp >= timestamp }) else {
             return last.unwrappedRoll
         }

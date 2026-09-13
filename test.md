@@ -1186,3 +1186,12 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 센서 메뉴는 사용자가 요청한 해상도/FPS를 선택값으로 유지하고, 하드웨어 협상 결과가 다르면 상단에 `요청 → 적용`으로 표시한다. 명시적 선택 시 해상도·프레임 우선 정책으로 재구성한다.
 - Simulator UI 2건(해상도 선택 유지, Creator 하단 여백) 0 실패, CameraUI 레이아웃 단위 테스트 1건 0 실패, 기존 최대 FPS 선택 회귀 1건 0 실패. `git diff --check` 통과.
 - iPhone 14 Pro가 unavailable이므로 실센서 요청→적용 결과와 저장 파일 픽셀 해상도 readback은 미완료이며 기존 통합 실기기 검증 큐에서 확인한다. 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않았다.
+
+## 2026-09-14 VIDLOG914A / CREMAX914A / HUDDASH914 / EDMODE914A
+
+- 최신 iCloud 빌드 90914 세션 `7025FF84-ADBE-462A-A233-3548C09D3E7C`에서 Enhanced Microphone이 Omni 1개 경로만 구성된 뒤 요청 해상도 `4032×3024`를 지원하지 못해 Video 시작이 실패하고 Photo로 복구되는 흐름을 확인했다. Video + Enhanced Microphone에서만 정확한 전체 센서 해상도 강제를 해제해 가장 가까운 MultiCam 호환 포맷으로 협상하고, 실제 적용 해상도를 상단 메뉴 상태에 동기화한다. 일반 Video와 다른 모드의 전체 센서 정확도 정책은 유지한다.
+- Creator는 카메라·프롬프트 캔버스를 하단 모드 레일까지 확장하고, native/LUT 미리보기 모두 Creator의 각 pane을 aspect-fill하도록 통일했다.
+- Dashboard HUD는 편집 전용 터치 레이어가 개별 위젯의 선택·이동·핀치·크기 조절을 담당한다. 바깥 터치는 선택만 해제하며 편집은 유지되고, 메뉴 종료 또는 모드 변경에서 레이아웃을 저장한 뒤 편집을 끝낸다.
+- HUD/커스텀 레이아웃 편집 중에는 모드 레일만 입력 가능하다. 모드 선택 시 현재 배치를 동기 저장하고 편집 overlay를 제거한 다음 모드를 전환하며, 외부 모드 변경 observer도 동일한 정리 경로를 사용한다.
+- 자동 검증: focused **3/3**, Creator·편집 UI **7/7**, 관련 단위 테스트 **257 passed / 2 skipped / 0 failed**. 근거: `build/validation/VIDLOG914A-CREMAX914A/focused-r2.xcresult`, `ui-r3.xcresult`, `ui-r8.xcresult`, `ui-r9.xcresult`, `unit-classes-r1.xcresult`. `git diff --check` 통과.
+- iPhone 14 Pro가 unavailable이므로 수정 소스의 실제 Video 진입·적용 포맷, HUD 실터치 및 Creator 실화면은 물리 기기 검증 대기다. 이번 요청에는 커밋·push·TestFlight 배포가 포함되지 않았다.

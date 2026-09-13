@@ -48,6 +48,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var readinessObserver: (@Sendable (HorizonLockMotionReadiness) -> Void)?
     private var lastTransform: HorizonLockTransform?
     private var orientation = HorizonLockFrameOrientation()
+    private var staleMotionStartHostTimestamp: Double?
+    private static let maximumMotionExtrapolationSeconds = 0.25
+    private static let motionInterruptionGraceSeconds = 0.5
 
     init(
         mode: HorizonLockMode,
@@ -116,6 +119,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock {
             filter.reset(mode: mode)
             lastTransform = nil
+            staleMotionStartHostTimestamp = nil
             started = true
         }
         publishReadiness(.starting)
@@ -158,6 +162,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             hostTimestamp: sample.hostTimestamp,
             rollRadians: mappedRoll
         ))
+        lock.withLock { staleMotionStartHostTimestamp = nil }
         let shouldPublishReady = lock.withLock {
             started && motionReadiness == .starting
         }
@@ -209,10 +214,27 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
             return nil
         }
-        guard let rollRadians = timeline.rollRadians(at: frameHostTimestamp) else {
-            recordFailure(HorizonLockProcessingError.motionNotReady)
+        guard let rollRadians = timeline.rollRadians(
+            at: frameHostTimestamp,
+            maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
+        ) else {
+            let staleState = lock.withLock { () -> (first: Bool, failed: Bool) in
+                guard motionReadiness == .ready else { return (false, false) }
+                if let start = staleMotionStartHostTimestamp {
+                    return (false, frameHostTimestamp - start >= Self.motionInterruptionGraceSeconds)
+                }
+                staleMotionStartHostTimestamp = frameHostTimestamp
+                return (true, false)
+            }
+            if staleState.first || staleState.failed {
+                recordFailure(HorizonLockProcessingError.motionNotReady)
+            }
+            if staleState.failed {
+                publishReadiness(.failed)
+            }
             return nil
         }
+        lock.withLock { staleMotionStartHostTimestamp = nil }
 
         lock.lock()
         var transform = filter.transform(
@@ -321,7 +343,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     }
 
     private func copyPropagatedAttachments(from source: CVPixelBuffer, to destination: CVPixelBuffer) {
-        guard let attachments = CVBufferGetAttachments(source, .shouldPropagate)
+        guard let attachments = CVBufferCopyAttachments(source, .shouldPropagate)
             as? [String: Any] else { return }
         for (key, value) in attachments {
             // Source display geometry is invalid after the native-pixel crop.

@@ -57,6 +57,18 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
     }
 }
 
+private final class DeferredPhotoExportCancellation: @unchecked Sendable {
+    private let exporter: AVAssetExportSession
+
+    init(_ exporter: AVAssetExportSession) {
+        self.exporter = exporter
+    }
+
+    func cancel() {
+        exporter.cancelExport()
+    }
+}
+
 actor DeferredPhotoProcessing {
     static let shared: DeferredPhotoProcessing = {
         let context = CIContext(options: [
@@ -819,7 +831,7 @@ actor DeferredPhotoProcessing {
                 try Self.persist(job, at: directory)
                 let outputData: Data
                 let metadataFields: [String: String]
-                if wantsLUT, let cube, let library {
+                if wantsLUT, let library {
                     let selection = MultiPhotoLUTSelection(
                         role: asset.role,
                         identifier: configuration.identifier,
@@ -2125,9 +2137,10 @@ actor DeferredPhotoProcessing {
 
     private static func livePhotoAssetIdentifier(in asset: AVAsset) async throws -> String? {
         let metadata = try await asset.load(.metadata)
-        return metadata.first {
+        guard let item = metadata.first(where: {
             metadataIdentifierMatches($0, containing: "content.identifier")
-        }.flatMap(metadataStringValue)
+        }) else { return nil }
+        return await metadataStringValue(item)
     }
 
     private static func livePhotoStillImageTime(
@@ -2152,7 +2165,7 @@ actor DeferredPhotoProcessing {
                     guard seconds.isFinite else { continue }
                     return LivePhotoStillImageTime(
                         seconds: seconds,
-                        value: metadataStringValue(item) ?? ""
+                        value: await metadataStringValue(item) ?? ""
                     )
                 }
             }
@@ -2169,10 +2182,15 @@ actor DeferredPhotoProcessing {
         item.identifier?.rawValue.localizedCaseInsensitiveContains(value) == true
     }
 
-    private static func metadataStringValue(_ item: AVMetadataItem) -> String? {
-        if let value = item.stringValue, !value.isEmpty { return value }
-        if let value = item.numberValue { return value.stringValue }
-        if let value = item.dataValue, let string = String(data: value, encoding: .utf8) {
+    private static func metadataStringValue(_ item: AVMetadataItem) async -> String? {
+        if let value = try? await item.load(.stringValue), !value.isEmpty {
+            return value
+        }
+        if let value = try? await item.load(.numberValue) {
+            return value.stringValue
+        }
+        if let value = try? await item.load(.dataValue),
+           let string = String(data: value, encoding: .utf8) {
             return string
         }
         return nil
@@ -2180,9 +2198,9 @@ actor DeferredPhotoProcessing {
 
     private static func imageAssetIdentifier(from data: Data) -> String? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
-                as? NSDictionary,
-              let makerApple = properties[kCGImagePropertyMakerAppleDictionary] as? NSDictionary else {
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil),
+              let makerApple = (properties as NSDictionary)[kCGImagePropertyMakerAppleDictionary]
+                as? NSDictionary else {
             return nil
         }
         for (key, value) in makerApple {
@@ -2306,12 +2324,13 @@ actor DeferredPhotoProcessing {
             )
         }
         exporter.metadata = try await source.load(.metadata)
+        let cancellation = DeferredPhotoExportCancellation(exporter)
         do {
             try Task.checkCancellation()
             try await withTaskCancellationHandler {
                 try await exporter.export(to: destinationURL, as: .mov)
             } onCancel: {
-                exporter.cancelExport()
+                cancellation.cancel()
             }
             try Task.checkCancellation()
         } catch {

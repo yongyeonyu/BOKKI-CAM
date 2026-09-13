@@ -5797,6 +5797,7 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
 struct MultiCamPreview: UIViewRepresentable {
     @EnvironmentObject private var customization: CameraPreviewCustomization
     let allowsCustomization: Bool
+    let fillsPreviewBounds: Bool
     let session: AVCaptureMultiCamSession
     let previewService: MultiCamCaptureService
     let graphGeneration: Int
@@ -5823,6 +5824,7 @@ struct MultiCamPreview: UIViewRepresentable {
     init(
         session: AVCaptureMultiCamSession,
         allowsCustomization: Bool = true,
+        fillsPreviewBounds: Bool = false,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
@@ -5846,6 +5848,7 @@ struct MultiCamPreview: UIViewRepresentable {
         onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
     ) {
         self.allowsCustomization = allowsCustomization
+        self.fillsPreviewBounds = fillsPreviewBounds
         self.session = session
         self.previewService = previewService
         self.graphGeneration = graphGeneration
@@ -5883,6 +5886,7 @@ struct MultiCamPreview: UIViewRepresentable {
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
+            fillsPreviewBounds: fillsPreviewBounds,
             configuration: configuration,
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
@@ -5912,6 +5916,7 @@ struct MultiCamPreview: UIViewRepresentable {
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             processingMode: processingMode,
+            fillsPreviewBounds: fillsPreviewBounds,
             configuration: configuration,
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
@@ -5949,6 +5954,7 @@ final class MultiCamPreviewView: UIView {
     private var rotationAngle: CGFloat = 90
     private var usesHorizonLevelRotation = true
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
+    private var fillsPreviewBounds = false
     private var configuration = MultiCamPreviewConfiguration.backMain
     private var lastConfiguredConfiguration: MultiCamPreviewConfiguration?
     private(set) var activePane: MultiCamPreviewPane = .back
@@ -5995,6 +6001,7 @@ final class MultiCamPreviewView: UIView {
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
+        fillsPreviewBounds: Bool = false,
         configuration: MultiCamPreviewConfiguration,
         gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
@@ -6018,6 +6025,7 @@ final class MultiCamPreviewView: UIView {
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.processingMode = processingMode
+        self.fillsPreviewBounds = fillsPreviewBounds
         self.frontSensorDriver = frontSensorDriver
         self.backSensorDriver = backSensorDriver
         self.frontOutputSize = frontOutputSize
@@ -6143,8 +6151,11 @@ final class MultiCamPreviewView: UIView {
                     ?? Double(rotationAngle)
             ),
             mirrored: frontSensorDriver.orientationResolutionSnapshot?.mirror ?? true,
-            fillsBounds: configuration.mode == .pictureInPicture
-                && configuration.mainPane == .back
+            fillsBounds: Self.fillsPreviewBounds(
+                for: .front,
+                configuration: configuration,
+                fillsAllPanes: fillsPreviewBounds
+            )
         )
         backLUTView?.configure(
             sensorDriver: backSensorDriver,
@@ -6155,8 +6166,11 @@ final class MultiCamPreviewView: UIView {
                 backSensorDriver.orientationResolutionSnapshot?.previewRotationDegrees
                     ?? Double(rotationAngle)
             ),
-            fillsBounds: configuration.mode == .pictureInPicture
-                && configuration.mainPane == .front
+            fillsBounds: Self.fillsPreviewBounds(
+                for: .back,
+                configuration: configuration,
+                fillsAllPanes: fillsPreviewBounds
+            )
         )
     }
 
@@ -6165,6 +6179,16 @@ final class MultiCamPreviewView: UIView {
         hasLUT: Bool
     ) -> Bool {
         processingMode == .softwareAndHardware || hasLUT
+    }
+
+    static func fillsPreviewBounds(
+        for pane: MultiCamPreviewPane,
+        configuration: MultiCamPreviewConfiguration,
+        fillsAllPanes: Bool
+    ) -> Bool {
+        fillsAllPanes
+            || (configuration.mode == .pictureInPicture
+                && configuration.mainPane.opposite == pane)
     }
 
     override func layoutSubviews() {
@@ -6179,8 +6203,16 @@ final class MultiCamPreviewView: UIView {
         backLayerView.gridLayers = effectiveGridLayers(for: .back, pipPane: pipPane)
         frontLayerView.gridPreset = effectiveGridPreset(for: .front, pipPane: pipPane)
         backLayerView.gridPreset = effectiveGridPreset(for: .back, pipPane: pipPane)
-        frontLayer.videoGravity = pipPane == .front ? .resizeAspectFill : .resizeAspect
-        backLayer.videoGravity = pipPane == .back ? .resizeAspectFill : .resizeAspect
+        frontLayer.videoGravity = Self.fillsPreviewBounds(
+            for: .front,
+            configuration: configuration,
+            fillsAllPanes: fillsPreviewBounds
+        ) ? .resizeAspectFill : .resizeAspect
+        backLayer.videoGravity = Self.fillsPreviewBounds(
+            for: .back,
+            configuration: configuration,
+            fillsAllPanes: fillsPreviewBounds
+        ) ? .resizeAspectFill : .resizeAspect
         let circleScale: CGFloat = configuration.pipMask == .circle ? 1.12 : 1
         frontLayer.setAffineTransform(CGAffineTransform(
             scaleX: pipPane == .front ? circleScale : 1,

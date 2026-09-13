@@ -174,27 +174,34 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     }
 
     func finish() async throws -> URL {
+        let preparation: Result<
+            (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInput?),
+            Error
+        > = lock.withLock {
+            guard !didFinish else {
+                return .failure(HorizonLockRecorderError.alreadyFinished)
+            }
+            didFinish = true
+            flushPendingVideo()
+            flushPendingAudio()
+            if let failure { return .failure(failure) }
+            guard let writer, let videoInput else {
+                return .failure(HorizonLockRecorderError.missingVideo)
+            }
+            return .success((writer, videoInput, audioInput))
+        }
         let state: (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInput?)
-        lock.lock()
-        guard !didFinish else {
-            lock.unlock()
-            throw HorizonLockRecorderError.alreadyFinished
-        }
-        didFinish = true
-        flushPendingVideo()
-        flushPendingAudio()
-        if let failure {
-            lock.unlock()
+        switch preparation {
+        case .success(let prepared):
+            state = prepared
+        case .failure(let error):
+            if let recorderError = error as? HorizonLockRecorderError,
+               case .alreadyFinished = recorderError {
+                throw error
+            }
             cleanup()
-            throw failure
+            throw error
         }
-        guard let writer, let videoInput else {
-            lock.unlock()
-            cleanup()
-            throw HorizonLockRecorderError.missingVideo
-        }
-        state = (writer, videoInput, audioInput)
-        lock.unlock()
 
         for _ in 0..<500 {
             let pending = lock.withLock { () -> Bool in

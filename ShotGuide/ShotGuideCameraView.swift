@@ -267,9 +267,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let safeTop = proxy.safeAreaInsets.top
             let safeLeading = proxy.safeAreaInsets.leading
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
-            let activeBottomControlsHeight = camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto
-                ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
-                : CameraUIControlMetrics.bottomControlsHeight
+            let activeBottomControlsHeight = if camera.settings.mode == .creator {
+                ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
+                    - CameraUIControlMetrics.modePickerHeight
+            } else if camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto {
+                ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
+            } else {
+                CameraUIControlMetrics.bottomControlsHeight
+            }
             let cameraLayout = CameraUILayoutSnapshot(
                 size: controlsCanvasSize,
                 safeTop: safeTop,
@@ -402,6 +407,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
                             allowsCustomization: camera.settings.mode != .creator,
+                            fillsPreviewBounds: camera.settings.mode == .creator,
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
@@ -565,6 +571,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         rideHUDStyle: camera.settings.rideHUDStyle,
                         rideHUDDerivedOutput: camera.settings.rideHUDDerivedOutput,
                         isRideHUDEditing: isRideHUDEditing,
+                        isCustomLayoutEditing: previewCustomization.editing,
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
                         onSelectRideHUDStyle: setRideHUDStyle,
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
@@ -707,7 +714,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
-                    .allowsHitTesting(!previewCustomization.editing)
+                    .zIndex(isRideHUDEditing || previewCustomization.editing ? 6 : 0)
                 }
 
                 if camera.activeCaptureGraph == .single,
@@ -721,6 +728,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     .zIndex(3)
+                    .allowsHitTesting(!isRideHUDEditing && !previewCustomization.editing)
+                    .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
 
                 if camera.settings.mode.usesMultiCamSession, !isCreatorPromptEditing,
@@ -738,6 +747,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     }
                     .ignoresSafeArea()
                     .zIndex(3)
+                    .allowsHitTesting(!isRideHUDEditing && !previewCustomization.editing)
+                    .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
 
                 if camera.activeCaptureGraph == .dualAspect,
@@ -761,6 +772,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     .zIndex(3)
+                    .allowsHitTesting(!isRideHUDEditing && !previewCustomization.editing)
+                    .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
 
                 if supportsCustomPreviewLayout {
@@ -1043,26 +1056,29 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     @ViewBuilder
     private func customPreviewLayoutMenu(close: @escaping () -> Void) -> some View {
-        Button("Custom") {
-            previewCustomization.select(customPreviewKey, custom: true)
-            close()
-        }
-        Button(previewCustomization.editing ? "Done" : "Edit Layout") {
-            if previewCustomization.editing {
+        if previewCustomization.editing {
+            Button("Done") {
                 previewCustomization.finish()
-            } else {
+                close()
+            }
+        } else {
+            Button("Custom") {
+                previewCustomization.select(customPreviewKey, custom: true)
+                close()
+            }
+            Button("Edit Layout") {
                 previewCustomization.select(customPreviewKey, custom: true)
                 previewCustomization.editing = true
+                close()
             }
-            close()
-        }
-        Button("Reset Layout") {
-            previewCustomization.reset(customPreviewKey)
-            close()
-        }
-        Button("Use Preset") {
-            previewCustomization.select(customPreviewKey, custom: false)
-            close()
+            Button("Reset Layout") {
+                previewCustomization.reset(customPreviewKey)
+                close()
+            }
+            Button("Use Preset") {
+                previewCustomization.select(customPreviewKey, custom: false)
+                close()
+            }
         }
     }
 
@@ -1504,7 +1520,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.windows.first(where: \.isKeyWindow) }
             .first
-        let bottom = window?.bounds.maxY ?? UIScreen.main.bounds.maxY
+        let bottom = window?.bounds.maxY ?? frame.maxY
         keyboardVisibleTop = frame.minY
         keyboardHeight = max(0, bottom - frame.minY)
         if keyboardHeight <= 0 {
@@ -1567,6 +1583,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             multiPhotoCompositionFOV: camera.multiPhotoCompositionFOV,
             enhancedMicrophoneStatus: camera.settings.enhancedMicrophoneEnabled
                 ? camera.enhancedMicrophoneStatus : "Off",
+            modeSwitchOnly: isRideHUDEditing || previewCustomization.editing,
             onCapture: camera.capture,
             onFlipCamera: camera.flipCamera,
             onRecentCapture: openPhotoLibrary,
@@ -1615,16 +1632,35 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func handleCameraModeChange(_ oldMode: CameraMode, _ newMode: CameraMode) {
+        finishLayoutEditingBeforeModeChange(to: newMode, reason: "mode_observer")
         if newMode != .creator {
             creatorPromptEditing = false
             creatorEditorFocused = false
         }
-        if newMode != .dualCapture && newMode != .dualAspect {
-            endRideHUDEditing()
-        }
         recordCameraScreenEvent("camera_ui_mode_changed", fields: [
             "old_mode": oldMode.rawValue,
             "new_mode": newMode.rawValue
+        ])
+    }
+
+    private func finishLayoutEditingBeforeModeChange(
+        to mode: CameraMode,
+        reason: String
+    ) {
+        var finishedEditors: [String] = []
+        if previewCustomization.editing {
+            previewCustomization.finish()
+            finishedEditors.append("preview_layout")
+        }
+        if isRideHUDEditing {
+            endRideHUDEditing()
+            finishedEditors.append("ride_hud")
+        }
+        guard !finishedEditors.isEmpty else { return }
+        recordCameraScreenEvent("camera_ui_editing_finished_for_mode_change", fields: [
+            "editors": finishedEditors.joined(separator: ","),
+            "reason": reason,
+            "target_mode": mode.rawValue
         ])
     }
 
@@ -1683,8 +1719,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var modeBinding: Binding<CameraMode> {
         Binding(
             get: { camera.selectedMode == .dualAspect ? .dualCapture : camera.selectedMode },
-            set: { camera.selectVisibleMode($0) }
+            set: { selectCameraMode($0) }
         )
+    }
+
+    private func selectCameraMode(_ mode: CameraMode) {
+        let selected = camera.selectedMode == .dualAspect ? CameraMode.dualCapture : camera.selectedMode
+        guard mode != selected else { return }
+        finishLayoutEditingBeforeModeChange(to: mode, reason: "mode_binding")
+        camera.selectVisibleMode(mode)
     }
 
     private var settingsBinding: Binding<ShotGuideCaptureSettings> {
@@ -1914,6 +1957,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     camera.setMultiPhotoPreviewLayout(layout)
                 },
                 accessibilityIdentifier: "shotguide.camera.multiPhotoLayout",
+                presetSelectionEnabled: !previewCustomization.editing,
                 customLayoutMenu: { close in
                     AnyView(customPreviewLayoutMenu(close: close).disabled(camera.isRecording))
                 }
@@ -1967,6 +2011,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func endRideHUDEditing() {
         let wasEditing = isRideHUDEditing
+        if wasEditing {
+            saveRideHUDLayout()
+        }
         isRideHUDEditing = false
         setRideHUDSelection(nil)
         rideHUDDragOrigin = nil
@@ -2648,6 +2695,7 @@ private struct DualPreviewLayoutBar: View {
     let rideHUDStyle: RideHUDStyle
     let rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
     let isRideHUDEditing: Bool
+    let isCustomLayoutEditing: Bool
     let onToggleRideHUD: () -> Void
     let onSelectRideHUDStyle: (RideHUDStyle) -> Void
     let onToggleRideHUDDerivedOutput: () -> Void
@@ -2675,6 +2723,7 @@ private struct DualPreviewLayoutBar: View {
                 optionIdentifier: { $0.rawValue },
                 onSelect: onSelect,
                 accessibilityIdentifier: "shotguide.camera.dual.layout",
+                presetSelectionEnabled: !isCustomLayoutEditing,
                 customLayoutMenu: customLayoutMenu,
                 additionalMenuContent: isCreator ? { close in
                     AnyView(
@@ -2688,6 +2737,8 @@ private struct DualPreviewLayoutBar: View {
                     )
                 } : nil
             )
+            .disabled(isRideHUDEditing)
+            .accessibilityHidden(isRideHUDEditing)
             if let lutStatus {
                 Image(systemName: lutStatus == "LUT paused" ? "pause.circle.fill" : "camera.filters")
                     .font(.system(size: 14, weight: .semibold))
@@ -2703,6 +2754,8 @@ private struct DualPreviewLayoutBar: View {
                     Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
                         .frame(width: 44, height: 44)
                 }
+                .disabled(isRideHUDEditing || isCustomLayoutEditing)
+                .accessibilityHidden(isRideHUDEditing || isCustomLayoutEditing)
                 .accessibilityLabel(mask == .circle
                     ? cameraUIString("camera.dual.maskCircle")
                     : cameraUIString("camera.dual.maskRounded"))
@@ -2727,7 +2780,7 @@ private struct DualPreviewLayoutBar: View {
                         } label: {
                             Label("Edit Prompt", systemImage: "pencil")
                         }
-                        .disabled(isRecording)
+                        .disabled(isRecording || isRideHUDEditing)
                         Button {
                             onPromptOpenTextFile()
                             isPromptMenuPresented = false
@@ -2777,6 +2830,8 @@ private struct DualPreviewLayoutBar: View {
                         : "Off"
                 )
                 .accessibilityIdentifier("shotguide.ride.hud.menu")
+                .disabled(isCustomLayoutEditing)
+                .accessibilityHidden(isCustomLayoutEditing)
             }
         }
         .padding(.horizontal, 8)
@@ -2825,7 +2880,7 @@ private struct DualPreviewLayoutBar: View {
                                     : symbol(for: style)
                             )
                         }
-                        .disabled(isRecording)
+                        .disabled(isRecording || isRideHUDEditing)
                         .accessibilityValue(style == rideHUDStyle ? "Selected" : "Not Selected")
                     }
                 }
@@ -2839,7 +2894,7 @@ private struct DualPreviewLayoutBar: View {
                             : "circle"
                     )
                 }
-                .disabled(isRecording)
+                .disabled(isRecording || isRideHUDEditing)
                 Section("Opacity") {
                     ForEach([0.45, 0.65, 0.8, 1.0], id: \.self) { opacity in
                         Button {
@@ -2851,7 +2906,7 @@ private struct DualPreviewLayoutBar: View {
                                 systemImage: abs(opacity - 1) < 0.01 ? "circle.fill" : "circle"
                             )
                         }
-                        .disabled(isRecording)
+                        .disabled(isRecording || isRideHUDEditing)
                     }
                 }
             }
@@ -4957,9 +5012,20 @@ private struct RideDashboardHUD: View {
         ZStack {
             content()
                 .frame(width: baseSize.width, height: baseSize.height)
+            if isEditing {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onSelectionChanged(widget)
+                    }
+                    .simultaneousGesture(widgetDragGesture(for: widget, in: size, baseSize: baseSize))
+                    .simultaneousGesture(widgetMagnificationGesture(for: widget))
+                    .accessibilityHidden(true)
+            }
             if isEditing && selectedWidget == widget {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .allowsHitTesting(false)
                 Circle()
                     .fill(.yellow)
                     .frame(width: 24, height: 24)
@@ -4975,18 +5041,27 @@ private struct RideDashboardHUD: View {
         }
         .frame(width: baseSize.width, height: baseSize.height)
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded {
-            guard isEditing else { return }
-            onSelectionChanged(widget)
-        })
-        .simultaneousGesture(widgetDragGesture(for: widget, in: size, baseSize: baseSize))
-        .simultaneousGesture(widgetMagnificationGesture(for: widget))
         .allowsHitTesting(isEditing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.ride.hud.widget.\(widget.rawValue)")
         .accessibilityLabel(widget.title)
         .accessibilityValue(widgetAccessibilityValue(for: widget))
         .accessibilityHint(isEditing ? "Drag to move. Pinch to resize." : "")
+        .accessibilityAction(named: Text("Move Left")) {
+            moveWidget(widget, byX: -0.04, y: 0, in: size, baseSize: baseSize)
+        }
+        .accessibilityAction(named: Text("Move Right")) {
+            moveWidget(widget, byX: 0.04, y: 0, in: size, baseSize: baseSize)
+        }
+        .accessibilityAction(named: Text("Move Up")) {
+            moveWidget(widget, byX: 0, y: -0.04, in: size, baseSize: baseSize)
+        }
+        .accessibilityAction(named: Text("Move Down")) {
+            moveWidget(widget, byX: 0, y: 0.04, in: size, baseSize: baseSize)
+        }
+        .accessibilityAdjustableAction { direction in
+            resizeWidget(widget, direction: direction, in: size, baseSize: baseSize)
+        }
         .scaleEffect(scale)
         .zIndex(isEditing && selectedWidget == widget ? 1 : 0)
         .position(widgetCenter(for: widget, in: size, baseSize: baseSize))
@@ -4995,6 +5070,61 @@ private struct RideDashboardHUD: View {
     private func widgetAccessibilityValue(for widget: RideHUDWidgetID) -> String {
         let value = layout.layout(for: widget)
         return "Position \(value.normalizedX.formatted(.number.precision(.fractionLength(3)))), \(value.normalizedY.formatted(.number.precision(.fractionLength(3)))); Scale \(value.scale.formatted(.number.precision(.fractionLength(2))))"
+    }
+
+    private func moveWidget(
+        _ widget: RideHUDWidgetID,
+        byX deltaX: Double,
+        y deltaY: Double,
+        in size: CGSize,
+        baseSize: CGSize
+    ) {
+        guard isEditing else { return }
+        onSelectionChanged(widget)
+        let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
+        var updated = layout.layout(for: widget)
+        updated.normalizedX = min(
+            max(updated.normalizedX + deltaX, limits.x.lowerBound),
+            limits.x.upperBound
+        )
+        updated.normalizedY = min(
+            max(updated.normalizedY + deltaY, limits.y.lowerBound),
+            limits.y.upperBound
+        )
+        layout.set(updated, for: widget)
+        recordCommittedInteraction(for: widget, action: "accessibility_move")
+        onLayoutChanged()
+    }
+
+    private func resizeWidget(
+        _ widget: RideHUDWidgetID,
+        direction: AccessibilityAdjustmentDirection,
+        in size: CGSize,
+        baseSize: CGSize
+    ) {
+        guard isEditing else { return }
+        let delta: Double
+        switch direction {
+        case .increment: delta = 0.1
+        case .decrement: delta = -0.1
+        @unknown default: return
+        }
+        onSelectionChanged(widget)
+        var updated = layout.layout(for: widget)
+        updated.scale = min(max(updated.scale + delta, 0.55), 1.6)
+        layout.set(updated, for: widget)
+        let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
+        updated.normalizedX = min(
+            max(updated.normalizedX, limits.x.lowerBound),
+            limits.x.upperBound
+        )
+        updated.normalizedY = min(
+            max(updated.normalizedY, limits.y.lowerBound),
+            limits.y.upperBound
+        )
+        layout.set(updated, for: widget)
+        recordCommittedInteraction(for: widget, action: "accessibility_resize")
+        onLayoutChanged()
     }
 
     private func widgetCenter(

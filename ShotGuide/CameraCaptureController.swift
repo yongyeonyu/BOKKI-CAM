@@ -1094,6 +1094,7 @@ final class CameraCaptureController: ObservableObject {
     private let rideHeartRateProvider = RideHeartRateProviderFactory.make()
     private var startupTask: Task<Void, Never>?
     private var horizonLockPreflightTask: Task<Void, Never>?
+    private var horizonLockRuntimeRecoveryTask: Task<Void, Never>?
     private var horizonLockPreflightGeneration: UInt64 = 0
     private var shutdownTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -1704,6 +1705,11 @@ final class CameraCaptureController: ObservableObject {
                 await self.captureService.setEnhancedMicrophoneObserver { [weak self] status in
                     Task { @MainActor [weak self] in self?.enhancedMicrophoneStatus = status }
                 }
+                await self.captureService.setHorizonLockFailureObserver { [weak self] message in
+                    Task { @MainActor [weak self] in
+                        self?.handleHorizonLockRuntimeFailure(message)
+                    }
+                }
                 await self.multiCamService.setAudioWaveformMeter(self.audioWaveformMeter)
                 await self.dualAspectLensService.setAudioWaveformMeter(self.audioWaveformMeter)
                 self.availableLUTs = try await self.lutLibrary.load()
@@ -1731,6 +1737,7 @@ final class CameraCaptureController: ObservableObject {
 
     deinit {
         startupTask?.cancel()
+        horizonLockRuntimeRecoveryTask?.cancel()
         shutdownTask?.cancel()
         captureTask?.cancel()
         sensorRAWReviewTask?.cancel()
@@ -2556,6 +2563,47 @@ final class CameraCaptureController: ObservableObject {
             resolved.frameRate = unlockedFrameRate
         }
         return resolved
+    }
+
+    private func handleHorizonLockRuntimeFailure(_ message: String) {
+        guard isLifecycleActive,
+              settings.mode == .video,
+              settings.horizonLockMode.isEnabled,
+              horizonLockRuntimeRecoveryTask == nil else { return }
+        let error = CaptureError.captureFailed(message)
+        CameraDiagnostics.shared.record("horizon_lock_runtime_recovery_requested", fields: [
+            "recording": String(isRecording),
+            "mode": settings.horizonLockMode.rawValue
+        ])
+        guard isRecording else {
+            let storedRate = UserDefaults.standard.object(
+                forKey: "camera.video.horizonUnlockedFrameRate"
+            ) as? Double
+            applySettings(Self.settingsAfterHorizonLockFailure(
+                settings,
+                unlockedFrameRate: storedRate
+            ))
+            publishError(error)
+            return
+        }
+
+        let finalizeTask = stopRecording(deferPhotoLibrarySave: true)
+        horizonLockRuntimeRecoveryTask = Task { [weak self] in
+            await finalizeTask.value
+            guard let self else { return }
+            defer { horizonLockRuntimeRecoveryTask = nil }
+            guard isLifecycleActive,
+                  settings.mode == .video,
+                  settings.horizonLockMode.isEnabled else { return }
+            let storedRate = UserDefaults.standard.object(
+                forKey: "camera.video.horizonUnlockedFrameRate"
+            ) as? Double
+            applySettings(Self.settingsAfterHorizonLockFailure(
+                settings,
+                unlockedFrameRate: storedRate
+            ))
+            publishError(error)
+        }
     }
 
     private func invalidateHorizonLockPreflight() {
@@ -6405,13 +6453,10 @@ final class CameraCaptureController: ObservableObject {
            let applied = activeCapability.activeVideoResolution,
            !settings.videoResolution.isAutomatic,
            applied != settings.videoResolution {
-            let requested = settings.videoResolution
-            settings.videoResolution = applied
-            didChange = true
-            CameraDiagnostics.shared.record("video_resolution_controls_reconciled", fields: [
-                "requested_resolution": requested.rawValue,
+            CameraDiagnostics.shared.record("video_resolution_fallback_observed", fields: [
+                "requested_resolution": settings.videoResolution.rawValue,
                 "applied_resolution": applied.rawValue,
-                "reason": "active_format_fallback"
+                "reason": "active_format_fallback_requested_setting_preserved"
             ])
         }
         if settings.mode.isPhotoMode,
@@ -7126,8 +7171,10 @@ final class CameraCaptureController: ObservableObject {
                     }
                     if let item = colorEffectSnapshot.item {
                         do {
+                            let verticalSourceURL = verticalURL
+                            let horizontalSourceURL = horizontalURL
                             async let vertical = lutVideoProcessor.process(
-                                sourceURL: verticalURL,
+                                sourceURL: verticalSourceURL,
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
                                 metadataSnapshot: metadataSnapshot?.addingMediaFields([
@@ -7135,7 +7182,7 @@ final class CameraCaptureController: ObservableObject {
                                 ])
                             )
                             async let horizontal = lutVideoProcessor.process(
-                                sourceURL: horizontalURL,
+                                sourceURL: horizontalSourceURL,
                                 item: item,
                                 intensity: colorEffectSnapshot.intensity,
                                 metadataSnapshot: metadataSnapshot?.addingMediaFields([
@@ -9048,8 +9095,10 @@ final class CameraCaptureController: ObservableObject {
                plan.lutIntensity > 0 {
                 if let item = availableLUTs.first(where: { $0.id == lutIdentifier }) {
                     do {
+                        let verticalSourceURL = verticalURL
+                        let horizontalSourceURL = horizontalURL
                         async let vertical = lutVideoProcessor.process(
-                            sourceURL: verticalURL,
+                            sourceURL: verticalSourceURL,
                             item: item,
                             intensity: plan.lutIntensity,
                             metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([
@@ -9057,7 +9106,7 @@ final class CameraCaptureController: ObservableObject {
                             ])
                         )
                         async let horizontal = lutVideoProcessor.process(
-                            sourceURL: horizontalURL,
+                            sourceURL: horizontalSourceURL,
                             item: item,
                             intensity: plan.lutIntensity,
                             metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([

@@ -429,6 +429,56 @@ final class CameraProcessingTests: XCTestCase {
         ))
     }
 
+    func testCREMAX914ACreatorFillsEveryPreviewPane() {
+        for mode in MultiCamPreviewLayoutMode.allCases {
+            let configuration = MultiCamPreviewConfiguration(
+                mode: mode,
+                mainPane: .front
+            )
+            XCTAssertTrue(MultiCamPreviewView.fillsPreviewBounds(
+                for: .front,
+                configuration: configuration,
+                fillsAllPanes: true
+            ))
+            XCTAssertTrue(MultiCamPreviewView.fillsPreviewBounds(
+                for: .back,
+                configuration: configuration,
+                fillsAllPanes: true
+            ))
+        }
+    }
+
+    func testCREMAX914ANormalMultiCamOnlyFillsPictureInPicturePane() {
+        let configuration = MultiCamPreviewConfiguration(
+            mode: .pictureInPicture,
+            mainPane: .front
+        )
+        XCTAssertFalse(MultiCamPreviewView.fillsPreviewBounds(
+            for: .front,
+            configuration: configuration,
+            fillsAllPanes: false
+        ))
+        XCTAssertTrue(MultiCamPreviewView.fillsPreviewBounds(
+            for: .back,
+            configuration: configuration,
+            fillsAllPanes: false
+        ))
+
+        for mode in [MultiCamPreviewLayoutMode.speaker, .equalSplit] {
+            let split = MultiCamPreviewConfiguration(mode: mode, mainPane: .front)
+            XCTAssertFalse(MultiCamPreviewView.fillsPreviewBounds(
+                for: .front,
+                configuration: split,
+                fillsAllPanes: false
+            ))
+            XCTAssertFalse(MultiCamPreviewView.fillsPreviewBounds(
+                for: .back,
+                configuration: split,
+                fillsAllPanes: false
+            ))
+        }
+    }
+
     func testDualAspectRotationMapsToExistingPaneOrientationContract() throws {
         let defaults = DualAspectPreviewConfiguration()
         XCTAssertEqual(defaults.orientation(for: .vertical), .portrait)

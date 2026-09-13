@@ -328,6 +328,13 @@ actor DeferredCaptureProcessing {
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     private init() {
+        Task { [weak self] in
+            await self?.installLifecycleObservers()
+        }
+    }
+
+    private func installLifecycleObservers() {
+        guard lifecycleObservers.isEmpty else { return }
         let center = NotificationCenter.default
         lifecycleObservers = [
             center.addObserver(
@@ -792,7 +799,7 @@ actor DeferredCaptureProcessing {
 
     private func prepareMapSnapshots(jobID: UUID, sourceURL: URL) async {
         defer { mapPreparationTasks.removeValue(forKey: jobID) }
-        guard var job = loadNewJob(withID: jobID),
+        guard let job = loadNewJob(withID: jobID),
               let hud = job.hud,
               hud.requiresMapSnapshots,
               !job.idleCompleted else { return }

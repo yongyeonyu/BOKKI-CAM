@@ -94,6 +94,29 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.horizonLockMode, .lock360)
     }
 
+    func testVIDLOG914AEnhancedMicrophoneAllowsCompatibleFullSensorVideoFallback() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.videoResolution = CaptureVideoResolution(width: 4_032, height: 3_024)
+
+        XCTAssertTrue(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
+
+        settings.enhancedMicrophoneEnabled = true
+        XCTAssertFalse(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
+
+        settings.horizonLockMode = .level15
+        XCTAssertFalse(
+            CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings),
+            "Enhanced Microphone and Horizon Lock must share the compatible-format fallback."
+        )
+
+        settings.mode = .timeLapse
+        XCTAssertTrue(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
+
+        settings.videoResolution = .uhd4K
+        XCTAssertFalse(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
+    }
+
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
         var preference = RegionalLUTPreference()
         preference.personIdentifier = "cool"

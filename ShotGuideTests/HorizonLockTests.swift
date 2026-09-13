@@ -79,6 +79,48 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertEqual(processor.readiness, .failed)
     }
 
+    func testVIDREL914BMotionTimelineRejectsStaleExtrapolation() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 6))
+
+        XCTAssertEqual(
+            timeline.rollRadians(at: 1.25, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 6,
+            accuracy: 0.000_001
+        )
+        XCTAssertNil(timeline.rollRadians(at: 1.251, maximumExtrapolationSeconds: 0.25))
+    }
+
+    func testVIDREL914BProcessorFailsAfterMotionSamplesRemainStale() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let observed = ReadinessRecorder()
+        processor.setReadinessObserver { observed.append($0) }
+
+        try processor.start()
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        XCTAssertNotNil(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 1.2, preferredTimescale: 600)
+        )))
+        XCTAssertNil(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 1.4, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(processor.readiness, .ready)
+        XCTAssertNil(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 2, preferredTimescale: 600)
+        )))
+
+        XCTAssertEqual(processor.readiness, .failed)
+        XCTAssertFalse(processor.isRunning)
+        XCTAssertTrue(observed.values.contains(.failed))
+    }
+
     func testVIDHZ913A1PortraitAndLandscapeCardinalReferencesIgnoreConnectionAngle() {
         let portrait = HorizonLockFrameOrientation(baseRotationDegrees: 0)
         XCTAssertEqual(

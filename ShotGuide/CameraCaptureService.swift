@@ -116,6 +116,7 @@ actor CameraCaptureService {
     private var horizonLockRecorder: HorizonLockMediaSink?
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     private var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
+    private var horizonLockFailureObserver: (@Sendable (String) -> Void)?
     nonisolated(unsafe) private var audioRouteObserver: NSObjectProtocol?
 
     private var currentVideoInput: AVCaptureDeviceInput?
@@ -175,6 +176,13 @@ actor CameraCaptureService {
     ) -> Double {
         let captureFrameRate = requestedFrameRate > 0 ? requestedFrameRate : 30
         return preparesRecording ? captureFrameRate : min(captureFrameRate, 30)
+    }
+
+    nonisolated static func requiresExactFullSensorVideoFormat(
+        for settings: ShotGuideCaptureSettings
+    ) -> Bool {
+        settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024)
+            && !(settings.mode == .video && settings.enhancedMicrophoneEnabled)
     }
 
     init() {
@@ -849,7 +857,8 @@ actor CameraCaptureService {
             )
         }
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        if let target = requested.videoResolution.dimensions,
+        if Self.requiresExactFullSensorVideoFormat(for: requested),
+           let target = requested.videoResolution.dimensions,
            Int(dimensions.width) != target.width || Int(dimensions.height) != target.height {
             return .unsupported(
                 mode,
@@ -933,6 +942,12 @@ actor CameraCaptureService {
     ) {
         horizonLockTransformObserver = observer
         videoDataMultiplexer.setHorizonTransformObserver(observer)
+    }
+
+    func setHorizonLockFailureObserver(
+        _ observer: (@Sendable (String) -> Void)?
+    ) {
+        horizonLockFailureObserver = observer
     }
 
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
@@ -3588,7 +3603,7 @@ actor CameraCaptureService {
         }
 
         if settings.mode.requiresVideoRecording,
-           settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) {
+           Self.requiresExactFullSensorVideoFormat(for: settings) {
             guard let preferredFormat else { throw CaptureError.unsupported("4032×3024") }
             let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
             guard dimensions.width == 4_032, dimensions.height == 3_024,
@@ -3816,10 +3831,11 @@ actor CameraCaptureService {
         let target = settings.videoResolution.dimensions
         let requiresDirectionalMicrophones = settings.mode == .video
             && settings.enhancedMicrophoneEnabled
+        let requiresExactDimensions = Self.requiresExactFullSensorVideoFormat(for: settings)
         let candidates = device.formats.filter { format in
             guard nearestSupportedFrameRate(for: format, requested: settings.frameRate) != nil else { return false }
             guard !requiresDirectionalMicrophones || format.isMultiCamSupported else { return false }
-            guard settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) else { return true }
+            guard requiresExactDimensions else { return true }
             let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return size.width == 4_032 && size.height == 3_024
                 && format.videoSupportedFrameRateRanges.contains {
@@ -4425,6 +4441,7 @@ actor CameraCaptureService {
     ) throws {
         let mode = settings.mode == .video ? settings.horizonLockMode : .off
         guard mode != .off else {
+            horizonLockProcessor?.setReadinessObserver(nil)
             horizonLockProcessor?.stop()
             horizonLockProcessor = nil
             videoDataMultiplexer.setHorizonLock(
@@ -4448,6 +4465,12 @@ actor CameraCaptureService {
             horizonLockProcessor = created
             processor = created
         }
+        processor.setReadinessObserver { [weak self, weak processor] state in
+            guard state == .failed, let processor else { return }
+            Task { [weak self] in
+                await self?.handleHorizonLockRuntimeFailure(from: processor)
+            }
+        }
         processor.setOrientation(
             baseRotationDegrees: physicalOrientation.modeTextRotationAngle,
             mirrored: settings.position == .front && settings.mirrorFrontCamera
@@ -4457,6 +4480,20 @@ actor CameraCaptureService {
             sink: horizonLockRecorder,
             transformObserver: horizonLockTransformObserver
         )
+    }
+
+    private func handleHorizonLockRuntimeFailure(
+        from processor: HorizonLockFrameProcessor
+    ) {
+        guard horizonLockProcessor === processor,
+              currentSettings.mode == .video,
+              currentSettings.horizonLockMode.isEnabled else { return }
+        let message = "Horizon Lock motion updates stopped during capture."
+        CameraDiagnostics.shared.record("horizon_lock_runtime_failed", fields: [
+            "mode": currentSettings.horizonLockMode.rawValue,
+            "recording": String(horizonLockRecorder != nil)
+        ])
+        horizonLockFailureObserver?(message)
     }
 
     private func prepareHorizonLockVideoDataOutput() throws {
@@ -5521,9 +5558,20 @@ actor CameraCaptureService {
             return capableDevices.first
         }
         if position == .front {
-            return devices.first(where: { $0.deviceType == .builtInTrueDepthCamera })
+            let defaultDevice = devices.first(where: { $0.deviceType == .builtInTrueDepthCamera })
                 ?? devices.first(where: { $0.deviceType == .builtInWideAngleCamera })
                 ?? devices.first
+            if settings.lensID == nil,
+               settings.mode == .video,
+               let defaultDevice,
+               let compatibleDevice = automaticVideoDevice(
+                   for: settings,
+                   defaultDevice: defaultDevice,
+                   candidates: devices
+               ) {
+                return compatibleDevice
+            }
+            return defaultDevice
         }
         let preferredBackTypes: [AVCaptureDevice.DeviceType] = [
             .builtInTripleCamera,
@@ -5537,12 +5585,12 @@ actor CameraCaptureService {
         if settings.lensID == nil,
            settings.mode == .video,
            let defaultDevice,
-           let exactDevice = automaticVideoDevice(
+           let compatibleDevice = automaticVideoDevice(
                for: settings,
                defaultDevice: defaultDevice,
                candidates: devices
            ) {
-            return exactDevice
+            return compatibleDevice
         }
         return defaultDevice
     }
@@ -5552,14 +5600,18 @@ actor CameraCaptureService {
         defaultDevice: AVCaptureDevice,
         candidates: [AVCaptureDevice]
     ) -> AVCaptureDevice? {
-        guard settings.videoResolution != .automatic,
-              settings.frameRate.isFinite,
-              settings.frameRate > 0,
-              exactVideoFormat(for: defaultDevice, settings: settings) == nil else {
+        guard settings.frameRate.isFinite, settings.frameRate > 0 else {
             return nil
         }
+        let enhanced = settings.mode == .video && settings.enhancedMicrophoneEnabled
+        if !enhanced, settings.videoResolution.isAutomatic { return nil }
+        let supportsRequestedPipeline = enhanced
+            ? preferredVideoFormat(for: defaultDevice, settings: settings) != nil
+            : exactVideoFormat(for: defaultDevice, settings: settings) != nil
+        guard !supportsRequestedPipeline else { return nil }
         let preferredTypes: [AVCaptureDevice.DeviceType] = [
             .builtInWideAngleCamera,
+            .builtInTrueDepthCamera,
             .builtInDualWideCamera,
             .builtInDualCamera,
             .builtInTripleCamera,
@@ -5568,7 +5620,11 @@ actor CameraCaptureService {
         ]
         guard let fallback = preferredTypes.lazy
             .compactMap({ type in candidates.first(where: { $0.deviceType == type }) })
-            .first(where: { exactVideoFormat(for: $0, settings: settings) != nil }) else {
+            .first(where: { device in
+                enhanced
+                    ? preferredVideoFormat(for: device, settings: settings) != nil
+                    : exactVideoFormat(for: device, settings: settings) != nil
+            }) else {
             return nil
         }
         guard fallback.uniqueID != defaultDevice.uniqueID else { return nil }
@@ -5577,7 +5633,9 @@ actor CameraCaptureService {
             "requested_frame_rate": String(settings.frameRate),
             "from_device_type": defaultDevice.deviceType.rawValue,
             "to_device_type": fallback.deviceType.rawValue,
-            "reason": "automatic_device_missing_exact_format"
+            "reason": enhanced
+                ? "automatic_device_missing_enhanced_microphone_format"
+                : "automatic_device_missing_exact_format"
         ])
         return fallback
     }

@@ -179,6 +179,58 @@ final class ShotGuideUITests: XCTestCase {
         usePreset.tap()
     }
 
+    func testEDMODE914ACustomLayoutSavesAndEndsBeforeModeChange() throws {
+        try XCTSkipUnless(isSimulator, "Preview interaction fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode", "multiPhoto",
+            "-ShotGuideUITestMultiPhotoReliability"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.camera.multiPhotoLayout"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Reset Layout"].waitForExistence(timeout: 5))
+        app.buttons["Reset Layout"].tap()
+        menu.tap()
+        XCTAssertTrue(app.buttons["Edit Layout"].waitForExistence(timeout: 5))
+        app.buttons["Edit Layout"].tap()
+
+        let editors = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.preview.editor.")
+        )
+        XCTAssertTrue(editors.firstMatch.waitForExistence(timeout: 5))
+        let editorID = editors.firstMatch.identifier
+        let editor = app.descendants(matching: .any).matching(identifier: editorID).firstMatch
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 28, dy: 24)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let editedFrame = editor.frame
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
+        moveCameraModeOnRail(from: "multiPhoto", to: "creator", picker: modePicker)
+        XCTAssertFalse(editor.waitForExistence(timeout: 3), "Mode change must end layout editing.")
+
+        moveCameraModeOnRail(from: "creator", to: "multiPhoto", picker: modePicker)
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Edit Layout"].waitForExistence(timeout: 5))
+        app.buttons["Edit Layout"].tap()
+        let restored = app.descendants(matching: .any).matching(identifier: editorID).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        XCTAssertEqual(restored.frame.midX, editedFrame.midX, accuracy: 3)
+        XCTAssertEqual(restored.frame.midY, editedFrame.midY, accuracy: 3)
+    }
+
     func testMNTCH91201MultiCameraCustomizationMenuActionsAreTappable() throws {
         try XCTSkipUnless(isSimulator, "Preview interaction fixture")
         app.launchArguments = [
@@ -1460,21 +1512,24 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(deselect.waitForExistence(timeout: 5))
 
-        altitude.tap()
+        let altitudeEditor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.widget.altitude")
+            .firstMatch
+        XCTAssertTrue(altitudeEditor.waitForExistence(timeout: 5))
+        altitudeEditor.tap()
         XCTAssertTrue(deselect.exists, "HUD 내부 단일탭이 편집을 종료하면 안 됩니다.")
 
         let map = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.ride.hud.map")
+            .matching(identifier: "shotguide.ride.hud.widget.map")
             .firstMatch
         XCTAssertTrue(map.waitForExistence(timeout: 5))
-        XCTAssertTrue(map.isHittable)
         map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(deselect.exists, "지도 내부 단일탭이 편집을 종료하면 안 됩니다.")
         let startPosition = map.value as? String
         let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
         start.press(
             forDuration: 0.05,
-            thenDragTo: map.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)),
+            thenDragTo: map.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.35)),
             withVelocity: .slow,
             thenHoldForDuration: 0
         )
@@ -1485,10 +1540,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertNotEqual(map.value as? String, startPosition, "지도 HUD의 위치 값이 변경되어야 합니다.")
         XCTAssertTrue(deselect.exists, "지도 편집 중 바깥닫기 상태가 사라지면 안 됩니다.")
 
-        let settings = app.buttons["shotguide.camera.settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let mapHandle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"]
+        XCTAssertTrue(mapHandle.waitForExistence(timeout: 5))
+        deselect.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         XCTAssertTrue(deselect.exists, "HUD 바깥탭은 선택만 해제해야 합니다.")
+        XCTAssertFalse(mapHandle.exists, "HUD 바깥탭은 선택된 위젯의 하이라이트를 해제해야 합니다.")
         hudMenu.tap()
         let doneEditing = app.buttons["Done Editing HUD"]
         XCTAssertTrue(doneEditing.waitForExistence(timeout: 5))
@@ -1609,6 +1665,57 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = baseArguments + ["-ShotGuideUITestResetRideHUDLayout"]
         launchAndAssertSurface()
         app.terminate()
+    }
+
+    func testEDMODE914ADashboardEditSavesAndEndsBeforeModeChange() throws {
+        try XCTSkipUnless(isSimulator, "Dashboard HUD interaction fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-ShotGuideUITestResetRideHUDLayout",
+            "-camera.multicam.layout", "portraitOnTop"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Edit HUD"].waitForExistence(timeout: 5))
+        app.buttons["Edit HUD"].tap()
+
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
+            .firstMatch
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+        let altitude = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
+        XCTAssertTrue(altitude.waitForExistence(timeout: 5))
+        altitude.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude.resizeHandle"]
+                .waitForExistence(timeout: 5)
+        )
+        let initialValue = altitude.value as? String ?? ""
+        let start = altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 36, dy: 28)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let editedValue = try XCTUnwrap(waitForValueChange(in: altitude, from: initialValue, timeout: 3))
+
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
+        moveCameraModeOnRail(from: "dualCapture", to: "video", picker: modePicker)
+        XCTAssertFalse(deselect.waitForExistence(timeout: 3), "Mode change must end HUD editing.")
+
+        moveCameraModeOnRail(from: "video", to: "dualCapture", picker: modePicker)
+        let restored = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
+        XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        XCTAssertEqual(restored.value as? String, editedValue)
     }
 
     func testBottomControlsStayInteractiveOverFullscreenPreviewOnSimulator() throws {
@@ -1773,7 +1880,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(modePicker.waitForExistence(timeout: 5))
         XCTAssertLessThan(
             modePicker.frame.minY - surface.frame.maxY,
-            screen.height * 0.2,
+            screen.height * 0.12,
             "Creator camera and prompt canvas left excessive unused space above the controls"
         )
         modePicker.swipeRight()

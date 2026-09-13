@@ -182,6 +182,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
     let onSelect: (Layout) -> Void
     let accessibilityIdentifier: String
     let maxHeight: CGFloat
+    let presetSelectionEnabled: Bool
     @State private var isPresented = false
     let customLayoutMenu: ((@escaping () -> Void) -> AnyView)?
     let additionalMenuContent: ((@escaping () -> Void) -> AnyView)?
@@ -196,6 +197,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         onSelect: @escaping (Layout) -> Void,
         accessibilityIdentifier: String,
         maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        presetSelectionEnabled: Bool = true,
         customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil,
         additionalMenuContent: ((@escaping () -> Void) -> AnyView)? = nil
     ) {
@@ -208,6 +210,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         self.onSelect = onSelect
         self.accessibilityIdentifier = accessibilityIdentifier
         self.maxHeight = maxHeight
+        self.presetSelectionEnabled = presetSelectionEnabled
         self.customLayoutMenu = customLayoutMenu
         self.additionalMenuContent = additionalMenuContent
     }
@@ -252,9 +255,11 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
                     .accessibilityIdentifier(
                         "\(accessibilityIdentifier).option.\(optionIdentifier(option))"
                     )
+                    .disabled(!presetSelectionEnabled)
                 }
                 if let additionalMenuContent {
                     additionalMenuContent { isPresented = false }
+                        .disabled(!presetSelectionEnabled)
                 }
             }
             .frame(minWidth: 220, maxWidth: 340)
@@ -315,6 +320,7 @@ struct CameraControlsView: View {
     let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
     let multiPhotoCompositionFOV: MultiPhotoCompositionFOV
     let enhancedMicrophoneStatus: String
+    let modeSwitchOnly: Bool
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
     let onRecentCapture: () -> Void
@@ -383,6 +389,7 @@ struct CameraControlsView: View {
         configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
         multiPhotoCompositionFOV: MultiPhotoCompositionFOV = .ultraWide,
         enhancedMicrophoneStatus: String = "",
+        modeSwitchOnly: Bool = false,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
         onRecentCapture: @escaping () -> Void = {},
@@ -430,6 +437,7 @@ struct CameraControlsView: View {
         self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
         self.multiPhotoCompositionFOV = multiPhotoCompositionFOV
         self.enhancedMicrophoneStatus = enhancedMicrophoneStatus
+        self.modeSwitchOnly = modeSwitchOnly
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera
         self.onRecentCapture = onRecentCapture
@@ -464,10 +472,14 @@ struct CameraControlsView: View {
             )
             VStack(spacing: 0) {
                 topBar
+                    .allowsHitTesting(!modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly)
                 Spacer(minLength: 0)
                 if isExpanded, expandedHeight > 0 {
                     expandedPanel(maxHeight: expandedHeight)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .allowsHitTesting(!modeSwitchOnly)
+                        .accessibilityHidden(modeSwitchOnly)
                 }
                 bottomControls
             }
@@ -1943,6 +1955,8 @@ struct CameraControlsView: View {
         VStack(spacing: 16) {
             if !mode.usesMultiCamSession && mode != .multiPhoto {
                 lensStrip
+                    .allowsHitTesting(!modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly)
             }
 
             ZStack(alignment: .bottom) {
@@ -1952,9 +1966,13 @@ struct CameraControlsView: View {
                 bottomBar
                     .frame(height: 72)
                     .offset(y: CameraUIControlMetrics.sideControlVerticalOffset)
+                    .allowsHitTesting(!modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly)
 
                 shutterBar
                     .offset(y: CameraUIControlMetrics.shutterVerticalOffset)
+                    .allowsHitTesting(!modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly)
             }
             .frame(height: 160)
             .background(alignment: .center) {

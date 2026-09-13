@@ -549,5 +549,40 @@ struct CameraPreviewPaneEditor: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Move and resize preview")
             .accessibilityIdentifier("shotguide.preview.editor.\(pane)")
+            .accessibilityAction(named: Text("Move Left")) { moveBy(x: -0.04, y: 0) }
+            .accessibilityAction(named: Text("Move Right")) { moveBy(x: 0.04, y: 0) }
+            .accessibilityAction(named: Text("Move Up")) { moveBy(x: 0, y: -0.04) }
+            .accessibilityAction(named: Text("Move Down")) { moveBy(x: 0, y: 0.04) }
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: resize(by: 1.1)
+                case .decrement: resize(by: 0.9)
+                @unknown default: break
+                }
+            }
+    }
+
+    private func moveBy(x: CGFloat, y: CGFloat) {
+        customization.update(
+            pane,
+            key: key,
+            frame: frame.offsetBy(dx: bounds.width * x, dy: bounds.height * y),
+            bounds: bounds
+        )
+    }
+
+    private func resize(by factor: CGFloat) {
+        let size = CGSize(width: frame.width * factor, height: frame.height * factor)
+        customization.update(
+            pane,
+            key: key,
+            frame: CGRect(
+                x: frame.midX - size.width / 2,
+                y: frame.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            ),
+            bounds: bounds
+        )
     }
 }
