@@ -1,3 +1,14 @@
+## 2026-09-14 TMPALL914A — 통합 수정·검증·TestFlight 90914 완료 / 실기기 대기
+
+- `VIDEN914A1`: 저장된 Horizon Lock 설정이 현재 포맷에서 지원되지 않아도 Video 진입 전체를 막지 않도록 비동기 preflight를 세대별 취소한다. 미지원 시 잠금만 해제하고 최대 FPS를 복원해 Video로 진입하며, runtime 복구가 Photo로 전환된 뒤 늦은 preflight가 Video를 다시 적용하던 경쟁 조건도 차단했다.
+- `CILAG914A1`: Cinematic 인물/배경 LUT는 프레임과 마스크를 동일 timestamp·orientation·색상 계획으로 결합하고, Vision은 one-in-flight + 최신 대기 프레임으로 제한했다. thermal 상태별 마스크 해상도(512/448/384/320/256)와 기존 FPS 보호를 유지해 한 박자 늦은 LUT 추적을 줄였다.
+- `HUDED914A1`: HUD 편집 진입/종료를 명시적으로 분리했다. HUD Off에서 Edit를 누르면 HUD를 켜고 편집하며, 선택한 위젯만 이동·크기 조정되고 바깥 탭은 선택만 해제한다. 녹화 중에만 편집을 차단하고 종료는 메뉴의 Done Editing HUD로만 수행한다.
+- Creator는 실제 152pt 하단 컨트롤과 prompt/keyboard 상태를 반영해 전체 카메라 영역을 사용한다. 명시적 Dual 해상도/FPS 선택은 실제 format 재구성을 우선하고, 상단에는 requested→applied 값을 표시한다. 기존 원본+LUT 동시 저장, preview/save 색상 계약 및 회전 저장 수정은 보존했다.
+- 최종 자동 검증: `models-final.xcresult` **321 실행 / 319 통과 / 2 기존 device-only skip / 0 실패**, 리뷰 보완 후 `unit-r3.xcresult` **189 실행 / 187 통과 / 2 skip / 0 실패**. 영향 UI 7개 시나리오는 최종 재실행 조합(`ui-r2` 6개 + 올바른 시작 모드의 `ui-r3`, runtime 경쟁 수정 후 `ui-r4`)에서 모두 통과했다. `ShotGuideCameraKit` CameraUIContractTests **7/7**, 패키지 경계 감사 **8 manifest / cycle 0 / 금지 위반 0**, `git diff --check` 통과.
+- 배포 앱 소스는 `main c30293d29e0eec2a02d8c65bd9e352169962b68a`; 앱·확장·Watch build를 `90914`로 동기화하고 같은 해시를 `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-14/ShotGuide-build90914-TMPALL914A.xcarchive`로 archive했다. archive/codesign/export/upload 모두 성공했다. MapLibre/OpenCV 공급 framework dSYM 누락 경고는 있었으나 upload 성공과 분리한다.
+- App Store Connect build `b541d2bf-017d-42eb-8d25-442770cb44ce`: `VALID / READY_FOR_BETA_TESTING`. `ShotGuide Internal`(`6a07ae25-4122-4f8d-b215-16874a39683b`) association POST 204, API에서 **87개 빌드 / 테스터 1명** 확인. Chrome 빌드 화면에서도 **1.0.0 (90914) / 테스트 중 / 90일 후 만료**, 테스터 화면에서 **내부 그룹·1명·87개 빌드**를 직접 확인했다.
+- 테스터 화면의 현재 설치 버전은 `1.0.0 (90913)`이고 iPhone 14 Pro·iPad·Watch는 action-time 조회에서 모두 `unavailable`이다. 따라서 90914 TestFlight-client 설치·실행, 실제 Horizon/Core Motion, HUD touch/resize, Cinematic 추적, Creator 해상도·색상·녹화는 아직 실기기 PASS가 아니다. 완료 구현은 `temp.md`에서 모두 제거했다.
+
 ## 2026-09-13 TFBLD913A1 — TestFlight 90913 Internal 배포 완료
 
 - MICWF913A1 3마이크 실입력 준비/파형과 ROTMN913A1 단일 영상 모드 Rotation 메뉴 제거를 코드리뷰했다. 회전 하위 메뉴를 연 채 대상 모드로 전환할 때 root로 복귀하도록 잔류 상태를 보완했다. `models-r1.xcresult`: **184 실행 / 2 skip / 0 실패**, `ui-r1.xcresult`: **7 실행 / 0 실패**, 리뷰 보완 후 `ui-r3.xcresult`: 영향 UI **3 실행 / 0 실패**. `git diff --check`와 pbxproj lint 통과.
