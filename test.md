@@ -1,4 +1,8 @@
-## 2026-09-13 TMPIN913A1 — 승인 계획 통합 구현·검증 중
+## 2026-09-13 TMPIN913A1 — 승인 계획 구현·자동 검증 완료
+
+- 90912 Apple `VALID`, build ID `2ddb3507-e900-4dd4-8f07-5b87419ce974`. ShotGuide Internal association POST 204 후 `IN_BETA_TESTING`, 그룹85개 빌드 중90912 및 테스터1명 API readback 완료. 브라우저 새로고침 시 authResult=FAILED 로그인 화면으로 이동하여 재로그인을 요청했다. 따라서 **브라우저 build/tester 노출은 미완료**, TestFlight-client 설치·실촬영도 미확인이다. API 성공을 브라우저/실기기 완료로 확대하지 않는다.
+
+- 배포 source `e636a051946e99c52586ece151c76228f5eb9bcd`: main/origin 일치·clean 확인 후 `1.0.0 (90912)` archive/서명 검증/export-upload exit 0. 20:02 KST 업로드 성공. 공급 MapLibre/OpenCV dSYM 누락 경고는 남았으나 업로드 실패가 아니다. 근거: `build/validation/TMPIN913A1/archive-source.txt`, `archive90912.log`, `export90912.log`. Apple 처리 및 Internal readback은 아래 최종 기록으로 구분한다.
 
 - 인터뷰 확정: Creator Prompt Top/Bottom/Side 3종, 선택 센서 입력 해상도에서 최대 FPS, main 커밋/푸시 및 TestFlight Internal까지. 원본+LUT 동시 저장과 정상 색감은 유지한다. 이전 Processed Only 강제 초안보다 LUTOK913A1 최신 확인이 우선하며, 사용자가 고른 저장 옵션을 그대로 따른다.
 - HZFIX913A1: Core Motion 시작 직후 isDeviceMotionActive 조회를 유효 timestamp 샘플 readiness로 변경. 초기 오류는 Video를 유지하고 잠금만 해제한다. 입력 해상도 유지·지원 최대 FPS를 선택하며 출력은 고정 안전 영역을 짝수 픽셀로 크롭하고 업스케일하지 않는다. preview와 writer는 동일 처리 sampleBuffer를 소비한다.

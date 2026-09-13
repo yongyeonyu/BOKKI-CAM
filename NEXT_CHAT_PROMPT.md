@@ -2,6 +2,8 @@
 
 ## 2026-09-13 TMPIN913A1 최신 우선 계약
 
+- 배포 최신: source `e636a051946e99c52586ece151c76228f5eb9bcd` main push, 90912 archive/upload/VALID 및 ShotGuide Internal POST204/IN_BETA_TESTING 완료. build `2ddb3507-e900-4dd4-8f07-5b87419ce974`, 그룹85빌드·테스터1명 API 확인. **브라우저 세션 만료로 로그인 요청 중**이므로 재로그인 후 그룹 build/tester 화면 readback만 이어서 수행한다. 같은 소스를 재배포하지 않는다. 실기기 unavailable이며 client 설치/실촬영은 별도다.
+
 - 대표님이 사진·영상 원본+LUT 저장을 모두 확인하고 유지 승인했다. 아래 과거 Processed Only 강제 문구는 폐기하며, 실제 선택된 저장 옵션을 보존한다. 색감 일괄 변경 금지.
 - 승인 실행: 수평잠금 readiness/업스케일 없는 자동 출력 crop/선택 입력 해상도 최대 FPS, 독립 DualAspect 저장 회전, HUD 선택 편집, Creator Prompt Top/Bottom/Side. 기존6개 패키지 재사용, 새 의존성 없음. main 단일 builder·Luna xHigh 병렬, 임시 브랜치 없음.
 - 90912 소스 검증 완료: models-r4 314 pass/2 skip/0 fail, CameraPreviewKit3/CameraOverlayKit7 pass. ui-r3의9 pass + orientation-r7의 좌/우 가로1 pass로 대상 UI10개 검증 완료. Creator keyboard/회전/HUD handle 결함 수정 및 Simulator 방향 stale 재시작·AX 경계 오차0.5pt 처리를 test.md에 구분 기록했다. 다음은 main push 및 TestFlight ShotGuide Internal API/브라우저 build/tester readback이다.
