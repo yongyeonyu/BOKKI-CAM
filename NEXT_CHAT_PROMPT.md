@@ -2,6 +2,8 @@
 
 ## 2026-09-13 TMPIN913A1 최신 우선 계약
 
+- 후속 완료: 브라우저 인증 복구 후90912 `테스트 중`·Internal85빌드/테스터1명 및 테스터 화면 직접 확인. 아래 로그인 대기는 해소됐다. 테스터 설치 표시는90911이므로90912 client 설치/실촬영은 미확인. 배포 재실행 없이 temp.md의 남은 실기기 검증만 진행한다.
+
 - 배포 최신: source `e636a051946e99c52586ece151c76228f5eb9bcd` main push, 90912 archive/upload/VALID 및 ShotGuide Internal POST204/IN_BETA_TESTING 완료. build `2ddb3507-e900-4dd4-8f07-5b87419ce974`, 그룹85빌드·테스터1명 API 확인. **브라우저 세션 만료로 로그인 요청 중**이므로 재로그인 후 그룹 build/tester 화면 readback만 이어서 수행한다. 같은 소스를 재배포하지 않는다. 실기기 unavailable이며 client 설치/실촬영은 별도다.
 
 - 대표님이 사진·영상 원본+LUT 저장을 모두 확인하고 유지 승인했다. 아래 과거 Processed Only 강제 문구는 폐기하며, 실제 선택된 저장 옵션을 보존한다. 색감 일괄 변경 금지.

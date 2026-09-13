@@ -1,5 +1,7 @@
 ## 2026-09-13 TMPIN913A1 — 승인 계획 구현·자동 검증 완료
 
+- 후속 브라우저 readback 완료: 기존 로그인 오류 URL 대신 대상 그룹에 재접속하여 인증된 화면 확인. ShotGuide Internal 빌드 목록에 `1.0.0 (90912) / 테스트 중 / 90일 후 만료`, 그룹 `1명의 테스터 / 85개의 빌드` 표시. 테스터 탭에도1명 표시되고 설치 버전은90911이다. 따라서90912 배포/그룹/브라우저 게이트는 완료,90912 client 설치와 실촬영은 아직 별도다. temp.md의 완료된 배포 항목을 제거했다.
+
 - 90912 Apple `VALID`, build ID `2ddb3507-e900-4dd4-8f07-5b87419ce974`. ShotGuide Internal association POST 204 후 `IN_BETA_TESTING`, 그룹85개 빌드 중90912 및 테스터1명 API readback 완료. 브라우저 새로고침 시 authResult=FAILED 로그인 화면으로 이동하여 재로그인을 요청했다. 따라서 **브라우저 build/tester 노출은 미완료**, TestFlight-client 설치·실촬영도 미확인이다. API 성공을 브라우저/실기기 완료로 확대하지 않는다.
 
 - 배포 source `e636a051946e99c52586ece151c76228f5eb9bcd`: main/origin 일치·clean 확인 후 `1.0.0 (90912)` archive/서명 검증/export-upload exit 0. 20:02 KST 업로드 성공. 공급 MapLibre/OpenCV dSYM 누락 경고는 남았으나 업로드 실패가 아니다. 근거: `build/validation/TMPIN913A1/archive-source.txt`, `archive90912.log`, `export90912.log`. Apple 처리 및 Internal readback은 아래 최종 기록으로 구분한다.
