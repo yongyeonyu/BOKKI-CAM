@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import XCTest
+import simd
 @testable import ShotGuide
 
 final class HorizonLockTests: XCTestCase {
@@ -36,6 +37,229 @@ final class HorizonLockTests: XCTestCase {
             )
         )
         XCTAssertEqual(heldRoll, .pi / 6, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C1MotionSampleKeepsLegacyInitializerAndOptionalSensorData() {
+        let legacy = HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0)
+        XCTAssertNil(legacy.quaternion)
+        XCTAssertNil(legacy.gravity)
+        XCTAssertNil(legacy.rotationRate)
+        XCTAssertNil(legacy.sensorCardinalDegrees)
+
+        let quaternion = simd_quatd(angle: .pi / 4, axis: SIMD3(0.0, 0.0, 1.0))
+        let gravity = SIMD3(-1.0, 0.0, 0.0)
+        let rotationRate = SIMD3(0.0, 0.0, 1.0)
+        let sample = HorizonLockMotionSample(
+            hostTimestamp: 2,
+            rollRadians: .pi / 2,
+            quaternion: quaternion,
+            gravity: gravity,
+            rotationRate: rotationRate,
+            sensorCardinalDegrees: 90
+        )
+
+        XCTAssertEqual(sample.quaternion, quaternion)
+        XCTAssertEqual(sample.gravity, gravity)
+        XCTAssertEqual(sample.rotationRate, rotationRate)
+        XCTAssertEqual(sample.sensorCardinalDegrees, 90)
+    }
+
+    func testHORIZ914C1SensorCardinalsUseFourDirectionsAndHysteresis() {
+        let cases: [(x: Double, y: Double, degrees: Double)] = [
+            (0, -1, 0),
+            (-1, 0, 90),
+            (0, 1, 180),
+            (1, 0, -90)
+        ]
+        for item in cases {
+            XCTAssertEqual(
+                CoreMotionHorizonLockSource.sensorCardinalDegrees(
+                    gravityX: item.x,
+                    gravityY: item.y
+                ),
+                item.degrees
+            )
+        }
+
+        var estimator = HorizonLockSensorCardinalEstimator()
+        XCTAssertEqual(estimator.update(gravity: gravity(forRollDegrees: 0)), 0)
+        XCTAssertEqual(estimator.update(gravity: gravity(forRollDegrees: 49)), 0)
+        XCTAssertEqual(estimator.update(gravity: gravity(forRollDegrees: 51)), 90)
+        XCTAssertEqual(estimator.update(gravity: gravity(forRollDegrees: 41)), 90)
+        XCTAssertEqual(estimator.update(gravity: gravity(forRollDegrees: 39)), 0)
+        XCTAssertNil(estimator.update(gravity: SIMD3(0.01, 0.01, 0.98)))
+    }
+
+    func testHORIZ914C1QuaternionDeltaUsesInverseRelativeTwistForNonIdentityAttitude() throws {
+        let theta: Double = 30 * .pi / 180
+        let q0 = simd_quatd(angle: -.pi / 2, axis: SIMD3(1.0, 0.0, 0.0))
+        let q1 = simd_quatd(angle: -theta, axis: SIMD3(0.0, 0.0, 1.0)) * q0
+        let delta = try XCTUnwrap(
+            HorizonLockRollEstimator.opticalZDeltaRadians(from: q0, to: q1)
+        )
+        let signEquivalentDelta = try XCTUnwrap(
+            HorizonLockRollEstimator.opticalZDeltaRadians(from: -q0, to: -q1)
+        )
+
+        XCTAssertEqual(delta, theta, accuracy: 0.000_001)
+        XCTAssertEqual(signEquivalentDelta, theta, accuracy: 0.000_001)
+        let down = SIMD3<Double>(0, 0, -1)
+        let initialGravity = q0.act(down)
+        let rotatedGravity = q1.act(down)
+        XCTAssertEqual(initialGravity.y, -1, accuracy: 0.000_001)
+        XCTAssertEqual(rotatedGravity.x, -sin(theta), accuracy: 0.000_001)
+        XCTAssertEqual(rotatedGravity.y, -cos(theta), accuracy: 0.000_001)
+        XCTAssertEqual(
+            HorizonLockRollEstimator.opticalZDeltaRadians(from: q0, to: -q1) ?? 0,
+            theta,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            CoreMotionHorizonLockSource.rollRadians(
+                gravityX: -sin(theta),
+                gravityY: -cos(theta)
+            ) ?? 0,
+            theta,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testHORIZ914C1FlatInitialFallbackIsPhysicalPortraitAndNotCardinal() throws {
+        var estimator = HorizonLockRollEstimator()
+        estimator.setFallbackRollRadians(.pi / 2)
+
+        let estimate = try XCTUnwrap(estimator.update(
+            timestamp: 0,
+            quaternion: simd_quatd(angle: 0, axis: SIMD3(0.0, 0.0, 1.0)),
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        XCTAssertEqual(estimate.rollRadians, .pi / 2, accuracy: 0.000_001)
+        XCTAssertNil(estimate.sensorCardinalDegrees)
+
+        estimator.setFallbackRollRadians(.pi / 2)
+        let unchanged = try XCTUnwrap(estimator.update(
+            timestamp: 0.01,
+            quaternion: nil,
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        XCTAssertEqual(unchanged.rollRadians, .pi / 2, accuracy: 0.000_001)
+        XCTAssertNil(unchanged.sensorCardinalDegrees)
+    }
+
+    func testHORIZ914C1LateScreenFallbackPreservesRelativeMotionUntilGravityResolves() throws {
+        var estimator = HorizonLockRollEstimator()
+        _ = estimator.update(timestamp: 0, quaternion: nil, gravity: SIMD3(0, 0, -1))
+        _ = estimator.update(
+            timestamp: 0.1, quaternion: nil, gravity: SIMD3(0, 0, -1),
+            rotationRate: SIMD3(0, 0, .pi)
+        )
+        estimator.setFallbackRollRadians(.pi / 2)
+        XCTAssertEqual(estimator.rollRadians, .pi / 2 + .pi * 0.1, accuracy: 0.000_001)
+        _ = estimator.update(timestamp: 0.2, quaternion: nil, gravity: SIMD3(0, -1, 0))
+        let resolved = estimator.rollRadians
+        estimator.setFallbackRollRadians(0)
+        XCTAssertEqual(estimator.rollRadians, resolved, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C1RebasedFallbackDiscardsOldCoordinateSamples() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        try processor.start()
+        defer { processor.stop() }
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        source.rebasesFallback = true
+        processor.setOrientation(baseRotationDegrees: 90, mirrored: false, effectiveHostTimestamp: 2)
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1.9, rollRadians: 0))
+        let oldFrame = try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 1.9, preferredTimescale: 600)
+        )
+        XCTAssertNil(processor.process(oldFrame))
+        source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 2))
+        let frame = try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 2, preferredTimescale: 600)
+        )
+        XCTAssertEqual(try XCTUnwrap(processor.process(frame)).transform.rotationDegrees, 0, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C1FlatQuaternionContinuesAndGravityRejoinsSmoothly() throws {
+        let q0 = simd_quatd(angle: 0, axis: SIMD3(0.0, 0.0, 1.0))
+        let q1 = simd_quatd(angle: -30 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
+        let q2 = simd_quatd(angle: -40 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
+        var estimator = HorizonLockRollEstimator()
+
+        _ = try XCTUnwrap(estimator.update(
+            timestamp: 0,
+            quaternion: q0,
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        let firstFlat = try XCTUnwrap(estimator.update(
+            timestamp: 0.01,
+            quaternion: q1,
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        XCTAssertEqual(firstFlat.rollRadians, 30 * .pi / 180, accuracy: 0.000_001)
+
+        let secondFlat = try XCTUnwrap(estimator.update(
+            timestamp: 0.02,
+            quaternion: q2,
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        XCTAssertEqual(secondFlat.rollRadians, 40 * .pi / 180, accuracy: 0.000_001)
+        XCTAssertNil(secondFlat.sensorCardinalDegrees)
+
+        let firstRejoin = try XCTUnwrap(estimator.update(
+            timestamp: 0.03,
+            quaternion: q2,
+            gravity: SIMD3(0.0, -1.0, 0.0)
+        ))
+        XCTAssertGreaterThan(firstRejoin.rollRadians, 0)
+        XCTAssertLessThan(firstRejoin.rollRadians, 40 * .pi / 180)
+        XCTAssertEqual(firstRejoin.sensorCardinalDegrees, 0)
+
+        var final = firstRejoin
+        for index in 4...24 {
+            let previous = final.rollRadians
+            final = try XCTUnwrap(estimator.update(
+                timestamp: Double(index) * 0.01,
+                quaternion: q2,
+                gravity: SIMD3(0.0, -1.0, 0.0)
+            ))
+            XCTAssertLessThan(abs(final.rollRadians - previous), 4 * .pi / 180)
+        }
+        XCTAssertEqual(final.rollRadians, 0, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C1RotationRatePositiveZAdvancesPositiveFlatRollWhenQuaternionMissing() throws {
+        var estimator = HorizonLockRollEstimator()
+        _ = try XCTUnwrap(estimator.update(
+            timestamp: 0,
+            quaternion: nil,
+            gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+        let estimate = try XCTUnwrap(estimator.update(
+            timestamp: 0.1,
+            quaternion: nil,
+            gravity: SIMD3(0.0, 0.0, -1.0),
+            rotationRate: SIMD3(0.0, 0.0, .pi)
+        ))
+        XCTAssertEqual(estimate.rollRadians, .pi * 0.1, accuracy: 0.000_001)
+        XCTAssertNil(estimator.update(
+            timestamp: 0.05, quaternion: nil, gravity: SIMD3(0.0, 0.0, -1.0)
+        ))
+    }
+
+    func testHORIZ914C1Level15ReturnsToLevelAfterAFullTurn() {
+        var filter = HorizonLockAngleFilter(mode: .level15)
+        for degree in stride(from: 0, through: 360, by: 10) {
+            let transform = filter.transform(
+                rollRadians: Double(degree) * .pi / 180,
+                timestamp: Double(degree) / 60, width: 160, height: 120
+            )
+            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 15)
+            if degree == 360 {
+                XCTAssertEqual(transform.rotationDegrees, 0, accuracy: 0.000_001)
+            }
+        }
     }
 
     func testVIDHZ913A1MotionStartReportsStartingUntilValidSampleAndPropagatesFailure() throws {
@@ -89,6 +313,30 @@ final class HorizonLockTests: XCTestCase {
             accuracy: 0.000_001
         )
         XCTAssertNil(timeline.rollRadians(at: 1.251, maximumExtrapolationSeconds: 0.25))
+        XCTAssertEqual(
+            timeline.rollRadians(at: 0.75, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 6,
+            accuracy: 0.000_001
+        )
+        XCTAssertNil(timeline.rollRadians(at: 0.749, maximumExtrapolationSeconds: 0.25))
+    }
+
+    func testHORIZ914C1MotionTimelineUnwrapsBranchCut() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(
+            hostTimestamp: 1,
+            rollRadians: 179 * .pi / 180
+        ))
+        timeline.append(HorizonLockMotionSample(
+            hostTimestamp: 2,
+            rollRadians: -179 * .pi / 180
+        ))
+
+        XCTAssertEqual(
+            timeline.rollRadians(at: 2) ?? 0,
+            181 * .pi / 180,
+            accuracy: 0.000_001
+        )
     }
 
     func testVIDREL914BProcessorFailsAfterMotionSamplesRemainStale() throws {
@@ -153,6 +401,33 @@ final class HorizonLockTests: XCTestCase {
         )
     }
 
+    func testHORIZ914C1ProcessorRemapsRawHistoryAfterOrientationSwitch() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+        processor.appendMotionSample(HorizonLockMotionSample(
+            hostTimestamp: 1,
+            rollRadians: .pi / 2
+        ))
+
+        let first = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(first.transform.rotationDegrees, -90, accuracy: 0.000_001)
+
+        processor.setOrientation(baseRotationDegrees: 90, mirrored: false)
+        let remapped = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(remapped.transform.rotationDegrees, 0, accuracy: 0.000_001)
+    }
+
     func testVIDHZ913A1LevelUsesAbsoluteHorizonForInitialTilt() {
         var filter = HorizonLockAngleFilter(mode: .level15)
         let transform = filter.transform(
@@ -198,6 +473,24 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertEqual(aligned.rotationDegrees, 0, accuracy: 0.000_001)
         XCTAssertEqual(aligned.cropScale, expectedScale, accuracy: 0.000_001)
         XCTAssertEqual(tilted.cropScale, expectedScale, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C1AngleFilterHasNoFixed45MillisecondLag() {
+        var filter = HorizonLockAngleFilter(mode: .level15)
+        _ = filter.transform(
+            rollRadians: 0,
+            timestamp: 0,
+            width: 160,
+            height: 120
+        )
+        let transform = filter.transform(
+            rollRadians: 10 * .pi / 180,
+            timestamp: 1.0 / 120.0,
+            width: 160,
+            height: 120
+        )
+
+        XCTAssertEqual(transform.rotationDegrees, -10, accuracy: 0.000_001)
     }
 
     func testVIDHZ913A1OutputDimensionsUseEvenFixedCrop() {
@@ -334,6 +627,11 @@ final class HorizonLockTests: XCTestCase {
         assertCenterMarkerAndVisibleCorners(in: output)
     }
 
+    private func gravity(forRollDegrees degrees: Double) -> SIMD3<Double> {
+        let radians = degrees * .pi / 180
+        return SIMD3(-sin(radians), -cos(radians), 0)
+    }
+
     private func assertCenterMarkerAndVisibleCorners(in pixelBuffer: CVPixelBuffer) {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
@@ -443,6 +741,8 @@ private enum HorizonLockTestError: Error {
 
 private final class TestMotionSource: HorizonLockMotionSource {
     var isAvailable = true
+    var rebasesFallback = false
+    func setFallbackRollRadians(_ radians: Double) -> Bool { rebasesFallback }
     private var handler: ((HorizonLockMotionSample) -> Void)?
     private var readinessHandler: ((HorizonLockMotionReadiness) -> Void)?
     private let startReadiness: HorizonLockMotionReadiness

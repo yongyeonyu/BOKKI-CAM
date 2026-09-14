@@ -1206,3 +1206,16 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - source `main@e807cc4935f1785abaa586a03e4e1e03b0c45ace`를 origin/main에 push했다. archive `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-14/ShotGuide-build90915-VIDREL914B.xcarchive`는 **1.0.0 (90915)**이며 archive, deep/strict codesign, export/upload가 모두 성공했다. 기존 공급 프레임워크 MapLibre/OpenCV dSYM 누락 경고만 남는다.
 - ASC build `26686f27-aacf-42ef-a217-5486f5611002`는 **VALID / READY_FOR_BETA_TESTING**. `ShotGuide Internal` 연결 **204**, 그룹 API **88 builds 중 90915 포함**, tester API **1명 / INSTALLED**를 확인했다. TestFlight-client의 90915 설치 여부는 주장하지 않는다.
 - iPhone 14 Pro, iPad Pro, Watch가 모두 unavailable이라 실제 Core Motion 가속도/중력 센서, 프레임 유지·crop, 3마이크, 저장 파일 readback은 물리 기기 게이트로 남는다. Chrome App Store Connect도 세션 만료 후 패스키/암호 재인증 대기라 그룹의 실제 빌드·테스터 화면 readback은 아직 완료되지 않았다.
+
+## 2026-09-14 HORIZ914C1·HORIZ914C2 — Sensor-referenced Horizon Lock / 90916
+
+- 인터뷰 확정: 가속도·자이로 융합으로 정방향을 판단하고 녹화 시작 방향을 유지한다. 중력만으로 방향을 정할 수 없는 최초 flat 시작은 현재 화면 방향을 사용한다. 기존 15°/360° 메뉴와 고정 안전 크롭·선택 FPS 정책을 유지한다.
+- Core Motion 샘플에 quaternion/gravity/rotationRate/cardinal을 포함하고, 화면 평면 중력 투영이 부족하면 quaternion의 역상대 optical-z twist(필요시 angular velocity)로 연속 추적한다. 중력이 복귀하면 gyro 예측을 유지하면서 0.2초 smoothstep으로 절대 수평에 재결합한다. 네 방향 판정에는 5° 경계 히스테리시스를 적용한다.
+- Source-to-output cardinal 기준을 실제 캡처 connection angle과 일치시켰다. 녹화 직전 센서 방향을 확정하고 writer 생성 이후에는 바꾸지 않는다. 센서 정방향이 아직 없는 초기 화면 방향의 늦은 전달은 상대회전을 보존해 rebase하며, 이미 중력 기준을 확보했다면 화면 업데이트로 영점을 바꾸지 않는다.
+- 과거 roll 이력은 device 좌표로 저장하고 프레임 시각에 보간 후 현재 출력 좌표로 변환한다. 좌표 기준 변경 이전의 프레임·rebase 이전 센서 샘플을 배제하며, 센서 재시작 전 콜백도 generation으로 차단한다. 기존 45ms 보정각 필터 지연을 제거하고 15° 모드의 한 바퀴 후 0° 복귀를 보완했다.
+- 프레임 처리와 writer는 같은 픽셀 버퍼·PTS를 사용한다. `horizon_lock_recording_orientation` / `horizon_lock_frame_metrics`에 센서·프레임 시각, gravity/roll, 기준각, 보정각, 크롭 해상도, 처리 FPS와 평균 렌더 시간을 기록한다. 실기기 성능 측정값으로 오인하지 않는다.
+- 오픈소스 검토 완료: Gyroflow `src/core/smoothing/horizon.rs`는 수평잠금 비교 참고이며 GPL 코드는 복사·링크하지 않았다. x-io Fusion(MIT)은 센서 융합 대안으로 검토했으나 이번에는 Core Motion을 사용해 의존성을 추가하지 않았다. https://github.com/gyroflow/gyroflow / https://github.com/xioTechnologies/Fusion .
+- 최종 단위 테스트 `build/validation/HORIZ914C1/unit-r4.xcresult`: **338 실행 / 336 성공 / 2 skip / 0 실패**. 네 방향, 비항등 quaternion·부호 동치, flat seed/late seed, pole 회전·중력 복귀, 역순 시각 거부, raw history remap, rebase 이전 샘플 배제, ±180°/360° 연속성, 15° 제한/복귀, crop·렌더·MOV writer와 기존 LUT/카메라 회귀 포함.
+- 최종 UI `build/validation/HORIZ914C1/ui-r4.xcresult`: **5 실행 / 5 성공 / 0 실패**. Video/Horizon 메뉴 및 진입, 3마이크 파형, custom layout/HUD Dashboard 편집 저장 후 모드 전환을 확인했다.
+- 중간 검증 기록: r1은 metrics dictionary 타입 추론, r2는 테스트의 Double.pi 타입 지정 부족으로 컴파일 실패했다. 수정 후 r3 단위 및 UI 5건이 통과했다. 기존 Text 연결·CVBufferGetAttachment 및 빌드 스크립트 출력 선언 경고는 이번 변경 범위 밖이다.
+- 실기기 iPhone/iPad/Watch는 unavailable. 정지 수평 오차 1° 목표, 보행·천장/바닥·한 바퀴 회전의 추종 지연/선택 FPS, 전·후면/미러링 및 저장 결과 일치는 물리 기기 검증 대기다. ASC 브라우저는 패스키 로그인 대기이며 빌드·그룹·테스터 화면 확인이 필요하다.

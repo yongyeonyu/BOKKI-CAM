@@ -4,6 +4,7 @@ import CoreMotion
 import CoreMedia
 import CoreVideo
 import Foundation
+import simd
 
 /// Per-frame horizon correction is intentionally a Video-only capture feature.
 /// The existing RotationCoordinator remains responsible for the sensor-to-device
@@ -160,10 +161,25 @@ protocol HorizonLockMediaSink: AnyObject {
 struct HorizonLockMotionSample: Equatable, Sendable {
     let hostTimestamp: Double
     let rollRadians: Double
+    let quaternion: simd_quatd?
+    let gravity: SIMD3<Double>?
+    let rotationRate: SIMD3<Double>?
+    let sensorCardinalDegrees: Double?
 
-    init(hostTimestamp: Double, rollRadians: Double) {
+    init(
+        hostTimestamp: Double,
+        rollRadians: Double,
+        quaternion: simd_quatd? = nil,
+        gravity: SIMD3<Double>? = nil,
+        rotationRate: SIMD3<Double>? = nil,
+        sensorCardinalDegrees: Double? = nil
+    ) {
         self.hostTimestamp = hostTimestamp
         self.rollRadians = rollRadians
+        self.quaternion = quaternion
+        self.gravity = gravity
+        self.rotationRate = rotationRate
+        self.sensorCardinalDegrees = sensorCardinalDegrees
     }
 }
 
@@ -184,6 +200,11 @@ protocol HorizonLockMotionSource: AnyObject {
         readinessHandler: @escaping (HorizonLockMotionReadiness) -> Void
     ) -> HorizonLockMotionReadiness
     func stop()
+    @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool
+}
+
+extension HorizonLockMotionSource {
+    @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool { false }
 }
 
 /// Maps device gravity roll to the optical image plane using the physical
@@ -217,7 +238,8 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     private var handler: ((HorizonLockMotionSample) -> Void)?
     private var readinessHandler: ((HorizonLockMotionReadiness) -> Void)?
     private var motionReadiness: HorizonLockMotionReadiness = .stopped
-    private var lastRollRadians: Double?
+    private var estimator = HorizonLockRollEstimator()
+    private var motionGeneration: UInt64 = 0
     private lazy var queue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "com.taption.shotguide.horizon-lock.motion"
@@ -230,6 +252,15 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
 
     var readiness: HorizonLockMotionReadiness {
         lock.withLock { motionReadiness }
+    }
+
+    /// The screen supplies a reference only until gravity establishes one.
+    @discardableResult
+    func setFallbackRollRadians(_ radians: Double) -> Bool {
+        guard radians.isFinite else { return false }
+        return lock.withLock {
+            estimator.setFallbackRollRadians(radians)
+        }
     }
 
     @discardableResult
@@ -247,11 +278,12 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
             callback?(.unavailable)
             return .unavailable
         }
-        lock.withLock {
+        let generation = lock.withLock {
             self.handler = handler
             self.readinessHandler = readinessHandler
             motionReadiness = .starting
-            lastRollRadians = nil
+            estimator.reset()
+            return motionGeneration
         }
         readinessHandler(.starting)
         manager.deviceMotionUpdateInterval = 1.0 / 120.0
@@ -259,34 +291,59 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
             guard let self else { return }
             if error != nil {
                 let callback = self.lock.withLock { () -> ((HorizonLockMotionReadiness) -> Void)? in
+                    guard self.motionGeneration == generation else { return nil }
                     self.motionReadiness = .failed
                     return self.readinessHandler
                 }
                 callback?(.failed)
                 return
             }
-            guard let motion,
-                  motion.timestamp.isFinite,
-                  let roll = Self.resolvedRollRadians(
-                    gravityX: motion.gravity.x,
-                    gravityY: motion.gravity.y,
-                    fallback: self.lock.withLock { self.lastRollRadians }
-                  ) else { return }
+            guard let motion, motion.timestamp.isFinite else { return }
+            let rawGravity = SIMD3<Double>(
+                motion.gravity.x,
+                motion.gravity.y,
+                motion.gravity.z
+            )
+            let rawRotationRate = SIMD3<Double>(
+                motion.rotationRate.x,
+                motion.rotationRate.y,
+                motion.rotationRate.z
+            )
+            let quaternion = Self.finiteQuaternion(motion.attitude.quaternion)
+            let gravity = Self.finiteVector(rawGravity)
+            let rotationRate = Self.finiteVector(rawRotationRate)
             let callbacks = self.lock.withLock {
                 () -> (
                     sample: ((HorizonLockMotionSample) -> Void)?,
-                    readiness: ((HorizonLockMotionReadiness) -> Void)?
+                    readiness: ((HorizonLockMotionReadiness) -> Void)?,
+                    sampleValue: HorizonLockMotionSample
                 )? in
-                guard self.motionReadiness != .stopped else { return nil }
-                self.lastRollRadians = roll
+                guard self.motionGeneration == generation,
+                      self.motionReadiness != .stopped else { return nil }
+                guard let estimate = self.estimator.update(
+                    timestamp: motion.timestamp,
+                    quaternion: quaternion,
+                    gravity: rawGravity,
+                    rotationRate: rotationRate
+                ) else { return nil }
                 self.motionReadiness = .ready
-                return (self.handler, self.readinessHandler)
+                return (
+                    self.handler,
+                    self.readinessHandler,
+                    HorizonLockMotionSample(
+                        hostTimestamp: motion.timestamp,
+                        rollRadians: estimate.rollRadians,
+                        quaternion: quaternion,
+                        gravity: gravity,
+                        rotationRate: rotationRate,
+                        sensorCardinalDegrees: estimate.sensorCardinalDegrees
+                    )
+                )
             }
-            callbacks?.sample?(HorizonLockMotionSample(
-                hostTimestamp: motion.timestamp,
-                rollRadians: roll
-            ))
-            callbacks?.readiness?(.ready)
+            if let callbacks {
+                callbacks.sample?(callbacks.sampleValue)
+                callbacks.readiness?(.ready)
+            }
         }
         return readiness
     }
@@ -294,18 +351,49 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     func stop() {
         manager.stopDeviceMotionUpdates()
         lock.withLock {
+            motionGeneration &+= 1
             handler = nil
             readinessHandler = nil
             motionReadiness = .stopped
-            lastRollRadians = nil
+            estimator.reset()
         }
     }
 
     static func rollRadians(gravityX: Double, gravityY: Double) -> Double? {
         guard gravityX.isFinite, gravityY.isFinite else { return nil }
         let magnitude = hypot(gravityX, gravityY)
-        guard magnitude >= 0.1 else { return nil }
+        guard magnitude >= HorizonLockRollEstimator.gravityProjectionThreshold else {
+            return nil
+        }
         return atan2(-gravityX, -gravityY)
+    }
+
+    static func sensorCardinalDegrees(gravityX: Double, gravityY: Double) -> Double? {
+        guard let roll = rollRadians(gravityX: gravityX, gravityY: gravityY) else {
+            return nil
+        }
+        return HorizonLockSensorCardinalEstimator.cardinalDegrees(for: roll)
+    }
+
+    static func opticalZDeltaRadians(
+        from previous: simd_quatd,
+        to current: simd_quatd
+    ) -> Double? {
+        HorizonLockRollEstimator.opticalZDeltaRadians(from: previous, to: current)
+    }
+
+    private static func finiteQuaternion(_ quaternion: CMQuaternion) -> simd_quatd? {
+        let value = simd_quatd(
+            ix: quaternion.x,
+            iy: quaternion.y,
+            iz: quaternion.z,
+            r: quaternion.w
+        )
+        return HorizonLockRollEstimator.normalizedQuaternion(value)
+    }
+
+    private static func finiteVector(_ vector: SIMD3<Double>) -> SIMD3<Double>? {
+        vector.x.isFinite && vector.y.isFinite && vector.z.isFinite ? vector : nil
     }
 
     /// A flat device can provide a valid timestamped device-motion sample
@@ -322,6 +410,235 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
         }
         guard let fallback, fallback.isFinite else { return 0 }
         return fallback
+    }
+}
+
+struct HorizonLockRollEstimate: Equatable, Sendable {
+    let rollRadians: Double
+    let sensorCardinalDegrees: Double?
+}
+
+struct HorizonLockSensorCardinalEstimator: Sendable {
+    static let hysteresisDegrees = 5.0
+
+    private(set) var currentDegrees: Double?
+
+    init(currentDegrees: Double? = nil) {
+        self.currentDegrees = currentDegrees
+    }
+
+    mutating func reset() {
+        currentDegrees = nil
+    }
+
+    mutating func update(gravityX: Double, gravityY: Double) -> Double? {
+        guard let roll = CoreMotionHorizonLockSource.rollRadians(
+            gravityX: gravityX,
+            gravityY: gravityY
+        ) else {
+            return nil
+        }
+        if let currentDegrees {
+            let delta = Self.shortestDegrees(
+                roll * 180 / .pi - currentDegrees
+            )
+            guard abs(delta) > 45 + Self.hysteresisDegrees else {
+                return currentDegrees
+            }
+        }
+        let cardinal = Self.cardinalDegrees(for: roll)
+        currentDegrees = cardinal
+        return cardinal
+    }
+
+    mutating func update(gravity: SIMD3<Double>) -> Double? {
+        update(gravityX: gravity.x, gravityY: gravity.y)
+    }
+
+    static func cardinalDegrees(for rollRadians: Double) -> Double {
+        var degrees = (rollRadians * 180 / .pi / 90).rounded() * 90
+        while degrees > 180 { degrees -= 360 }
+        while degrees < -180 { degrees += 360 }
+        return degrees == -180 ? 180 : degrees
+    }
+
+    private static func shortestDegrees(_ degrees: Double) -> Double {
+        var value = degrees.truncatingRemainder(dividingBy: 360)
+        if value > 180 { value -= 360 }
+        if value < -180 { value += 360 }
+        return value
+    }
+}
+
+struct HorizonLockRollEstimator: Sendable {
+    static let gravityProjectionThreshold = 0.1
+    static let gravityRejoinDurationSeconds = 0.2
+
+    private(set) var rollRadians: Double
+    private(set) var sensorCardinalDegrees: Double?
+
+    private var fallbackRollRadians: Double
+    private var previousQuaternion: simd_quatd?
+    private var previousTimestamp: Double?
+    private var hasSample = false
+    private var hasGravityReference = false
+    private var gravityWasUnavailable = false
+    private var gravityRejoinElapsed = 0.0
+    private var isRejoiningGravity = false
+    private var rejoinPredictedRollRadians = 0.0
+    private var cardinalEstimator = HorizonLockSensorCardinalEstimator()
+
+    init(fallbackRollRadians: Double? = nil) {
+        let fallback = fallbackRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        self.fallbackRollRadians = fallback
+        rollRadians = fallback
+        sensorCardinalDegrees = nil
+    }
+
+    mutating func reset() {
+        rollRadians = fallbackRollRadians
+        sensorCardinalDegrees = nil
+        previousQuaternion = nil
+        previousTimestamp = nil
+        hasSample = false
+        hasGravityReference = false
+        gravityWasUnavailable = false
+        gravityRejoinElapsed = 0
+        isRejoiningGravity = false
+        rejoinPredictedRollRadians = rollRadians
+        cardinalEstimator.reset()
+    }
+
+    @discardableResult
+    mutating func setFallbackRollRadians(_ radians: Double) -> Bool {
+        guard radians.isFinite else { return false }
+        let adjustment = Self.shortestAngle(radians - fallbackRollRadians)
+        fallbackRollRadians = radians
+        guard !hasGravityReference else { return false }
+        // UIKit may deliver the initial landscape orientation after the first
+        // flat motion sample. Rebase that arbitrary reference without losing
+        // the relative rotation already tracked by the gyroscope.
+        rollRadians = hasSample ? rollRadians + adjustment : radians
+        return hasSample && abs(adjustment) > 0.000_001
+    }
+
+    mutating func update(
+        timestamp: Double,
+        quaternion: simd_quatd?,
+        gravity: SIMD3<Double>,
+        rotationRate: SIMD3<Double>? = nil
+    ) -> HorizonLockRollEstimate? {
+        guard timestamp.isFinite else { return nil }
+        if let previousTimestamp, timestamp <= previousTimestamp { return nil }
+
+        let currentQuaternion = quaternion.flatMap(Self.normalizedQuaternion)
+        let deltaTime = previousTimestamp.map {
+            max(0, timestamp - $0)
+        } ?? 0
+        let deltaRoll: Double?
+        if let previousQuaternion, let currentQuaternion {
+            deltaRoll = Self.opticalZDeltaRadians(
+                from: previousQuaternion,
+                to: currentQuaternion
+            )
+        } else {
+            deltaRoll = rotationRate.flatMap { rate in
+                rate.z.isFinite ? rate.z * deltaTime : nil
+            }
+        }
+        previousQuaternion = currentQuaternion
+
+        previousTimestamp = timestamp
+        hasSample = true
+
+        let gravityRoll = CoreMotionHorizonLockSource.rollRadians(
+            gravityX: gravity.x,
+            gravityY: gravity.y
+        )
+        sensorCardinalDegrees = cardinalEstimator.update(
+            gravityX: gravity.x,
+            gravityY: gravity.y
+        )
+
+        if let gravityRoll {
+            hasGravityReference = true
+            if gravityWasUnavailable {
+                isRejoiningGravity = true
+                gravityRejoinElapsed = 0
+                rejoinPredictedRollRadians = rollRadians
+            }
+            if isRejoiningGravity {
+                if let deltaRoll {
+                    rejoinPredictedRollRadians += deltaRoll
+                }
+                let target = rejoinPredictedRollRadians
+                    + Self.shortestAngle(gravityRoll - rejoinPredictedRollRadians)
+                gravityRejoinElapsed += deltaTime
+                let progress = min(
+                    1,
+                    max(0, gravityRejoinElapsed / Self.gravityRejoinDurationSeconds)
+                )
+                let blend = progress * progress * (3 - 2 * progress)
+                rollRadians = rejoinPredictedRollRadians
+                    + Self.shortestAngle(target - rejoinPredictedRollRadians) * blend
+                if progress >= 1 {
+                    rollRadians = target
+                    isRejoiningGravity = false
+                }
+            } else {
+                rollRadians += Self.shortestAngle(gravityRoll - rollRadians)
+            }
+            gravityWasUnavailable = false
+        } else {
+            if let deltaRoll {
+                rollRadians += deltaRoll
+            }
+            gravityWasUnavailable = true
+            isRejoiningGravity = false
+            gravityRejoinElapsed = 0
+        }
+
+        return HorizonLockRollEstimate(
+            rollRadians: rollRadians,
+            sensorCardinalDegrees: sensorCardinalDegrees
+        )
+    }
+
+    /// Core Motion's attitude quaternion is fixed-reference-to-device. The
+    /// inverse relative twist `previous * current.inverse` matches the
+    /// positive roll from `atan2(-gravity.x, -gravity.y)` for the portrait
+    /// reference. The z component is the twist about the optical axis,
+    /// independent of the swing components.
+    static func opticalZDeltaRadians(
+        from previous: simd_quatd,
+        to current: simd_quatd
+    ) -> Double? {
+        guard let previous = normalizedQuaternion(previous),
+              let current = normalizedQuaternion(current) else { return nil }
+        let delta = previous * current.inverse
+        let twistLength = hypot(delta.real, delta.imag.z)
+        guard twistLength.isFinite, twistLength > 0.000_000_001 else {
+            return nil
+        }
+        return shortestAngle(2 * atan2(delta.imag.z, delta.real))
+    }
+
+    static func normalizedQuaternion(_ quaternion: simd_quatd) -> simd_quatd? {
+        let length = quaternion.length
+        guard length.isFinite, length > 0.000_000_001 else { return nil }
+        let normalized = quaternion / length
+        guard normalized.vector.x.isFinite,
+              normalized.vector.y.isFinite,
+              normalized.vector.z.isFinite,
+              normalized.vector.w.isFinite else { return nil }
+        return normalized
+    }
+
+    private static func shortestAngle(_ radians: Double) -> Double {
+        var value = radians.truncatingRemainder(dividingBy: 2 * .pi)
+        if value > .pi { value -= 2 * .pi }
+        if value < -.pi { value += 2 * .pi }
+        return value
     }
 }
 
@@ -370,7 +687,11 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let first = entries.first else { return nil }
-        guard timestamp > first.timestamp else { return first.unwrappedRoll }
+        if timestamp <= first.timestamp {
+            return first.timestamp - timestamp <= maximumExtrapolationSeconds
+                ? first.unwrappedRoll
+                : nil
+        }
         guard let last = entries.last else { return nil }
         guard timestamp < last.timestamp else {
             return timestamp - last.timestamp <= maximumExtrapolationSeconds
@@ -471,8 +792,6 @@ struct HorizonLockAngleFilter {
     private(set) var mode: HorizonLockMode
     private var previousRoll: Double?
     private var unwrappedRoll = 0.0
-    private var filteredDegrees = 0.0
-    private var previousTimestamp: Double?
 
     init(mode: HorizonLockMode) {
         self.mode = mode
@@ -482,8 +801,6 @@ struct HorizonLockAngleFilter {
         if let mode { self.mode = mode }
         previousRoll = nil
         unwrappedRoll = 0
-        filteredDegrees = 0
-        previousTimestamp = nil
     }
 
     mutating func transform(
@@ -504,24 +821,15 @@ struct HorizonLockAngleFilter {
         case .off:
             target = 0
         case .level15:
-            target = min(15, max(-15, -relativeDegrees))
+            target = min(15, max(-15, -Self.shortestAngle(unwrappedRoll) * 180 / .pi))
         case .lock360:
             target = -relativeDegrees
         }
-        let deltaTime = previousTimestamp.map { max(0, timestamp - $0) } ?? 0
-        if deltaTime > 0, deltaTime < 1 {
-            let alpha = 1 - exp(-deltaTime / 0.045)
-            filteredDegrees += (target - filteredDegrees) * alpha
-        } else {
-            filteredDegrees = target
-        }
-        if abs(target - filteredDegrees) < 0.05 { filteredDegrees = target }
-        previousTimestamp = timestamp
 
         return HorizonLockTransform(
             presentationTimestamp: timestamp,
             hostTimestamp: timestamp,
-            rotationDegrees: filteredDegrees,
+            rotationDegrees: target,
             cropScale: HorizonLockGeometry.fixedCropScale(
                 width: width,
                 height: height,

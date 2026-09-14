@@ -907,6 +907,7 @@ actor CameraCaptureService {
     /// Supplies the already-selected cardinal base rotation and front-camera
     /// mirror state. The service never applies this as a second pixel rotation.
     func setHorizonLockOrientation(baseRotationDegrees: Double, mirrored: Bool) {
+        guard horizonLockRecorder == nil else { return }
         horizonLockProcessor?.setOrientation(
             baseRotationDegrees: baseRotationDegrees,
             mirrored: mirrored
@@ -1792,11 +1793,36 @@ actor CameraCaptureService {
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
         let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
         if horizon {
-            try prepareHorizonLockVideoDataOutput()
             try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
                 throw CaptureError.configurationFailed("Horizon Lock processor")
             }
+            // Resolve the output once, before attaching the writer. A later
+            // physical rotation changes compensation, never the file raster.
+            if let cardinal = processor.sensorCardinalDegrees {
+                switch cardinal {
+                case 90: physicalOrientation = .landscapeLeft
+                case -90: physicalOrientation = .landscapeRight
+                case 180, -180: physicalOrientation = .portraitUpsideDown
+                default: physicalOrientation = .portrait
+                }
+                videoRotationAngle = CGFloat((90 - cardinal + 360).truncatingRemainder(dividingBy: 360))
+                orientationEpoch &+= 1
+                refreshSensorOrientationSnapshot()
+            }
+            try prepareHorizonLockVideoDataOutput()
+            processor.setOrientation(
+                baseRotationDegrees: 90 - Double(videoRotationAngle),
+                mirrored: requested.position == .front && requested.mirrorFrontCamera,
+                effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            )
+            CameraDiagnostics.shared.record("horizon_lock_recording_orientation", fields: [
+                "source": processor.sensorCardinalDegrees == nil ? "screen_fallback" : "gravity",
+                "physical_orientation": physicalOrientation.rawValue,
+                "capture_rotation": String(Double(videoRotationAngle)),
+                "mode": requested.horizonLockMode.rawValue,
+                "selected_fps": String(horizonSupport.frameRate)
+            ])
             guard videoDataOutput.availableVideoCodecTypes.isEmpty
                     || videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
                   let videoSettings = videoDataOutput.recommendedVideoSettings(
@@ -2761,8 +2787,9 @@ actor CameraCaptureService {
                 : nil
         )
         horizonLockProcessor?.setOrientation(
-            baseRotationDegrees: physicalOrientation.modeTextRotationAngle,
-            mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera
+            baseRotationDegrees: 90 - Double(videoRotationAngle),
+            mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
+            effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         )
         CameraDiagnostics.shared.record("capture_rotation_applied", fields: [
             "angle": String(describing: angle),
@@ -4454,12 +4481,22 @@ actor CameraCaptureService {
         let processor: HorizonLockFrameProcessor
         if let existing = horizonLockProcessor, existing.modeValue == mode {
             processor = existing
-            if !existing.isRunning { try existing.start() }
+            if !existing.isRunning {
+                existing.setOrientation(
+                    baseRotationDegrees: 90 - Double(videoRotationAngle),
+                    mirrored: settings.position == .front && settings.mirrorFrontCamera
+                )
+                try existing.start()
+            }
         } else {
             horizonLockProcessor?.stop()
             let created = HorizonLockFrameProcessor(
                 mode: mode,
                 captureClock: session.synchronizationClock
+            )
+            created.setOrientation(
+                baseRotationDegrees: 90 - Double(videoRotationAngle),
+                mirrored: settings.position == .front && settings.mirrorFrontCamera
             )
             try created.start()
             horizonLockProcessor = created
@@ -4472,7 +4509,7 @@ actor CameraCaptureService {
             }
         }
         processor.setOrientation(
-            baseRotationDegrees: physicalOrientation.modeTextRotationAngle,
+            baseRotationDegrees: 90 - Double(videoRotationAngle),
             mirrored: settings.position == .front && settings.mirrorFrontCamera
         )
         videoDataMultiplexer.setHorizonLock(

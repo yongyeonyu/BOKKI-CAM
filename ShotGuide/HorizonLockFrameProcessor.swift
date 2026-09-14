@@ -48,7 +48,14 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var readinessObserver: (@Sendable (HorizonLockMotionReadiness) -> Void)?
     private var lastTransform: HorizonLockTransform?
     private var orientation = HorizonLockFrameOrientation()
+    private var latestSensorCardinalDegrees: Double?
+    private var latestMotionSample: HorizonLockMotionSample?
+    private var orientationEffectiveHostTimestamp: Double?
+    private var motionReferenceEffectiveHostTimestamp: Double?
     private var staleMotionStartHostTimestamp: Double?
+    private var diagnosticWindowStart: Double?
+    private var diagnosticFrameCount = 0
+    private var diagnosticRenderSeconds = 0.0
     private static let maximumMotionExtrapolationSeconds = 0.25
     private static let motionInterruptionGraceSeconds = 0.5
 
@@ -95,12 +102,33 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock { lastTransform }
     }
 
-    func setOrientation(baseRotationDegrees: Double, mirrored: Bool) {
+    /// A sensor-derived cardinal direction, or nil until gravity can resolve it.
+    var sensorCardinalDegrees: Double? {
+        lock.withLock { latestSensorCardinalDegrees }
+    }
+
+    func setOrientation(
+        baseRotationDegrees: Double,
+        mirrored: Bool,
+        effectiveHostTimestamp: Double? = nil
+    ) {
+        let rebased = motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
         lock.withLock {
-            orientation = HorizonLockFrameOrientation(
+            if rebased {
+                timeline.reset()
+                filter.reset(mode: mode)
+                motionReferenceEffectiveHostTimestamp = effectiveHostTimestamp
+                    ?? ProcessInfo.processInfo.systemUptime
+            }
+            let updated = HorizonLockFrameOrientation(
                 baseRotationDegrees: baseRotationDegrees,
                 isMirrored: mirrored
             )
+            if orientation != updated {
+                filter.reset(mode: mode)
+                orientation = updated
+                orientationEffectiveHostTimestamp = effectiveHostTimestamp
+            }
         }
     }
 
@@ -119,7 +147,13 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock {
             filter.reset(mode: mode)
             lastTransform = nil
+            latestSensorCardinalDegrees = nil
+            latestMotionSample = nil
+            motionReferenceEffectiveHostTimestamp = nil
             staleMotionStartHostTimestamp = nil
+            diagnosticWindowStart = nil
+            diagnosticFrameCount = 0
+            diagnosticRenderSeconds = 0
             started = true
         }
         publishReadiness(.starting)
@@ -155,13 +189,19 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// Production callers use CoreMotionHorizonLockSource automatically.
     func appendMotionSample(_ sample: HorizonLockMotionSample) {
         guard sample.hostTimestamp.isFinite, sample.rollRadians.isFinite else { return }
-        let mappedRoll = lock.withLock {
-            orientation.opticalRollRadians(from: sample.rollRadians)
+        let accepted = lock.withLock {
+            if let boundary = motionReferenceEffectiveHostTimestamp,
+               sample.hostTimestamp < boundary { return false }
+            latestMotionSample = sample
+            if let cardinal = sample.sensorCardinalDegrees {
+                latestSensorCardinalDegrees = cardinal
+            }
+            timeline.append(sample)
+            return true
         }
-        timeline.append(HorizonLockMotionSample(
-            hostTimestamp: sample.hostTimestamp,
-            rollRadians: mappedRoll
-        ))
+        // Keep history in device coordinates. Mapping on insertion mixes two
+        // coordinate frames when the preview changes portrait/landscape.
+        guard accepted else { return }
         lock.withLock { staleMotionStartHostTimestamp = nil }
         let shouldPublishReady = lock.withLock {
             started && motionReadiness == .starting
@@ -237,8 +277,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock { staleMotionStartHostTimestamp = nil }
 
         lock.lock()
+        if let boundary = orientationEffectiveHostTimestamp, frameHostTimestamp < boundary {
+            lock.unlock()
+            return nil
+        }
         var transform = filter.transform(
-            rollRadians: rollRadians,
+            rollRadians: orientation.opticalRollRadians(from: rollRadians),
             timestamp: frameHostTimestamp,
             width: width,
             height: height
@@ -252,13 +296,51 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             sourceWidth: transform.sourceWidth,
             sourceHeight: transform.sourceHeight
         )
+        let renderStart = ProcessInfo.processInfo.systemUptime
         guard let rendered = render(source, transform: transform),
               let output = makeSampleBuffer(rendered, matching: sampleBuffer) else {
             recordFailure(HorizonLockProcessingError.renderFailed)
             return nil
         }
         lock.withLock { lastTransform = transform }
+        recordProcessingMetrics(transform, renderSeconds: ProcessInfo.processInfo.systemUptime - renderStart)
         return HorizonLockFrame(sampleBuffer: output, transform: transform)
+    }
+
+    private func recordProcessingMetrics(_ transform: HorizonLockTransform, renderSeconds: Double) {
+        let fields: [String: String]? = lock.withLock {
+            diagnosticFrameCount += 1
+            diagnosticRenderSeconds += renderSeconds
+            guard let start = diagnosticWindowStart else {
+                diagnosticWindowStart = transform.hostTimestamp
+                diagnosticFrameCount = 0
+                diagnosticRenderSeconds = 0
+                return nil
+            }
+            let elapsed = transform.hostTimestamp - start
+            guard elapsed >= 1 else { return nil }
+            let gravity: SIMD3<Double>? = latestMotionSample?.gravity
+            let gravityText = gravity.map { "\($0.x),\($0.y),\($0.z)" } ?? "none"
+            let dimensions = transform.outputDimensions
+            let fields: [String: String] = [
+                "mode": mode.rawValue,
+                "host_timestamp": String(transform.hostTimestamp),
+                "motion_timestamp": latestMotionSample.map { String($0.hostTimestamp) } ?? "none",
+                "motion_roll": latestMotionSample.map { String($0.rollRadians) } ?? "none",
+                "gravity": gravityText,
+                "rotation_degrees": String(transform.rotationDegrees),
+                "base_degrees": String(orientation.baseRotationDegrees),
+                "sensor_cardinal": latestSensorCardinalDegrees.map { String($0) } ?? "unresolved",
+                "output": "\(dimensions.width)x\(dimensions.height)",
+                "fps": String(Double(diagnosticFrameCount) / elapsed),
+                "render_ms": String(diagnosticRenderSeconds * 1000 / Double(diagnosticFrameCount))
+            ]
+            diagnosticWindowStart = transform.hostTimestamp
+            diagnosticFrameCount = 0
+            diagnosticRenderSeconds = 0
+            return fields
+        }
+        if let fields { CameraDiagnostics.shared.record("horizon_lock_frame_metrics", fields: fields) }
     }
 
     private func render(
