@@ -1222,3 +1222,46 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 배포 소스 `main@93ad72607411b93ceb1d966ad38abb110fc0a573`를 push한 뒤 `/Users/u_mo_c/Library/Developer/Xcode/Archives/2026-09-14/ShotGuide-build90916-HORIZ914C1.xcarchive`를 생성했다. **1.0.0 (90916)**, archive·deep/strict codesign·export/upload 모두 성공했다. 기존 MapLibre/OpenCV dSYM 누락 경고는 남는다. 근거: `build/validation/HORIZ914C1/release/archive90916.log`, `export90916.log`, `archive-source.txt`.
 - ASC build `675311d9-3420-463c-a36a-e7d2df3721ac`는 **90916 / VALID / IN_BETA_TESTING**. `ShotGuide Internal` 연결 **204**, 그룹 API **89개 빌드 중 90916 포함**, 테스터 API **1명**을 확인했다. 근거: `build/validation/HORIZ914C1/release/asc_90916.log` 및 같은 폴더의 ASC JSON. 이는 90916 TestFlight-client 설치·실행 확인이 아니다.
 - 배포 후 Chrome 재확인에서도 App Store Connect가 `authResult=FAILED` 로그인 화면에 머물러 있다. 사용자 패스키 로그인 요청 및 탭 handoff를 남겼으며, 그룹 빌드·테스터의 브라우저 화면 readback은 미완료다. 완료된 구현·연구 항목은 temp.md에서 제거하고 브라우저/실기기 게이트만 유지했다.
+
+## 2026-09-14 IPHTST914A — iPhone 재연결 전체 테스트
+
+- iPhone 14 Pro/iOS 26.6.1이 localNetwork paired/connected, Developer Mode enabled, passcodeRequired=false로 확인됐다. 기존 설치 90915에서 90916 개발 테스트 빌드로 갱신했으며 사용자 Preferences는 `build/validation/IPHTST914A/preferences-before`에 백업했다. TestFlight-client 설치 확인으로 취급하지 않는다.
+- 실기기 단위 `unit-device-r1.xcresult`: **338 실행 / 328 성공 / 9 실패 / 1 skip**. 실패는 EnhancedMicrophoneRecorder 5건, MultiCamCaptureRecorder 3건의 writer 오류와 LockedCaptureImporter 재시도 1건이다. 인코더 8건은 160×120 합성 fixture의 실기기 호환성 가능성, importer는 `/var`·`/private/var` 상대경로 불일치 가능성을 조사했으며 원인 확정/제품 수정은 아직 하지 않았다.
+- 실기기 `ShotGuideUITestsCameraCapability-r1` 및 `ShotGuideUITests-r1`은 테스트 본문 전에 **Timed out while enabling automation mode**로 실패했다. 이어진 WorstCase는 동일 환경 반복을 막기 위해 명시적으로 중단했고, MultiPhoto/Soak는 실행하지 않았다. 사용자에게 잠금 해제 및 자동화 확인 창 승인을 요청했다. 중단은 앱 기능 실패로 집계하지 않는다.
+- Simulator `unit-simulator-r1.xcresult`: **338 실행 / 336 성공 / 2 skip / 0 실패**.
+- UI 자동화와 별개로 실제 앱을 `-ShotGuideInitialMode video` 및 수평잠금 argument로 실행했다. `horizon360-device-r2.jsonl` 세션 `C354501A-5F3C-4D91-9A0D-FCABF2FBD9E5`: 360_lock 73개 metrics, 출력 **1814×2418**, FPS **26.999–29.999**, 구간 평균 render_ms 최댓값 **4.862ms**. `horizon15-device.jsonl` 세션 `3067C19F-593D-4D90-B370-08B3F95FF7E3`: level_15 31개 metrics, 출력 **2306×3074**, FPS **24.999–29.999**, 구간 평균 render_ms 최댓값 **10.980ms**. 둘 다 `camera_start_ready`/single preview frames=true, 실제 Core Motion 입력을 확인했다. 평평하게 놓인 기기라 sensor_cardinal=unresolved였으며 정방향·물리 회전·수평 오차·녹화 저장 검증은 아니다.
+- Enhanced Mic의 Boolean defaults launch argument는 실제 설정으로 반영되지 않아 로그는 enhanced=false다. 세 route 준비 정보가 있어도 동시 3마이크 녹음 성공으로 주장하지 않는다. 시작 시 LUT render_resources_unavailable 2회 뒤 정상 heartbeat가 이어졌으며 실제 시각적 깜빡임 여부는 미확인이다. 진단용 앱 프로세스는 검증 후 종료한다.
+- 사용자 재시도 승인 후 `device-video-r2.xcresult`는 실기기 UI 자동화 본문에 정상 진입했다. 15° 모드 녹화·정지는 완료됐으나 `savedToPhotos=true` 기대가 false로 실패했다. `video-r2-device.jsonl`에서 **93/93 영상 프레임, video/audio drop 0, written audio 153**, MOV decode=true·duration 3.611초·오디오 트랙 1개를 확인했다. sensor 방향은 screen_fallback이며 물리 회전 테스트는 아니다.
+- 같은 세션에서 thermal_state=serious, 기기 여유 저장 공간 약 4.72GB, `priority_video_processing_failed: low power mode or serious thermal state`와 오류 UI 표시를 확인했다. `DeferredCaptureProcessing.checkPriorityResources`는 serious/critical에서 priority 처리를 거부한다. 즉시 Photos 저장 실패와 추후 journal 재시도를 구분하며 영구 유실은 확인되지 않았다. 수정 여부를 사용자에게 질문했다.
+- 재시도 capability r2는 `testCameraFormatCapabilityInventoryWhenExplicitlyRequested` **1건 성공** 후 발열·저장 여유 조건 때문에 중단했다. 후속 4K60 항목의 xcresult 실패는 **Testing was canceled**이며 기능 실패로 합산하지 않는다. WorstCase/MultiPhoto/600초 Soak 및 실기기 전체 UI의 나머지는 냉각 후 재검증 대기다.
+- 실기기 테스트 종료 후 실행 중인 ShotGuide 프로세스가 없음을 확인하고 Preferences 백업을 복원했다. 다시 읽은 `preferences-restored.plist`가 백업과 **byte-identical**임을 확인했다. 개발 빌드 90916은 유지한다. `DualCaptures/033D62D3-FBA3-4517-8EA2-6A507C93A37D`에 녹화 MOV **10.9MB**와 `deferred-processing.json` **2KB**가 남아 있음을 실기기 파일 readback으로 확인했으며 삭제하지 않았다.
+- 최종 Simulator 전체 UI `ui-simulator-r1.xcresult`: **119 실행 / 57 성공 / 11 실패 / 51 skip**. 실패: `testAdvancedAnalysisControlsShowTextLabelsOnSimulator`, `testALLNEW0908CustomPreviewEditsAndRestores`, `testBOTLOW9071BottomControlsUseLowestSafePlacement`, `testCAM906B001MultiPhotoSensorPositionSwapPreservesSelection`, `testDualFormatSummaryUsesEnglishCameraLabelsOnSimulator`, `testMultiPhotoRearPreviewKeepsThreeTileIdentitiesOnRealDevice`, `testPhotoModePickerSwipeKeepsLabelsClearOfCenteredShutterOnSimulatorPreview`, `testResourceStatusPanelShowsCurrentStateAndTrend`, `testSENSEL9071DualAspectPaneSensorSubmenusStayScopedWhenIndependent`, `testTopControlsShareOneAlignedRowOnSimulator`, `testVIEWMAX971SinglePreviewPreservesOutputAspectRatio`. 메뉴/geometry/기존 dualAspect 모드 노출 가정 등 테스트 계약과 현재 UI를 분리 재검토해야 하며 11개 제품 결함으로 단정하지 않는다.
+- `video-r2-journal.json`: storagePolicy=originalAndProcessed, priorityCompleted=false, idleCompleted=false, lastError=resourceConstrained. 당시 Photos 저장 여부를 확인하지 않은 채 보고했으며 아래 IPHFIX914A에서 정정한다. 전체 실기기 검증 완료로 보고하지 않는다. IPHTST914A 최초 검증은 제품 소스 수정·커밋·push·재배포 없이 테스트와 결과 기록만 수행했다.
+
+## IPHFIX914A — 실기기 실패 수정 및 재검증
+
+- 원인 정정: `video-r2-journal.json`의 원본 photoIdentifiers에 `A4E63FC8-78C7-41BA-9741-DA78C6555A90/L0/001`이 이미 기록되어 있었다. 원본은 Photos 저장 후 readback을 거쳤고 후속 denoise가 발열로 대기한 것이다. 기존 controller는 전체 priority 단계가 끝나야 savedToPhotos를 갱신하므로 원본 저장까지 실패한 것처럼 표시했다. 냉각 후 가공본 완료와 Photos 앱 직접 재생은 별도 미검증이다.
+- 수정: 원본 저장/식별자 journal 갱신을 후처리와 분리, 원본 저장 완료 즉시 상태 반영. resourceConstrained는 waiting_for_resources로 남기고 fatal 저장 오류를 표시하지 않는다. processedOnly 정책에서는 원본을 Photos에 우회 저장하지 않으며 LUT/denoise 완료로 위장하지 않는다. Photos 권한/실제 저장 오류 처리는 유지한다.
+- Luna 병렬 수정: LockedCaptureImporter의 `/var`·`/private/var` 경로 별칭 비교 및 탈출 차단 회귀. 실기기 합성 encoder fixture를 IOSurface-backed·초기화 버퍼로 바꾸고 기존 해상도/오디오 assertion은 유지한다. 제품 encoder 동작은 변경하지 않았다.
+- `unit-simulator-fix1.xcresult`: **339 실행 / 337 성공 / 2 skip / 0 실패**. 원본 저장 API가 processedOnly 정책에서 렌더·Photos 요청 없이 반환하고 journal·원본을 보존하는 회귀를 추가했다. 실제 원본+후처리 재시도는 실기기 별도 검증이다.
+- `unit-device-fix1.xcresult`: **339 실행 / 338 성공 / 1 skip / 0 실패**, 기존 importer 1건 및 encoder fixture 8건 실패 모두 해소. 이후 원본 저장 progress callback을 같은 processing slot 안에서 전달하도록 보완했고 최신 source는 후속 Simulator 전체 단위 및 실기기 UI로 검증한다.
+- 실기기 `device-video-fix1/fix2`는 Enhanced Mic 사용 상태에서 실제 오디오 시간축 검증 오류로 각각 1건 실패했다. `enhanced-fix1.mov`는 107프레임/2160×3840 HEVC 영상 0~3.567초인데 AAC stereo48kHz 트랙은 start 1.578초, duration 3.605초, container 5.183초다. 허용 오차를 완화하지 않았다. IPHAUD914A로 별도 후속 수정 필요. Enhanced 설정은 작업 시작 백업에서도 true였으므로 이 실패를 단위 테스트 설정 오염 탓으로 확정하지 않는다.
+- 원본 저장 검증을 분리하기 위해 Enhanced Mic만 일시 off한 `device-video-basic-fix1.xcresult` **1/1 성공**: 15° 영상 81/81, video/audio drop0, 오디오 시작 skew0ms, MOV decode=true·duration3.083초, Photos saved=true 및 errorCount0 검증. 이 실행은 thermal nominal의 기본 마이크 경로이며, serious 상태의 deferred progress callback 또는 Enhanced 3마이크 저장 성공 증거는 아니다.
+- 아이폰 Preferences는 작업 시작 `preferences-before-fix1.plist`로 복원 후 `preferences-restored-fix1.plist`와 byte-identical 비교 통과. 실패 MOV·사용자 미디어와 기존 pending journal은 보존했다. commit/push/TestFlight 재배포는 하지 않았다.
+- UIANA914A1 검토: 현재 메뉴 문자열/AX 타입/편집 종료/통합 모드와 다른 테스트 5건만 수정. AdvancedAnalysis 메뉴 탐색, bottom-safe 부모 AX frame, multi-photo 64pt 타일·position hit-test, Dual Recording hit-test, 사진 4:3 AX 영역은 추가 검증 대기. UI 배치나 터치 영역을 임의 변경하거나 geometry assertion을 완화하지 않았다.
+- 최종 source `unit-simulator-fix2.xcresult`: **339 실행 / 337 성공 / 2 skip / 0 실패**. `ui-simulator-fix1.xcresult`: **5 실행 / 3 성공 / 2 실패**. Custom 편집 복원·통합 mode rail·영문 resource panel은 성공. DualFormatSummary는 AX text 높이10 vs container38, TopControls는 AX text 높이12 vs container38 기대에서 실패한다. 레이블/element type 문제는 해소됐으나 geometry 기준 확인이 남아 있으며 실패를 삭제·skip 처리하지 않았다.
+- 최종 실기기 프로세스 readback `processes-final-fix1.json`에 실행 중인 ShotGuide 없음. 원래 설정 복원에 사용한 백업·readback·실패 MOV·xcresult는 증거로 보존했고 일시 마이크 off 설정 사본만 삭제했다. 전체 실기기 PASS 또는 배포 완료로 보고하지 않는다.
+
+## IPHAUD914A — Enhanced Mic 독립 시계 정렬
+
+- 원인: Enhanced audio output 3개와 video output의 PTS가 서로 다른 장치 시계 원점을 사용했지만 recorder가 첫 video PTS를 audio에도 공통 원점으로 빼서, 실제 MOV audio가 약 1.58초 뒤에서 시작하고 영상 종료 뒤까지 이어졌다.
+- 수정: 첫 audio PTS를 별도 원점으로 잡아 당시 video output PTS에 정렬한다. pause/resume도 video/audio 각각의 source end와 pause offset을 사용한다. 세 route 사이의 기존 PTS 차이는 유지해 fusion 정렬을 보존한다. `enhanced_microphone_clock_aligned`에 두 원점과 출력 시작점을 기록한다.
+- `unit-simulator-focused-r3.xcresult`: EnhancedMicrophoneRecorder **9/9 성공**. video100초/audio101.5초의 독립 epoch와 video0초/audio10초의 pause 회귀를 포함한다.
+- `unit-device-focused-r1.xcresult`: iPhone 14 Pro EnhancedMicrophoneRecorder **9/9 성공**. 제품 검증 허용 오차는 변경하지 않았다.
+- 실제 촬영 `device-video-enhanced-r1/r2.xcresult`는 두 번 모두 테스트 본문 전에 `Timed out while enabling automation mode`로 중단됐다. 실제 3마이크 MOV/Photos 저장 성공 근거가 아니며 최종 UI build에서 재시도한다. 종료 후 `processes-after-r2.json`에 실행 중인 ShotGuide 프로세스가 없음을 확인했다.
+
+## UIANA914A1 — 잔여 UI 터치 영역 및 전체 회귀
+
+- 잔여 실패의 원인은 제품 화면과 다른 AX container 좌표를 비교하거나, 현재 메뉴 계층·편집 상태와 맞지 않는 테스트 탐색 경로를 사용한 것이었다. 실제 렌더 영역과 동일한 preview/tile AX leaf를 제공하고, HUD 활성 중 카메라 컨트롤 계층·Creator 키보드 닫기 버튼·분석 메뉴 식별자를 현재 UI 동작에 맞췄다. 제품 레이아웃이나 geometry 허용 범위를 임의로 완화하지 않았다.
+- 잔여 8건은 `residual-r2/r3/r5.xcresult`에서 개별 성공을 확인했다. 최종 Simulator 전체 UI `build/validation/UIANA914A1/full-simulator-r2.xcresult`: **119 실행 / 67 성공 / 52 실기기 전용 skip / 0 실패**.
+- 최신 source 전체 단위 `build/validation/IPHTST914A/unit-simulator-r3.xcresult`: **340 실행 / 338 성공 / 2 skip / 0 실패**. Enhanced Mic 독립 시계 정렬 9건과 기존 카메라·LUT·수평잠금·저장 회귀를 포함한다.

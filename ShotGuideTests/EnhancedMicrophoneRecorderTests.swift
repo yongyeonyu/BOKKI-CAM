@@ -6,6 +6,40 @@ import XCTest
 @testable import ShotGuide
 
 final class EnhancedMicrophoneRecorderTests: XCTestCase {
+    func testIPHAUD914AAlignsIndependentAudioAndVideoClockEpochs() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "IPHAUD914A-clock")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("clock.mov")
+        let recorder = try makeRecorder(outputURL: url)
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixels, format: format,
+            presentationTimeStamp: CMTime(seconds: 100, preferredTimescale: 48_000)
+        ))
+        recorder.appendAudio(try makeStereoAudioSample(
+            presentationTimeStamp: CMTime(seconds: 101.5, preferredTimescale: 48_000),
+            sampleRate: 48_000, frameCount: 4_800,
+            leftAmplitude: 0.3, rightAmplitude: 0.3
+        ), routeID: "enhanced.front")
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixels, format: format,
+            presentationTimeStamp: CMTime(seconds: 100.1, preferredTimescale: 48_000)
+        ))
+
+        _ = try await recorder.finish()
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let video = try XCTUnwrap(videoTracks.first)
+        let audio = try XCTUnwrap(audioTracks.first)
+        let videoRange = try await video.load(.timeRange)
+        let audioRange = try await audio.load(.timeRange)
+        XCTAssertLessThanOrEqual(abs(videoRange.start.seconds - audioRange.start.seconds), 0.05)
+        XCTAssertLessThanOrEqual(abs(CMTimeRangeGetEnd(videoRange).seconds - CMTimeRangeGetEnd(audioRange).seconds), 0.1)
+    }
+
     func testAudioBeforeFirstVideoAndCrossingEpochDoesNotAbort() async throws {
         let directory = try makeTemporaryDirectory(prefix: "MICEN913A1-epoch")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -229,7 +263,7 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         )
         recorder.appendAudio(
             try makeStereoAudioSample(
-                presentationTimeStamp: .zero,
+                presentationTimeStamp: CMTime(value: 480_000, timescale: 48_000),
                 sampleRate: 48_000,
                 frameCount: 480,
                 leftAmplitude: 0.3,
@@ -248,7 +282,7 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         )
         recorder.appendAudio(
             try makeStereoAudioSample(
-                presentationTimeStamp: CMTime(value: 48_000, timescale: 48_000),
+                presentationTimeStamp: CMTime(value: 528_000, timescale: 48_000),
                 sampleRate: 48_000,
                 frameCount: 480,
                 leftAmplitude: 0.3,
@@ -267,7 +301,7 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         )
         recorder.appendAudio(
             try makeStereoAudioSample(
-                presentationTimeStamp: CMTime(value: 96_000, timescale: 48_000),
+                presentationTimeStamp: CMTime(value: 576_000, timescale: 48_000),
                 sampleRate: 48_000,
                 frameCount: 480,
                 leftAmplitude: 0.3,
@@ -327,13 +361,19 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
             kCVPixelFormatType_32BGRA,
             [
                 kCVPixelBufferCGImageCompatibilityKey: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey: true
+                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+                kCVPixelBufferIOSurfacePropertiesKey: [:]
             ] as CFDictionary,
             &pixelBuffer
         )
         guard status == kCVReturnSuccess, let pixelBuffer else {
             throw NSError(domain: "EnhancedMicrophoneRecorderTests", code: Int(status))
         }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            memset(baseAddress, 127, CVPixelBufferGetDataSize(pixelBuffer))
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
         return pixelBuffer
     }
 

@@ -223,15 +223,17 @@ final class MultiCamCaptureRecorderTests: XCTestCase {
             width,
             height,
             kCVPixelFormatType_32BGRA,
-            [
-                kCVPixelBufferCGImageCompatibilityKey: true,
-                kCVPixelBufferCGBitmapContextCompatibilityKey: true
-            ] as CFDictionary,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
             &pixelBuffer
         )
         guard status == kCVReturnSuccess, let pixelBuffer else {
             throw NSError(domain: "MultiCamCaptureRecorderTests", code: Int(status))
         }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            memset(baseAddress, 127, CVPixelBufferGetDataSize(pixelBuffer))
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
         return pixelBuffer
     }
 

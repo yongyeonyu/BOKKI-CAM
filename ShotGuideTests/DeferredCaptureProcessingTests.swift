@@ -5,6 +5,39 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
+    func testIPHFIX914AOriginalSaveDoesNotProcessProcessedOnlyJob() async throws {
+        let root = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true
+        )
+        let directory = root.appendingPathComponent("ShotGuide/IPHFIX914A-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("original.mov")
+        // Deliberately not a movie: original-only saving must never start a
+        // decoder, renderer, or Photos request for the processed-only policy.
+        try Data("retained source".utf8).write(to: source)
+        let job = DeferredCaptureJob(
+            directory: directory, originalVideoURLs: [source],
+            storagePolicy: .processedOnly, denoise: true
+        )
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        for _ in 0..<2 {
+            let identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+            XCTAssertTrue(identifiers.isEmpty)
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let stored = try decoder.decode(DeferredCaptureJob.self, from: Data(
+            contentsOf: directory.appendingPathComponent("deferred-processing.json")
+        ))
+        XCTAssertFalse(stored.priorityCompleted)
+        XCTAssertFalse(stored.idleCompleted)
+        XCTAssertTrue(stored.photoIdentifiers.isEmpty)
+        XCTAssertTrue(stored.completedOutputs.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: source), Data("retained source".utf8))
+    }
+
     func testTMPEX913APriorityUsesCPUOnlyRendererInBackground() {
         XCTAssertTrue(
             DeferredCaptureProcessing.usesSoftwareRendererForPriority(

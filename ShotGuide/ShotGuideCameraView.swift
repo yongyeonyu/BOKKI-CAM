@@ -714,7 +714,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
-                    .zIndex(isRideHUDEditing || previewCustomization.editing ? 6 : 0)
+                    .zIndex(
+                        isRideHUDEditing || previewCustomization.editing
+                            ? 6
+                            : (camera.settings.rideHUDEnabled ? 2 : 0)
+                    )
                 }
 
                 if camera.activeCaptureGraph == .single,
@@ -966,7 +970,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private func singleCameraPreview() -> some View {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
-            Group {
+            ZStack {
                 if camera.activePreviewLUT != nil
                     || camera.activeRegionalLUT != nil
                     || (camera.settings.mode == .video && camera.settings.horizonLockMode.isEnabled)
@@ -1002,8 +1006,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .frame(width: viewport.width, height: viewport.height)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("shotguide.camera.single.viewport")
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture { location in
@@ -1017,10 +1019,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .overlay {
-                if let focusPoint {
-                    FocusReticle()
-                        .position(focusPoint)
+                ZStack {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier("shotguide.camera.single.viewport")
+                        .accessibilityLabel("Camera preview")
+                    if let focusPoint {
+                        FocusReticle()
+                            .position(focusPoint)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             .position(x: viewport.midX, y: viewport.midY)
@@ -3043,7 +3053,7 @@ private struct CreatorScriptTextView: UIViewRepresentable {
             dismiss.backgroundColor = .secondaryLabel
             dismiss.layer.cornerRadius = 24
             dismiss.accessibilityLabel = "Hide Keyboard"
-            dismiss.accessibilityIdentifier = "shotguide.creator.keyboardDismiss"
+            dismiss.accessibilityIdentifier = "shotguide.creator.keyboardDismiss.accessory"
             dismiss.addTarget(self, action: #selector(dismissKeyboard), for: .touchUpInside)
             dismiss.translatesAutoresizingMaskIntoConstraints = false
             accessory.addSubview(dismiss)
@@ -3167,6 +3177,23 @@ private struct CreatorTeleprompterOverlay: View {
                         editorFocused = true
                     })
                 }
+            }
+            if !isRecording && editorFocused {
+                Button {
+                    editorFocused = false
+                    isEditing = false
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(.black.opacity(0.72), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide Keyboard")
+                .accessibilityIdentifier("shotguide.creator.keyboardDismiss")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(12)
             }
         }
         .clipShape(Rectangle())

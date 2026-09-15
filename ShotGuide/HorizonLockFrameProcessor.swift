@@ -379,10 +379,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 kCFAllocatorDefault,
                 [kCVPixelBufferPoolMinimumBufferCountKey as String: 2] as CFDictionary,
                 [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelBufferPixelFormatType_32BGRA,
                     kCVPixelBufferWidthKey as String: width,
                     kCVPixelBufferHeightKey as String: height,
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                    kCVPixelBufferIOSurfacePropertiesHKey as String: [:]
                 ] as CFDictionary,
                 &pool
             )
@@ -405,7 +405,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         guard CMVideoFormatDescriptionCreateForImageBuffer(
             allocator: kCFAllocatorDefault,
             imageBuffer: pixelBuffer,
-            formatDescriptionOut: &format
+            formatDescription: format
         ) == noErr,
         let format else { return nil }
         var timing = CMSampleTimingInfo(
@@ -428,7 +428,6 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         guard let attachments = CVBufferCopyAttachments(source, .shouldPropagate)
             as? [String: Any] else { return }
         for (key, value) in attachments {
-            // Source display geometry is invalid after the native-pixel crop.
             if key == kCVImageBufferCleanApertureKey as String
                 || key == kCVImageBufferPreferredCleanApertureKey as String
                 || key == kCVImageBufferDisplayDimensionsKey as String
@@ -482,8 +481,6 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             if converted.isNumeric, seconds.isFinite { return seconds }
             return nil
         }
-        // Some capture outputs already publish host-clock PTS values. Preserve
-        // that verified domain without adding callback delivery latency.
         let seconds = CMTimeGetSeconds(presentationTime)
         return seconds.isFinite ? seconds : nil
     }

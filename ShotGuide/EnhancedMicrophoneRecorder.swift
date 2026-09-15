@@ -100,11 +100,17 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
 
     private var didFinish = false
     private var paused = false
-    private var pauseNeedsAlignment = false
-    private var pauseAnchorSourceSeconds: Double?
-    private var pauseOffsetSeconds = 0.0
+    private var videoPauseNeedsAlignment = false
+    private var audioPauseNeedsAlignment = false
+    private var videoPauseAnchorSourceSeconds: Double?
+    private var audioPauseAnchorSourceSeconds: Double?
+    private var videoPauseOffsetSeconds = 0.0
+    private var audioPauseOffsetSeconds = 0.0
     private var originSourceSeconds: Double?
-    private var lastAcceptedSourceEndSeconds: Double?
+    private var audioOriginSourceSeconds: Double?
+    private var audioOriginOutputSeconds: Double?
+    private var lastAcceptedVideoSourceEndSeconds: Double?
+    private var lastAcceptedAudioSourceEndSeconds: Double?
     private var failure: Error?
 
     private var routeBuffers: [String: RouteBuffer] = [:]
@@ -158,7 +164,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             return
         }
 
-        applyPendingPauseAlignment(for: sourceSeconds)
+        applyPendingVideoPauseAlignment(for: sourceSeconds)
         if originSourceSeconds == nil {
             originSourceSeconds = sourceSeconds
         }
@@ -182,9 +188,8 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             }
             pendingVideo.append(retimed)
             lastScheduledVideoPTS = outputSeconds
-            updateAcceptedSourceEnd(
-                sourceSeconds + max(0, durationSeconds(of: sampleBuffer))
-            )
+            let duration = max(0, durationSeconds(of: sampleBuffer))
+            lastAcceptedVideoSourceEndSeconds = sourceSeconds + duration
             if pendingVideo.count > Self.maximumPendingVideoCount {
                 pendingVideo.removeLast()
                 recordVideoDrop(reason: "writer_back_pressure")
@@ -199,7 +204,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard !didFinish, !paused, failure == nil, let originSourceSeconds else { return }
+        guard !didFinish, !paused, failure == nil, originSourceSeconds != nil else { return }
 
         let normalized: NormalizedAudio
         do {
@@ -224,11 +229,17 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             recordFailure(RecorderError.invalidSample("Enhanced microphone audio sample의 timing이 없습니다."))
             return
         }
-        applyPendingPauseAlignment(for: sourceSeconds)
-        guard let exactStartFrame = exactOutputFrame(
-                  sourceSeconds: sourceSeconds,
-                  originSourceSeconds: originSourceSeconds
-              ) else { return }
+        applyPendingAudioPauseAlignment(for: sourceSeconds)
+        if audioOriginSourceSeconds == nil {
+            audioOriginSourceSeconds = sourceSeconds
+            audioOriginOutputSeconds = max(0, lastScheduledVideoPTS ?? 0)
+            CameraDiagnostics.shared.record("enhanced_microphone_clock_aligned", fields: [
+                "video_origin_seconds": String(format: "%.6f", originSourceSeconds ?? 0),
+                "audio_origin_seconds": String(format: "%.6f", sourceSeconds),
+                "audio_output_seconds": String(format: "%.6f", audioOriginOutputSeconds ?? 0)
+            ])
+        }
+        guard let exactStartFrame = exactAudioOutputFrame(sourceSeconds: sourceSeconds) else { return }
 
         var samples = normalized.samples
         if exactStartFrame < 0 {
@@ -272,7 +283,11 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             routeBuffers[routeID] = route
         }
         receivedValidAudio = true
-        updateAcceptedSourceEnd(sourceSeconds + normalized.durationSeconds)
+        let audioEndSeconds = sourceSeconds + normalized.durationSeconds
+        lastAcceptedAudioSourceEndSeconds = max(
+            lastAcceptedAudioSourceEndSeconds ?? audioEndSeconds,
+            audioEndSeconds
+        )
         drainMix(final: false)
         flushPendingAudio()
     }
@@ -287,10 +302,13 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             drainMix(final: true)
             flushPendingAudio()
             for state in routeConverters.values { state.converter.reset() }
-            pauseAnchorSourceSeconds = lastAcceptedSourceEndSeconds
-            pauseNeedsAlignment = pauseAnchorSourceSeconds != nil
+            videoPauseAnchorSourceSeconds = lastAcceptedVideoSourceEndSeconds
+            audioPauseAnchorSourceSeconds = lastAcceptedAudioSourceEndSeconds
+            videoPauseNeedsAlignment = videoPauseAnchorSourceSeconds != nil
+            audioPauseNeedsAlignment = audioPauseAnchorSourceSeconds != nil
         } else {
-            pauseNeedsAlignment = pauseAnchorSourceSeconds != nil
+            videoPauseNeedsAlignment = videoPauseAnchorSourceSeconds != nil
+            audioPauseNeedsAlignment = audioPauseAnchorSourceSeconds != nil
         }
     }
 
@@ -908,33 +926,37 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         return status == noErr ? retimed : nil
     }
 
-    private func applyPendingPauseAlignment(for sourceSeconds: Double) {
-        guard pauseNeedsAlignment else { return }
-        if let anchor = pauseAnchorSourceSeconds {
-            pauseOffsetSeconds += max(0, sourceSeconds - anchor)
+    private func applyPendingVideoPauseAlignment(for sourceSeconds: Double) {
+        guard videoPauseNeedsAlignment else { return }
+        if let anchor = videoPauseAnchorSourceSeconds {
+            videoPauseOffsetSeconds += max(0, sourceSeconds - anchor)
         }
-        pauseNeedsAlignment = false
-        pauseAnchorSourceSeconds = nil
+        videoPauseNeedsAlignment = false
+        videoPauseAnchorSourceSeconds = nil
+    }
+
+    private func applyPendingAudioPauseAlignment(for sourceSeconds: Double) {
+        guard audioPauseNeedsAlignment else { return }
+        if let anchor = audioPauseAnchorSourceSeconds {
+            audioPauseOffsetSeconds += max(0, sourceSeconds - anchor)
+        }
+        audioPauseNeedsAlignment = false
+        audioPauseAnchorSourceSeconds = nil
     }
 
     private func outputSeconds(for sourceSeconds: Double) -> Double? {
         guard let originSourceSeconds else { return nil }
-        return sourceSeconds - originSourceSeconds - pauseOffsetSeconds
+        return sourceSeconds - originSourceSeconds - videoPauseOffsetSeconds
     }
 
-    private func exactOutputFrame(
-        sourceSeconds: Double,
-        originSourceSeconds: Double
-    ) -> Double? {
-        (sourceSeconds - originSourceSeconds - pauseOffsetSeconds) * Self.sampleRate
-    }
-
-    private func updateAcceptedSourceEnd(_ sourceEndSeconds: Double) {
-        guard sourceEndSeconds.isFinite else { return }
-        lastAcceptedSourceEndSeconds = max(
-            lastAcceptedSourceEndSeconds ?? sourceEndSeconds,
-            sourceEndSeconds
-        )
+    private func exactAudioOutputFrame(sourceSeconds: Double) -> Double? {
+        guard let audioOriginSourceSeconds, let audioOriginOutputSeconds else { return nil }
+        return (
+            audioOriginOutputSeconds
+                + sourceSeconds
+                - audioOriginSourceSeconds
+                - audioPauseOffsetSeconds
+        ) * Self.sampleRate
     }
 
     private func durationSeconds(of sampleBuffer: CMSampleBuffer) -> Double {

@@ -137,6 +137,11 @@ struct HorizonLockTransform: Equatable, Sendable {
         let sourceCenterY = CGFloat(sourceHeight) / 2
         let outputCenterX = CGFloat(outputDimensions.width) / 2
         let outputCenterY = CGFloat(outputDimensions.height) / 2
+        
+        // Correct transform order:
+        // 1. Translate to center for rotation
+        // 2. Rotate by the correction angle
+        // 3. Translate back to output center
         return CGAffineTransform(translationX: outputCenterX, y: outputCenterY)
             .rotated(by: CGFloat(rotationDegrees * .pi / 180))
             .translatedBy(x: -sourceCenterX, y: -sourceCenterY)

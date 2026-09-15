@@ -1296,11 +1296,17 @@ struct CameraControlsView: View {
                 spacing: 10
             ) {
                 compactToggle(title: cameraUIString("camera.analysis.histogram"), symbol: "chart.bar", isOn: histogramBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.histogram")
                 compactToggle(title: cameraUIString("camera.analysis.zebra"), symbol: "lines.measurement.horizontal", isOn: zebraBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.zebra")
                 compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.focusPeaking")
                 compactToggle(title: cameraUIString("camera.analysis.waveform"), symbol: "waveform.path.ecg", isOn: waveformBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.waveform")
                 compactToggle(title: cameraUIString("camera.analysis.rgbParade"), symbol: "chart.line.uptrend.xyaxis", isOn: rgbParadeBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.rgbParade")
                 compactToggle(title: cameraUIString("camera.analysis.vectorscope"), symbol: "circle.hexagongrid", isOn: vectorscopeBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.vectorscope")
             }
 
             if settings.waveformEnabled {

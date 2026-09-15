@@ -62,7 +62,7 @@ actor LockedCaptureImporter {
         guard !files.isEmpty else { return false }
         let sessionDestination = destinationRoot.appendingPathComponent(sourceRoot.lastPathComponent, isDirectory: true)
         for source in files {
-            let relativePath = String(source.path.dropFirst(sourceRoot.path.count + 1))
+            let relativePath = try Self.relativePath(of: source, within: sourceRoot)
             let destination = sessionDestination.appendingPathComponent(relativePath)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fileManager.fileExists(atPath: destination.path) {
@@ -81,6 +81,30 @@ actor LockedCaptureImporter {
             }
         }
         return true
+    }
+
+    private static func relativePath(of sourceURL: URL, within sourceRoot: URL) throws -> String {
+        let rootComponents = comparisonPathComponents(for: sourceRoot)
+        let sourceComponents = comparisonPathComponents(for: sourceURL)
+        guard sourceComponents.count > rootComponents.count,
+              sourceComponents.starts(with: rootComponents) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+
+        let relativeComponents = sourceComponents.dropFirst(rootComponents.count)
+        guard !relativeComponents.contains(where: { $0 == "." || $0 == ".." }) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        return relativeComponents.joined(separator: "/")
+    }
+
+    private static func comparisonPathComponents(for url: URL) -> [String] {
+        var path = url.standardizedFileURL.path
+        for alias in ["/var", "/tmp"] where path == alias || path.hasPrefix(alias + "/") {
+            path = "/private" + path
+            break
+        }
+        return path.split(separator: "/").map(String.init)
     }
 
     private func destinationDirectory(fileManager: FileManager) throws -> URL {

@@ -1364,6 +1364,8 @@ final class CameraCaptureController: ObservableObject {
             "kind=video",
             "mode=\(result.mode.rawValue)",
             "savedToPhotos=\(result.savedToPhotos)",
+            "processingState=\(metadata("processingState"))",
+            "originalSavedToPhotos=\(metadata("originalSavedToPhotos"))",
             "mov=\(metadata("recordingFileExtension") == "mov")",
             "trackReadback=\(metadata("recordingTrackReadback"))",
             "videoDecode=\(metadata("recordingVideoDecode"))",
@@ -4544,7 +4546,24 @@ final class CameraCaptureController: ObservableObject {
             }
             do {
                 try await Self.requestPhotoLibrarySaveAuthorization()
-                let urls = try await DeferredCaptureProcessing.shared.processPriority(jobID: jobID)
+                let urls = try await DeferredCaptureProcessing.shared.processPriority(jobID: jobID) {
+                    @MainActor [weak self] identifiers in
+                    guard let self, let pending, !identifiers.isEmpty,
+                          recentResult?.metadata["processingJobID"] == jobID.uuidString else { return }
+                    let result = CaptureResult(
+                        kind: .video, fileURL: pending.fileURL, pairedVideoURL: pending.pairedVideoURL,
+                        mode: pending.mode, capturedAt: pending.capturedAt,
+                        metadata: pending.metadata.merging([
+                            "processingState": "originals_saved",
+                            "originalSavedToPhotos": "true",
+                            "originalPhotoLibraryIdentifiers": identifiers.joined(separator: ";")
+                        ]) { _, new in new }, savedToPhotos: true
+                    )
+                    recentResult = result
+                    if pending.mode == .creator { creatorCaptureSet = result }
+                    photoLibrarySync.refresh()
+                    updateCaptureReliabilityReadback(for: result)
+                }
                 guard let self else { return }
                 photoLibrarySync.refresh()
                 guard let pending, let url = urls.first,
@@ -4554,7 +4573,7 @@ final class CameraCaptureController: ObservableObject {
                 let result = CaptureResult(
                     kind: .video, fileURL: url, pairedVideoURL: urls.dropFirst().first,
                     mode: pending.mode, capturedAt: pending.capturedAt,
-                    metadata: pending.metadata.merging([
+                    metadata: (recentResult?.metadata ?? pending.metadata).merging([
                         "processingState": "sensors_saved",
                         "backVideoURL": url.path,
                         "frontVideoURL": urls.dropFirst().first?.path ?? ""
@@ -4563,6 +4582,24 @@ final class CameraCaptureController: ObservableObject {
                 recentResult = result
                 recentThumbnail = thumbnail
                 if pending.mode == .creator { creatorCaptureSet = result }
+                updateCaptureReliabilityReadback(for: result)
+            } catch DeferredCaptureProcessing.ProcessingError.resourceConstrained {
+                guard !Task.isCancelled, let self else { return }
+                CameraDiagnostics.shared.record(
+                    error: DeferredCaptureProcessing.ProcessingError.resourceConstrained,
+                    event: "priority_video_processing_deferred"
+                )
+                guard let current = recentResult,
+                      current.metadata["processingJobID"] == jobID.uuidString else { return }
+                let result = CaptureResult(
+                    kind: .video, fileURL: current.fileURL, pairedVideoURL: current.pairedVideoURL,
+                    mode: current.mode, capturedAt: current.capturedAt,
+                    metadata: current.metadata.merging([
+                        "processingState": "waiting_for_resources"
+                    ]) { _, new in new }, savedToPhotos: current.savedToPhotos
+                )
+                recentResult = result
+                if current.mode == .creator { creatorCaptureSet = result }
                 updateCaptureReliabilityReadback(for: result)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -10262,8 +10299,16 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func updatePhysicalDeviceOrientation() {
-        guard let physicalOrientation = Self.physicalOrientation(from: UIDevice.current.orientation) else {
-            return
+        let physicalOrientation: CameraPhysicalOrientation
+        if let testOrientation = Self.uiTestPhysicalOrientationOverride(
+            arguments: ProcessInfo.processInfo.arguments
+        ) {
+            physicalOrientation = testOrientation
+        } else {
+            guard let deviceOrientation = Self.physicalOrientation(from: UIDevice.current.orientation) else {
+                return
+            }
+            physicalOrientation = deviceOrientation
         }
         hasValidPhysicalDeviceOrientation = true
         let changed = physicalDeviceOrientation != physicalOrientation
@@ -10780,6 +10825,15 @@ final class CameraCaptureController: ObservableObject {
         case .landscapeRight: return .landscapeRight
         default: return nil
         }
+    }
+
+    private static func uiTestPhysicalOrientationOverride(
+        arguments: [String]
+    ) -> CameraPhysicalOrientation? {
+        guard arguments.contains("-ShotGuideUITestOrientation"),
+              let index = arguments.firstIndex(of: "-ShotGuideUITestPhysicalOrientation"),
+              arguments.indices.contains(index + 1) else { return nil }
+        return CameraPhysicalOrientation(rawValue: arguments[index + 1])
     }
 
     private static func cameraInterfaceOrientation(

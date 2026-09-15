@@ -475,6 +475,27 @@ struct MultiPhotoPreview: View {
                 }
             )
 
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
+                .accessibilityLabel(role.displayName)
+                .accessibilityValue(tileAccessibilityValue(
+                    for: role,
+                    availability: availability,
+                    sourceAspectRatio: contentAspectRatio,
+                    surfaceOrientation: surfaceOrientation
+                ))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAction(named: "Focus") {
+                    onFocus(role, CGPoint(x: 0.5, y: 0.5))
+                }
+                .accessibilityAction(named: "AE/AF LOCK") {
+                    onToggleFocusExposureLock(role, CGPoint(x: 0.5, y: 0.5))
+                }
+                .zIndex(1)
+
             if let focusState = focusStates[role], focusState.phase != .idle {
                 MultiPhotoFocusReticleOverlay(
                     state: focusState,
@@ -525,21 +546,6 @@ struct MultiPhotoPreview: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("shotguide.multi-photo.tile.\(role.rawValue)")
-            .accessibilityLabel(role.displayName)
-            .accessibilityValue(tileAccessibilityValue(
-                for: role,
-                availability: availability,
-                sourceAspectRatio: contentAspectRatio,
-                surfaceOrientation: surfaceOrientation
-            ))
-            .accessibilityAddTraits(selectedRoles.contains(role) ? .isSelected : [])
-            .accessibilityAction(named: "Focus") {
-                onFocus(role, CGPoint(x: 0.5, y: 0.5))
-            }
-            .accessibilityAction(named: "AE/AF LOCK") {
-                onToggleFocusExposureLock(role, CGPoint(x: 0.5, y: 0.5))
-            }
             .animation(.easeOut(duration: 0.12), value: availability)
         }
     }
@@ -1602,6 +1608,8 @@ private struct MultiPhotoInteractionView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:))

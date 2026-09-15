@@ -266,7 +266,7 @@ actor DeferredCaptureProcessing {
         case audio
     }
 
-    private enum ProcessingError: Error, LocalizedError, Sendable {
+    enum ProcessingError: Error, LocalizedError, Sendable {
         case jobNotFound(UUID)
         case invalidJob(String)
         case missingInput(URL)
@@ -414,7 +414,10 @@ actor DeferredCaptureProcessing {
     /// Produces and saves one complete final file per captured sensor. Retime,
     /// denoise, and LUT are all part of this priority pass; only composition
     /// derivatives remain for the idle pass.
-    func processPriority(jobID: UUID) async throws -> [URL] {
+    func processPriority(
+        jobID: UUID,
+        originalsSaved: (@Sendable ([String]) async -> Void)? = nil
+    ) async throws -> [URL] {
         guard let job = loadNewJob(withID: jobID) else {
             throw ProcessingError.jobNotFound(jobID)
         }
@@ -422,7 +425,9 @@ actor DeferredCaptureProcessing {
         defer { releaseProcessingSlot() }
 
         do {
-            let result = try await runPriorityStage(loadNewJob(withID: jobID) ?? job)
+            let result = try await runPriorityStage(
+                loadNewJob(withID: jobID) ?? job, originalsSaved: originalsSaved
+            )
             if !Task.isCancelled, !result.job.idleCompleted {
                 startMapPreparationIfNeeded(
                     for: result.job,
@@ -469,20 +474,12 @@ actor DeferredCaptureProcessing {
         defer { releaseProcessingSlot() }
 
         do {
-            let result = try await runPriorityStage(loadNewJob(withID: jobID) ?? job)
-            if !Task.isCancelled, !result.job.idleCompleted {
-                startMapPreparationIfNeeded(
-                    for: result.job,
-                    sourceURL: result.targets.first?.url
-                )
-            }
-            var identifiers = result.savedURLs.compactMap {
-                result.job.photoIdentifiers[$0.path]
-            }
-            if result.job.storagePolicy == .originalAndProcessed {
-                identifiers.append(contentsOf: result.job.originalVideoURLs.compactMap {
-                    result.job.photoIdentifiers[$0.path]
-                })
+            let current = loadNewJob(withID: jobID) ?? job
+            guard current.storagePolicy == .originalAndProcessed else { return [] }
+            try await ensurePhotoLibraryAccess()
+            let saved = try await saveOriginalAssets(current)
+            let identifiers = saved.originalVideoURLs.compactMap {
+                saved.photoIdentifiers[$0.path]
             }
             var seen = Set<String>()
             return identifiers.filter { seen.insert($0).inserted }
@@ -629,7 +626,8 @@ actor DeferredCaptureProcessing {
     }
 
     private func runPriorityStage(
-        _ initialJob: DeferredCaptureJob
+        _ initialJob: DeferredCaptureJob,
+        originalsSaved: (@Sendable ([String]) async -> Void)? = nil
     ) async throws -> PriorityRunResult {
         var job = initialJob
         try Task.checkCancellation()
@@ -650,6 +648,11 @@ actor DeferredCaptureProcessing {
         // for the new processedOnly default.
         try await ensurePhotoLibraryAccess()
         job = try await saveOriginalAssets(job)
+        if job.storagePolicy == .originalAndProcessed {
+            // Publish durable originals while retaining the processing slot,
+            // so a background retry cannot retire the job between phases.
+            await originalsSaved?(job.originalVideoURLs.compactMap { job.photoIdentifiers[$0.path] })
+        }
         job = try await saveLegacyDerivedAssets(job)
 
         // Sensor files are the priority output. Composition crops (Dual

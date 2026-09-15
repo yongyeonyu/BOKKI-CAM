@@ -179,18 +179,35 @@ final class CameraFeatureModelsTests: XCTestCase {
         let destination = root.appendingPathComponent("imports")
         XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let sourceURL: URL = {
+            let path = source.standardizedFileURL.path
+            guard path.hasPrefix("/private/var/") else { return source }
+            return URL(fileURLWithPath: String(path.dropFirst("/private".count)))
+        }()
         XCTAssertFalse(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
         let photo = source.appendingPathComponent("photo.heic")
         try Data([1, 2, 3]).write(to: photo)
-        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
-        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: sourceURL, to: destination))
+        XCTAssertTrue(try LockedCaptureImporter.copySessionMedia(from: sourceURL, to: destination))
         let imported = destination.appendingPathComponent("session/photo.heic")
         XCTAssertEqual(try Data(contentsOf: imported), Data([1, 2, 3]))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imported.deletingLastPathComponent().path).count, 1)
+
+        let outside = root.appendingPathComponent("outside.mov")
+        try Data([7, 8, 9]).write(to: outside)
+        let symlink = source.appendingPathComponent("escape.mov")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: outside)
+        XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: sourceURL, to: destination))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("session/escape.mov").path
+        ))
+        try FileManager.default.removeItem(at: symlink)
+
         try Data([9]).write(to: photo)
-        XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: source, to: destination))
+        XCTAssertThrowsError(try LockedCaptureImporter.copySessionMedia(from: sourceURL, to: destination))
         XCTAssertEqual(try Data(contentsOf: imported), Data([1, 2, 3]))
         XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertEqual(try Data(contentsOf: outside), Data([7, 8, 9]))
     }
 
     func testMPHRES0908PhotoOutputSizesPreserveNativeAndAspect() {
