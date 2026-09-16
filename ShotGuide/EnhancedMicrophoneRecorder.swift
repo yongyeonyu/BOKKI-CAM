@@ -262,9 +262,17 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         // enough that no frame is ever newer than the epoch, fall back to
         // anchoring on the first delivered frame so the take is short rather
         // than empty.
-        if firstAcceptedVideoSourceSeconds == nil,
-           sourceSeconds < epochSourceSeconds,
-           arrivalHostSeconds - createdAtHostSeconds >= Self.epochFallbackWindowSeconds {
+        // Without a video clock the source timestamps live in an arbitrary
+        // timebase, so comparing them with the host-clock epoch is meaningless:
+        // every frame would look older than the recorder and the whole take
+        // would be discarded as pre-roll (`missingVideo` on finish). Anchor on
+        // the first delivered frame instead — the behaviour this recorder had
+        // before the epoch existed.
+        if firstAcceptedVideoSourceSeconds == nil, videoClock == nil {
+            epochSourceSeconds = sourceSeconds
+        } else if firstAcceptedVideoSourceSeconds == nil,
+                  sourceSeconds < epochSourceSeconds,
+                  arrivalHostSeconds - createdAtHostSeconds >= Self.epochFallbackWindowSeconds {
             epochSourceSeconds = sourceSeconds
             epochFellBack = true
             CameraDiagnostics.shared.record("enhanced_microphone_epoch_fallback", fields: [
@@ -369,7 +377,15 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         if audioOriginSourceSeconds == nil {
             audioOriginSourceSeconds = sourceSeconds
             audioOriginHostSeconds = Self.hostSeconds()
-            audioOriginOutputSeconds = max(0, sourceSeconds - epochSourceSeconds)
+            // With a video clock both taps are expressed on the host clock, so
+            // the audio keeps its true offset from the recording epoch. Without
+            // one the audio timestamps live in their own domain and subtracting
+            // the video epoch from them is meaningless — rebase onto the video
+            // timeline instead, which is what aligned the two tracks before the
+            // epoch existed.
+            audioOriginOutputSeconds = videoClock == nil
+                ? max(0, lastScheduledVideoPTS ?? 0)
+                : max(0, sourceSeconds - epochSourceSeconds)
             // The origin gap alone cannot say whether the microphone genuinely
             // started late or whether the audio tap timestamps in a different
             // domain than the video tap. Comparing each tap's first PTS against
