@@ -1265,3 +1265,14 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 잔여 실패의 원인은 제품 화면과 다른 AX container 좌표를 비교하거나, 현재 메뉴 계층·편집 상태와 맞지 않는 테스트 탐색 경로를 사용한 것이었다. 실제 렌더 영역과 동일한 preview/tile AX leaf를 제공하고, HUD 활성 중 카메라 컨트롤 계층·Creator 키보드 닫기 버튼·분석 메뉴 식별자를 현재 UI 동작에 맞췄다. 제품 레이아웃이나 geometry 허용 범위를 임의로 완화하지 않았다.
 - 잔여 8건은 `residual-r2/r3/r5.xcresult`에서 개별 성공을 확인했다. 최종 Simulator 전체 UI `build/validation/UIANA914A1/full-simulator-r2.xcresult`: **119 실행 / 67 성공 / 52 실기기 전용 skip / 0 실패**.
 - 최신 source 전체 단위 `build/validation/IPHTST914A/unit-simulator-r3.xcresult`: **340 실행 / 338 성공 / 2 skip / 0 실패**. Enhanced Mic 독립 시계 정렬 9건과 기존 카메라·LUT·수평잠금·저장 회귀를 포함한다.
+
+## VIDREL916A — 녹화 타임라인·프레임레이트 결합 수정 및 TestFlight 90917 내부 배포
+
+- 녹화 타임라인: arm 시각 이전에 전달된 프레임을 폐기해 시작 프리롤(~1.6 s)이 span 을 부풀리지 않게 했고, 정지 시 파이프라인을 drain 한 뒤 recorder 를 분리해 이미 촬영된 후반 ~0.8 s 가 유실되지 않게 했다. 세션 video clock 을 마이크 레코더에 넘겨 비디오·오디오를 한 타임라인에 배치했다.
+- 판정 지표: 기존 `video_source_span` / `video_host_span` 은 폐기되는 프리롤 프레임을 기점으로 삼아, 수정이 옳아도 실제보다 크게 나온다. 실제로 파일에 들어가는 첫 프레임을 기점으로 하는 `video_timeline_source_span` / `video_timeline_host_span` 을 추가했다(계측 전용, 행위 변경 없음).
+- 포맷 선택: 사용자가 선택한 프레임레이트를 tie-breaker 가 아닌 하드 조건으로 처리해 "4K 60" 이 4K 30 으로 기록되던 문제를 막았다. 도달 불가 시 shortfall 을 기록한다.
+- Dual Aspect: 지연 처리 경로에서도 pane role 을 보고하도록 수정했고(기존 `dualAspectRoleCount` 0), `.automatic` 에 `.zero` 를 대입해 Auto pane 이 기기 회전을 따르지 않던 문제를 고쳤다.
+- Media track readback 은 overrun 을 거부하고 짧은 오디오는 허용한다.
+- 배포 앱 소스는 `main 8287fbe87eea0c5657a2ac870af45b3919519ee0`. 앱·확장·Watch build 를 `90917`로 동기화했고 `build/ShotGuide-90917.xcarchive` 로 archive, codesign/export/upload 모두 성공했다(IPA 30,934,293 bytes).
+- App Store Connect build `45d5f921-14cc-4af5-9729-d951f9eedb68`: `VALID`. `ShotGuide Internal`(`6a07ae25-4122-4f8d-b215-16874a39683b`) association POST 204, 그룹 내 **90개 빌드** 확인.
+- 미해결 반입: P1-F(`CameraOrientationResolution` 복사 중 `swift_retain` 크래시 — 선행 결함), P1-B/P1-E, 6-2(4K60 + HDR 정책 결정 대기). 실기기 6-1 검증은 iPhone `00008120-00092C3E14F0201E` 가 `unavailable` 로 미실시.
