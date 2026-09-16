@@ -1,5 +1,8 @@
 # ShotGuide 새 채팅 인계 — TFBLD913A1
 
+> **HZOPT916A1 이어가기**: Horizon Lock 360° 보정 결함(T13) 수정 작업의 재개 절차·함정·환경은
+> `HZOPT916A1_CONTINUATION.md` 를 읽으세요(커밋 `b72b57b`, 단위 348통과, 남은 건 T12/LUT 육안·E5/회전 정지 제품결정).
+
 ## 2026-09-13 TFBLD913A1 최신 배포
 
 - 앱 소스 `main d0dd74eb1870854414468b851cf32d352195cd1e`를 origin에 push하고 같은 해시로 `1.0.0 (90913)` archive·서명·upload 완료. Apple build `fb397ca4-1f18-4771-9618-de071fc68c20`은 `VALID / READY_FOR_BETA_TESTING`이며 `ShotGuide Internal` association POST 204 후 그룹 86개 빌드·테스터 1명 API 확인.
