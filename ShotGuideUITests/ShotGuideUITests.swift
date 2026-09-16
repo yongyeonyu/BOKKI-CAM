@@ -4129,8 +4129,10 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 20))
         let summaryLabel = summary.label.lowercased()
-        XCTAssertTrue(summaryLabel.contains("front"))
-        XCTAssertTrue(summaryLabel.contains("back"))
+        // The product copy uses "Front"/"Rear" for the two capture sides, so the
+        // accessibility contract has to assert those titles rather than "back".
+        XCTAssertTrue(summaryLabel.contains("front"), summaryLabel)
+        XCTAssertTrue(summaryLabel.contains("rear"), summaryLabel)
 
         let frontMenu = app.buttons["shotguide.sensorMenu.front"]
         XCTAssertTrue(frontMenu.waitForExistence(timeout: 20))

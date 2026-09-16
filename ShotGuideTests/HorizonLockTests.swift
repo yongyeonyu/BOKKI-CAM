@@ -347,17 +347,42 @@ final class HorizonLockTests: XCTestCase {
 
         try processor.start()
         source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
-        XCTAssertNotNil(processor.process(try makePatternSample(
+        let live = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160,
             height: 120,
             timestamp: CMTime(seconds: 1.2, preferredTimescale: 600)
         )))
-        XCTAssertNil(processor.process(try makePatternSample(
+        // A gap shorter than the interruption grace holds the last correction
+        // instead of dropping the frame, so preview and writer both keep
+        // receiving frames at the fixed raster.
+        let held = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160,
             height: 120,
             timestamp: CMTime(seconds: 1.4, preferredTimescale: 600)
         )))
+        XCTAssertEqual(
+            held.transform.rotationDegrees,
+            live.transform.rotationDegrees,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(held.transform.cropScale, live.transform.cropScale, accuracy: 0.000_001)
+        XCTAssertEqual(
+            held.transform.outputDimensions.width,
+            live.transform.outputDimensions.width
+        )
+        XCTAssertEqual(
+            held.transform.outputDimensions.height,
+            live.transform.outputDimensions.height
+        )
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(held.sampleBuffer)),
+            1.4,
+            accuracy: 0.000_001
+        )
         XCTAssertEqual(processor.readiness, .ready)
+
+        // A gap beyond the grace still reports failure so a dead sensor is never
+        // silently compensated with a stale angle.
         XCTAssertNil(processor.process(try makePatternSample(
             width: 160,
             height: 120,
@@ -627,6 +652,169 @@ final class HorizonLockTests: XCTestCase {
         assertCenterMarkerAndVisibleCorners(in: output)
     }
 
+    func testHORIZ914C2OrientationChangeRestartsFromMappedRoll() {
+        let portrait = HorizonLockFrameOrientation(baseRotationDegrees: 0)
+        let landscape = HorizonLockFrameOrientation(baseRotationDegrees: 90)
+        var filter = HorizonLockAngleFilter(mode: .lock360)
+
+        let first = filter.transform(
+            rollRadians: portrait.opticalRollRadians(from: 20 * .pi / 180),
+            timestamp: 0,
+            width: 160,
+            height: 120
+        )
+        XCTAssertEqual(first.rotationDegrees, -20, accuracy: 0.000_001)
+
+        // The capture connection re-orients the delivered frame at the same
+        // moment as the cardinal change, so the mapped roll is unchanged and the
+        // correction must stay on the same horizon instead of carrying the old
+        // accumulation across the switch.
+        filter.reset(mode: .lock360)
+        let second = filter.transform(
+            rollRadians: landscape.opticalRollRadians(from: 110 * .pi / 180),
+            timestamp: 1,
+            width: 160,
+            height: 120
+        )
+        XCTAssertEqual(second.rotationDegrees, -20, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C2Level15DoesNotFlipAtHalfTurn() {
+        var filter = HorizonLockAngleFilter(mode: .level15)
+        var previous: Double?
+        for degree in stride(from: 170, through: 190, by: 1) {
+            let transform = filter.transform(
+                rollRadians: Double(degree) * .pi / 180,
+                timestamp: Double(degree) / 60,
+                width: 160,
+                height: 120
+            )
+            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 15)
+            if let previous {
+                XCTAssertLessThanOrEqual(
+                    abs(transform.rotationDegrees - previous),
+                    2,
+                    "the level clamp must not step at a half turn (\(degree) degrees)"
+                )
+            }
+            previous = transform.rotationDegrees
+        }
+        XCTAssertEqual(try XCTUnwrap(previous), -10, accuracy: 0.000_001)
+    }
+
+    func testHORIZ914C2MotionTimelineTrimKeepsLaterSamples() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 6))
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 3))
+        timeline.trim(before: 1.5)
+
+        XCTAssertNil(timeline.rollRadians(at: 1.25, maximumExtrapolationSeconds: 0.25))
+        XCTAssertEqual(
+            timeline.rollRadians(at: 2, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 3,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testVIDHZ913A1IdentityFastPathKeepsFixedCropDimensions() throws {
+        let motion = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+        processor.appendMotionSample(HorizonLockMotionSample(hostTimestamp: 0, rollRadians: 0))
+
+        let frame = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: .zero
+        )))
+        XCTAssertEqual(frame.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        let output = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
+        let expectedDimensions = HorizonLockGeometry.outputDimensions(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: 15
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
+        XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
+        XCTAssertEqual(frame.transform.outputDimensions.width, expectedDimensions.width)
+        XCTAssertEqual(frame.transform.outputDimensions.height, expectedDimensions.height)
+        assertCenterMarkerAndVisibleCorners(in: output)
+    }
+
+    func testVIDHZ913A1DestinationPixelFormatMatchesSource() throws {
+        let motion = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+        processor.appendMotionSample(HorizonLockMotionSample(
+            hostTimestamp: 0,
+            rollRadians: 10 * .pi / 180
+        ))
+
+        let frame = try XCTUnwrap(processor.process(try makeBiPlanarPatternSample(
+            width: 160,
+            height: 120,
+            timestamp: .zero
+        )))
+        let output = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
+        XCTAssertEqual(
+            CVPixelBufferGetPixelFormatType(output),
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            "the render destination must match the delivered capture format"
+        )
+        let expectedDimensions = HorizonLockGeometry.outputDimensions(
+            width: 160,
+            height: 120,
+            maximumCorrectionDegrees: 15
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
+        XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
+
+        CVPixelBufferLockBaseAddress(output, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(output, .readOnly) }
+        let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(output, 0))
+        let base = luma.assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(output, 0)
+        let center = base[(expectedDimensions.height / 2) * bytesPerRow + expectedDimensions.width / 2]
+        let corner = base[0]
+        XCTAssertGreaterThan(
+            Int(center),
+            Int(corner) + 60,
+            "the rotated luma plane is empty"
+        )
+    }
+
+    func testVIDHZ913A1FormatDescriptionIsCachedAcrossFrames() throws {
+        let motion = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+        processor.appendMotionSample(HorizonLockMotionSample(hostTimestamp: 0, rollRadians: 0))
+
+        let first = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: .zero
+        )))
+        processor.appendMotionSample(HorizonLockMotionSample(hostTimestamp: 0.1, rollRadians: 0))
+        let second = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 0.1, preferredTimescale: 600)
+        )))
+
+        let firstFormat = try XCTUnwrap(CMSampleBufferGetFormatDescription(first.sampleBuffer))
+        let secondFormat = try XCTUnwrap(CMSampleBufferGetFormatDescription(second.sampleBuffer))
+        XCTAssertTrue(
+            firstFormat === secondFormat,
+            "a fixed output raster must reuse one format description"
+        )
+    }
+
     private func gravity(forRollDegrees degrees: Double) -> SIMD3<Double> {
         let radians = degrees * .pi / 180
         return SIMD3(-sin(radians), -cos(radians), 0)
@@ -701,6 +889,80 @@ final class HorizonLockTests: XCTestCase {
                         pixel[2] = 40
                     }
                     pixel[3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format
+        ) == noErr, let format else {
+            throw HorizonLockTestError.format
+        }
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: timestamp,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr, let sampleBuffer else {
+            throw HorizonLockTestError.sampleBuffer
+        }
+        return sampleBuffer
+    }
+
+    /// A 420f bi-planar fixture. Live SDR video reaches the pipeline in this
+    /// format, so the destination-format contract has to be exercised with the
+    /// same layout the capture path actually delivers rather than with BGRA.
+    private func makeBiPlanarPatternSample(
+        width: Int,
+        height: Int,
+        timestamp: CMTime
+    ) throws -> CMSampleBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        guard let pixelBuffer else { throw HorizonLockTestError.pixelBuffer }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let lumaBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) {
+            let luma = lumaBase.assumingMemoryBound(to: UInt8.self)
+            let lumaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let isCenter = abs(x - width / 2) <= 10 && abs(y - height / 2) <= 10
+                    let isCorner = (x < 14 || x >= width - 14) &&
+                        (y < 14 || y >= height - 14)
+                    let value: UInt8 = isCenter ? 240 : (isCorner ? 40 : 100)
+                    luma[y * lumaBytesPerRow + x] = value
+                }
+            }
+        }
+        if let chromaBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) {
+            let chroma = chromaBase.assumingMemoryBound(to: UInt8.self)
+            let chromaBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+            // Neutral chroma keeps the fixture achromatic so the luma contrast
+            // survives the round trip through the YCbCr matrix.
+            for y in 0..<((height + 1) / 2) {
+                for x in 0..<((width + 1) / 2) {
+                    chroma[y * chromaBytesPerRow + x * 2] = 128
+                    chroma[y * chromaBytesPerRow + x * 2 + 1] = 128
                 }
             }
         }

@@ -2876,8 +2876,19 @@ final class CameraCaptureController: ObservableObject {
                 configuration.horizontalResolution = settings.dualBackVideoResolution
                 configuration.verticalFrameRate = settings.dualFrontFrameRate
                 configuration.horizontalFrameRate = settings.dualBackFrameRate
-                configuration.verticalOrientation = (dualPaneRotation(for: .front) == .automatic ? CameraSensorRotation.zero : dualPaneRotation(for: .front)).dualAspectPhysicalOrientation(for: .vertical)!
-                configuration.horizontalOrientation = (dualPaneRotation(for: .back) == .automatic ? CameraSensorRotation.zero : dualPaneRotation(for: .back)).dualAspectPhysicalOrientation(for: .horizontal)!
+                // `.automatic` maps to `nil`, which means "leave the sensor
+                // coordinator's choice intact". Substituting `.zero` here pinned
+                // the pane to a fixed physical orientation, so an Auto pane
+                // stopped following device rotation in the Dual Aspect layouts.
+                // Only an explicit rotation may overwrite the configuration.
+                if let verticalRotation = dualPaneRotation(for: .front)
+                    .dualAspectPhysicalOrientation(for: .vertical) {
+                    configuration.verticalOrientation = verticalRotation
+                }
+                if let horizontalRotation = dualPaneRotation(for: .back)
+                    .dualAspectPhysicalOrientation(for: .horizontal) {
+                    configuration.horizontalOrientation = horizontalRotation
+                }
                 reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
                 reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
             }
@@ -7159,6 +7170,16 @@ final class CameraCaptureController: ObservableObject {
                     captureFields["nativeOriginalPreserved"] = "true"
                     captureFields["frontVideoURL"] = originals.count > 1 ? originals[1].path : ""
                     captureFields["backVideoURL"] = originals[0].path
+                    // The deferred path hands the Dual Aspect panes to the
+                    // background processor, so neither inline branch below runs
+                    // and the readback reported no roles at all
+                    // (dualAspectRoleCount read 0 while the panes were in fact
+                    // produced). Mirror the inline paths' contract here, but
+                    // only when a Dual Aspect plan was actually enqueued.
+                    if recordingMode == .dualAspect,
+                       sharedPlan != nil || usesIndependentDualAspect {
+                        captureFields["dualAspectResultRoles"] = "vertical,horizontal"
+                    }
                     result = CaptureResult(
                         kind: .video,
                         mode: recordingMode, capturedAt: metadataSnapshot?.capturedAt ?? Date(),

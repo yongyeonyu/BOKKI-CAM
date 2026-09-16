@@ -105,6 +105,9 @@ actor CameraCaptureService {
     private let depthFrameQueue = DispatchQueue(label: "com.taption.shotguide.camera.depth")
     private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform")
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
+    /// Sampled in `configureOutput` so the multiplexer can report how stale the
+    /// frames it forwards are; see `CameraVideoDataMultiplexer.setVideoClock`.
+    private var multiplexerVideoClock: CMClock?
     private var audioWaveformMeter: AudioWaveformMeter?
     private var audioWaveformDelegate: AudioWaveformSampleBufferDelegate?
     private var audioWaveformRouteID: String?
@@ -1880,7 +1883,12 @@ actor CameraCaptureService {
             let recorder = try EnhancedMicrophoneRecorder(
                 outputURL: url, videoSettings: videoSettings,
                 metadata: metadataSnapshot.quickTimeMetadataItems,
-                transform: CGAffineTransform(rotationAngle: effectiveCaptureRotationAngle() * .pi / 180)
+                transform: CGAffineTransform(rotationAngle: effectiveCaptureRotationAngle() * .pi / 180),
+                // Video timestamps arrive in the session's synchronization clock
+                // while the audio tap uses the host clock. Hand the video clock
+                // over so the recorder can put both tracks on one timeline
+                // instead of letting their lengths drift apart.
+                videoClock: session.synchronizationClock
             )
             enhancedRecorder = recorder
             for delegate in enhancedAudioDelegates { delegate.setRecorder(recorder) }
@@ -2015,6 +2023,10 @@ actor CameraCaptureService {
         if let recorder = enhancedRecorder, let settings = recordingSettings {
             let snapshot = recordingMetadataSnapshot
             lifecycle = .processing
+            // Drain before detaching: the capture pipeline still holds ~0.8 s of
+            // footage that was captured before the stop request, and it can only
+            // reach the recorder while the recorder is still attached.
+            await recorder.drainToPresent()
             videoDataMultiplexer.setEnhancedRecorder(nil)
             for delegate in enhancedAudioDelegates { delegate.setRecorder(nil) }
             enhancedRecorder = nil
@@ -3004,6 +3016,8 @@ actor CameraCaptureService {
             : .photo
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         videoDataOutput.alwaysDiscardsLateVideoFrames = true
+        multiplexerVideoClock = session.synchronizationClock
+        videoDataMultiplexer.setVideoClock(session.synchronizationClock)
         let preferredPixelFormat = Self.preferredVideoDataPixelFormat(
             available: videoDataOutput.availableVideoPixelFormatTypes,
             hdrEnabled: settings.mode.requiresVideoRecording && settings.hdrEnabled
@@ -3157,6 +3171,7 @@ actor CameraCaptureService {
                     && currentSettings.horizonLockMode.isEnabled
             )
         }
+        videoDataMultiplexer.setVideoClock(multiplexerVideoClock)
         videoDataOutput.setSampleBufferDelegate(
             hasVideoDataConsumer && outputAttached ? videoDataMultiplexer : nil,
             queue: hasVideoDataConsumer && outputAttached ? videoFrameQueue ?? frameQueue : nil
@@ -3869,7 +3884,30 @@ actor CameraCaptureService {
                     $0.minFrameRate <= settings.frameRate && $0.maxFrameRate >= settings.frameRate
                 }
         }
-        return candidates.min { lhs, rhs in
+        // A frame rate the user selected is a hard requirement, not a
+        // tie-breaker. Without this filter a format that cannot reach the
+        // requested rate can still win on the resolution or HDR score — the
+        // HDR penalty alone is 100_000_000 — which recorded 4K at 30 FPS while
+        // the sensor menu still displayed "60 FPS". Whenever any candidate can
+        // deliver the requested rate, only those are considered.
+        let eligible = Self.frameRateEligibleFormats(
+            candidates,
+            requestedFrameRate: settings.frameRate,
+            frameRateOf: { nearestSupportedFrameRate(for: $0, requested: settings.frameRate) }
+        )
+        if let bestAvailable = eligible
+            .map({ nearestSupportedFrameRate(for: $0, requested: settings.frameRate) ?? 0 })
+            .max(),
+           bestAvailable < settings.frameRate - 0.01 {
+            // Nothing on this device can reach the requested rate. Record the
+            // shortfall so the degradation is observable instead of silent.
+            CameraDiagnostics.shared.record("camera_video_format_frame_rate_shortfall", fields: [
+                "mode": settings.mode.rawValue,
+                "requested_fps": String(settings.frameRate),
+                "best_available_fps": String(bestAvailable)
+            ])
+        }
+        return eligible.min { lhs, rhs in
             let lhsResolutionScore = videoFormatScore(lhs, target: target, wantsHDR: settings.hdrEnabled)
             let rhsResolutionScore = videoFormatScore(rhs, target: target, wantsHDR: settings.hdrEnabled)
             if lhsResolutionScore != rhsResolutionScore {
@@ -4004,6 +4042,27 @@ actor CameraCaptureService {
         format.supportedMaxPhotoDimensions
             .map { Int64($0.width) * Int64($0.height) }
             .max() ?? 0
+    }
+
+    /// Narrows a candidate list to the formats that can actually deliver
+    /// `requestedFrameRate`.
+    ///
+    /// The resolution/HDR score deliberately has no frame-rate term, so a
+    /// format that cannot reach the requested rate can still win on resolution
+    /// or on the 100_000_000 HDR penalty. That is how a "4K 60" selection was
+    /// silently recorded as 4K 30. Treating the rate as a pre-filter keeps the
+    /// existing scoring intact while making the explicit rate binding.
+    ///
+    /// When nothing can deliver the rate the full list is returned, so the
+    /// caller still gets the best available format instead of no format at all.
+    nonisolated static func frameRateEligibleFormats<Format>(
+        _ formats: [Format],
+        requestedFrameRate: Double,
+        frameRateOf: (Format) -> Double?
+    ) -> [Format] {
+        let requested = requestedFrameRate > 0 ? requestedFrameRate : 30
+        let eligible = formats.filter { (frameRateOf($0) ?? 0) >= requested - 0.01 }
+        return eligible.isEmpty ? formats : eligible
     }
 
     private func videoFormatScore(
@@ -5642,9 +5701,19 @@ actor CameraCaptureService {
         }
         let enhanced = settings.mode == .video && settings.enhancedMicrophoneEnabled
         if !enhanced, settings.videoResolution.isAutomatic { return nil }
-        let supportsRequestedPipeline = enhanced
-            ? preferredVideoFormat(for: defaultDevice, settings: settings) != nil
-            : exactVideoFormat(for: defaultDevice, settings: settings) != nil
+        // The capability probe must be `exactVideoFormat`, which demands the
+        // requested resolution *and* the requested frame rate.
+        //
+        // `preferredVideoFormat` always returns a format — it degrades silently
+        // rather than reporting "impossible" — so using it as a probe always
+        // answered "yes". That disabled this fallback whenever the enhanced
+        // microphone was on (the default for video), which is how a 4K60 request
+        // was recorded as 1920x1440@60 on the TripleCamera even though the Wide
+        // camera could deliver true 4K60 on the same device.
+        let supportsRequestedPipeline = exactVideoFormat(
+            for: defaultDevice,
+            settings: settings
+        ) != nil
         guard !supportsRequestedPipeline else { return nil }
         let preferredTypes: [AVCaptureDevice.DeviceType] = [
             .builtInWideAngleCamera,
@@ -5658,9 +5727,7 @@ actor CameraCaptureService {
         guard let fallback = preferredTypes.lazy
             .compactMap({ type in candidates.first(where: { $0.deviceType == type }) })
             .first(where: { device in
-                enhanced
-                    ? preferredVideoFormat(for: device, settings: settings) != nil
-                    : exactVideoFormat(for: device, settings: settings) != nil
+                exactVideoFormat(for: device, settings: settings) != nil
             }) else {
             return nil
         }
@@ -5971,6 +6038,24 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
     private var horizonSink: HorizonLockMediaSink?
     private var horizonTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
 
+    /// How far behind the host clock the frames arrive, sampled periodically.
+    ///
+    /// The recording's video track is `lastPTS - firstPTS` long, so its length
+    /// only matches wall time when the frames arrive at the cadence the camera
+    /// stamped on them. Sampling the staleness during *preview* as well as
+    /// during recording separates a pipeline that always runs N frames deep
+    /// (preview and recording show the same staleness, so the head of every
+    /// take is footage captured before the record button) from a staleness
+    /// that only appears at record time (a burst released by the format
+    /// switch), which need different fixes.
+    private var videoClock: CMClock?
+    private var deliveryFrameCount = 0
+    private var lagSamplesEmitted = 0
+
+    func setVideoClock(_ clock: CMClock?) {
+        lock.withLock { videoClock = clock }
+    }
+
     func setEnhancedRecorder(_ recorder: EnhancedMicrophoneRecorder?) {
         lock.withLock { enhancedRecorder = recorder }
     }
@@ -6034,6 +6119,7 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
         lock.unlock()
+        sampleDeliveryLag(of: sampleBuffer)
         let deliveredSampleBuffer: CMSampleBuffer
         if let horizonProcessor {
             guard let frame = horizonProcessor.process(sampleBuffer) else { return }
@@ -6047,6 +6133,41 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
             recorder?.append(deliveredSampleBuffer)
             enhancedRecorder?.appendVideo(deliveredSampleBuffer)
         }
+    }
+
+    /// Records how old the frame being forwarded is, every 30th frame.
+    ///
+    /// Negative `staleness_ms` means the frame was captured before it reached
+    /// this delegate. A steady value is a pipeline that runs at a fixed depth;
+    /// a value that only grows around the record button points at the format
+    /// switch instead.
+    private func sampleDeliveryLag(of sampleBuffer: CMSampleBuffer) {
+        deliveryFrameCount += 1
+        guard deliveryFrameCount % 30 == 0, lagSamplesEmitted < 240 else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard pts.isNumeric else { return }
+        lock.lock()
+        let clock = videoClock
+        let recording = enhancedRecorder != nil
+        lock.unlock()
+        let converted = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
+        guard converted.isNumeric else { return }
+        lagSamplesEmitted += 1
+        CameraDiagnostics.shared.record("video_delivery_lag", fields: [
+            // Raw and converted side by side: if they agree the video really is
+            // that far behind, if only the converted value is large then the
+            // conversion (not the pipeline) is what is off.
+            "raw_staleness_ms": String(
+                format: "%.1f",
+                (pts.seconds - CMClockGetTime(CMClockGetHostTimeClock()).seconds) * 1000
+            ),
+            "staleness_ms": String(
+                format: "%.1f",
+                (converted.seconds - CMClockGetTime(CMClockGetHostTimeClock()).seconds) * 1000
+            ),
+            "recording": recording ? "1" : "0",
+            "frame_index": String(deliveryFrameCount)
+        ])
     }
 }
 

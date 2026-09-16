@@ -663,6 +663,17 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
         lock.withLock { entries.removeAll(keepingCapacity: true) }
     }
 
+    /// Drops history older than a coordinate-reference boundary. A rebase only
+    /// invalidates samples taken before the new reference; entries after the
+    /// boundary stay usable so the correction does not stall while waiting for
+    /// fresh samples. Interpolation never straddles two references.
+    func trim(before timestamp: Double) {
+        guard timestamp.isFinite else { return }
+        lock.withLock {
+            entries.removeAll { $0.timestamp < timestamp }
+        }
+    }
+
     func append(_ sample: HorizonLockMotionSample) {
         guard sample.hostTimestamp.isFinite, sample.rollRadians.isFinite else { return }
         lock.lock()
@@ -826,7 +837,13 @@ struct HorizonLockAngleFilter {
         case .off:
             target = 0
         case .level15:
-            target = min(15, max(-15, -Self.shortestAngle(unwrappedRoll) * 180 / .pi))
+            // The horizon is level again every half turn, so reduce against the
+            // nearest half turn before clamping. Reducing against the nearest
+            // full turn flipped the clamp from -15 to +15 at exactly 180
+            // degrees, which is where the image is already level and no
+            // correction is needed.
+            let reduced = unwrappedRoll - (unwrappedRoll / .pi).rounded() * .pi
+            target = min(15, max(-15, -reduced * 180 / .pi))
         case .lock360:
             target = -relativeDegrees
         }

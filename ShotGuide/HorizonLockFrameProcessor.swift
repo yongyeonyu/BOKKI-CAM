@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import Metal
 
 enum HorizonLockProcessingError: LocalizedError {
     case motionUnavailable
@@ -34,6 +35,35 @@ enum HorizonLockProcessingError: LocalizedError {
 /// returned frame is passed unchanged to both the preview sink and recorder,
 /// which makes their transform and timestamp identical.
 final class HorizonLockFrameProcessor: @unchecked Sendable {
+    /// One GPU context per process. The horizon render is a single affine
+    /// sample per frame, so rebuilding the context per capture session only
+    /// throws away compiled GPU state.
+    static let sharedRenderContext: CIContext = {
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+        }
+        return CIContext(options: [.cacheIntermediates: false])
+    }()
+
+    /// Rolling one-second window of frame-path counters and render phase
+    /// timings. Emitted as diagnostics only when the window closes, so the
+    /// capture path never performs per-frame file I/O.
+    private struct PipelineWindow {
+        var rendered = 0
+        var passthrough = 0
+        var nilNotStarted = 0
+        var nilSourceFailed = 0
+        var nilInvalidFrame = 0
+        var nilMotionStale = 0
+        var nilOrientationGate = 0
+        var nilRenderFailed = 0
+        var renderSeconds: [Double] = []
+        var allocationSeconds = 0.0
+        var ciRenderSeconds = 0.0
+        var formatSeconds = 0.0
+        var sampleBufferSeconds = 0.0
+    }
+
     private let lock = NSLock()
     private let mode: HorizonLockMode
     private let motionSource: HorizonLockMotionSource
@@ -43,6 +73,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var filter: HorizonLockAngleFilter
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolSignature: String?
+    private var formatDescription: CMVideoFormatDescription?
+    private var formatDescriptionSignature: String?
     private var started = false
     private var motionReadiness: HorizonLockMotionReadiness = .stopped
     private var readinessObserver: (@Sendable (HorizonLockMotionReadiness) -> Void)?
@@ -53,16 +85,18 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var orientationEffectiveHostTimestamp: Double?
     private var motionReferenceEffectiveHostTimestamp: Double?
     private var staleMotionStartHostTimestamp: Double?
-    private var diagnosticWindowStart: Double?
-    private var diagnosticFrameCount = 0
-    private var diagnosticRenderSeconds = 0.0
+    private var pipeline = PipelineWindow()
+    private var pipelineWindowStart: Double?
+    private var lastOutputPixelFormat: OSType = 0
     private static let maximumMotionExtrapolationSeconds = 0.25
     private static let motionInterruptionGraceSeconds = 0.5
+    private static let renderTimingRingCapacity = 256
+    private static let levelRotationToleranceDegrees = 0.05
 
     init(
         mode: HorizonLockMode,
         motionSource: HorizonLockMotionSource = CoreMotionHorizonLockSource(),
-        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
         captureClock: CMClock? = nil
     ) {
         self.mode = mode
@@ -113,23 +147,45 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         effectiveHostTimestamp: Double? = nil
     ) {
         let rebased = motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
-        lock.withLock {
+        let updated = HorizonLockFrameOrientation(
+            baseRotationDegrees: baseRotationDegrees,
+            isMirrored: mirrored
+        )
+        let change: (old: Double, delta: Double)? = lock.withLock {
             if rebased {
-                timeline.reset()
+                // The motion reference itself moved, so history recorded before
+                // the boundary belongs to the old reference frame. Trim that
+                // range instead of clearing everything, which used to stall the
+                // correction while waiting for fresh samples.
+                let boundary = effectiveHostTimestamp ?? ProcessInfo.processInfo.systemUptime
+                timeline.trim(before: boundary)
                 filter.reset(mode: mode)
-                motionReferenceEffectiveHostTimestamp = effectiveHostTimestamp
-                    ?? ProcessInfo.processInfo.systemUptime
+                motionReferenceEffectiveHostTimestamp = boundary
             }
-            let updated = HorizonLockFrameOrientation(
-                baseRotationDegrees: baseRotationDegrees,
-                isMirrored: mirrored
-            )
-            if orientation != updated {
-                filter.reset(mode: mode)
-                orientation = updated
-                orientationEffectiveHostTimestamp = effectiveHostTimestamp
-            }
+            let previous = orientation
+            guard orientation != updated else { return nil }
+            // Restart the accumulator from the newly mapped roll. The delivered
+            // frame is re-oriented by the capture connection at the same moment,
+            // so the emitted angle must equal the negative mapped roll in the
+            // new cardinal frame. Keeping the old accumulation would carry a
+            // stale reference across the change.
+            filter.reset(mode: mode)
+            orientation = updated
+            orientationEffectiveHostTimestamp = effectiveHostTimestamp
+            let deltaDegrees = Self.shortestAngle(
+                updated.baseRotationDegrees - previous.baseRotationDegrees
+            ) * 180 / .pi
+            return (previous.baseRotationDegrees, deltaDegrees)
         }
+        guard let change else { return }
+        CameraDiagnostics.shared.record("horizon_lock_orientation_change", fields: [
+            "old_base_degrees": String(change.old),
+            "new_base_degrees": String(updated.baseRotationDegrees),
+            "base_delta_degrees": String(change.delta),
+            "mirrored": String(updated.isMirrored),
+            "motion_rebased": String(rebased),
+            "effective_host_timestamp": effectiveHostTimestamp.map { String($0) } ?? "none"
+        ])
     }
 
     @discardableResult
@@ -151,9 +207,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             latestMotionSample = nil
             motionReferenceEffectiveHostTimestamp = nil
             staleMotionStartHostTimestamp = nil
-            diagnosticWindowStart = nil
-            diagnosticFrameCount = 0
-            diagnosticRenderSeconds = 0
+            formatDescription = nil
+            formatDescriptionSignature = nil
+            pipeline = PipelineWindow()
+            pipelineWindowStart = nil
             started = true
         }
         publishReadiness(.starting)
@@ -224,15 +281,20 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
             return HorizonLockFrame(sampleBuffer: sampleBuffer, transform: transform)
         }
-        guard lock.withLock({ started }) else { return nil }
+        guard lock.withLock({ started }) else {
+            lock.withLock { pipeline.nilNotStarted += 1 }
+            return nil
+        }
         if motionSource.readiness == .failed {
             publishReadiness(.failed)
             recordFailure(HorizonLockProcessingError.motionStartFailed)
+            lock.withLock { pipeline.nilSourceFailed += 1 }
             return nil
         }
         guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
               CMSampleBufferGetNumSamples(sampleBuffer) > 0 else {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            lock.withLock { pipeline.nilInvalidFrame += 1 }
             return nil
         }
         let presentationTimestamp = CMTimeGetSeconds(
@@ -240,24 +302,37 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         )
         guard presentationTimestamp.isFinite else {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            lock.withLock { pipeline.nilInvalidFrame += 1 }
             return nil
         }
         let width = CVPixelBufferGetWidth(source)
         let height = CVPixelBufferGetHeight(source)
         guard width > 0, height > 0 else {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            lock.withLock { pipeline.nilInvalidFrame += 1 }
             return nil
         }
         guard let frameHostTimestamp = hostTimestamp(
             for: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         ) else {
             recordFailure(HorizonLockProcessingError.invalidVideoFrame)
+            lock.withLock { pipeline.nilInvalidFrame += 1 }
             return nil
         }
-        guard let rollRadians = timeline.rollRadians(
+
+        let measuredRoll = timeline.rollRadians(
             at: frameHostTimestamp,
             maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
-        ) else {
+        )
+        // A motion gap shorter than the interruption grace holds the last
+        // correction instead of dropping the frame. Dropping used to freeze the
+        // preview and then jump, and it also withheld frames from the writer.
+        // A longer gap still reports failure so a dead sensor is never silent.
+        var heldRotationDegrees: Double?
+        var heldCropScale: Double?
+        if measuredRoll != nil {
+            lock.withLock { staleMotionStartHostTimestamp = nil }
+        } else {
             let staleState = lock.withLock { () -> (first: Bool, failed: Bool) in
                 guard motionReadiness == .ready else { return (false, false) }
                 if let start = staleMotionStartHostTimestamp {
@@ -270,77 +345,156 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 recordFailure(HorizonLockProcessingError.motionNotReady)
             }
             if staleState.failed {
+                lock.withLock { pipeline.nilMotionStale += 1 }
                 publishReadiness(.failed)
+                return nil
             }
-            return nil
+            let held = lock.withLock { lastTransform }
+            heldRotationDegrees = held?.rotationDegrees ?? 0
+            heldCropScale = held?.cropScale ?? HorizonLockGeometry.fixedCropScale(
+                width: width,
+                height: height,
+                maximumCorrectionDegrees: mode.fixedCropMaximumDegrees
+            )
         }
-        lock.withLock { staleMotionStartHostTimestamp = nil }
 
         lock.lock()
         if let boundary = orientationEffectiveHostTimestamp, frameHostTimestamp < boundary {
             lock.unlock()
+            lock.withLock { pipeline.nilOrientationGate += 1 }
             return nil
         }
-        var transform = filter.transform(
-            rollRadians: orientation.opticalRollRadians(from: rollRadians),
-            timestamp: frameHostTimestamp,
-            width: width,
-            height: height
-        )
+        let rawTransform: HorizonLockTransform
+        if let heldRotationDegrees, let heldCropScale {
+            pipeline.passthrough += 1
+            rawTransform = HorizonLockTransform(
+                presentationTimestamp: presentationTimestamp,
+                hostTimestamp: frameHostTimestamp,
+                rotationDegrees: heldRotationDegrees,
+                cropScale: heldCropScale,
+                sourceWidth: width,
+                sourceHeight: height
+            )
+        } else {
+            // `measuredRoll` is non-nil whenever no held correction was built.
+            rawTransform = filter.transform(
+                rollRadians: orientation.opticalRollRadians(from: measuredRoll ?? 0),
+                timestamp: frameHostTimestamp,
+                width: width,
+                height: height
+            )
+        }
         lock.unlock()
-        transform = HorizonLockTransform(
+        let transform = HorizonLockTransform(
             presentationTimestamp: presentationTimestamp,
-            hostTimestamp: transform.hostTimestamp,
-            rotationDegrees: transform.rotationDegrees,
-            cropScale: transform.cropScale,
-            sourceWidth: transform.sourceWidth,
-            sourceHeight: transform.sourceHeight
+            hostTimestamp: rawTransform.hostTimestamp,
+            rotationDegrees: rawTransform.rotationDegrees,
+            cropScale: rawTransform.cropScale,
+            sourceWidth: rawTransform.sourceWidth,
+            sourceHeight: rawTransform.sourceHeight
         )
         let renderStart = ProcessInfo.processInfo.systemUptime
         guard let rendered = render(source, transform: transform),
               let output = makeSampleBuffer(rendered, matching: sampleBuffer) else {
             recordFailure(HorizonLockProcessingError.renderFailed)
+            lock.withLock { pipeline.nilRenderFailed += 1 }
             return nil
         }
-        lock.withLock { lastTransform = transform }
-        recordProcessingMetrics(transform, renderSeconds: ProcessInfo.processInfo.systemUptime - renderStart)
+        let previousRotationDegrees = lock.withLock { () -> Double? in
+            let previous = lastTransform?.rotationDegrees
+            lastTransform = transform
+            pipeline.rendered += 1
+            return previous
+        }
+        recordProcessingMetrics(
+            transform,
+            renderSeconds: ProcessInfo.processInfo.systemUptime - renderStart,
+            // Wrapped so a legitimate full-turn restart is not reported as a
+            // 360-degree correction jump.
+            correctionDeltaDegrees: Self.shortestDegrees(
+                transform.rotationDegrees - (previousRotationDegrees ?? transform.rotationDegrees)
+            )
+        )
         return HorizonLockFrame(sampleBuffer: output, transform: transform)
     }
 
-    private func recordProcessingMetrics(_ transform: HorizonLockTransform, renderSeconds: Double) {
-        let fields: [String: String]? = lock.withLock {
-            diagnosticFrameCount += 1
-            diagnosticRenderSeconds += renderSeconds
-            guard let start = diagnosticWindowStart else {
-                diagnosticWindowStart = transform.hostTimestamp
-                diagnosticFrameCount = 0
-                diagnosticRenderSeconds = 0
+    private func recordProcessingMetrics(
+        _ transform: HorizonLockTransform,
+        renderSeconds: Double,
+        correctionDeltaDegrees: Double
+    ) {
+        let emission: (metrics: [String: String], path: [String: String])? = lock.withLock {
+            pipeline.renderSeconds.append(renderSeconds)
+            if pipeline.renderSeconds.count > Self.renderTimingRingCapacity {
+                pipeline.renderSeconds.removeFirst(
+                    pipeline.renderSeconds.count - Self.renderTimingRingCapacity
+                )
+            }
+            guard let start = pipelineWindowStart else {
+                pipelineWindowStart = transform.hostTimestamp
+                pipeline = PipelineWindow()
                 return nil
             }
             let elapsed = transform.hostTimestamp - start
             guard elapsed >= 1 else { return nil }
+            let window = pipeline
+            let deliveredFrames = window.rendered + window.passthrough
+            let renderedFrames = max(1, window.rendered)
             let gravity: SIMD3<Double>? = latestMotionSample?.gravity
             let gravityText = gravity.map { "\($0.x),\($0.y),\($0.z)" } ?? "none"
             let dimensions = transform.outputDimensions
-            let fields: [String: String] = [
+            let sortedRenderSeconds = window.renderSeconds.sorted()
+            let metrics: [String: String] = [
                 "mode": mode.rawValue,
                 "host_timestamp": String(transform.hostTimestamp),
                 "motion_timestamp": latestMotionSample.map { String($0.hostTimestamp) } ?? "none",
                 "motion_roll": latestMotionSample.map { String($0.rollRadians) } ?? "none",
                 "gravity": gravityText,
                 "rotation_degrees": String(transform.rotationDegrees),
+                "correction_delta_degrees": String(correctionDeltaDegrees),
                 "base_degrees": String(orientation.baseRotationDegrees),
                 "sensor_cardinal": latestSensorCardinalDegrees.map { String($0) } ?? "unresolved",
                 "output": "\(dimensions.width)x\(dimensions.height)",
-                "fps": String(Double(diagnosticFrameCount) / elapsed),
-                "render_ms": String(diagnosticRenderSeconds * 1000 / Double(diagnosticFrameCount))
+                "crop_scale": String(transform.cropScale),
+                "output_pixel_format": String(lastOutputPixelFormat),
+                "fps": String(Double(deliveredFrames) / elapsed),
+                "render_ms": String(
+                    window.renderSeconds.reduce(0, +) * 1000 / Double(renderedFrames)
+                )
             ]
-            diagnosticWindowStart = transform.hostTimestamp
-            diagnosticFrameCount = 0
-            diagnosticRenderSeconds = 0
-            return fields
+            let path: [String: String] = [
+                "mode": mode.rawValue,
+                "frames_total": String(deliveredFrames),
+                "frames_rendered": String(window.rendered),
+                "frames_passthrough": String(window.passthrough),
+                "nil_not_started": String(window.nilNotStarted),
+                "nil_source_failed": String(window.nilSourceFailed),
+                "nil_invalid_frame": String(window.nilInvalidFrame),
+                "nil_motion_stale": String(window.nilMotionStale),
+                "nil_orientation_gate": String(window.nilOrientationGate),
+                "nil_render_failed": String(window.nilRenderFailed),
+                "p50_render_ms": String(Self.percentile(sortedRenderSeconds, 0.5) * 1000),
+                "p95_render_ms": String(Self.percentile(sortedRenderSeconds, 0.95) * 1000),
+                "alloc_ms": String(window.allocationSeconds * 1000 / Double(renderedFrames)),
+                "ci_render_ms": String(window.ciRenderSeconds * 1000 / Double(renderedFrames)),
+                "format_desc_ms": String(window.formatSeconds * 1000 / Double(renderedFrames)),
+                "sample_buffer_ms": String(window.sampleBufferSeconds * 1000 / Double(renderedFrames)),
+                "last_rotation_degrees": String(transform.rotationDegrees),
+                "last_base_degrees": String(orientation.baseRotationDegrees)
+            ]
+            pipelineWindowStart = transform.hostTimestamp
+            pipeline = PipelineWindow()
+            return (metrics, path)
         }
-        if let fields { CameraDiagnostics.shared.record("horizon_lock_frame_metrics", fields: fields) }
+        guard let emission else { return }
+        CameraDiagnostics.shared.record("horizon_lock_frame_metrics", fields: emission.metrics)
+        CameraDiagnostics.shared.record("horizon_lock_frame_path", fields: emission.path)
+    }
+
+    private static func percentile(_ sortedSeconds: [Double], _ fraction: Double) -> Double {
+        guard !sortedSeconds.isEmpty else { return 0 }
+        let index = Int((Double(sortedSeconds.count - 1) * fraction).rounded())
+        return sortedSeconds[min(max(0, index), sortedSeconds.count - 1)]
     }
 
     private func render(
@@ -348,44 +502,155 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         transform: HorizonLockTransform
     ) -> CVPixelBuffer? {
         let dimensions = transform.outputDimensions
+        // Match the destination to the delivered capture format. Live SDR video
+        // arrives as 420f, so a fixed 32BGRA destination forced a YUV -> BGRA
+        // conversion here and a BGRA -> YUV conversion again inside the writer.
+        let pixelFormat = CVPixelBufferGetPixelFormatType(source)
+        let allocationStart = ProcessInfo.processInfo.systemUptime
         guard dimensions.isValid,
               let destination = makePixelBuffer(
                 width: dimensions.width,
-                height: dimensions.height
+                height: dimensions.height,
+                pixelFormat: pixelFormat
               ) else {
             recordFailure(HorizonLockProcessingError.pixelBufferAllocationFailed)
             return nil
         }
+        let allocationSeconds = ProcessInfo.processInfo.systemUptime - allocationStart
         let extent = CGRect(
             x: 0,
             y: 0,
             width: dimensions.width,
             height: dimensions.height
         )
-        let image = CIImage(cvPixelBuffer: source)
-            .transformed(by: transform.affineTransform)
-        let colorSpace = CVImageBufferGetColorSpace(source)?.takeUnretainedValue()
-            ?? CGColorSpace(name: CGColorSpace.sRGB)
+        let image = transformedImage(source, transform: transform)
+        // A bi-planar destination carries its own YCbCr matrix, so Core Image
+        // must derive the conversion from the buffer instead of an RGB space.
+        let colorSpace: CGColorSpace? = Self.isBiPlanarYUV(pixelFormat)
+            ? nil
+            : CVImageBufferGetColorSpace(source)?.takeUnretainedValue()
+                ?? CGColorSpace(name: CGColorSpace.sRGB)
+        let renderStart = ProcessInfo.processInfo.systemUptime
         context.render(image, to: destination, bounds: extent, colorSpace: colorSpace)
+        let ciRenderSeconds = ProcessInfo.processInfo.systemUptime - renderStart
         copyPropagatedAttachments(from: source, to: destination)
+        lock.withLock {
+            pipeline.allocationSeconds += allocationSeconds
+            pipeline.ciRenderSeconds += ciRenderSeconds
+            lastOutputPixelFormat = pixelFormat
+        }
         return destination
     }
 
-    private func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
-        let signature = "\(width)x\(height):\(kCVPixelFormatType_32BGRA)"
+    /// Applies the fixed crop and the per-frame rotation. The source is reduced
+    /// to the region that can map into the output first, so Core Image samples
+    /// only the pixels it needs, and a level frame skips the rotation entirely.
+    private func transformedImage(
+        _ source: CVPixelBuffer,
+        transform: HorizonLockTransform
+    ) -> CIImage {
+        let sourceImage = CIImage(cvPixelBuffer: source)
+        let dimensions = transform.outputDimensions
+        guard dimensions.isValid else { return sourceImage }
+        if abs(transform.rotationDegrees) < Self.levelRotationToleranceDegrees {
+            let crop = CGRect(
+                x: (CGFloat(transform.sourceWidth) - CGFloat(dimensions.width)) / 2,
+                y: (CGFloat(transform.sourceHeight) - CGFloat(dimensions.height)) / 2,
+                width: CGFloat(dimensions.width),
+                height: CGFloat(dimensions.height)
+            )
+            return sourceImage
+                .cropped(to: crop)
+                .transformed(by: CGAffineTransform(
+                    translationX: -crop.minX,
+                    y: -crop.minY
+                ))
+        }
+        let radians = transform.rotationDegrees * .pi / 180
+        let samplingRegion = Self.samplingRegion(
+            sourceWidth: transform.sourceWidth,
+            sourceHeight: transform.sourceHeight,
+            outputWidth: dimensions.width,
+            outputHeight: dimensions.height,
+            radians: radians
+        )
+        return sourceImage
+            .cropped(to: samplingRegion)
+            .transformed(by: transform.affineTransform)
+    }
+
+    /// The source region that can land inside the output raster, with a small
+    /// margin for bilinear sampling at the edges.
+    private static func samplingRegion(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        outputWidth: Int,
+        outputHeight: Int,
+        radians: Double
+    ) -> CGRect {
+        let sourceBounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(sourceWidth),
+            height: CGFloat(sourceHeight)
+        )
+        let affine = CGAffineTransform(
+            translationX: CGFloat(outputWidth) / 2,
+            y: CGFloat(outputHeight) / 2
+        )
+        .rotated(by: CGFloat(radians))
+        .translatedBy(x: -CGFloat(sourceWidth) / 2, y: -CGFloat(sourceHeight) / 2)
+        let outputBounds = CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(outputWidth),
+            height: CGFloat(outputHeight)
+        )
+        let margin: CGFloat = 2
+        let needed = outputBounds.applying(affine.inverted())
+            .insetBy(dx: -margin, dy: -margin)
+        let clipped = needed.intersection(sourceBounds)
+        return clipped.isNull || clipped.isEmpty ? sourceBounds : clipped
+    }
+
+    private static func isBiPlanarYUV(_ pixelFormat: OSType) -> Bool {
+        pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+    }
+
+    private func makePixelBuffer(
+        width: Int,
+        height: Int,
+        pixelFormat: OSType
+    ) -> CVPixelBuffer? {
+        let signature = "\(width)x\(height):\(pixelFormat)"
         if poolSignature != signature {
+            // Four buffers keep the capture queue fed while the previous frame
+            // is still in flight through Core Image and the writer.
+            let minimumCount = 4
             var pool: CVPixelBufferPool?
             let status = CVPixelBufferPoolCreate(
                 kCFAllocatorDefault,
-                [kCVPixelBufferPoolMinimumBufferCountKey as String: 2] as CFDictionary,
+                [kCVPixelBufferPoolMinimumBufferCountKey as String: minimumCount] as CFDictionary,
                 [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelBufferPixelFormatType_32BGRA,
+                    kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
                     kCVPixelBufferWidthKey as String: width,
                     kCVPixelBufferHeightKey as String: height,
-                    kCVPixelBufferIOSurfacePropertiesHKey as String: [:]
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
                 ] as CFDictionary,
                 &pool
             )
+            if (status != kCVReturnSuccess || pool == nil),
+               pixelFormat != kCVPixelFormatType_32BGRA {
+                // Keep the frame rather than losing it when a device cannot
+                // allocate the source format as a render destination.
+                return makePixelBuffer(
+                    width: width,
+                    height: height,
+                    pixelFormat: kCVPixelFormatType_32BGRA
+                )
+            }
             guard status == kCVReturnSuccess, let pool else { return nil }
             pixelBufferPool = pool
             poolSignature = signature
@@ -401,19 +666,38 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         _ pixelBuffer: CVPixelBuffer,
         matching source: CMSampleBuffer
     ) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescription: format
-        ) == noErr,
-        let format else { return nil }
+        let formatStart = ProcessInfo.processInfo.systemUptime
+        // The output raster and format are fixed for the whole session, so the
+        // format description is created once instead of on every frame.
+        let signature = "\(CVPixelBufferGetWidth(pixelBuffer))"
+            + "x\(CVPixelBufferGetHeight(pixelBuffer))"
+            + ":\(CVPixelBufferGetPixelFormatType(pixelBuffer))"
+        var format = lock.withLock { () -> CMVideoFormatDescription? in
+            formatDescriptionSignature == signature ? formatDescription : nil
+        }
+        if format == nil {
+            var created: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &created
+            ) == noErr,
+            let created else { return nil }
+            lock.withLock {
+                formatDescription = created
+                formatDescriptionSignature = signature
+            }
+            format = created
+        }
+        guard let format else { return nil }
+        let formatSeconds = ProcessInfo.processInfo.systemUptime - formatStart
         var timing = CMSampleTimingInfo(
             duration: CMSampleBufferGetDuration(source),
             presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(source),
             decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(source)
         )
         var sampleBuffer: CMSampleBuffer?
+        let sampleBufferStart = ProcessInfo.processInfo.systemUptime
         guard CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault,
             imageBuffer: pixelBuffer,
@@ -421,7 +705,22 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer
         ) == noErr else { return nil }
+        lock.withLock {
+            pipeline.formatSeconds += formatSeconds
+            pipeline.sampleBufferSeconds += ProcessInfo.processInfo.systemUptime - sampleBufferStart
+        }
         return sampleBuffer
+    }
+
+    private static func shortestAngle(_ radians: Double) -> Double {
+        var value = radians.truncatingRemainder(dividingBy: 2 * .pi)
+        if value > .pi { value -= 2 * .pi }
+        if value < -.pi { value += 2 * .pi }
+        return value
+    }
+
+    private static func shortestDegrees(_ degrees: Double) -> Double {
+        shortestAngle(degrees * .pi / 180) * 180 / .pi
     }
 
     private func copyPropagatedAttachments(from source: CVPixelBuffer, to destination: CVPixelBuffer) {

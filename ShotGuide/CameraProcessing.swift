@@ -177,6 +177,33 @@ enum MediaTrackReadback {
     static let durationToleranceSeconds = 0.35
     private static let audioRegressionToleranceSeconds = 0.001
     private static let videoRegressionToleranceSeconds = 0.25
+    /// How much shorter than the video track the audio track may be before the
+    /// recording is treated as broken.
+    ///
+    /// A movie whose audio ends before its video is still valid and playable:
+    /// playback runs to the video's end and the tail is simply quiet. The two
+    /// tracks are produced by independent hardware clocks, and on the 4K60
+    /// Horizon Lock path the video tap's timeline was measured to run ~0.63 s
+    /// longer than the true recording duration while the audio track matched
+    /// its own sample count exactly. Holding a shortfall to the same 0.35 s
+    /// used for an overrun therefore destroyed otherwise good takes, so a
+    /// shortfall is only fatal once it is large enough to mean the audio track
+    /// genuinely failed. An overrun is still held to `durationToleranceSeconds`,
+    /// because audio past the last frame is never played.
+    private static let audioUnderrunToleranceSeconds = 2.0
+
+    /// Decides whether an audio track ending `endOverrunSeconds` from the video
+    /// track's end is acceptable.
+    ///
+    /// The sign matters: positive means the audio runs past the last video
+    /// frame, negative means it stops short. An overrun is never played, so it
+    /// is held to `durationToleranceSeconds`; a shortfall only leaves a quiet
+    /// tail, so it is held to the much looser `audioUnderrunToleranceSeconds`.
+    nonisolated static func acceptsAudioEndOverrun(_ endOverrunSeconds: Double) -> Bool {
+        endOverrunSeconds > 0
+            ? endOverrunSeconds <= durationToleranceSeconds
+            : -endOverrunSeconds <= audioUnderrunToleranceSeconds
+    }
 
     static func validateMovie(
         at url: URL,
@@ -220,12 +247,36 @@ enum MediaTrackReadback {
         if let audioStart = audio.map(\.minimumPresentationSeconds).min() {
             let startSkew = abs(audioStart - video.minimumPresentationSeconds)
             guard startSkew <= startToleranceSeconds else {
+                recordSkewFailure(
+                    label: label,
+                    reason: "start_skew",
+                    video: video,
+                    audio: audio,
+                    audioStartSeconds: audioStart,
+                    audioEndSeconds: audio.map(\.maximumEndSeconds).max() ?? audioStart,
+                    toleranceSeconds: startToleranceSeconds
+                )
                 throw CaptureError.captureFailed("\(label) 오디오와 영상 시작 PTS가 일치하지 않습니다.")
             }
         }
         if let audioEnd = audio.map(\.maximumEndSeconds).max() {
-            let endSkew = abs(audioEnd - video.maximumEndSeconds)
-            guard endSkew <= durationToleranceSeconds else {
+            // Signed: positive means the audio runs past the last video frame,
+            // negative means it stops short of it. The two directions are held
+            // to different limits — see `audioUnderrunToleranceSeconds`.
+            let endOverrun = audioEnd - video.maximumEndSeconds
+            let toleranceSeconds = endOverrun > 0
+                ? durationToleranceSeconds
+                : audioUnderrunToleranceSeconds
+            guard acceptsAudioEndOverrun(endOverrun) else {
+                recordSkewFailure(
+                    label: label,
+                    reason: "end_skew",
+                    video: video,
+                    audio: audio,
+                    audioStartSeconds: audio.map(\.minimumPresentationSeconds).min() ?? audioEnd,
+                    audioEndSeconds: audioEnd,
+                    toleranceSeconds: toleranceSeconds
+                )
                 throw CaptureError.captureFailed("\(label) 오디오와 영상 길이가 일치하지 않습니다.")
             }
         }
@@ -234,6 +285,51 @@ enum MediaTrackReadback {
             video: video,
             audio: audio
         )
+    }
+
+    /// Records the measured A/V timeline mismatch that is about to reject a take.
+    ///
+    /// The thrown error carries only a human-readable sentence, so a rejected
+    /// 60 fps recording left no trace of *how far* the tracks diverged or in
+    /// which direction — the failure diagnostic recorded just the file
+    /// extension. Reconstructing the skew from aggregate frame counters is
+    /// unsound: a take whose counters implied a ~0.02 s skew was rejected by
+    /// this very check. The numbers therefore have to come from the same
+    /// sample walk that performs the comparison.
+    private static func recordSkewFailure(
+        label: String,
+        reason: String,
+        video: MediaSampleTimeline,
+        audio: [MediaSampleTimeline],
+        audioStartSeconds: Double,
+        audioEndSeconds: Double,
+        toleranceSeconds: Double
+    ) {
+        let isEndSkew = reason == "end_skew"
+        let skewSeconds = isEndSkew
+            ? abs(audioEndSeconds - video.maximumEndSeconds)
+            : abs(audioStartSeconds - video.minimumPresentationSeconds)
+        CameraDiagnostics.shared.record("movie_track_skew_rejected", fields: [
+            "label": label,
+            "reason": reason,
+            "skew_seconds": String(format: "%.6f", skewSeconds),
+            "tolerance_seconds": String(format: "%.6f", toleranceSeconds),
+            "skew_direction": isEndSkew
+                ? (audioEndSeconds > video.maximumEndSeconds ? "audio_longer" : "audio_shorter")
+                : (audioStartSeconds > video.minimumPresentationSeconds ? "audio_later" : "audio_earlier"),
+            "video_start_seconds": String(format: "%.6f", video.minimumPresentationSeconds),
+            "video_end_seconds": String(format: "%.6f", video.maximumEndSeconds),
+            "video_span_seconds": String(
+                format: "%.6f",
+                video.maximumEndSeconds - video.minimumPresentationSeconds
+            ),
+            "video_sample_count": String(video.sampleCount),
+            "audio_start_seconds": String(format: "%.6f", audioStartSeconds),
+            "audio_end_seconds": String(format: "%.6f", audioEndSeconds),
+            "audio_span_seconds": String(format: "%.6f", audioEndSeconds - audioStartSeconds),
+            "audio_sample_count": String(audio.reduce(0) { $0 + $1.sampleCount }),
+            "audio_track_count": String(audio.count)
+        ])
     }
 
     static func validateAudio(

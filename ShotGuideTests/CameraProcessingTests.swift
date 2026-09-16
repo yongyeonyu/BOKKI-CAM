@@ -2866,6 +2866,25 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(timeline.maximumRegressionSeconds, 0, accuracy: 0.001)
     }
 
+    func testMediaTrackReadbackAcceptsShortAudioButRejectsOverrun() {
+        // An audio track that stops short of the last video frame only leaves a
+        // quiet tail, so it must not destroy the take. The 4K60 Horizon Lock
+        // path was measured leaving the audio 0.78 s short while its own sample
+        // count matched the real recording duration, and the symmetric check
+        // rejected every one of those recordings.
+        XCTAssertTrue(MediaTrackReadback.acceptsAudioEndOverrun(-0.78))
+        XCTAssertTrue(MediaTrackReadback.acceptsAudioEndOverrun(-0.35))
+        XCTAssertTrue(MediaTrackReadback.acceptsAudioEndOverrun(0))
+        XCTAssertTrue(MediaTrackReadback.acceptsAudioEndOverrun(0.35))
+
+        // Audio running past the last frame is never played, so it stays strict.
+        XCTAssertFalse(MediaTrackReadback.acceptsAudioEndOverrun(0.36))
+        XCTAssertFalse(MediaTrackReadback.acceptsAudioEndOverrun(0.78))
+
+        // A shortfall this large means the audio track genuinely failed.
+        XCTAssertFalse(MediaTrackReadback.acceptsAudioEndOverrun(-2.01))
+    }
+
     func testQualityLabRequiresExplicitOptInAndDeletesEverything() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideTests-\(UUID().uuidString)", isDirectory: true)
@@ -3791,5 +3810,82 @@ final class CameraProcessingTests: XCTestCase {
                 "두 롱 파일명이 줄바꿈되고 설명 문구까지 렌더되어야 합니다. gray=\(gray)"
             )
         }
+    }
+
+    // MARK: - CAPMAX0908 explicit frame rate is a hard requirement
+
+    /// The format score carries no frame-rate term, so a 4K30 HDR format used
+    /// to win against a 4K60 format and record 30 FPS while the sensor menu
+    /// still displayed "60 FPS". Formats that can deliver the rate are now the
+    /// only ones considered whenever any exist.
+    func testCAPMAX0908FrameRateEligibleFormatsDropsFormatsThatCannotReachTheRate() {
+        let formats = [
+            (name: "4k30-hdr", fps: 30.0),
+            (name: "4k60", fps: 60.0),
+            (name: "1080p60", fps: 60.0)
+        ]
+        let eligible = CameraCaptureService.frameRateEligibleFormats(
+            formats,
+            requestedFrameRate: 60,
+            frameRateOf: { $0.fps }
+        )
+        XCTAssertEqual(eligible.map(\.name), ["4k60", "1080p60"])
+    }
+
+    /// A device that genuinely cannot reach the requested rate must still yield
+    /// a usable format rather than nothing.
+    func testCAPMAX0908FrameRateEligibleFormatsKeepsAllWhenNothingReachesTheRate() {
+        let formats = [
+            (name: "4k30", fps: 30.0),
+            (name: "1080p30", fps: 30.0)
+        ]
+        let eligible = CameraCaptureService.frameRateEligibleFormats(
+            formats,
+            requestedFrameRate: 60,
+            frameRateOf: { $0.fps }
+        )
+        XCTAssertEqual(eligible.map(\.name), ["4k30", "1080p30"])
+    }
+
+    func testCAPMAX0908FrameRateEligibleFormatsTreatsZeroRequestAsThirty() {
+        let formats = [
+            (name: "4k24", fps: 24.0),
+            (name: "4k30", fps: 30.0)
+        ]
+        let eligible = CameraCaptureService.frameRateEligibleFormats(
+            formats,
+            requestedFrameRate: 0,
+            frameRateOf: { $0.fps }
+        )
+        XCTAssertEqual(eligible.map(\.name), ["4k30"])
+    }
+
+    /// A format that supports more than the requested rate is still eligible.
+    func testCAPMAX0908FrameRateEligibleFormatsAcceptsExactAndAbove() {
+        let formats = [
+            (name: "4k30", fps: 30.0),
+            (name: "4k60", fps: 60.0),
+            (name: "4k120", fps: 120.0)
+        ]
+        let eligible = CameraCaptureService.frameRateEligibleFormats(
+            formats,
+            requestedFrameRate: 60,
+            frameRateOf: { $0.fps }
+        )
+        XCTAssertEqual(eligible.map(\.name), ["4k60", "4k120"])
+    }
+
+    /// A format whose rate is unknown cannot be trusted to deliver the request.
+    func testCAPMAX0908FrameRateEligibleFormatsRejectsUnknownRates() {
+        let formats = [
+            (name: "unknown", fps: Double?.none),
+            (name: "4k60", fps: Double?.some(60))
+        ]
+        let eligible = CameraCaptureService.frameRateEligibleFormats(
+            formats,
+            requestedFrameRate: 60,
+            frameRateOf: { $0.fps }
+        )
+        XCTAssertEqual(eligible.map(\.name), ["4k60"])
     }
 }
