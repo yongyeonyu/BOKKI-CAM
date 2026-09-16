@@ -3042,8 +3042,28 @@ struct CameraPreviewDisplayColorPlan: Equatable {
         profile: CameraVideoColorProfile,
         toneMapHDRInput: Bool
     ) -> CIImage {
+        previewImage(
+            from: pixelBuffer,
+            sourceColorSpace: CameraVideoColorProfile.sourceColorSpace(
+                for: pixelBuffer,
+                profile: profile
+            ),
+            toneMapHDRInput: toneMapHDRInput
+        )
+    }
+
+    /// Same conversion as `previewImage(from:profile:toneMapHDRInput:)` for
+    /// callers that already resolved the source colour space. Reading it needs
+    /// three `CVBufferCopyAttachment` calls, and the answer only changes with
+    /// the delivered format, so the live preview resolves it once per format
+    /// instead of once per frame.
+    static func previewImage(
+        from pixelBuffer: CVPixelBuffer,
+        sourceColorSpace: CGColorSpace?,
+        toneMapHDRInput: Bool
+    ) -> CIImage {
         var options: [CIImageOption: Any] = [.toneMapHDRtoSDR: toneMapHDRInput]
-        if let sourceColorSpace = CameraVideoColorProfile.sourceColorSpace(for: pixelBuffer, profile: profile) {
+        if let sourceColorSpace {
             options[.colorSpace] = sourceColorSpace
         }
         return CIImage(cvPixelBuffer: pixelBuffer, options: options)

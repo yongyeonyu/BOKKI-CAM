@@ -161,7 +161,11 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertEqual(estimator.rollRadians, resolved, accuracy: 0.000_001)
     }
 
-    func testHORIZ914C1RebasedFallbackDiscardsOldCoordinateSamples() throws {
+    /// A full-turn lock must stay orientation agnostic, so a cardinal change
+    /// may not restart the correction, trim the motion history, or withhold a
+    /// frame. The pre-boundary frame is delivered with the mapping that was in
+    /// effect when it was captured.
+    func testHZOPT916A1FullTurnOrientationChangeKeepsFramesAndOldMapping() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         try processor.start()
@@ -173,12 +177,312 @@ final class HorizonLockTests: XCTestCase {
         let oldFrame = try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 1.9, preferredTimescale: 600)
         )
-        XCTAssertNil(processor.process(oldFrame))
+        // Base 0 was in effect when this frame was captured, so the correction
+        // is 0 rather than the +90 the new base would produce.
+        let delivered = try XCTUnwrap(
+            processor.process(oldFrame),
+            "a cardinal change must not drop the frames that straddle it"
+        )
+        XCTAssertEqual(delivered.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(processor.readiness, .ready)
+
         source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 2))
         let frame = try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 2, preferredTimescale: 600)
         )
         XCTAssertEqual(try XCTUnwrap(processor.process(frame)).transform.rotationDegrees, 0, accuracy: 0.000_001)
+    }
+
+    /// The correction has to absorb the capture connection's own rotation at a
+    /// portrait/landscape boundary, otherwise the image jumps by a quarter turn
+    /// even though no frame was dropped.
+    func testHZOPT916A1FullTurnOrientationChangeCancelsCaptureRotation() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        let portrait = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(portrait.transform.rotationDegrees, 0, accuracy: 0.000_001)
+
+        // The device rolls a quarter turn and the app re-references the base by
+        // the same amount, exactly as the capture connection re-orients the
+        // delivered buffer.
+        source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 2))
+        let landscape = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120,
+            timestamp: CMTime(seconds: 2, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(landscape.transform.rotationDegrees, -90, accuracy: 0.000_001)
+
+        processor.setOrientation(baseRotationDegrees: 90, mirrored: false, effectiveHostTimestamp: 2.5)
+        source.emit(HorizonLockMotionSample(hostTimestamp: 3, rollRadians: .pi / 2))
+        let rebound = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 3, preferredTimescale: 600)
+        )))
+        // A -90 degree capture rotation is cancelled by a +90 degree change in
+        // the correction, so the delivered image is unchanged.
+        XCTAssertEqual(
+            rebound.transform.rotationDegrees - landscape.transform.rotationDegrees,
+            90,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            rebound.transform.outputDimensions.width,
+            portrait.transform.outputDimensions.width
+        )
+        XCTAssertEqual(
+            rebound.transform.outputDimensions.height,
+            portrait.transform.outputDimensions.height
+        )
+    }
+
+    /// Regression guard for the reported jump: the correction must never leap a
+    /// whole turn when the base is re-referenced while the device keeps rolling.
+    func testHZOPT916A1FullTurnCorrectionNeverWrapsAcrossCardinalChanges() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+
+        var base = 0.0
+        var previousRotation: Double?
+        for step in 0...36 {
+            let degrees = Double(step) * 10
+            let cardinal = (degrees / 90).rounded(.down) * 90
+            if cardinal != base {
+                base = cardinal
+                processor.setOrientation(baseRotationDegrees: base, mirrored: false)
+            }
+            let timestamp = 1 + Double(step) * 0.05
+            source.emit(HorizonLockMotionSample(
+                hostTimestamp: timestamp,
+                rollRadians: degrees * .pi / 180
+            ))
+            let frame = try XCTUnwrap(
+                processor.process(try makePatternSample(
+                    width: 160, height: 120,
+                    timestamp: CMTime(seconds: timestamp, preferredTimescale: 600)
+                )),
+                "frame \(step) was dropped"
+            )
+            let rotation = frame.transform.rotationDegrees
+            if let previousRotation {
+                XCTAssertLessThan(
+                    abs(rotation - previousRotation),
+                    180,
+                    "the correction wrapped at \(degrees) degrees of device roll"
+                )
+            }
+            previousRotation = rotation
+        }
+    }
+
+    /// The gravity reading used to derive the roll is only trustworthy while the
+    /// device still has a meaningful projection onto the screen plane. Near flat
+    /// `atan2(-gx, -gy)` is dominated by sensor noise, and following it ramped
+    /// the derived roll by tens of degrees as a phone was laid down, leaving 360
+    /// mode rendering a quarter-turned image.
+    func testHZOPT916B1NearFlatGravityIsNotUsedForTheRoll() {
+        // The exact gravity sample that moved the correction 64 degrees in one
+        // second on device while the phone was being laid down.
+        XCTAssertNil(
+            CoreMotionHorizonLockSource.rollRadians(gravityX: -0.266, gravityY: -0.083),
+            "a 0.28 projection is not a usable roll reference"
+        )
+        XCTAssertNil(
+            CoreMotionHorizonLockSource.rollRadians(gravityX: -0.010, gravityY: 0.017),
+            "a phone lying flat has no image-plane roll at all"
+        )
+        // A phone held at a normal shooting angle is still fully usable.
+        XCTAssertNotNil(
+            CoreMotionHorizonLockSource.rollRadians(gravityX: -0.30, gravityY: -0.95)
+        )
+        XCTAssertNotNil(
+            CoreMotionHorizonLockSource.rollRadians(gravityX: 0, gravityY: -1)
+        )
+        XCTAssertGreaterThanOrEqual(
+            HorizonLockRollEstimator.gravityProjectionThreshold,
+            0.3
+        )
+    }
+
+    /// A phone lying flat has no usable gravity roll, but it can still be spun
+    /// in the plane and that rotation is real, so the gyroscope must carry it.
+    /// It must not be allowed to carry it *indefinitely* though: a wrong
+    /// estimate held while the device stays flat can never be unwound, which is
+    /// exactly how 360 mode ended up frozen a quarter turn off.
+    func testHZOPT916B1GyroCarriesTheRollOnlyBrieflyWithoutGravity() {
+        var estimator = HorizonLockRollEstimator()
+        let flat = SIMD3<Double>(-0.010, 0.017, -1.0)
+        let twist = SIMD3<Double>(0, 0, 2.0)
+        var timestamp = 0.0
+        var rollAtTwoSeconds: Double?
+
+        for _ in 0...600 {
+            timestamp += 1.0 / 120
+            _ = estimator.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: flat,
+                rotationRate: twist
+            )
+            if rollAtTwoSeconds == nil, timestamp >= 2 {
+                rollAtTwoSeconds = estimator.rollRadians
+            }
+        }
+
+        // Free running for the whole five seconds would be ten radians.
+        XCTAssertLessThan(
+            abs(estimator.rollRadians),
+            HorizonLockRollEstimator.gravityFreeRunLimitSeconds * 2.0 + 0.1
+        )
+        // Past the bridge the roll is held, so it stops growing.
+        guard let rollAtTwoSeconds else {
+            XCTFail("missing two-second sample")
+            return
+        }
+        XCTAssertEqual(estimator.rollRadians, rollAtTwoSeconds, accuracy: 0.000_001)
+    }
+
+    /// The device scenario, replayed: a phone held at a normal angle is laid
+    /// flat while 360 lock is running.
+    ///
+    /// These are the logged gravity vectors around the failure. The device
+    /// reported 8.47 degrees of roll at a 0.627 projection, then 72.60 degrees
+    /// at a 0.278 projection, then nothing usable at all. The old estimator
+    /// followed the middle reading, the free-run carried it to 90.29 degrees,
+    /// and because the phone stayed flat it never unwound: the correction sat
+    /// at -90.29 degrees for the rest of the session and 360 mode rendered a
+    /// quarter-turned image. Nothing in the test suite asserted that an
+    /// excursion into the near-flat region has to come *back*.
+    func testHZOPT916B1LayingThePhoneFlatDoesNotWindTheRoll() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+        let step = 1.0 / 120
+
+        // Held at a normal shooting angle. `rollRadians(gravityX: -0.0924,
+        // gravityY: -0.6206)` is the logged 8.47 degree reference.
+        let held = SIMD3<Double>(-0.0924, -0.6206, -0.7790)
+        for _ in 0..<120 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: held,
+                rotationRate: nil
+            )
+        }
+        let settled = estimator.rollRadians
+        XCTAssertEqual(settled * 180 / .pi, 8.47, accuracy: 0.5)
+
+        // The single bad reading, taken while the phone was nearly flat.
+        timestamp += step
+        _ = estimator.update(
+            timestamp: timestamp,
+            quaternion: nil,
+            gravity: SIMD3<Double>(-0.2656, -0.0832, -0.9600),
+            rotationRate: nil
+        )
+        XCTAssertEqual(
+            estimator.lastGravityGate, .tooFlat,
+            "the 0.278 projection must be refused, not folded in"
+        )
+        XCTAssertLessThan(
+            abs(estimator.rollRadians - settled) * 180 / .pi, 1.0,
+            "a refused reading must not move the estimate"
+        )
+
+        // Then the phone lies flat for five seconds.
+        for _ in 0..<600 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: SIMD3<Double>(-0.016, 0.015, -1.0),
+                rotationRate: nil
+            )
+        }
+
+        XCTAssertEqual(estimator.lastGravityGate, .tooFlat)
+        XCTAssertEqual(
+            estimator.rollRadians, settled, accuracy: 0.000_001,
+            "the roll must hold the last trustworthy horizon while the phone is flat"
+        )
+    }
+
+    /// A gravity reading wildly inconsistent with the propagated roll is a
+    /// bad measurement, not drift. Following it is what moved the correction
+    /// 64 degrees in a single second on device.
+    func testHZOPT916B1DisagreeingGravityReadingIsRefused() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+        let step = 1.0 / 120
+
+        // Settle at a level 0 degrees, where gravity is fully usable.
+        let level = SIMD3<Double>(0, -0.98, -0.20)
+        for _ in 0..<120 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: level, rotationRate: nil
+            )
+        }
+        XCTAssertEqual(estimator.lastGravityGate, .accepted)
+
+        // A usable projection, but reporting 72 degrees of roll out of nowhere.
+        timestamp += step
+        _ = estimator.update(
+            timestamp: timestamp,
+            quaternion: nil,
+            gravity: SIMD3<Double>(-0.90, -0.29, -0.33),
+            rotationRate: nil
+        )
+        XCTAssertEqual(estimator.lastGravityGate, .disagreed)
+        XCTAssertLessThan(
+            abs(estimator.rollRadians) * 180 / .pi,
+            HorizonLockRollEstimator.gravityAgreementDegrees,
+            "the estimate must not jump to the bad reading"
+        )
+    }
+
+    /// The same continuity contract for the level mode: a cardinal change must
+    /// not restart the accumulated roll either.
+    func testHZOPT916A1LevelModeKeepsFramesAcrossOrientationChange() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 10 * .pi / 180))
+        let portrait = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(portrait.transform.rotationDegrees, -10, accuracy: 0.000_001)
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1.9, rollRadians: 10 * .pi / 180))
+        processor.setOrientation(baseRotationDegrees: 90, mirrored: false, effectiveHostTimestamp: 2)
+        let straddling = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 1.9, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(
+            straddling.transform.rotationDegrees,
+            portrait.transform.rotationDegrees,
+            accuracy: 0.000_001
+        )
+
+        source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: 100 * .pi / 180))
+        let landscape = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120, timestamp: CMTime(seconds: 2, preferredTimescale: 600)
+        )))
+        // The device rolled 90 degrees with the base, so the residual tilt is
+        // still 10 degrees and the correction does not step.
+        XCTAssertEqual(landscape.transform.rotationDegrees, -10, accuracy: 0.000_001)
     }
 
     func testHORIZ914C1FlatQuaternionContinuesAndGravityRejoinsSmoothly() throws {
@@ -652,7 +956,7 @@ final class HorizonLockTests: XCTestCase {
         assertCenterMarkerAndVisibleCorners(in: output)
     }
 
-    func testHORIZ914C2OrientationChangeRestartsFromMappedRoll() {
+    func testHORIZ914C2OrientationChangeKeepsTheSameHorizon() {
         let portrait = HorizonLockFrameOrientation(baseRotationDegrees: 0)
         let landscape = HorizonLockFrameOrientation(baseRotationDegrees: 90)
         var filter = HorizonLockAngleFilter(mode: .lock360)
@@ -667,9 +971,9 @@ final class HorizonLockTests: XCTestCase {
 
         // The capture connection re-orients the delivered frame at the same
         // moment as the cardinal change, so the mapped roll is unchanged and the
-        // correction must stay on the same horizon instead of carrying the old
-        // accumulation across the switch.
-        filter.reset(mode: .lock360)
+        // correction must stay on the same horizon. The filter is deliberately
+        // not restarted here: production never restarts it for a cardinal
+        // change, and the unchanged mapped roll already absorbs the switch.
         let second = filter.transform(
             rollRadians: landscape.opticalRollRadians(from: 110 * .pi / 180),
             timestamp: 1,

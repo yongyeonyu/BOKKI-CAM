@@ -1396,7 +1396,17 @@ final class CameraSensorDriver: NSObject,
                 "delivery_generation": String(deliveryGeneration)
             ])
         }
-        guard let pixelBuffer = makeOwnedPixelBuffer(from: sourceBuffer) else {
+        // AVFoundation recycles its delivery buffers, so a frame that outlives
+        // the callback has to be copied. Frames produced by the Horizon Lock
+        // renderer are different: they come from this app's own pool and are
+        // never handed back to AVFoundation, so retaining them is safe and
+        // avoids a full-resolution memcpy on the capture queue for every frame.
+        let pixelBuffer: CVPixelBuffer
+        if Self.isAppOwnedBuffer(sampleBuffer) {
+            pixelBuffer = sourceBuffer
+        } else if let owned = makeOwnedPixelBuffer(from: sourceBuffer) {
+            pixelBuffer = owned
+        } else {
             CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
                 "width": String(sourceWidth),
                 "height": String(sourceHeight),
@@ -1490,6 +1500,16 @@ final class CameraSensorDriver: NSObject,
         }
         latestDepthFrame = DepthFrame(pixelBuffer: normalized, timestamp: timestamp)
         lock.unlock()
+    }
+
+    /// True when the delivered sample buffer carries a pixel buffer that this
+    /// app allocated itself, so it can be retained instead of copied.
+    static func isAppOwnedBuffer(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        (CMGetAttachment(
+            sampleBuffer,
+            key: HorizonLockFrameProcessor.appOwnedBufferAttachmentKey as CFString,
+            attachmentModeOut: nil
+        ) as? Bool) == true
     }
 
     private static func depthNormalizationInterval(
@@ -2070,10 +2090,20 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var portraitLighting: PortraitLightingEffect = .natural
     private var portraitLightingIntensity: Double = 1
     private let lightingStatusLabel = UILabel()
+    /// The delivered colour profile and its resolved source colour space only
+    /// change with the buffer format, so both are resolved once per format.
+    /// Reading them costs three `CVBufferCopyAttachment` calls per frame.
+    private struct CachedColorSetup {
+        let signature: String
+        let profile: CameraVideoColorProfile
+        let sourceColorSpace: CGColorSpace?
+    }
+
     private var usesVideoColorProfile = true
     private var latestColorProfile = CameraVideoColorProfile.resolve(
         colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil
     )
+    private var cachedColorSetup: CachedColorSetup?
     private var latestDisplayColorPlan = CameraPreviewDisplayColorPlan(
         colorContract: .displayP3SDR,
         toneMapHDRInput: false,
@@ -2143,6 +2173,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         thermalState: .nominal,
         lowPowerMode: false
     )
+    /// Thermal state and low-power mode are polled at most twice a second
+    /// instead of on every delivered frame and every draw. Reading them is a
+    /// Darwin notification round trip, and the resolved cadence cannot change
+    /// faster than the policy refresh anyway.
+    private let cadenceLock = NSLock()
+    private var cadenceResolvedUptime: TimeInterval = 0
+    private static let cadenceRefreshInterval: TimeInterval = 0.5
     private var watchdogTimer: Timer?
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
@@ -2156,6 +2193,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         super.init(frame: frame)
         backgroundColor = .black
         metalView.backgroundColor = .black
+        metalView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         metalView.framebufferOnly = false
         // Core Image already encodes Display P3; an sRGB target would encode it again.
         metalView.colorPixelFormat = .bgra8Unorm
@@ -2270,11 +2308,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if colorProfileChanged {
             latestImage = nil
             latestValidDisplayImage = nil
+            cachedColorSetup = nil
         }
         if driverChanged {
             liveFrameGeneration &+= 1
             latestImage = nil
             latestValidDisplayImage = nil
+            cachedColorSetup = nil
             acceptedFrameCount = 0
             latestImageUptime = ProcessInfo.processInfo.systemUptime
             nextEligibleInputUptime = nil
@@ -2345,6 +2385,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.lock()
         sensorDriver = nil
         segmentationGeneration &+= 1
+        cachedColorSetup = nil
         latestImage = nil
         latestSegmentationSample = nil
         pendingSegmentationFrame = nil
@@ -2444,12 +2485,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         from sourceDriver: CameraSensorDriver,
         generation: UInt64
     ) {
-        let processInfo = ProcessInfo.processInfo
-        let cadence = CameraPreviewProcessingCadence.resolve(
-            thermalState: processInfo.thermalState,
-            lowPowerMode: processInfo.isLowPowerModeEnabled
-        )
-        let now = processInfo.systemUptime
+        let now = ProcessInfo.processInfo.systemUptime
+        let cadence = resolvedCadence(at: now)
         renderLock.lock()
         guard liveFrameGeneration == generation, sensorDriver === sourceDriver else {
             renderLock.unlock()
@@ -2480,16 +2517,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             segmentationInFlight = false
         }
         latestOrientation = frameOrientation
-        latestColorProfile = CameraVideoColorProfile.read(from: pixelBuffer)
+        let colorSetup = resolvedColorSetup(for: pixelBuffer)
+        latestColorProfile = colorSetup.profile
         let colorPlan = CameraPreviewDisplayColorPlan.resolve(
-            profile: latestColorProfile,
+            profile: colorSetup.profile,
             usesVideoColorProfile: usesVideoColorProfile,
             supportsExtendedDynamicRangeContent: displaySupportsExtendedDynamicRangeContent
         )
         latestDisplayColorPlan = colorPlan
         let previewImage = CameraPreviewDisplayColorPlan.previewImage(
             from: pixelBuffer,
-            profile: latestColorProfile,
+            sourceColorSpace: colorSetup.sourceColorSpace,
             toneMapHDRInput: colorPlan.toneMapHDRInput
         )
         latestImage = previewImage
@@ -2610,10 +2648,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             metalLayer?.colorspace = renderColorSpace
             metalLayer?.wantsExtendedDynamicRangeContent = isHDR
         }
-        let cadence = CameraPreviewProcessingCadence.resolve(
-            thermalState: ProcessInfo.processInfo.thermalState,
-            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
-        )
+        let cadence = resolvedCadence(at: ProcessInfo.processInfo.systemUptime)
         let drawableSize = cadence.drawableSize(bounds: view.bounds.size, scale: view.contentScaleFactor)
         if view.drawableSize != drawableSize { view.drawableSize = drawableSize }
         let drawable = view.currentDrawable
@@ -2712,9 +2747,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             translationX: destination.midX - scaled.extent.midX,
             y: destination.midY - scaled.extent.midY
         ))
-        let letterboxed = translated.composited(
-            over: CIImage(color: .black).cropped(to: destination)
-        )
+        // Aspect fill already covers the whole drawable, so compositing over a
+        // full-screen black image only added a second full-resolution pass.
+        // Aspect fit still needs the letterbox.
+        let letterboxed = translated.extent.insetBy(dx: -0.5, dy: -0.5).contains(destination)
+            ? translated
+            : translated.composited(over: CIImage(color: .black).cropped(to: destination))
         let encodeStartUptime = ProcessInfo.processInfo.systemUptime
         context.render(
             letterboxed,
@@ -2736,6 +2774,45 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         commandBuffer.commit()
         recordHeartbeatIfNeeded()
+    }
+
+    /// Must be called with `renderLock` held: the cache is written from the
+    /// capture queue and cleared from the main thread when the driver or the
+    /// colour basis changes.
+    private func resolvedColorSetup(for pixelBuffer: CVPixelBuffer) -> CachedColorSetup {
+        let signature = "\(CVPixelBufferGetWidth(pixelBuffer))"
+            + "x\(CVPixelBufferGetHeight(pixelBuffer))"
+            + ":\(CVPixelBufferGetPixelFormatType(pixelBuffer))"
+        if let cachedColorSetup, cachedColorSetup.signature == signature {
+            return cachedColorSetup
+        }
+        let profile = CameraVideoColorProfile.read(from: pixelBuffer)
+        let setup = CachedColorSetup(
+            signature: signature,
+            profile: profile,
+            sourceColorSpace: CameraVideoColorProfile.sourceColorSpace(
+                for: pixelBuffer,
+                profile: profile
+            )
+        )
+        cachedColorSetup = setup
+        return setup
+    }
+
+    private func resolvedCadence(at uptime: TimeInterval) -> CameraPreviewProcessingCadence {
+        cadenceLock.lock()
+        if uptime - cadenceResolvedUptime < Self.cadenceRefreshInterval {
+            let cached = processingCadence
+            cadenceLock.unlock()
+            return cached
+        }
+        cadenceResolvedUptime = uptime
+        cadenceLock.unlock()
+        let processInfo = ProcessInfo.processInfo
+        return CameraPreviewProcessingCadence.resolve(
+            thermalState: processInfo.thermalState,
+            lowPowerMode: processInfo.isLowPowerModeEnabled
+        )
     }
 
     private func scheduleSegmentation(

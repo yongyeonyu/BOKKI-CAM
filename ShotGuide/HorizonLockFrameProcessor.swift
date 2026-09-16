@@ -35,6 +35,13 @@ enum HorizonLockProcessingError: LocalizedError {
 /// returned frame is passed unchanged to both the preview sink and recorder,
 /// which makes their transform and timestamp identical.
 final class HorizonLockFrameProcessor: @unchecked Sendable {
+    /// Marks a delivered sample buffer whose pixel buffer is already owned by
+    /// this app (allocated from the horizon render pool) instead of coming from
+    /// AVFoundation's recyclable pool. Downstream preview consumers can then
+    /// retain it directly and skip a full-resolution defensive copy.
+    static let appOwnedBufferAttachmentKey =
+        "com.taption.shotguide.horizonlock.appOwnedBuffer"
+
     /// One GPU context per process. The horizon render is a single affine
     /// sample per frame, so rebuilding the context per capture session only
     /// throws away compiled GPU state.
@@ -55,7 +62,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         var nilSourceFailed = 0
         var nilInvalidFrame = 0
         var nilMotionStale = 0
-        var nilOrientationGate = 0
+        var orientationHeldFrames = 0
         var nilRenderFailed = 0
         var renderSeconds: [Double] = []
         var allocationSeconds = 0.0
@@ -80,14 +87,25 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var readinessObserver: (@Sendable (HorizonLockMotionReadiness) -> Void)?
     private var lastTransform: HorizonLockTransform?
     private var orientation = HorizonLockFrameOrientation()
+    /// The mapping that was in effect before the most recent cardinal change.
+    /// Frames captured before the boundary keep using it instead of being
+    /// dropped, so a portrait/landscape transition never freezes the preview
+    /// or withholds a frame from the writer.
+    private var previousOrientation: HorizonLockFrameOrientation?
     private var latestSensorCardinalDegrees: Double?
     private var latestMotionSample: HorizonLockMotionSample?
+    /// The image-plane roll actually fed to the angle filter for the most recent
+    /// rendered frame, in degrees. Recorded next to the filter's accumulated
+    /// turn so a divergence between the two is visible in the diagnostics.
+    private var lastMeasuredRollDegrees: Double?
     private var orientationEffectiveHostTimestamp: Double?
     private var motionReferenceEffectiveHostTimestamp: Double?
     private var staleMotionStartHostTimestamp: Double?
     private var pipeline = PipelineWindow()
     private var pipelineWindowStart: Double?
     private var lastOutputPixelFormat: OSType = 0
+    private var propagatedAttachments: [String: Any]?
+    private var propagatedAttachmentsSignature: String?
     private static let maximumMotionExtrapolationSeconds = 0.25
     private static let motionInterruptionGraceSeconds = 0.5
     private static let renderTimingRingCapacity = 256
@@ -146,7 +164,16 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         mirrored: Bool,
         effectiveHostTimestamp: Double? = nil
     ) {
-        let rebased = motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
+        // A full-turn correction is orientation agnostic. The base rotation is
+        // still recorded because the capture connection re-orients the
+        // delivered buffer at the same moment and the mapping has to cancel it,
+        // but nothing else may depend on the cardinal direction: no motion
+        // rebase, no history trim, no frame gate, and above all no restart of
+        // the angle accumulator.
+        let usesReference = mode.usesOrientationReference
+        let rebased = usesReference
+            ? motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
+            : false
         let updated = HorizonLockFrameOrientation(
             baseRotationDegrees: baseRotationDegrees,
             isMirrored: mirrored
@@ -159,22 +186,23 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 // correction while waiting for fresh samples.
                 let boundary = effectiveHostTimestamp ?? ProcessInfo.processInfo.systemUptime
                 timeline.trim(before: boundary)
-                filter.reset(mode: mode)
                 motionReferenceEffectiveHostTimestamp = boundary
             }
             let previous = orientation
             guard orientation != updated else { return nil }
-            // Restart the accumulator from the newly mapped roll. The delivered
-            // frame is re-oriented by the capture connection at the same moment,
-            // so the emitted angle must equal the negative mapped roll in the
-            // new cardinal frame. Keeping the old accumulation would carry a
-            // stale reference across the change.
-            filter.reset(mode: mode)
+            // Do not restart the angle filter. `HorizonLockAngleFilter` adds
+            // the shortest delta of the mapped roll, so a base change is
+            // already one continuous step and the emitted correction shifts by
+            // exactly the amount the capture connection rotated the buffer.
+            // Restarting re-seeded the accumulator from the wrapped roll and
+            // jumped the image by up to a whole turn on every portrait to
+            // landscape transition.
+            previousOrientation = previous
             orientation = updated
             orientationEffectiveHostTimestamp = effectiveHostTimestamp
-            let deltaDegrees = Self.shortestAngle(
+            let deltaDegrees = Self.shortestDegrees(
                 updated.baseRotationDegrees - previous.baseRotationDegrees
-            ) * 180 / .pi
+            )
             return (previous.baseRotationDegrees, deltaDegrees)
         }
         guard let change else { return }
@@ -183,6 +211,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             "new_base_degrees": String(updated.baseRotationDegrees),
             "base_delta_degrees": String(change.delta),
             "mirrored": String(updated.isMirrored),
+            "uses_orientation_reference": String(usesReference),
+            "filter_restarted": "false",
             "motion_rebased": String(rebased),
             "effective_host_timestamp": effectiveHostTimestamp.map { String($0) } ?? "none"
         ])
@@ -205,10 +235,15 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             lastTransform = nil
             latestSensorCardinalDegrees = nil
             latestMotionSample = nil
+            lastMeasuredRollDegrees = nil
             motionReferenceEffectiveHostTimestamp = nil
             staleMotionStartHostTimestamp = nil
+            previousOrientation = nil
+            orientationEffectiveHostTimestamp = nil
             formatDescription = nil
             formatDescriptionSignature = nil
+            propagatedAttachments = nil
+            propagatedAttachmentsSignature = nil
             pipeline = PipelineWindow()
             pipelineWindowStart = nil
             started = true
@@ -359,10 +394,17 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         }
 
         lock.lock()
-        if let boundary = orientationEffectiveHostTimestamp, frameHostTimestamp < boundary {
-            lock.unlock()
-            lock.withLock { pipeline.nilOrientationGate += 1 }
-            return nil
+        // Frames captured before a cardinal boundary were already re-oriented
+        // by the capture connection with the previous mapping, so they keep
+        // using it. Dropping them froze the preview and starved the writer.
+        let mapping: HorizonLockFrameOrientation
+        if let boundary = orientationEffectiveHostTimestamp,
+           frameHostTimestamp < boundary,
+           let previousOrientation {
+            mapping = previousOrientation
+            pipeline.orientationHeldFrames += 1
+        } else {
+            mapping = orientation
         }
         let rawTransform: HorizonLockTransform
         if let heldRotationDegrees, let heldCropScale {
@@ -377,8 +419,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
         } else {
             // `measuredRoll` is non-nil whenever no held correction was built.
+            let mappedRollRadians = mapping.opticalRollRadians(from: measuredRoll ?? 0)
+            lastMeasuredRollDegrees = mappedRollRadians * 180 / .pi
             rawTransform = filter.transform(
-                rollRadians: orientation.opticalRollRadians(from: measuredRoll ?? 0),
+                rollRadians: mappedRollRadians,
                 timestamp: frameHostTimestamp,
                 width: width,
                 height: height
@@ -452,6 +496,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "gravity": gravityText,
                 "rotation_degrees": String(transform.rotationDegrees),
                 "correction_delta_degrees": String(correctionDeltaDegrees),
+                "measured_roll_degrees": lastMeasuredRollDegrees.map { String($0) } ?? "none",
+                "accumulated_roll_degrees": String(filter.accumulatedRollDegrees),
+                "gravity_gate": motionSource.gravityGateDiagnostics,
                 "base_degrees": String(orientation.baseRotationDegrees),
                 "sensor_cardinal": latestSensorCardinalDegrees.map { String($0) } ?? "unresolved",
                 "output": "\(dimensions.width)x\(dimensions.height)",
@@ -471,7 +518,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "nil_source_failed": String(window.nilSourceFailed),
                 "nil_invalid_frame": String(window.nilInvalidFrame),
                 "nil_motion_stale": String(window.nilMotionStale),
-                "nil_orientation_gate": String(window.nilOrientationGate),
+                "orientation_held_frames": String(window.orientationHeldFrames),
                 "nil_render_failed": String(window.nilRenderFailed),
                 "p50_render_ms": String(Self.percentile(sortedRenderSeconds, 0.5) * 1000),
                 "p95_render_ms": String(Self.percentile(sortedRenderSeconds, 0.95) * 1000),
@@ -533,7 +580,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let renderStart = ProcessInfo.processInfo.systemUptime
         context.render(image, to: destination, bounds: extent, colorSpace: colorSpace)
         let ciRenderSeconds = ProcessInfo.processInfo.systemUptime - renderStart
-        copyPropagatedAttachments(from: source, to: destination)
+        copyPropagatedAttachments(
+            from: source,
+            to: destination,
+            signature: "\(CVPixelBufferGetWidth(source))x\(CVPixelBufferGetHeight(source)):\(pixelFormat)"
+        )
         lock.withLock {
             pipeline.allocationSeconds += allocationSeconds
             pipeline.ciRenderSeconds += ciRenderSeconds
@@ -704,7 +755,15 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             formatDescription: format,
             sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer
-        ) == noErr else { return nil }
+        ) == noErr, let sampleBuffer else { return nil }
+        // The pixel buffer came from this processor's own pool, so preview
+        // consumers may retain it instead of copying it.
+        CMSetAttachment(
+            sampleBuffer,
+            key: Self.appOwnedBufferAttachmentKey as CFString,
+            value: kCFBooleanTrue,
+            attachmentMode: kCMAttachmentMode_ShouldPropagate
+        )
         lock.withLock {
             pipeline.formatSeconds += formatSeconds
             pipeline.sampleBufferSeconds += ProcessInfo.processInfo.systemUptime - sampleBufferStart
@@ -723,9 +782,21 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         shortestAngle(degrees * .pi / 180) * 180 / .pi
     }
 
-    private func copyPropagatedAttachments(from source: CVPixelBuffer, to destination: CVPixelBuffer) {
-        guard let attachments = CVBufferCopyAttachments(source, .shouldPropagate)
-            as? [String: Any] else { return }
+    /// Colour and geometry attachments are constant for a whole capture format,
+    /// so the propagatable set is read once per format instead of allocating a
+    /// fresh dictionary on every frame. Geometry keys stay excluded because the
+    /// rendered raster is a different size than the source.
+    private func copyPropagatedAttachments(
+        from source: CVPixelBuffer,
+        to destination: CVPixelBuffer,
+        signature: String
+    ) {
+        if propagatedAttachmentsSignature != signature {
+            propagatedAttachments = CVBufferCopyAttachments(source, .shouldPropagate)
+                as? [String: Any]
+            propagatedAttachmentsSignature = signature
+        }
+        guard let attachments = propagatedAttachments else { return }
         for (key, value) in attachments {
             if key == kCVImageBufferCleanApertureKey as String
                 || key == kCVImageBufferPreferredCleanApertureKey as String

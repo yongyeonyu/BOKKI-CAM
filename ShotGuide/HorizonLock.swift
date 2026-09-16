@@ -19,6 +19,23 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
 
     var isEnabled: Bool { self != .off }
 
+    /// Whether the correction may be re-referenced to the cardinal screen
+    /// orientation.
+    ///
+    /// Level mode corrects a small residual tilt around the orientation the
+    /// capture connection is currently rendering, so it needs the cardinal
+    /// reference. A full-turn correction must stay orientation agnostic: the
+    /// device roll is one continuous signal and the delivered frame must look
+    /// the same whether the phone is held in portrait or landscape, so no
+    /// reference rebase, history trim, or frame gate may depend on it.
+    var usesOrientationReference: Bool {
+        switch self {
+        case .off: false
+        case .level15: true
+        case .lock360: false
+        }
+    }
+
     var maximumCorrectionDegrees: Double {
         switch self {
         case .off: 0
@@ -206,10 +223,36 @@ protocol HorizonLockMotionSource: AnyObject {
     ) -> HorizonLockMotionReadiness
     func stop()
     @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool
+    /// One line describing the most recent gravity gate decision.
+    ///
+    /// 360 mode's on-device failure was a *single* accepted reading taken while
+    /// the phone was almost flat: `atan2(-gx, -gy)` reported 72.6 degrees of
+    /// roll when the true roll was 8.5, the estimate followed it, and because
+    /// the device stayed flat nothing ever unwound it. Whether the gate accepts
+    /// or refuses a reading is therefore the difference between "360 lock
+    /// holds" and "360 lock silently freezes a quarter turn off", so the
+    /// verdict has to be readable on device instead of inferred from a frozen
+    /// image.
+    var gravityGateDiagnostics: String { get }
 }
 
 extension HorizonLockMotionSource {
     @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool { false }
+    var gravityGateDiagnostics: String { "n/a" }
+}
+
+/// Why the roll estimator did or did not take a gravity reading.
+enum HorizonLockGravityGate: String, Sendable {
+    /// The reading agreed with the propagated roll and was applied.
+    case accepted
+    /// The reading disagreed by more than `gravityAgreementDegrees`; ignored.
+    case disagreed
+    /// Too close to flat for `atan2(-gx, -gy)` to carry any roll information.
+    case tooFlat
+    /// No usable gravity vector at all.
+    case unavailable
+    /// Applied through the post-outage blend rather than as a correction.
+    case rejoin
 }
 
 /// Maps device gravity roll to the optical image plane using the physical
@@ -257,6 +300,14 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
 
     var readiness: HorizonLockMotionReadiness {
         lock.withLock { motionReadiness }
+    }
+
+    var gravityGateDiagnostics: String {
+        lock.withLock {
+            let roll = estimator.lastGravityRollDegrees.map { String($0) } ?? "none"
+            let outage = String(estimator.gravityOutageSeconds)
+            return "gate=\(estimator.lastGravityGate.rawValue);roll_deg=\(roll);outage_s=\(outage)"
+        }
     }
 
     /// The screen supplies a reference only until gravity establishes one.
@@ -476,11 +527,33 @@ struct HorizonLockSensorCardinalEstimator: Sendable {
 }
 
 struct HorizonLockRollEstimator: Sendable {
-    static let gravityProjectionThreshold = 0.1
+    /// Minimum gravity projection onto the screen plane for the roll to be
+    /// derived from gravity at all.
+    ///
+    /// `atan2(-gx, -gy)` has no x/y component to work with as the device
+    /// approaches flat, so its noise is amplified by roughly `1 / |g_xy|`. At
+    /// the old value of 0.1 a reading was accepted when the projection was a
+    /// tenth of gravity and the roll error could exceed five degrees; laying a
+    /// phone down then ramped the derived roll by tens of degrees and left 360
+    /// mode rendering a quarter-turned image. 0.35 keeps the error near two
+    /// degrees and only excludes the last twenty degrees before flat, which is
+    /// well outside normal shooting.
+    static let gravityProjectionThreshold = 0.35
     static let gravityRejoinDurationSeconds = 0.2
+    /// Largest disagreement between the propagated roll and a gravity reading
+    /// that is still treated as drift rather than as an untrustworthy reading.
+    static let gravityAgreementDegrees = 25.0
+    /// How long the gyroscope may carry the roll when gravity cannot supply it.
+    static let gravityFreeRunLimitSeconds = 1.0
 
     private(set) var rollRadians: Double
     private(set) var sensorCardinalDegrees: Double?
+
+    /// Diagnostics for the most recent gravity reading. `lastGravityRollDegrees`
+    /// is the reading itself in degrees, nil when none was available;
+    /// `lastGravityGate` says whether it was allowed to move the estimate.
+    private(set) var lastGravityRollDegrees: Double?
+    private(set) var lastGravityGate: HorizonLockGravityGate = .unavailable
 
     private var fallbackRollRadians: Double
     private var previousQuaternion: simd_quatd?
@@ -491,6 +564,9 @@ struct HorizonLockRollEstimator: Sendable {
     private var gravityRejoinElapsed = 0.0
     private var isRejoiningGravity = false
     private var rejoinPredictedRollRadians = 0.0
+    /// How long gravity has been unable to supply the roll. Read by the
+    /// diagnostics so a sustained outage is visible on device.
+    private(set) var gravityOutageSeconds = 0.0
     private var cardinalEstimator = HorizonLockSensorCardinalEstimator()
 
     init(fallbackRollRadians: Double? = nil) {
@@ -503,6 +579,8 @@ struct HorizonLockRollEstimator: Sendable {
     mutating func reset() {
         rollRadians = fallbackRollRadians
         sensorCardinalDegrees = nil
+        lastGravityRollDegrees = nil
+        lastGravityGate = .unavailable
         previousQuaternion = nil
         previousTimestamp = nil
         hasSample = false
@@ -511,6 +589,7 @@ struct HorizonLockRollEstimator: Sendable {
         gravityRejoinElapsed = 0
         isRejoiningGravity = false
         rejoinPredictedRollRadians = rollRadians
+        gravityOutageSeconds = 0
         cardinalEstimator.reset()
     }
 
@@ -567,12 +646,15 @@ struct HorizonLockRollEstimator: Sendable {
 
         if let gravityRoll {
             hasGravityReference = true
+            lastGravityRollDegrees = gravityRoll * 180 / .pi
+            lastGravityGate = .accepted
             if gravityWasUnavailable {
                 isRejoiningGravity = true
                 gravityRejoinElapsed = 0
                 rejoinPredictedRollRadians = rollRadians
             }
             if isRejoiningGravity {
+                lastGravityGate = .rejoin
                 if let deltaRoll {
                     rejoinPredictedRollRadians += deltaRoll
                 }
@@ -591,13 +673,48 @@ struct HorizonLockRollEstimator: Sendable {
                     isRejoiningGravity = false
                 }
             } else {
-                rollRadians += Self.shortestAngle(gravityRoll - rollRadians)
+                // A gravity reading may only move the estimate when it agrees
+                // with what the gyroscope already says. Near flat the roll
+                // projection is ill-conditioned: `atan2(-gx, -gy)` swings tens
+                // of degrees on ordinary sensor noise, and the phone's roll
+                // about the optical axis is barely represented at all. On device
+                // one such reading moved the correction 64 degrees in a single
+                // frame while the phone was being laid down, and 360 mode then
+                // rendered a quarter-turned image.
+                //
+                // No escape hatch is needed for a drifting gyroscope: the
+                // free-run limit below bounds how far it can ever get, and a
+                // real roll change cannot exceed this bound between samples
+                // (25 degrees per sample at 120 Hz is 3000 degrees per second).
+                let disagreement = Self.shortestAngle(gravityRoll - rollRadians)
+                if abs(disagreement) <= Self.gravityAgreementDegrees * .pi / 180 {
+                    rollRadians += disagreement
+                } else {
+                    lastGravityGate = .disagreed
+                }
             }
             gravityWasUnavailable = false
+            gravityOutageSeconds = 0
         } else {
-            if let deltaRoll {
+            // Gravity cannot supply the roll. A short outage is best bridged
+            // with the gyroscope, so a real turn is not lost. This is
+            // deliberate: a phone lying flat that is spun in the plane is
+            // genuinely rotating, the gyroscope measures exactly that rotation,
+            // and the horizon must keep tracking it so the image is right when
+            // the phone is tilted back up.
+            //
+            // A sustained outage is different. On device, laying a phone down
+            // let a single bad gravity reading wind the roll to 90 degrees, and
+            // because the device then stayed flat there was no further input to
+            // unwind it, so 360 mode rendered a quarter-turned image for the
+            // rest of the session. Stop carrying the twist past the bridge so a
+            // wrong estimate can never be held indefinitely.
+            gravityOutageSeconds += deltaTime
+            if gravityOutageSeconds <= Self.gravityFreeRunLimitSeconds, let deltaRoll {
                 rollRadians += deltaRoll
             }
+            lastGravityRollDegrees = nil
+            lastGravityGate = hypot(gravity.x, gravity.y).isFinite ? .tooFlat : .unavailable
             gravityWasUnavailable = true
             isRejoiningGravity = false
             gravityRejoinElapsed = 0
@@ -813,6 +930,16 @@ struct HorizonLockAngleFilter {
         self.mode = mode
     }
 
+    /// The accumulated turn actually used for the correction, in degrees. The
+    /// per-frame diagnostics record this so a divergence from the measured roll
+    /// is visible on device instead of only in the rendered image.
+    var accumulatedRollDegrees: Double { unwrappedRoll * 180 / .pi }
+
+    /// Only used when a session (re)starts. Never call this for a cardinal
+    /// orientation change: `transform` accumulates the shortest roll delta, so
+    /// a base-rotation change is already absorbed as a single continuous step.
+    /// Restarting here would re-seed `unwrappedRoll` from the wrapped roll and
+    /// jump the correction by a whole turn.
     mutating func reset(mode: HorizonLockMode? = nil) {
         if let mode { self.mode = mode }
         previousRoll = nil

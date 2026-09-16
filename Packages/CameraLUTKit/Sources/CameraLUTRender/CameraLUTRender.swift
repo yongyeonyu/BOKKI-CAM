@@ -49,6 +49,23 @@ public struct CameraPreparedLUTCube: Equatable, Sendable {
 public final class CameraLUTRenderer: @unchecked Sendable {
     public static let shared = CameraLUTRenderer()
 
+    /// The colour space a bundled `.cube` look is authored in.
+    ///
+    /// Display-referred cube files declare `DOMAIN_MIN 0 0 0` and
+    /// `DOMAIN_MAX 1 1 1` over Rec.709/sRGB display encoding. `CIColorCubeWithColorSpace`
+    /// converts the input image into the cube's domain, applies the cube, and
+    /// converts the result back, so this domain has to be the space the cube was
+    /// authored in — not the pipeline's working space.
+    ///
+    /// Feeding it Display P3 made the conversion hand the cube P3-encoded
+    /// coordinates, which are numerically compressed for saturated colours
+    /// (Rec.709 green 0.46/0.98/0.30 arrives as 0.46/0.98/0.30 in sRGB but as
+    /// 0.19/0.98/0.31 in P3). The look was therefore evaluated further down its
+    /// curve than intended and rendered visibly darker and more saturated than
+    /// the same cube applied on Rec.709 coordinates.
+    public static let cubeInputColorSpace: CGColorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     private let context: CIContext
     private let cacheLock = NSLock()
     private var preparedCubes: [UInt64: CameraPreparedLUTCube] = [:]
@@ -107,10 +124,10 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         filter.setValue(source, forKey: kCIInputImageKey)
         filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
         filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
-        filter.setValue(
-            try colorSpace(for: colorContract.working),
-            forKey: "inputColorSpace"
-        )
+        // The cube domain is a property of the look, not of the pipeline. Using
+        // `colorContract.working` here applied Rec.709-authored cubes on
+        // Display P3 coordinates and darkened/saturated the rendered image.
+        filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
         guard var output = filter.outputImage else {
             throw CameraLUTRenderError.outputUnavailable
         }
