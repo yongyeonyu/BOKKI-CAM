@@ -1276,3 +1276,14 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 배포 앱 소스는 `main 8287fbe87eea0c5657a2ac870af45b3919519ee0`. 앱·확장·Watch build 를 `90917`로 동기화했고 `build/ShotGuide-90917.xcarchive` 로 archive, codesign/export/upload 모두 성공했다(IPA 30,934,293 bytes).
 - App Store Connect build `45d5f921-14cc-4af5-9729-d951f9eedb68`: `VALID`. `ShotGuide Internal`(`6a07ae25-4122-4f8d-b215-16874a39683b`) association POST 204, 그룹 내 **90개 빌드** 확인.
 - 미해결 반입: P1-F(`CameraOrientationResolution` 복사 중 `swift_retain` 크래시 — 선행 결함), P1-B/P1-E, 6-2(4K60 + HDR 정책 결정 대기). 실기기 6-1 검증은 iPhone `00008120-00092C3E14F0201E` 가 `unavailable` 로 미실시.
+
+## VIDREL916B — 90917 회귀(Horizon Lock 녹화 불가) 수정 및 TestFlight 90918 내부 배포
+
+- **90917 회귀**: capture epoch(`epochSourceSeconds = createdAtHostSeconds`)이 모든 레코더가 호스트클럭 타임스탬프를 받는다고 가정했다. `videoClock` 없이 생성된 레코더는 `hostVideoSeconds` 가 raw PTS 초를 그대로 반환하므로 `outputSeconds = source - epoch` 가 음수가 되어 **전 프레임이 프리롤로 폐기**되고 `finish()` 가 `missingVideo` 로 실패했다.
+- `HorizonLockRecorder` 가 정확히 이 케이스다 — `videoClock` 을 넘기지 않고 프레임을 `CMTime(seconds: max(0, outputSeconds))` 로 **0부터 시작하는 로컬 타임라인**으로 재타이밍한다. 따라서 **90917 에서 Horizon Lock 녹화는 전면 실패**한다.
+- 함께 수정: `audioOriginOutputSeconds` 를 `sourceSeconds - epochSourceSeconds` 로 바꿨던 것도 시간축 혼용을 유발했다. `videoClock == nil` 이면 원래대로 `max(0, lastScheduledVideoPTS ?? 0)` 로 비디오 타임라인에 리베이스한다.
+- 두 수정 모두 **`videoClock == nil` 일 때만** 원래 동작으로 복귀한다. 프로덕션 4K60 경로는 `videoClock: session.synchronizationClock` 을 넘기므로 6-1 의 epoch·호스트클럭 정렬이 그대로 유지되며 **영향 없다**.
+- 검증: `EnhancedMicrophoneRecorderTests` 6/9 실패 → 수정 후 대상 2건 개별 실행 **모두 PASS**.
+- **P1-F 철회**: `CameraOrientationResolution` 메모리 손상으로 보고했던 결함은 존재하지 않는다. `xcodebuild test` 에 `-plugin-path` 를 누락해 **빌드가 실패(테스트 미실행)** 한 것이었다. 플래그를 넣고 실행하니 `testLUTPreviewUsesCaptureAngleWhenVideoDataHasNoPreviewLayer` 는 **0.017초에 통과**. 손상된 바이너리가 `0x3f800008`(float 1.0)·`-2.3e+77` 같은 메모리 손상 징후를 재현한 것이다. 단위 전체는 **344 통과 / 6 실패**(6건 전부 위 회귀).
+- 배포 앱 소스는 `main 1cafa93`. 앱·확장·Watch build 를 `90918`로 동기화했고 `build/ShotGuide-90918.xcarchive` 로 archive, export/upload 모두 성공(IPA 30,935,219 bytes).
+- App Store Connect build `fdda2492-fd46-4395-a915-9ad58ac42399`: `VALID`. `ShotGuide Internal` association POST 204, 그룹 내 **91개 빌드** 확인. **90917 은 Horizon Lock 회귀가 있으므로 테스트에 사용하지 말 것.**
