@@ -1483,6 +1483,9 @@ final class CameraCaptureController: ObservableObject {
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
         modeVideoFormatMemory = Self.loadModeVideoFormatMemory()
+        // Applied after `loadSettings` because it collapses an automatic
+        // resolution to 1080p, which is not the device maximum.
+        settings.applyLaunchDefaults { capability.supports($0) }
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
@@ -1590,9 +1593,10 @@ final class CameraCaptureController: ObservableObject {
         if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
             selectedMultiPhotoRoles = rearRoles
         }
-        selectedLUTIdentifier = soakProfile == nil
-            ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
-            : "identity"
+        // Every launch starts on the Apple default look. "identity" is that
+        // look: no cube is applied and the frame keeps the camera's own
+        // rendering. The persisted choice is deliberately not restored.
+        selectedLUTIdentifier = "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         if Self.shouldPersistCapturePreferences(arguments: launchArguments) {
             var migrated = RegionalLUTPreference()

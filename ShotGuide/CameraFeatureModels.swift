@@ -1684,6 +1684,35 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var outputStoragePolicy: CaptureOutputStoragePolicy
     var savePerRouteWAV: Bool
 
+    /// Launch defaults for the shipping app.
+    ///
+    /// Every launch starts at the best quality the device can actually deliver,
+    /// the Apple default look, and multi-camera video. Persisted preferences
+    /// for those three are deliberately ignored.
+    ///
+    /// `videoResolution` stays `.automatic` and `frameRate` stays `0` on
+    /// purpose: those are the sentinels `CameraCaptureService` expands to the
+    /// highest pixel-count format and the highest rate that format exposes,
+    /// which is the device maximum. `loadSettings` collapses `.automatic` to
+    /// 1080p, so the sentinels have to be re-applied after it has run.
+    mutating func applyLaunchDefaults(
+        preferredMode: CameraMode = .dualCapture,
+        isModeSupported: (CameraMode) -> Bool = { _ in true }
+    ) {
+        if isModeSupported(preferredMode) {
+            mode = preferredMode
+        }
+        videoResolution = .automatic
+        frameRate = 0
+        dualFrontVideoResolution = .automatic
+        dualFrontFrameRate = 0
+        dualBackVideoResolution = .automatic
+        dualBackFrameRate = 0
+        videoPerformancePolicy = .resolutionAndFrameRatePriority
+        videoEncodingQuality = .high
+        enforceAudioPolicy()
+    }
+
     static let `default` = ShotGuideCaptureSettings(
         mode: .photo,
         position: .back,

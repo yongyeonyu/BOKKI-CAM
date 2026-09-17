@@ -4972,6 +4972,51 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CaptureVideoResolution(width: 1_440, height: 1_080).meetsMinimumVideoResolution)
     }
 
+    // MARK: - Launch defaults
+
+    func testLaunchDefaultsForceMultiVideoMode() {
+        var settings = ShotGuideCaptureSettings.default
+        XCTAssertEqual(settings.mode, .photo)
+        settings.applyLaunchDefaults { _ in true }
+        XCTAssertEqual(settings.mode, .dualCapture)
+    }
+
+    func testLaunchDefaultsKeepTheStoredModeWhenPreferredModeIsUnsupported() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.applyLaunchDefaults { $0 != .dualCapture }
+        XCTAssertEqual(settings.mode, .video, "an unsupported launch mode must not be forced")
+    }
+
+    func testLaunchDefaultsUseTheAutomaticQualitySentinels() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoResolution = .hd720
+        settings.frameRate = 24
+        settings.dualFrontVideoResolution = .hd720
+        settings.dualFrontFrameRate = 24
+        settings.dualBackVideoResolution = .hd720
+        settings.dualBackFrameRate = 24
+        settings.applyLaunchDefaults { _ in true }
+
+        // The sentinels are what the capture service expands to the highest
+        // format the device exposes. A concrete preset would cap the quality.
+        XCTAssertTrue(settings.videoResolution.isAutomatic)
+        XCTAssertEqual(settings.frameRate, 0)
+        XCTAssertTrue(settings.dualFrontVideoResolution.isAutomatic)
+        XCTAssertEqual(settings.dualFrontFrameRate, 0)
+        XCTAssertTrue(settings.dualBackVideoResolution.isAutomatic)
+        XCTAssertEqual(settings.dualBackFrameRate, 0)
+    }
+
+    func testLaunchDefaultsRaiseTheEncodingFloor() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoPerformancePolicy = .manual
+        settings.videoEncodingQuality = .economy
+        settings.applyLaunchDefaults { _ in true }
+        XCTAssertEqual(settings.videoPerformancePolicy, .resolutionAndFrameRatePriority)
+        XCTAssertEqual(settings.videoEncodingQuality, .high)
+    }
+
     func testRawValueRoundTripsForEverySupportedPreset() {
         for preset in [
             CaptureVideoResolution.automatic,
