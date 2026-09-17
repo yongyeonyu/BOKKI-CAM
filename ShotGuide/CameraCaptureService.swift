@@ -215,13 +215,19 @@ actor CameraCaptureService {
             NotificationCenter.default.removeObserver(photoLibraryActivationObserver)
         }
         photoCaptureTimeoutTask?.cancel()
+        // Nil each continuation right after resuming: a CheckedContinuation
+        // resumed twice traps, and reset() already clears them this way.
         photoContinuation?.resume(throwing: CaptureError.cancelled)
+        photoContinuation = nil
         focusTimeoutTask?.cancel()
         focusContinuation?.resume(throwing: CaptureError.cancelled)
+        focusContinuation = nil
         movieStartTimeoutTask?.cancel()
         movieStartContinuation?.resume(throwing: CaptureError.cancelled)
+        movieStartContinuation = nil
         movieStopTimeoutTask?.cancel()
         movieContinuation?.resume(throwing: CaptureError.cancelled)
+        movieContinuation = nil
         timeLapseRecorder?.cancel()
         horizonLockRecorder?.cancel()
         horizonLockProcessor?.stop()
@@ -229,6 +235,18 @@ actor CameraCaptureService {
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         depthDataOutput.setDelegate(nil, callbackQueue: nil)
         metadataOutput.setMetadataObjectsDelegate(nil, queue: nil)
+        // Releasing a session that still has inputs or outputs attached traps
+        // inside -[AVCaptureOutput detachFromFigCaptureSession:] (SIGABRT). SwiftUI
+        // can drop this service mid mode-switch, so mirror the teardown that
+        // replaceSessionIfNeeded(multiCam:) performs before swapping a session.
+        sessionStorage.withLock { session in
+            if session.isRunning { session.stopRunning() }
+            session.beginConfiguration()
+            session.controls.forEach(session.removeControl)
+            session.outputs.forEach(session.removeOutput)
+            session.inputs.forEach(session.removeInput)
+            session.commitConfiguration()
+        }
     }
 
     // MARK: Authorization and capability discovery
@@ -1395,6 +1413,9 @@ actor CameraCaptureService {
 
     private func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
         guard let device = currentVideoInput?.device else { return .nativeSingleFrame }
+        // `autoMacroEnabled` is the user's macro switch, but here it only gates
+        // the close-focus heuristic; the hardware macro handoff is applied when
+        // the graph is built. It is pinned on whenever the device supports it.
         let nearSubject = settings.autoMacroEnabled
             && (device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38)
         let lowLight = device.iso > (device.activeFormat.maxISO * 0.45)

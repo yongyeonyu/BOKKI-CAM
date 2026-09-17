@@ -366,8 +366,8 @@ final class CameraDiagnostics: @unchecked Sendable {
     ) {
         self.fileManager = fileManager
         self.sessionIdentifier = sessionIdentifier
-        appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-        buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        appVersion = AppVersionInfo.current.version
+        buildNumber = AppVersionInfo.current.build
         let base = baseDirectoryURL
             ?? (try? fileManager.url(
                 for: .applicationSupportDirectory,

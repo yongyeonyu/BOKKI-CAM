@@ -2094,9 +2094,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     /// change with the buffer format, so both are resolved once per format.
     /// Reading them costs three `CVBufferCopyAttachment` calls per frame.
     private struct CachedColorSetup {
-        let signature: String
+        let width: Int
+        let height: Int
+        let pixelFormat: OSType
         let profile: CameraVideoColorProfile
         let sourceColorSpace: CGColorSpace?
+
+        func matches(width: Int, height: Int, pixelFormat: OSType) -> Bool {
+            self.width == width && self.height == height && self.pixelFormat == pixelFormat
+        }
     }
 
     private var usesVideoColorProfile = true
@@ -2780,15 +2786,23 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     /// capture queue and cleared from the main thread when the driver or the
     /// colour basis changes.
     private func resolvedColorSetup(for pixelBuffer: CVPixelBuffer) -> CachedColorSetup {
-        let signature = "\(CVPixelBufferGetWidth(pixelBuffer))"
-            + "x\(CVPixelBufferGetHeight(pixelBuffer))"
-            + ":\(CVPixelBufferGetPixelFormatType(pixelBuffer))"
-        if let cachedColorSetup, cachedColorSetup.signature == signature {
+        // Compared as three integers: building a signature string here allocated
+        // on every delivered frame just to answer "same format as last time?".
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if let cachedColorSetup, cachedColorSetup.matches(
+            width: width,
+            height: height,
+            pixelFormat: pixelFormat
+        ) {
             return cachedColorSetup
         }
         let profile = CameraVideoColorProfile.read(from: pixelBuffer)
         let setup = CachedColorSetup(
-            signature: signature,
+            width: width,
+            height: height,
+            pixelFormat: pixelFormat,
             profile: profile,
             sourceColorSpace: CameraVideoColorProfile.sourceColorSpace(
                 for: pixelBuffer,

@@ -4549,8 +4549,6 @@ private struct CameraAdvancedSettingsView: View {
                 Section("Capture") {
                     Toggle("Save to Photos", isOn: settingBinding(\.saveToPhotos))
                     Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
-                    Toggle("Automatic Macro", isOn: settingBinding(\.autoMacroEnabled))
-                        .disabled(!camera.capability.supportsAutoMacro)
                     Toggle("Location Tags", isOn: settingBinding(\.locationTaggingEnabled))
                     Text(camera.locationTaggingStatus)
                         .font(.footnote)
@@ -4568,14 +4566,10 @@ private struct CameraAdvancedSettingsView: View {
                             Text(style.title).tag(style)
                         }
                     }
-                    Toggle("Automatic Adjustment", isOn: processingBinding(\.automaticAdjustment))
-                    Toggle("HDR-like Tone", isOn: processingBinding(\.hdrLikeTone))
-                    Toggle("Low-light Recovery", isOn: processingBinding(\.lowLightRecovery))
-                    Toggle("Portrait Depth", isOn: processingBinding(\.portraitDepth))
                 } header: {
                     Text("ShotGuide Processing")
                 } footer: {
-                    Text("ShotGuide processing uses public on-device APIs and does not claim Apple Camera algorithm parity.")
+                    Text("ShotGuide processing uses public on-device APIs and does not claim Apple Camera algorithm parity. Automatic adjustment, HDR-like tone, low-light recovery and portrait depth are applied automatically whenever the capture supports them.")
                 }
 
                 Section {
@@ -4589,19 +4583,21 @@ private struct CameraAdvancedSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Quality Lab")
+                    Text("Diagnostics")
                 } footer: {
                     Text("Off by default. When enabled, original and processed test frames plus metadata stay on this iPhone until you export or delete them.")
                 }
 
                 Section {
+                    LabeledContent("Version", value: AppVersionInfo.current.version)
+                    LabeledContent("Build", value: AppVersionInfo.current.build)
                     LabeledContent("RAW", value: supported(camera.capability.supportsRAW))
                     LabeledContent("ProRes", value: supported(camera.capability.supportsProRes))
                     LabeledContent("Cinematic", value: supported(camera.capability.supportsCinematic))
                     LabeledContent("Spatial Video", value: supported(camera.capability.supportsSpatialVideo))
                     LabeledContent("Camera Control", value: supported(camera.capability.supportsCameraControls))
                 } header: {
-                    Text("Capability")
+                    Text("About")
                 } footer: {
                     Text("Unsupported modes are hidden. Framing guides appear only in the preview and are never composited into saved media.")
                 }

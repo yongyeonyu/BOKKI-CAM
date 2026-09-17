@@ -4527,6 +4527,20 @@ struct CameraProcessingOptions: Codable {
         self.occlusionConfidence = occlusionConfidence
     }
 
+    /// Pins the automatic enhancements that are no longer user-tunable.
+    ///
+    /// These were exposed as toggles, but they are properties of the capture
+    /// (available depth data, HDR headroom, measured light level) rather than
+    /// preferences — the pipeline already no-ops when the input cannot use them.
+    /// Pinning them also repairs settings saved while the toggles existed, so a
+    /// device that persisted `false` starts behaving like the default again.
+    mutating func applyAutomaticDefaults() {
+        automaticAdjustment = true
+        hdrLikeTone = true
+        lowLightRecovery = true
+        portraitDepth = true
+    }
+
     private enum CodingKeys: String, CodingKey {
         case quality
         case automaticAdjustment

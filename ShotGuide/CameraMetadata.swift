@@ -5,6 +5,24 @@ import Darwin
 import Foundation
 import ImageIO
 
+/// The app's marketing version and build number.
+///
+/// Read in one place so diagnostics, embedded media metadata and the settings
+/// screen can never drift apart.
+struct AppVersionInfo: Sendable, Equatable {
+    let version: String
+    let build: String
+
+    static let current = AppVersionInfo(
+        version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "unknown",
+        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+    )
+
+    /// e.g. "1.0.0 (90918)" — the form shown in Settings.
+    var displayString: String { "\(version) (\(build))" }
+}
+
 struct CaptureLocationSnapshot: Codable, Equatable, Sendable {
     let latitude: Double
     let longitude: Double
@@ -109,11 +127,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             manufacturer: "Apple",
             hardwareModel: Self.publicHardwareModel(),
             operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,
-            appVersion: Bundle.main.object(
-                forInfoDictionaryKey: "CFBundleShortVersionString"
-            ) as? String ?? "unknown",
-            buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-                ?? "unknown",
+            appVersion: AppVersionInfo.current.version,
+            buildNumber: AppVersionInfo.current.build,
             mediaFields: mediaFields
         )
     }

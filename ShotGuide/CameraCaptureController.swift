@@ -830,7 +830,12 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var rideTrack: [RideCoordinate] = []
     @Published private(set) var rideTelemetry: RideTelemetryState?
     @Published private(set) var rideLocationAuthorization: CLAuthorizationStatus = .notDetermined
-    @Published var processingOptions = CameraProcessingOptions()
+    /// Automatic enhancements are no longer a user-facing choice, so every
+    /// write is normalized: a device that persisted `false` while the toggles
+    /// still existed gets the current default instead of staying degraded.
+    @Published var processingOptions = CameraProcessingOptions() {
+        didSet { processingOptions.applyAutomaticDefaults() }
+    }
     @Published private(set) var qualityLabEnabled = false
     @Published private(set) var availableLUTs: [CameraLUTItem] = []
     @Published private var selectedLUTRegion: LUTEditingTarget = .background
@@ -2486,6 +2491,13 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
+        // Macro switching is a hardware behaviour, not a preference: enable it
+        // whenever the device supports it. The old toggle was disabled on
+        // unsupported hardware, so this only ever repairs a stale `false`.
+        var updated = updated
+        if !updated.autoMacroEnabled, capability.supportsAutoMacro {
+            updated.autoMacroEnabled = true
+        }
         invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
