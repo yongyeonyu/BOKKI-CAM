@@ -1006,6 +1006,114 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(previous), -10, accuracy: 0.000_001)
     }
 
+    // MARK: - 30-degree level mode
+
+    func testLevel30UsesAThirtyDegreeClampAndCrop() {
+        XCTAssertEqual(HorizonLockMode.level30.maximumCorrectionDegrees, 30)
+        XCTAssertEqual(HorizonLockMode.level30.fixedCropMaximumDegrees, 30)
+        XCTAssertTrue(HorizonLockMode.level30.usesOrientationReference)
+        XCTAssertTrue(HorizonLockMode.level30.isLevelMode)
+        XCTAssertEqual(HorizonLockMode.level30.levelClampDegrees ?? -1, 30)
+        XCTAssertTrue(HorizonLockMode.level30.isEnabled)
+    }
+
+    func testLevel30RawValueRoundTripsThroughPersistence() {
+        XCTAssertEqual(HorizonLockMode.level30.rawValue, "level_30")
+        XCTAssertEqual(HorizonLockMode(rawValue: "level_30"), .level30)
+        XCTAssertEqual(
+            Set(HorizonLockMode.allCases.map(\.rawValue)).count,
+            HorizonLockMode.allCases.count,
+            "every lock mode needs a distinct persisted raw value"
+        )
+    }
+
+    func testLevel30ClampsPastFifteenDegreesWhereLevel15Saturates() {
+        var filter = HorizonLockAngleFilter(mode: .level30)
+        var last: Double?
+        for degree in stride(from: 0, through: 30, by: 1) {
+            last = filter.transform(
+                rollRadians: Double(degree) * .pi / 180,
+                timestamp: Double(degree) / 60,
+                width: 1_920,
+                height: 1_080
+            ).rotationDegrees
+        }
+        // At exactly 30 degrees the clamp is reached but not exceeded.
+        XCTAssertEqual(try XCTUnwrap(last), -30, accuracy: 0.000_001)
+
+        // One degree further the correction stays pinned at the clamp instead
+        // of tracking the device.
+        let beyond = filter.transform(
+            rollRadians: 40 * .pi / 180,
+            timestamp: 41.0 / 60,
+            width: 1_920,
+            height: 1_080
+        ).rotationDegrees
+        XCTAssertEqual(beyond, -30, accuracy: 0.000_001)
+
+        // level15 would have saturated 15 degrees earlier.
+        var narrow = HorizonLockAngleFilter(mode: .level15)
+        var narrowLast: Double?
+        for degree in stride(from: 0, through: 30, by: 1) {
+            narrowLast = narrow.transform(
+                rollRadians: Double(degree) * .pi / 180,
+                timestamp: Double(degree) / 60,
+                width: 1_920,
+                height: 1_080
+            ).rotationDegrees
+        }
+        XCTAssertEqual(try XCTUnwrap(narrowLast), -15, accuracy: 0.000_001)
+        XCTAssertLessThan(abs(try XCTUnwrap(narrowLast)), abs(try XCTUnwrap(last)))
+    }
+
+    func testLevel30DoesNotFlipAtHalfTurn() {
+        var filter = HorizonLockAngleFilter(mode: .level30)
+        var previous: Double?
+        for degree in stride(from: 170, through: 190, by: 1) {
+            let transform = filter.transform(
+                rollRadians: Double(degree) * .pi / 180,
+                timestamp: Double(degree) / 60,
+                width: 160,
+                height: 120
+            )
+            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 30)
+            if let previous {
+                XCTAssertLessThanOrEqual(
+                    abs(transform.rotationDegrees - previous),
+                    2,
+                    "the 30 degree clamp must not step at a half turn (\(degree) degrees)"
+                )
+            }
+            previous = transform.rotationDegrees
+        }
+        XCTAssertEqual(try XCTUnwrap(previous), -10, accuracy: 0.000_001)
+    }
+
+    func testLevel30FixedCropIsWiderThanLevel15() {
+        let narrow = HorizonLockGeometry.fixedCropScale(
+            width: 1_920,
+            height: 1_080,
+            maximumCorrectionDegrees: HorizonLockMode.level15.fixedCropMaximumDegrees
+        )
+        let wide = HorizonLockGeometry.fixedCropScale(
+            width: 1_920,
+            height: 1_080,
+            maximumCorrectionDegrees: HorizonLockMode.level30.fixedCropMaximumDegrees
+        )
+        XCTAssertGreaterThan(wide, narrow)
+        XCTAssertGreaterThan(wide, 1)
+
+        let dimensions = HorizonLockGeometry.outputDimensions(
+            width: 1_920,
+            height: 1_080,
+            maximumCorrectionDegrees: HorizonLockMode.level30.fixedCropMaximumDegrees
+        )
+        XCTAssertEqual(dimensions.width % 2, 0)
+        XCTAssertEqual(dimensions.height % 2, 0)
+        XCTAssertLessThan(dimensions.width, 1_920)
+        XCTAssertGreaterThan(dimensions.width, 0)
+    }
+
     func testHORIZ914C2MotionTimelineTrimKeepsLaterSamples() {
         let timeline = HorizonLockMotionTimeline()
         timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 6))

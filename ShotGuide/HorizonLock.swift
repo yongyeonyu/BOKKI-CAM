@@ -12,6 +12,7 @@ import simd
 enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     case off
     case level15 = "level_15"
+    case level30 = "level_30"
     case lock360 = "360_lock"
 
     static let level: Self = .level15
@@ -32,7 +33,33 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
         switch self {
         case .off: false
         case .level15: true
+        case .level30: true
         case .lock360: false
+        }
+    }
+
+    /// Whether the mode levels a residual tilt around a stable horizon instead
+    /// of following the device through whole turns.
+    ///
+    /// Both level modes share the half-turn reduction in
+    /// `HorizonLockAngleFilter.transform`; only the clamp width differs.
+    var isLevelMode: Bool {
+        switch self {
+        case .off: false
+        case .level15: true
+        case .level30: true
+        case .lock360: false
+        }
+    }
+
+    /// The clamp width used by the level modes, in degrees. `nil` for the modes
+    /// that have no clamp (off, and the unbounded full-turn lock).
+    var levelClampDegrees: Double? {
+        switch self {
+        case .off: nil
+        case .level15: 15
+        case .level30: 30
+        case .lock360: nil
         }
     }
 
@@ -40,6 +67,7 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
         switch self {
         case .off: 0
         case .level15: 15
+        case .level30: 30
         case .lock360: .infinity
         }
     }
@@ -50,6 +78,7 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
         switch self {
         case .off: 0
         case .level15: 15
+        case .level30: 30
         case .lock360: 180
         }
     }
@@ -58,6 +87,7 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
         switch self {
         case .off: "Off"
         case .level15: "Level ±15°"
+        case .level30: "Level ±30°"
         case .lock360: "360 Lock"
         }
     }
@@ -963,14 +993,18 @@ struct HorizonLockAngleFilter {
         switch mode {
         case .off:
             target = 0
-        case .level15:
+        case .level15, .level30:
             // The horizon is level again every half turn, so reduce against the
             // nearest half turn before clamping. Reducing against the nearest
             // full turn flipped the clamp from -15 to +15 at exactly 180
             // degrees, which is where the image is already level and no
             // correction is needed.
+            //
+            // Both level modes share the reduction; only the clamp width
+            // differs, so a wider mode cannot reintroduce the half-turn flip.
             let reduced = unwrappedRoll - (unwrappedRoll / .pi).rounded() * .pi
-            target = min(15, max(-15, -reduced * 180 / .pi))
+            let clamp = mode.levelClampDegrees ?? 15
+            target = min(clamp, max(-clamp, -reduced * 180 / .pi))
         case .lock360:
             target = -relativeDegrees
         }
