@@ -1287,3 +1287,13 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - **P1-F 철회**: `CameraOrientationResolution` 메모리 손상으로 보고했던 결함은 존재하지 않는다. `xcodebuild test` 에 `-plugin-path` 를 누락해 **빌드가 실패(테스트 미실행)** 한 것이었다. 플래그를 넣고 실행하니 `testLUTPreviewUsesCaptureAngleWhenVideoDataHasNoPreviewLayer` 는 **0.017초에 통과**. 손상된 바이너리가 `0x3f800008`(float 1.0)·`-2.3e+77` 같은 메모리 손상 징후를 재현한 것이다. 단위 전체는 **344 통과 / 6 실패**(6건 전부 위 회귀).
 - 배포 앱 소스는 `main 1cafa93`. 앱·확장·Watch build 를 `90918`로 동기화했고 `build/ShotGuide-90918.xcarchive` 로 archive, export/upload 모두 성공(IPA 30,935,219 bytes).
 - App Store Connect build `fdda2492-fd46-4395-a915-9ad58ac42399`: `VALID`. `ShotGuide Internal` association POST 204, 그룹 내 **91개 빌드** 확인. **90917 은 Horizon Lock 회귀가 있으므로 테스트에 사용하지 말 것.**
+
+## VIDREL916B — TestFlight 90919 내부 배포 (워크트리 정리 및 main 정합 후)
+
+- 배포 소스는 `main a83a13c`(`b31261f` 이후 유일한 미추적 파일이던 `ShotGuideCameraKit/Package.resolved` 를 커밋). 워크트리는 메인 트리 1개만 남도록 정리 완료(`git worktree list` 확인).
+- 앱·확장·Watch build 를 `90919`로 동기화. `build/ShotGuide-90919.xcarchive` 로 archive 성공(`** ARCHIVE SUCCEEDED **`, error 0), `build/export-90919/ShotGuide.ipa` 로 export 성공(IPA 30,942,070 bytes). `xcrun altool --upload-app` 업로드 성공(Delivery UUID `01465ba1-40f2-4a27-a8ab-480f6d6b2de7`).
+- App Store Connect build `01465ba1-40f2-4a27-a8ab-480f6d6b2de7`: `processingState = VALID`. `minOsVersion 26.0`, `buildAudienceType APP_STORE_ELIGIBLE`, 만료 `2026-12-16`.
+- `ShotGuide Internal`(`6a07ae25-4122-4f8d-b215-16874a39683b`) 은 `hasAccessToAllBuilds = false` 이므로 명시 association 을 수행 → POST 204. 그룹 빌드 목록 readback 에서 **90919 가 최상단** 확인, 그룹 내 **92개 빌드**.
+- 테스터 화면 노출 readback: 테스터 `axony99@gmail.com` 이 `ShotGuide Internal` 소속(내부 그룹, `isInternalGroup = true`)임을 양방향으로 확인(그룹→테스터, 테스터→그룹). `betaAppReviewSubmission = null` 이므로 베타 리뷰 게이트 없이 즉시 노출. 참고: `GET /v1/betaTesters/<id>/builds` 는 **개별 할당** 빌드만 반환하므로 그룹 부여 빌드는 빈 배열로 나온다 — 노출 판정 근거로 쓰면 안 됨(함정 16).
+- 90919 반입 상태: `b31261f` 의 설정 정리·세션 teardown 수정 포함. 다만 `testAllAvailableCameraModesRemainReadyOnRealDevice` 실기기 크래시는 **선행 결함**임을 A/B/A 로 확정(베이스라인 `31ce242` 와 HEAD `b31261f` 의 13프레임 스택이 바이트 단위로 동일). 크래시 객체는 enhanced-mic 용 `AVCaptureMultiCamSession` 으로 국착(`wantsDirectional = false` 강제 시 2/2 PASS, 활성 시 0/8). **수정은 제품 결정 필요**(멀티캠 미사용 / 액터 경유 직렬화 / 단일 큐 구성)로 미결.
+- 미실시: `devlong` 8개 게이트 차단 테스트(Soak 1/5/20분, 4K60, capability probe, Performance×5, WorstCase). 게이트 오픈 워크트리가 필요하며 20분 soak 포함 약 1시간 소요.
