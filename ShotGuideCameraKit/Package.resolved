@@ -1,0 +1,15 @@
+{
+  "originHash" : "eab69008a14828db937a83a7d24f2f65ed15641d03a8b0cc3dd35ec6108dad6d",
+  "pins" : [
+    {
+      "identity" : "justthebinary",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/r0ml/JustTheBinary.git",
+      "state" : {
+        "revision" : "951c334b00de7c90f755c68d4496db8f1db6e96d",
+        "version" : "5.0.5"
+      }
+    }
+  ],
+  "version" : 3
+}
