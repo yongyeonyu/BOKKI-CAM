@@ -5192,7 +5192,6 @@ private struct RideDashboardHUD: View {
         DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
             .onChanged { value in
                 guard isEditing,
-                      selectedWidget == widget,
                       activeResizeHandleWidget == nil,
                       !isResizeHandleStart(
                         value.startLocation,
@@ -5202,6 +5201,14 @@ private struct RideDashboardHUD: View {
                       ),
                       size.width > 0,
                       size.height > 0 else { return }
+                // A drag cancels the tap that would otherwise select this
+                // widget, so requiring a prior selection made the natural
+                // grab-and-move gesture do nothing. Claim the selection on
+                // the first move instead; whichever gesture moves first owns
+                // it, which keeps only one widget dragging at a time.
+                if selectedWidget != widget {
+                    onSelectionChanged(widget)
+                }
                 if dragOrigins[widget] == nil {
                     let current = layout.layout(for: widget)
                     dragOrigins[widget] = CGPoint(x: current.normalizedX, y: current.normalizedY)
@@ -5230,8 +5237,12 @@ private struct RideDashboardHUD: View {
         MagnificationGesture()
             .onChanged { value in
                 guard isEditing,
-                      selectedWidget == widget,
                       activeResizeHandleWidget == nil else { return }
+                // Same as the drag: a pinch never fires the tap that would
+                // select the widget, so select it here instead of bailing.
+                if selectedWidget != widget {
+                    onSelectionChanged(widget)
+                }
                 if scaleOrigins[widget] == nil {
                     scaleOrigins[widget] = layout.layout(for: widget).scale
                 }

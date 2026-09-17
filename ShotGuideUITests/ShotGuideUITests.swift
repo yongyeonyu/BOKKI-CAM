@@ -1668,6 +1668,62 @@ final class ShotGuideUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Dragging a widget must move it on the first try. The drag used to be
+    /// gated on `selectedWidget == widget`, but selection only happened in a
+    /// tap handler, and a drag cancels that tap - so the natural gesture
+    /// (grab and move, no prior tap) did nothing at all.
+    func testHUDUX913A1DragWithoutPriorTapMovesTheWidget() throws {
+        try XCTSkipUnless(isSimulator, "Dashboard HUD interaction fixture")
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-ShotGuideUITestResetRideHUDLayout",
+            "-camera.multicam.layout", "portraitOnTop"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let edit = app.buttons["Edit HUD"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+
+        let deselect = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect")
+            .firstMatch
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+
+        let altitude = app.descendants(matching: .any)["shotguide.ride.hud.widget.altitude"]
+        XCTAssertTrue(altitude.waitForExistence(timeout: 5))
+        let initial = altitude.value as? String ?? ""
+
+        // No tap first - this is the gesture a user actually performs.
+        let start = altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 48, dy: 34)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0
+        )
+        let moved = waitForValueChange(in: altitude, from: initial, timeout: 3)
+        XCTAssertNotNil(
+            moved,
+            "dragging a widget without selecting it first must move it"
+        )
+
+        app.terminate()
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideCameraDemo",
+            "-ShotGuideUITestRideHUDPreview",
+            "-ShotGuideUITestResetRideHUDLayout"
+        ]
+        launchAndAssertSurface()
+        app.terminate()
+    }
+
     func testEDMODE914ADashboardEditSavesAndEndsBeforeModeChange() throws {
         try XCTSkipUnless(isSimulator, "Dashboard HUD interaction fixture")
         app.launchArguments = [
