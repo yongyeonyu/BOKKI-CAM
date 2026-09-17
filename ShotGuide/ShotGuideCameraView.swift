@@ -4550,7 +4550,9 @@ private struct CameraAdvancedSettingsView: View {
             Form {
                 Section("Capture") {
                     Toggle("Save to Photos", isOn: settingBinding(\.saveToPhotos))
-                    Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
+                    if isFrontCameraInUse {
+                        Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
+                    }
                     Toggle("Location Tags", isOn: settingBinding(\.locationTaggingEnabled))
                     Text(camera.locationTaggingStatus)
                         .font(.footnote)
@@ -4622,6 +4624,18 @@ private struct CameraAdvancedSettingsView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+
+    /// Mirroring only means something when the front camera is capturing, so
+    /// the toggle is hidden for every rear-only configuration.
+    ///
+    /// `.multiPhoto` is deliberately excluded: its production roles are
+    /// rear-only (ultra wide, wide, telephoto), so it never captures a front
+    /// frame to mirror.
+    private var isFrontCameraInUse: Bool {
+        camera.settings.position == .front
+            || camera.settings.mode == .dualCapture
+            || camera.settings.mode == .dualAspect
     }
 
     private var qualityLabBinding: Binding<Bool> {
