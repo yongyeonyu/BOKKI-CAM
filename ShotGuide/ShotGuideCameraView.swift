@@ -1186,7 +1186,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let resolutions: [SensorPreviewMenuOption] = photo
             ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
                 group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard) }
-            : CaptureVideoResolution.sortedUnique(menuVideoResolutions).map { resolution in
+            : CaptureVideoResolution.sortedUnique(menuVideoResolutions)
+                .filter(\.meetsMinimumVideoResolution)
+                .map { resolution in
                 let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
                 return .init(
                     id: resolution.rawValue,

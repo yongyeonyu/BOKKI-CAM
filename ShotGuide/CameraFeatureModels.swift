@@ -702,6 +702,17 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         width * height
     }
 
+    /// Sub-HD rasters are never offered as a selectable video option.
+    ///
+    /// A raster counts as below HD when it is narrower *and* shorter than
+    /// 1280x720 on the corresponding edge, so 1280x720 itself stays available
+    /// while 960x540, 1024x768 and 640x480 drop out. Orientation does not
+    /// matter: the comparison uses the long and short edge.
+    var meetsMinimumVideoResolution: Bool {
+        guard !isAutomatic else { return true }
+        return max(width, height) >= 1_280 && min(width, height) >= 720
+    }
+
     var dimensions: CMVideoDimensions? {
         guard !isAutomatic else { return nil }
         return CMVideoDimensions(width: Int32(width), height: Int32(height))

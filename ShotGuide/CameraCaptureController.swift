@@ -3379,10 +3379,10 @@ final class CameraCaptureController: ObservableObject {
                     portrait: pane == .vertical, deviceOrientation: physicalDeviceOrientation
                 )
                 let outputResolutions = CaptureVideoResolution.sortedUnique(
-                    [crop] + [CaptureVideoResolution.uhd4K, .hd1080, .hd720].filter {
+                    ([crop] + [CaptureVideoResolution.uhd4K, .hd1080, .hd720].filter {
                         max($0.width, $0.height) <= max(crop.width, crop.height)
                             && min($0.width, $0.height) <= min(crop.width, crop.height)
-                    }
+                    }).filter(\.meetsMinimumVideoResolution)
                 )
                 return Array(Set(frameRateCandidates + [format.minimumFrameRate, format.maximumFrameRate])).flatMap { frameRate -> [DualCaptureVideoOption] in
                     guard format.minimumFrameRate <= frameRate,

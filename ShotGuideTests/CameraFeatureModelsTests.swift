@@ -4946,4 +4946,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         XCTAssertEqual(edrOutput.colorSpace?.name, hdrColorSpace.name)
     }
+
+    // MARK: - Video resolution floor
+
+    func testSubHDVideoResolutionsAreRejected() {
+        XCTAssertTrue(CaptureVideoResolution.hd720.meetsMinimumVideoResolution)
+        XCTAssertTrue(CaptureVideoResolution.hd1080.meetsMinimumVideoResolution)
+        XCTAssertTrue(CaptureVideoResolution.uhd4K.meetsMinimumVideoResolution)
+        // Automatic is a pass-through request, not a raster.
+        XCTAssertTrue(CaptureVideoResolution.automatic.meetsMinimumVideoResolution)
+
+        XCTAssertFalse(CaptureVideoResolution(width: 640, height: 480).meetsMinimumVideoResolution)
+        XCTAssertFalse(CaptureVideoResolution(width: 960, height: 540).meetsMinimumVideoResolution)
+        XCTAssertFalse(CaptureVideoResolution(width: 1_024, height: 768).meetsMinimumVideoResolution)
+    }
+
+    func testResolutionFloorIsOrientationAgnostic() {
+        // A portrait raster is identical to its landscape counterpart.
+        XCTAssertTrue(CaptureVideoResolution(width: 720, height: 1_280).meetsMinimumVideoResolution)
+        XCTAssertFalse(CaptureVideoResolution(width: 480, height: 640).meetsMinimumVideoResolution)
+    }
+
+    func testResolutionFloorKeepsFourByThreeAboveTheHDThreshold() {
+        XCTAssertTrue(CaptureVideoResolution(width: 1_280, height: 960).meetsMinimumVideoResolution)
+        XCTAssertTrue(CaptureVideoResolution(width: 1_440, height: 1_080).meetsMinimumVideoResolution)
+    }
+
+    func testRawValueRoundTripsForEverySupportedPreset() {
+        for preset in [
+            CaptureVideoResolution.automatic,
+            .hd720,
+            .hd1080,
+            .uhd4K
+        ] {
+            XCTAssertEqual(CaptureVideoResolution(rawValue: preset.rawValue), preset)
+        }
+    }
 }
