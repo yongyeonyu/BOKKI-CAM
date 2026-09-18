@@ -1297,3 +1297,17 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
 - 테스터 화면 노출 readback: 테스터 `axony99@gmail.com` 이 `ShotGuide Internal` 소속(내부 그룹, `isInternalGroup = true`)임을 양방향으로 확인(그룹→테스터, 테스터→그룹). `betaAppReviewSubmission = null` 이므로 베타 리뷰 게이트 없이 즉시 노출. 참고: `GET /v1/betaTesters/<id>/builds` 는 **개별 할당** 빌드만 반환하므로 그룹 부여 빌드는 빈 배열로 나온다 — 노출 판정 근거로 쓰면 안 됨(함정 16).
 - 90919 반입 상태: `b31261f` 의 설정 정리·세션 teardown 수정 포함. 다만 `testAllAvailableCameraModesRemainReadyOnRealDevice` 실기기 크래시는 **선행 결함**임을 A/B/A 로 확정(베이스라인 `31ce242` 와 HEAD `b31261f` 의 13프레임 스택이 바이트 단위로 동일). 크래시 객체는 enhanced-mic 용 `AVCaptureMultiCamSession` 으로 국착(`wantsDirectional = false` 강제 시 2/2 PASS, 활성 시 0/8). **수정은 제품 결정 필요**(멀티캠 미사용 / 액터 경유 직렬화 / 단일 큐 구성)로 미결.
 - 미실시: `devlong` 8개 게이트 차단 테스트(Soak 1/5/20분, 4K60, capability probe, Performance×5, WorstCase). 게이트 오픈 워크트리가 필요하며 20분 soak 포함 약 1시간 소요.
+
+## 90920 TestFlight Internal 배포 (2026-09-18) — 완료
+
+- 빌드 번호 90919 → 90920 (`7fdc5fd`). 포함: Metal 직렌더(옵트인 OFF, `d48e87f`),
+  세션 정리 직렬화(`638c05f`), 밝기 타일·Diagnostics/미러링 제거(`4f693a0`),
+  HUD 이동·리사이즈 수정(`4451e0d`), 기동 기본값(`3ba41d4`), HD 미만 삭제(`ef20c4c`), 30° 락(`536f5d8`).
+- archive/export/upload 전부 성공. IPA 30,963,194 bytes. Delivery UUID `bb523851-c56f-42d2-8cd6-b04066769479`.
+- ASC `processingState=VALID`. Internal 그룹(`hasAccessToAllBuilds=False`)에 POST → **204**.
+- 재독: 그룹 빌드 **93개**, 최상단 **90920 VALID**. 테스터 `axony99@gmail.com` `INSTALLED`, 그룹 소속 확인.
+  `betaAppReviewSubmission: null` → 심사 게이트 없음.
+- 신규 ASC 함정: `/v1/builds`(단독)·`/v1/apps/<id>` 는 이 키로 **404**. 빌드 조회는 `/v1/apps/<id>/builds`(limit=200).
+  이 경로에서는 `filter[version]`·`sort` **사용 불가**(400) → 전체 수령 후 `version` 으로 직접 탐색.
+  `GET /v1/betaTesters/<id>/groups` 는 **빈 결과**(함정 16 계열). 테스터 가시성은 그룹 측에서만 판정.
+- 미결: ② 세션 직렬화·Metal 경로 모두 **기기 검증 대기**(iPhone 14 Pro 미연결).
