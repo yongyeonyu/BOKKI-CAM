@@ -1311,3 +1311,18 @@ The following stale requests were explicitly superseded by ALLTMP9061. This is h
   이 경로에서는 `filter[version]`·`sort` **사용 불가**(400) → 전체 수령 후 `version` 으로 직접 탐색.
   `GET /v1/betaTesters/<id>/groups` 는 **빈 결과**(함정 16 계열). 테스터 가시성은 그룹 측에서만 판정.
 - 미결: ② 세션 직렬화·Metal 경로 모두 **기기 검증 대기**(iPhone 14 Pro 미연결).
+
+## 남은 작업 — 기기 검증 대기 (90920 배포 후)
+
+검증 못 한 변경 2건. 기기 iPhone 14 Pro `00008120-00092C3E14F0201E` 가 `devicectl` 에서
+계속 `unavailable` 이라 실기기 확인 불가. 시뮬레이터로는 판정할 수 없다.
+
+- **② 세션 접근 직렬화(`638c05f`)**: 재연결 후
+  `testAllAvailableCameraModesRemainReadyOnRealDevice` 를 **수회** 실행해 판정.
+  기준선은 수정 전 0/8 전부 실패, `wantsDirectional=false` 고정 시 2/2 통과.
+  실패 형태가 실행마다 갈리므로(crash / app-not-running / 8분 행) 1회 통과로 판정 금지.
+- **Metal 직렌더(`d48e87f`)**: **기기 검증 전까지 기본 OFF 유지.**
+  `com.taption.shotguide.horizonlock.metalRenderer` 로 켜서 CoreImage 프레임과 대조 후 전환.
+  OFF 상태에서는 제품 동작에 영향 없음(옵트인).
+- 기타 미결: 파노라마 2b(사용자 보류), `devlong` 8개 게이트 차단 테스트,
+  프리뷰 버퍼 복사 실패 4.1%(의도된 백프레셔, 슬롯 상향 검토 가치).
