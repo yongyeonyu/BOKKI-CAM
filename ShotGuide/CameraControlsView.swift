@@ -295,6 +295,7 @@ struct CameraControlsView: View {
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
     @State private var isGridSelectionPopoverPresented = false
+    @State private var isVideoFormatPopoverPresented = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -669,16 +670,39 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(currentVideoResolutionTitle)
-            Text("\(settings.aspectRatio.rawValue) · \(currentVideoFrameRateTitle)")
-        }
+        Button {
+            isVideoFormatPopoverPresented.toggle()
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(currentVideoResolutionTitle)
+                Text("\(settings.aspectRatio.rawValue) · \(currentVideoFrameRateTitle)")
+            }
             .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsTightening(true)
             .padding(.horizontal, 8)
             .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRecording)
+        .popover(
+            isPresented: $isVideoFormatPopoverPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .top
+        ) {
+            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
+                videoFormatControls
+            }
+            .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
+            .foregroundStyle(.white)
+            .background(
+                Color.black.opacity(0.92),
+                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+            )
+            .presentationCompactAdaptation(.popover)
+        }
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
         .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(settings.aspectRatio.rawValue), \(currentVideoFrameRateTitle) FPS")
     }
@@ -754,6 +778,13 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.grid")
     }
 
+    /// Enhanced microphone is offered in the recording modes that route audio
+    /// through the capture pipeline: standard video, cinematic, and the
+    /// multi-cam modes (creator, dual capture).
+    private var enhancedMicrophoneModeSupported: Bool {
+        mode == .video || mode == .cinematic || mode == .creator || mode == .dualCapture
+    }
+
     private var topActionCapsule: some View {
         HStack(spacing: 12) {
             if currentLightSupported {
@@ -782,6 +813,19 @@ struct CameraControlsView: View {
                 .accessibilityLabel("Horizon Lock")
                 .accessibilityValue(settings.horizonLockMode.isEnabled ? "on" : "off")
                 .accessibilityIdentifier("shotguide.camera.horizonLock")
+                .disabled(isRecording)
+            }
+            if enhancedMicrophoneModeSupported {
+                Button {
+                    settings.enhancedMicrophoneEnabled.toggle()
+                    notifySettingsChanged()
+                } label: {
+                    Image(systemName: settings.enhancedMicrophoneEnabled ? "mic.badge.plus" : "mic")
+                        .foregroundStyle(settings.enhancedMicrophoneEnabled ? .yellow : .white)
+                }
+                .accessibilityLabel("Enhanced Microphone")
+                .accessibilityValue(settings.enhancedMicrophoneEnabled ? "on" : "off")
+                .accessibilityIdentifier("shotguide.camera.enhancedMic")
                 .disabled(isRecording)
             }
             Button(action: onLUT) {
@@ -872,30 +916,30 @@ struct CameraControlsView: View {
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
-                    adjustmentTile(
-                        title: cameraUIString("camera.control.exposure"),
-                        value: exposureText,
-                        symbol: "sun.max",
-                        action: { settings.exposureBias = 0; notifySettingsChanged() }
-                    ) {
-                        Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                            .tint(.white)
-                            .accessibilityLabel(cameraUIString("camera.control.exposure"))
-                    }
-                    .disabled(settings.exposureControlMode == .manual)
+                    // Exposure is controlled from the top-bar EV control; the
+                    // duplicate settings-menu tile was removed.
                     videoFormatControls
+                    if settings.horizonPipelineEnabled {
+                        settingMenu(
+                            title: "Stabilization Response",
+                            value: settings.horizonLockResponsiveness.displayName
+                        ) {
+                            ForEach(HorizonLockResponsiveness.allCases, id: \.self) { level in
+                                Button(level.displayName) {
+                                    settings.horizonLockResponsiveness = level
+                                    notifySettingsChanged()
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("shotguide.camera.horizonResponsiveness")
+                        .disabled(isRecording)
+                    }
                     if mode == .cinematic {
                         cinematicControls
                     }
                 }
                 if showsProControls {
                     proControls
-                }
-                settingMenu(
-                    title: cameraUIString("camera.grid.title"),
-                    value: gridSelectionTitle
-                ) {
-                    gridSelectionMenuItems
                 }
                 actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
                 actionButton(
@@ -936,18 +980,6 @@ struct CameraControlsView: View {
                     }
                 }
             }
-
-            adjustmentTile(
-                title: cameraUIString("camera.control.exposure"),
-                value: exposureText,
-                symbol: "sun.max",
-                action: { settings.exposureBias = 0; notifySettingsChanged() }
-            ) {
-                Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                    .tint(.white)
-                    .accessibilityLabel(cameraUIString("camera.control.exposure"))
-            }
-            .disabled(settings.exposureControlMode == .manual)
 
             if mode == .portrait {
                 portraitLightingControls
@@ -2756,7 +2788,7 @@ struct CameraControlsView: View {
 
     @ViewBuilder
     private var gridSelectionMenuItems: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 clearGridSelection()
             } label: {
@@ -2765,7 +2797,9 @@ struct CameraControlsView: View {
             }
             .accessibilityIdentifier("shotguide.camera.grid.off")
 
-            Text("Overlay")
+            HStack(alignment: .top, spacing: 12) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Overlay")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -2822,10 +2856,12 @@ struct CameraControlsView: View {
                     ? "checkmark.square.fill" : "square")
             }
             .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
+              }
 
-            Divider()
+              Divider()
 
-            Text("Grid")
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Grid")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -2872,6 +2908,8 @@ struct CameraControlsView: View {
                 )
             }
             .accessibilityIdentifier("shotguide.camera.grid.nByN")
+              }
+            }
         }
     }
 

@@ -1843,17 +1843,37 @@ actor CameraCaptureService {
             }
             // Resolve the output once, before attaching the writer. A later
             // physical rotation changes compensation, never the file raster.
+            //
+            // Prefer the gravity-derived cardinal; but when the camera is level
+            // (aimed straight ahead) gravity cannot resolve roll and
+            // sensorCardinalDegrees is nil. Previously the whole block was
+            // skipped, leaving videoRotationAngle at its held value (0 =
+            // portrait) — so a LANDSCAPE start with no gravity cue recorded as
+            // portrait, while a portrait start happened to match. Fall back to
+            // the current physicalOrientation (kept up to date even while the
+            // cardinal rotation is suppressed) so the file is oriented to how
+            // the device is actually held at record start, symmetrically for
+            // landscape and portrait.
+            let resolvedCardinal: Double
             if let cardinal = processor.sensorCardinalDegrees {
-                switch cardinal {
-                case 90: physicalOrientation = .landscapeLeft
-                case -90: physicalOrientation = .landscapeRight
-                case 180, -180: physicalOrientation = .portraitUpsideDown
-                default: physicalOrientation = .portrait
+                resolvedCardinal = cardinal
+            } else {
+                switch physicalOrientation {
+                case .landscapeLeft: resolvedCardinal = 90
+                case .landscapeRight: resolvedCardinal = -90
+                case .portraitUpsideDown: resolvedCardinal = 180
+                default: resolvedCardinal = 0
                 }
-                videoRotationAngle = CGFloat((90 - cardinal + 360).truncatingRemainder(dividingBy: 360))
-                orientationEpoch &+= 1
-                refreshSensorOrientationSnapshot()
             }
+            switch resolvedCardinal {
+            case 90: physicalOrientation = .landscapeLeft
+            case -90: physicalOrientation = .landscapeRight
+            case 180, -180: physicalOrientation = .portraitUpsideDown
+            default: physicalOrientation = .portrait
+            }
+            videoRotationAngle = CGFloat((90 - resolvedCardinal + 360).truncatingRemainder(dividingBy: 360))
+            orientationEpoch &+= 1
+            refreshSensorOrientationSnapshot()
             try prepareHorizonLockVideoDataOutput()
             processor.setOrientation(
                 baseRotationDegrees: 90 - Double(videoRotationAngle),
@@ -4738,7 +4758,8 @@ actor CameraCaptureService {
             horizonLockProcessor?.stop()
             let created = HorizonLockFrameProcessor(
                 mode: mode,
-                captureClock: session.synchronizationClock
+                captureClock: session.synchronizationClock,
+                responsiveness: settings.horizonLockResponsiveness
             )
             created.setOrientation(
                 baseRotationDegrees: 90 - Double(videoRotationAngle),

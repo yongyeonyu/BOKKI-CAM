@@ -6,6 +6,43 @@ import CoreVideo
 import Foundation
 import simd
 
+/// How aggressively the horizon-lock correction chases the target each frame.
+/// Drives the stabilizer's output smoothing and slew limit: `fast` corrects as
+/// quickly as possible (best at 60fps), `slow` follows more gently for a
+/// smoother, floatier look. `medium` is the balanced default.
+enum HorizonLockResponsiveness: String, CaseIterable, Codable, Sendable {
+    case fast
+    case medium
+    case slow
+
+    var displayName: String {
+        switch self {
+        case .fast: "Fast"
+        case .medium: "Medium"
+        case .slow: "Slow"
+        }
+    }
+
+    /// Output low-pass time constant (seconds). Smaller = snappier.
+    var smoothingTau: Double {
+        switch self {
+        case .fast: 0.03
+        case .medium: 0.06
+        case .slow: 0.12
+        }
+    }
+
+    /// Max applied-offset change per second, as a fraction of the source
+    /// dimension. Larger = the lock can catch up faster.
+    var slewFractionPerSecond: Double {
+        switch self {
+        case .fast: 4.0
+        case .medium: 2.5
+        case .slow: 1.5
+        }
+    }
+}
+
 /// Per-frame horizon correction is intentionally a Video-only capture feature.
 /// The existing RotationCoordinator remains responsible for the sensor-to-device
 /// base orientation; this mode corrects the changing roll in each delivered frame.
@@ -66,10 +103,17 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
 
     /// Full-turn correction is unbounded. A rectangle's worst-case crop is
     /// periodic every 180 degrees, so the crop remains a fixed finite value.
+    /// Overscan is sized for the maximum roll the crop must hide without
+    /// exposing an empty corner. A full 180° would force ~2x zoom (a rectangle
+    /// rotated 90° needs its diagonal covered); in practice hand-held roll stays
+    /// well under 45°, so we size the crop for 45°. That cuts the zoom from
+    /// ~2.04x to ~1.4x — a much wider field of view. Tradeoff: a roll beyond 45°
+    /// can briefly expose a corner; the correction still tracks, it just runs
+    /// out of crop margin at extreme angles.
     var fixedCropMaximumDegrees: Double {
         switch self {
         case .off: 0
-        case .lock360: 180
+        case .lock360: 45
         }
     }
 
@@ -1126,18 +1170,49 @@ struct HorizonLockStabilizer: Sendable {
     static let marginUsage = 0.97
     /// Gain applied to the small-angle pixel shift. >1 makes small shake produce
     /// a visibly firmer correction; the offset is clamped to the crop margin, so
-    /// this only changes how quickly the lock uses its available range.
-    static let translationGain = 1.3
+    /// this only changes how quickly the lock uses its available range. Yaw
+    /// (left-right) is tuned; pitch (up-down) gets a higher gain because in
+    /// hand-held use vertical shake is under-corrected relative to horizontal.
+    static let yawGain = 1.3
+    static let pitchGain = 2.2
+    /// The vertical (pitch) axis gets its low-pass time constant multiplied by
+    /// this, so up-down correction eases in more smoothly than left-right and
+    /// stops feeling like it snaps. 2.2 = noticeably gentler y tracking.
+    static let pitchSmoothingMultiplier = 2.2
+    /// Maximum change in the applied offset per second, as a fraction of the
+    /// smaller source dimension. The stabilizer can produce a large jump in a
+    /// single frame during a hard shake (offset was measured jumping >1000px
+    /// frame-to-frame); un-smoothed, that reads as a visible jerk. Capping the
+    /// slew rate makes the correction chase the target smoothly instead of
+    /// snapping to it. 2.5 = the offset may traverse 2.5x the frame height per
+    /// second, fast enough to keep up with real shake, slow enough not to jump.
+    /// Instance values, set from the selected responsiveness (see `apply`).
+    var maxSlewFractionPerSecond = HorizonLockResponsiveness.medium.slewFractionPerSecond
+    /// Exponential low-pass time constant on the applied offset. A short value
+    /// smooths single-frame spikes without adding visible lag.
+    var outputSmoothingTau = HorizonLockResponsiveness.medium.smoothingTau
+
+    /// Apply a responsiveness preset (fast ~ slow) to the smoothing + slew.
+    mutating func apply(_ responsiveness: HorizonLockResponsiveness) {
+        maxSlewFractionPerSecond = responsiveness.slewFractionPerSecond
+        outputSmoothingTau = responsiveness.smoothingTau
+    }
 
     /// Accumulated, high-pass-filtered shake angle in radians (pitch, yaw).
     private var shakePitch = 0.0
     private var shakeYaw = 0.0
     private var previousTimestamp: Double?
+    /// Last applied (smoothed) offset in source pixels, so the next frame can
+    /// rate-limit and low-pass toward the new target instead of snapping.
+    private var smoothedX = 0.0
+    private var smoothedY = 0.0
 
     mutating func reset() {
         shakePitch = 0
         shakeYaw = 0
         previousTimestamp = nil
+        smoothedX = 0
+        smoothedY = 0
     }
 
     /// Advance with the latest gyro rates and return the source-pixel offset to
@@ -1151,8 +1226,10 @@ struct HorizonLockStabilizer: Sendable {
     ) -> (x: Double, y: Double) {
         guard timestamp.isFinite else { return (0, 0) }
         guard let rate = rotationRate, rate.x.isFinite, rate.y.isFinite else {
+            let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
             previousTimestamp = timestamp
-            return (shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale))
+            let target = shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
+            return smooth(toward: target, dt: dt, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
         }
         let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
         previousTimestamp = timestamp
@@ -1162,7 +1239,52 @@ struct HorizonLockStabilizer: Sendable {
         let decay = dt > 0 ? exp(-dt / Self.highPassTau) : 1
         shakePitch = shakePitch * decay + rate.x * dt
         shakeYaw = shakeYaw * decay + rate.y * dt
-        return shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
+        let target = shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
+        return smooth(toward: target, dt: dt, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+    }
+
+    /// Rate-limit and low-pass the applied offset toward `target`, so a large
+    /// single-frame jump in the raw target does not read as a visible jerk.
+    /// With dt == 0 (first frame or missing timestamp) the target is adopted
+    /// directly so there is no startup lag.
+    private mutating func smooth(
+        toward target: (x: Double, y: Double),
+        dt: Double,
+        sourceWidth: Int,
+        sourceHeight: Int
+    ) -> (x: Double, y: Double) {
+        guard dt > 0 else {
+            smoothedX = target.x
+            smoothedY = target.y
+            return target
+        }
+        let minDim = Double(min(sourceWidth, sourceHeight))
+        // Rate-limit each axis against ITS OWN dimension, not a shared minimum.
+        // In portrait the vertical offset legitimately swings wider than the
+        // horizontal one, so a single shared step budget throttles up/down
+        // motion more than left/right — which read as "left-right locks but
+        // up-down lags". Per-axis budgets let vertical keep up.
+        _ = minDim
+        let maxStepX = maxSlewFractionPerSecond * Double(sourceWidth) * dt
+        let maxStepY = maxSlewFractionPerSecond * Double(sourceHeight) * dt
+        // 1) low-pass toward target
+        let alpha = 1 - exp(-dt / outputSmoothingTau)
+        // Vertical (pitch) correction was measured jerking ~1.4x more than
+        // horizontal, so up-down felt like it snapped rather than tracked
+        // smoothly the way left-right does. Give the y axis a gentler low-pass
+        // (a longer effective tau) so it eases toward the target — the pitch
+        // gain already produces enough travel, it just needed smoothing.
+        let alphaY = 1 - exp(-dt / (outputSmoothingTau * Self.pitchSmoothingMultiplier))
+        var nx = smoothedX + (target.x - smoothedX) * alpha
+        var ny = smoothedY + (target.y - smoothedY) * alphaY
+        // 2) rate limit the per-frame change, per axis
+        let dx = nx - smoothedX
+        let dy = ny - smoothedY
+        if abs(dx) > maxStepX { nx = smoothedX + (dx > 0 ? maxStepX : -maxStepX) }
+        if abs(dy) > maxStepY { ny = smoothedY + (dy > 0 ? maxStepY : -maxStepY) }
+        smoothedX = nx
+        smoothedY = ny
+        return (x: nx, y: ny)
     }
 
     private func shakeOffset(
@@ -1182,8 +1304,8 @@ struct HorizonLockStabilizer: Sendable {
         // Available margin in source pixels on each side after the crop.
         let marginX = (w - w / cropScale) / 2 * Self.marginUsage
         let marginY = (h - h / cropScale) / 2 * Self.marginUsage
-        let rawX = shakeYaw * w * Self.translationGain
-        let rawY = shakePitch * h * Self.translationGain
+        let rawX = shakeYaw * w * Self.yawGain
+        let rawY = shakePitch * h * Self.pitchGain
         return (
             x: max(-marginX, min(marginX, rawX)),
             y: max(-marginY, min(marginY, rawY))

@@ -1677,6 +1677,9 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     /// translation stabilizer runs to damp shake. Either feature enabling turns
     /// on the Horizon Lock frame pipeline; each applies its own correction.
     var shakeStabilizationEnabled: Bool = false
+    /// Horizon-lock correction responsiveness (fast ~ slow). Drives the
+    /// stabilizer's output smoothing and slew limit.
+    var horizonLockResponsiveness: HorizonLockResponsiveness = .medium
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool

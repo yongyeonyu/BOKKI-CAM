@@ -11114,9 +11114,8 @@ final class CameraCaptureController: ObservableObject {
         // and always carry a location tag.
         settings.saveToPhotos = true
         settings.locationTaggingEnabled = true
-        // Enhanced microphone is applied to all video capture (no longer a
-        // user toggle): force it on so every recording uses it.
-        settings.enhancedMicrophoneEnabled = true
+        // Enhanced microphone is now a per-mode top-bar toggle again, so the
+        // persisted user value is honored rather than forced on.
         settings.enforceAudioPolicy()
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")

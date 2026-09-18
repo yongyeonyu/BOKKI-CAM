@@ -129,9 +129,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         motionSource: HorizonLockMotionSource? = nil,
         context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
         captureClock: CMClock? = nil,
-        metalRendererEnabled: Bool? = nil
+        metalRendererEnabled: Bool? = nil,
+        responsiveness: HorizonLockResponsiveness = .medium
     ) {
         self.mode = mode
+        stabilizer.apply(responsiveness)
         // Use prefetched source if available, otherwise create a new one
         if let source = motionSource {
             self.motionSource = source
