@@ -67,6 +67,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         var renderSeconds: [Double] = []
         var allocationSeconds = 0.0
         var ciRenderSeconds = 0.0
+        var metalRenderSeconds = 0.0
+        var metalFrames = 0
+        var metalFallbacks = 0
         var formatSeconds = 0.0
         var sampleBufferSeconds = 0.0
     }
@@ -76,6 +79,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private let motionSource: HorizonLockMotionSource
     private let timeline = HorizonLockMotionTimeline()
     private let context: CIContext
+    /// Direct Metal replacement for the Core Image render. Opt-in, and nil on
+    /// devices or formats it cannot serve, in which case Core Image is used.
+    private let metalRenderer: HorizonLockMetalRenderer?
     private let captureClock: CMClock?
     private var filter: HorizonLockAngleFilter
     private var pixelBufferPool: CVPixelBufferPool?
@@ -115,13 +121,29 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         mode: HorizonLockMode,
         motionSource: HorizonLockMotionSource = CoreMotionHorizonLockSource(),
         context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
-        captureClock: CMClock? = nil
+        captureClock: CMClock? = nil,
+        metalRendererEnabled: Bool? = nil
     ) {
         self.mode = mode
         self.motionSource = motionSource
         self.context = context
         self.captureClock = captureClock
+        let metalEnabled = metalRendererEnabled ?? Self.metalRendererPreference
+        metalRenderer = metalEnabled ? HorizonLockMetalRenderer() : nil
         filter = HorizonLockAngleFilter(mode: mode)
+    }
+
+    /// Opt-in switch for the direct Metal render path.
+    ///
+    /// Off by default until the Metal output has been verified on device
+    /// against the Core Image frame. Enable it by setting this preference to
+    /// true, which UI tests and TestFlight builds can do with the launch
+    /// argument `-com.taption.shotguide.horizonlock.metalRenderer YES`.
+    static let metalRendererPreferenceKey =
+        "com.taption.shotguide.horizonlock.metalRenderer"
+
+    static var metalRendererPreference: Bool {
+        UserDefaults.standard.bool(forKey: metalRendererPreferenceKey)
     }
 
     var isAvailable: Bool { motionSource.isAvailable }
@@ -524,6 +546,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "p95_render_ms": String(Self.percentile(sortedRenderSeconds, 0.95) * 1000),
                 "alloc_ms": String(window.allocationSeconds * 1000 / Double(renderedFrames)),
                 "ci_render_ms": String(window.ciRenderSeconds * 1000 / Double(renderedFrames)),
+                "metal_render_ms": String(window.metalRenderSeconds * 1000 / Double(max(1, window.metalFrames))),
+                "metal_frames": String(window.metalFrames),
+                "metal_fallbacks": String(window.metalFallbacks),
                 "format_desc_ms": String(window.formatSeconds * 1000 / Double(renderedFrames)),
                 "sample_buffer_ms": String(window.sampleBufferSeconds * 1000 / Double(renderedFrames)),
                 "last_rotation_degrees": String(transform.rotationDegrees),
@@ -564,6 +589,31 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return nil
         }
         let allocationSeconds = ProcessInfo.processInfo.systemUptime - allocationStart
+        if let metalRenderer {
+            let metalStart = ProcessInfo.processInfo.systemUptime
+            if metalRenderer.render(
+                source: source,
+                destination: destination,
+                rotationDegrees: transform.rotationDegrees
+            ) {
+                let metalSeconds = ProcessInfo.processInfo.systemUptime - metalStart
+                copyPropagatedAttachments(
+                    from: source,
+                    to: destination,
+                    signature: "\(CVPixelBufferGetWidth(source))x\(CVPixelBufferGetHeight(source)):\(pixelFormat)"
+                )
+                lock.withLock {
+                    pipeline.allocationSeconds += allocationSeconds
+                    pipeline.metalRenderSeconds += metalSeconds
+                    pipeline.metalFrames += 1
+                    lastOutputPixelFormat = pixelFormat
+                }
+                return destination
+            }
+            // Anything the Metal path cannot serve keeps the Core Image frame
+            // rather than a wrong one.
+            lock.withLock { pipeline.metalFallbacks += 1 }
+        }
         let extent = CGRect(
             x: 0,
             y: 0,

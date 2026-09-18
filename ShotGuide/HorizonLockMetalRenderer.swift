@@ -1,0 +1,260 @@
+import CoreVideo
+import Foundation
+import Metal
+
+/// Direct Metal replacement for the Core Image horizon-lock render.
+///
+/// The correction is exactly one rotated sample per output pixel, but the Core
+/// Image path rebuilt a filter graph, resolved a colour space and matched the
+/// destination format on every frame. This draws once into the destination
+/// texture instead, writing straight into the planes of the pooled output
+/// buffer so the capture queue never round-trips through a filter graph.
+///
+/// It is intentionally opt-in. The Core Image path stays the default until this
+/// has been verified on device, and every unsupported case below returns
+/// `false` so the caller falls back rather than emitting a wrong frame.
+final class HorizonLockMetalRenderer: @unchecked Sendable {
+
+    /// The luma and, for bi-planar sources, the chroma plane of one buffer.
+    private struct PlaneTextures {
+        let luma: MTLTexture
+        let chroma: MTLTexture?
+    }
+
+    /// Mirrors `HorizonLockUniforms` in HorizonLockShaders.metal. Declared as
+    /// six scalars rather than two `float2` fields so the Swift and MSL
+    /// layouts cannot disagree about vector alignment.
+    private struct Uniforms {
+        var srcWidth: Float
+        var srcHeight: Float
+        var dstWidth: Float
+        var dstHeight: Float
+        var cosine: Float
+        var sine: Float
+    }
+
+    /// Tracks why the renderer did not engage, so a silent fallback is visible.
+    enum FallbackReason: String {
+        case noDevice
+        case noCommandQueue
+        case noTextureCache
+        case missingShader
+        case pipelineCreationFailed
+        case unsupportedSourceFormat
+        case unsupportedDestinationFormat
+        case textureCreationFailed
+        case commandBufferFailed
+    }
+
+    private let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let textureCache: CVMetalTextureCache
+    private let lumaPipeline: MTLRenderPipelineState
+    private let chromaPipeline: MTLRenderPipelineState
+    private let colorPipeline: MTLRenderPipelineState
+    private let lock = NSLock()
+
+    /// Reason for the most recent fallback, for diagnostics only.
+    private(set) var lastFallbackReason: FallbackReason?
+
+    /// Returns `nil` when Metal or any required piece is unavailable, in which
+    /// case the caller must keep using the Core Image path.
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        guard let queue = device.makeCommandQueue() else { return nil }
+        var cache: CVMetalTextureCache?
+        guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache) == kCVReturnSuccess,
+              let textureCache = cache else { return nil }
+
+        guard let library = device.makeDefaultLibrary(),
+              let vertex = library.makeFunction(name: "hzVertex"),
+              let luma = library.makeFunction(name: "hzFragmentLuma"),
+              let chroma = library.makeFunction(name: "hzFragmentChroma"),
+              let color = library.makeFunction(name: "hzFragmentColor") else { return nil }
+
+        func pipeline(fragment: MTLFunction, format: MTLPixelFormat) -> MTLRenderPipelineState? {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = vertex
+            descriptor.fragmentFunction = fragment
+            descriptor.colorAttachments[0].pixelFormat = format
+            return try? device.makeRenderPipelineState(descriptor: descriptor)
+        }
+        guard let lumaPipeline = pipeline(fragment: luma, format: .r8Unorm),
+              let chromaPipeline = pipeline(fragment: chroma, format: .rg8Unorm),
+              let colorPipeline = pipeline(fragment: color, format: .bgra8Unorm) else { return nil }
+
+        self.device = device
+        self.commandQueue = queue
+        self.textureCache = textureCache
+        self.lumaPipeline = lumaPipeline
+        self.chromaPipeline = chromaPipeline
+        self.colorPipeline = colorPipeline
+    }
+
+    /// Renders the corrected frame into `destination`.
+    ///
+    /// Returns `false` without touching the destination when anything is
+    /// unsupported, so the caller can fall back to Core Image.
+    func render(
+        source: CVPixelBuffer,
+        destination: CVPixelBuffer,
+        rotationDegrees: Double
+    ) -> Bool {
+        guard let sourceTextures = textures(from: source) else {
+            lastFallbackReason = .unsupportedSourceFormat
+            return false
+        }
+        guard let destinationTextures = textures(from: destination) else {
+            lastFallbackReason = .unsupportedDestinationFormat
+            return false
+        }
+        // Both buffers must have the same number of planes, otherwise the
+        // single-plane and two-plane passes below would disagree.
+        guard (sourceTextures.chroma == nil) == (destinationTextures.chroma == nil) else {
+            lastFallbackReason = .unsupportedDestinationFormat
+            return false
+        }
+        let radians = rotationDegrees * .pi / 180
+        let cosine = Float(cos(radians))
+        let sine = Float(sin(radians))
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            lastFallbackReason = .commandBufferFailed
+            return false
+        }
+
+        if let sourceChroma = sourceTextures.chroma, let destinationChroma = destinationTextures.chroma {
+            encode(
+                commandBuffer: commandBuffer,
+                source: sourceTextures.luma,
+                destination: destinationTextures.luma,
+                pipeline: lumaPipeline,
+                cosine: cosine,
+                sine: sine
+            )
+            encode(
+                commandBuffer: commandBuffer,
+                source: sourceChroma,
+                destination: destinationChroma,
+                pipeline: chromaPipeline,
+                cosine: cosine,
+                sine: sine
+            )
+        } else {
+            encode(
+                commandBuffer: commandBuffer,
+                source: sourceTextures.luma,
+                destination: destinationTextures.luma,
+                pipeline: colorPipeline,
+                cosine: cosine,
+                sine: sine
+            )
+        }
+        commandBuffer.commit()
+        // The destination is handed to the preview and the writer as soon as
+        // this returns, so the GPU work has to be complete. This is the same
+        // synchronisation Core Image's render already imposed.
+        commandBuffer.waitUntilCompleted()
+        guard commandBuffer.status == .completed else {
+            lastFallbackReason = .commandBufferFailed
+            return false
+        }
+        lastFallbackReason = nil
+        return true
+    }
+
+    private func encode(
+        commandBuffer: MTLCommandBuffer,
+        source: MTLTexture,
+        destination: MTLTexture,
+        pipeline: MTLRenderPipelineState,
+        cosine: Float,
+        sine: Float
+    ) {
+        var uniforms = Uniforms(
+            srcWidth: Float(source.width),
+            srcHeight: Float(source.height),
+            dstWidth: Float(destination.width),
+            dstHeight: Float(destination.height),
+            cosine: cosine,
+            sine: sine
+        )
+        let descriptor = MTLRenderPassDescriptor()
+        descriptor.colorAttachments[0].texture = destination
+        // The triangle covers every destination pixel, so loading the previous
+        // contents would only cost bandwidth.
+        descriptor.colorAttachments[0].loadAction = .dontCare
+        descriptor.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(
+            &uniforms,
+            length: MemoryLayout<Uniforms>.size,
+            index: 0
+        )
+        encoder.setFragmentTexture(source, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+    }
+
+    private func textures(from buffer: CVPixelBuffer) -> PlaneTextures? {
+        let pixelFormat = CVPixelBufferGetPixelFormatType(buffer)
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        guard let luma = makeTexture(
+            from: buffer,
+            plane: 0,
+            width: width,
+            height: height,
+            pixelFormat: pixelFormat
+        ) else { return nil }
+        guard CVPixelBufferGetPlaneCount(buffer) > 1 else {
+            return PlaneTextures(luma: luma, chroma: nil)
+        }
+        guard let chroma = makeTexture(
+            from: buffer,
+            plane: 1,
+            width: width / 2,
+            height: height / 2,
+            pixelFormat: pixelFormat
+        ) else { return nil }
+        return PlaneTextures(luma: luma, chroma: chroma)
+    }
+
+    private func makeTexture(
+        from buffer: CVPixelBuffer,
+        plane: Int,
+        width: Int,
+        height: Int,
+        pixelFormat: OSType
+    ) -> MTLTexture? {
+        let format: MTLPixelFormat
+        switch pixelFormat {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            format = plane == 0 ? .r8Unorm : .rg8Unorm
+        case kCVPixelFormatType_32BGRA:
+            format = .bgra8Unorm
+        default:
+            // 10-bit bi-planar is stored as 16-bit components, which these
+            // 8-bit pipelines cannot address. Fall back to Core Image.
+            return nil
+        }
+        var texture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            buffer,
+            nil,
+            format,
+            width,
+            height,
+            plane,
+            &texture
+        )
+        guard status == kCVReturnSuccess, let created = texture else { return nil }
+        return CVMetalTextureGetTexture(created)
+    }
+}
