@@ -4543,16 +4543,12 @@ private struct DualAspectRecordingSettingsView: View {
 private struct CameraAdvancedSettingsView: View {
     @ObservedObject var camera: CameraCaptureController
     let onDone: () -> Void
-    @State private var showingDeleteConfirmation = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Capture") {
                     Toggle("Save to Photos", isOn: settingBinding(\.saveToPhotos))
-                    if isFrontCameraInUse {
-                        Toggle("Mirror Front Camera", isOn: settingBinding(\.mirrorFrontCamera))
-                    }
                     Toggle("Location Tags", isOn: settingBinding(\.locationTaggingEnabled))
                     Text(camera.locationTaggingStatus)
                         .font(.footnote)
@@ -4574,22 +4570,6 @@ private struct CameraAdvancedSettingsView: View {
                     Text("ShotGuide Processing")
                 } footer: {
                     Text("ShotGuide processing uses public on-device APIs and does not claim Apple Camera algorithm parity. Automatic adjustment, HDR-like tone, low-light recovery and portrait depth are applied automatically whenever the capture supports them.")
-                }
-
-                Section {
-                    Toggle("Collect Local Test Samples", isOn: qualityLabBinding)
-                    if let exportURL = camera.qualityLabExportURL() {
-                        ShareLink(item: exportURL) {
-                            Label("Export Test Samples", systemImage: "square.and.arrow.up")
-                        }
-                        Button("Delete All Test Samples", role: .destructive) {
-                            showingDeleteConfirmation = true
-                        }
-                    }
-                } header: {
-                    Text("Diagnostics")
-                } footer: {
-                    Text("Off by default. When enabled, original and processed test frames plus metadata stay on this iPhone until you export or delete them.")
                 }
 
                 Section {
@@ -4615,34 +4595,7 @@ private struct CameraAdvancedSettingsView: View {
                     Button("Done") { onDone() }
                 }
             }
-            .confirmationDialog(
-                "Delete all local quality samples?",
-                isPresented: $showingDeleteConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Delete All", role: .destructive) { camera.deleteAllQualitySamples() }
-                Button("Cancel", role: .cancel) {}
-            }
         }
-    }
-
-    /// Mirroring only means something when the front camera is capturing, so
-    /// the toggle is hidden for every rear-only configuration.
-    ///
-    /// `.multiPhoto` is deliberately excluded: its production roles are
-    /// rear-only (ultra wide, wide, telephoto), so it never captures a front
-    /// frame to mirror.
-    private var isFrontCameraInUse: Bool {
-        camera.settings.position == .front
-            || camera.settings.mode == .dualCapture
-            || camera.settings.mode == .dualAspect
-    }
-
-    private var qualityLabBinding: Binding<Bool> {
-        Binding(
-            get: { camera.qualityLabEnabled },
-            set: { camera.setQualityLabEnabled($0) }
-        )
     }
 
     private func settingBinding<Value>(_ keyPath: WritableKeyPath<ShotGuideCaptureSettings, Value>) -> Binding<Value> {

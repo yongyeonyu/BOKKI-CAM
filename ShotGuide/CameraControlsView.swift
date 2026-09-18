@@ -965,6 +965,7 @@ struct CameraControlsView: View {
                 ) {
                     gridSelectionMenuItems
                 }
+                ViewfinderBrightnessTile()
                 actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
                 actionButton(
                     title: cameraUIString("camera.diagnostics.save"),
@@ -3152,6 +3153,69 @@ struct CameraControlsView: View {
             )
             .ignoresSafeArea()
         }
+}
+
+/// Viewfinder brightness.
+///
+/// Screen brightness is the only thing that actually helps when the
+/// viewfinder is unreadable outdoors. Exposure compensation - already in this
+/// panel - changes the captured image instead, which does not make the screen
+/// easier to see. This is scoped to the panel: the system level is captured
+/// when the tile appears and restored when it disappears, so dismissing the
+/// panel never leaves the device dimmed.
+private struct ViewfinderBrightnessTile: View {
+    @State private var brightness: CGFloat = -1
+    @State private var systemBrightness: CGFloat?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
+            Label {
+                Text("Brightness  \(Int(round(resolved * 100)))%")
+                    .font(CameraSettingsUIStyle.rowFont)
+            } icon: {
+                Image(systemName: "sun.max.fill")
+            }
+            Slider(
+                value: Binding(
+                    get: { resolved },
+                    set: { setBrightness($0) }
+                ),
+                in: 0...1
+            )
+            .tint(.white)
+            .accessibilityLabel("Viewfinder Brightness")
+            .accessibilityIdentifier("shotguide.camera.viewfinderBrightness")
+        }
+        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
+        .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            .white.opacity(0.1),
+            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+        )
+        .onAppear {
+            if systemBrightness == nil {
+                systemBrightness = UIScreen.main.brightness
+            }
+            if brightness < 0 {
+                brightness = UIScreen.main.brightness
+            }
+        }
+        .onDisappear {
+            if let systemBrightness {
+                UIScreen.main.brightness = systemBrightness
+            }
+        }
+    }
+
+    private var resolved: CGFloat {
+        brightness < 0 ? UIScreen.main.brightness : brightness
+    }
+
+    private func setBrightness(_ value: CGFloat) {
+        brightness = value
+        UIScreen.main.brightness = value
+    }
 }
 
 private struct CameraControlsPreview: View {
