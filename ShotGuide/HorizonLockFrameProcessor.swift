@@ -546,7 +546,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
               let output = makeSampleBuffer(rendered, matching: sampleBuffer) else {
             recordFailure(HorizonLockProcessingError.renderFailed)
             lock.withLock { pipeline.nilRenderFailed += 1 }
-            return nil
+            // Never drop the frame on a render failure: returning nil starves
+            // the preview sink and freezes the viewfinder permanently. Hand the
+            // original (uncorrected) frame through so the preview keeps moving
+            // while the transient render error clears.
+            return Self.passthroughFrame(sampleBuffer)
         }
         let previousRotationDegrees = lock.withLock { () -> Double? in
             let previous = lastTransform?.rotationDegrees

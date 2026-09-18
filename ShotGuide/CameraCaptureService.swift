@@ -1869,12 +1869,15 @@ actor CameraCaptureService {
             ])
             guard videoDataOutput.availableVideoCodecTypes.isEmpty
                     || videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
-                  let videoSettings = videoDataOutput.recommendedVideoSettings(
+                  let recommendedVideoSettings = videoDataOutput.recommendedVideoSettings(
                     forVideoCodecType: requested.videoCodec.avCodec,
                     assetWriterOutputFileType: .mov
                   ) else {
                 throw CaptureError.unsupported("Horizon Lock video codec")
             }
+            let videoSettings = qualityAdjustedVideoSettings(
+                recommendedVideoSettings, codec: requested.videoCodec, settings: requested
+            )
             let recorder: HorizonLockMediaSink
             if requested.enhancedMicrophoneEnabled {
                 guard !enhancedAudioDelegates.isEmpty else {
@@ -1921,9 +1924,12 @@ actor CameraCaptureService {
             }
             try prepareTimeLapseVideoDataOutput()
             guard videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
-                  let videoSettings = videoDataOutput.recommendedVideoSettings(
+                  let recommendedVideoSettings = videoDataOutput.recommendedVideoSettings(
                 forVideoCodecType: requested.videoCodec.avCodec, assetWriterOutputFileType: .mov
             ) else { throw CaptureError.unsupported("Enhanced microphone video codec") }
+            let videoSettings = qualityAdjustedVideoSettings(
+                recommendedVideoSettings, codec: requested.videoCodec, settings: requested
+            )
             let recorder = try EnhancedMicrophoneRecorder(
                 outputURL: url, videoSettings: videoSettings,
                 metadata: metadataSnapshot.quickTimeMetadataItems,
@@ -3601,6 +3607,82 @@ actor CameraCaptureService {
                 device.isVideoHDREnabled = settings.hdrEnabled
             }
         }
+        applyColorSpace(to: device, settings: settings)
+    }
+
+    /// Pin the capture color space so HDR is not just a bit flag: enabling HDR
+    /// previously left the device in its default (SDR) color space, so 10-bit
+    /// buffers were tagged/encoded as SDR. Select HLG BT.2020 when HDR is active
+    /// and the format supports it, otherwise the widest SDR space (P3_D65),
+    /// always falling back to sRGB.
+    private func applyColorSpace(to device: AVCaptureDevice, settings: ShotGuideCaptureSettings) {
+        let supported = device.activeFormat.supportedColorSpaces
+        guard !supported.isEmpty else { return }
+        let wantsHDR = settings.hdrEnabled
+            && settings.mode != .portrait
+            && device.activeFormat.isVideoHDRSupported
+            && device.isVideoHDREnabled
+        let preference: [AVCaptureColorSpace] = wantsHDR
+            ? [.HLG_BT2020, .P3_D65, .sRGB]
+            : [.P3_D65, .sRGB]
+        guard let target = preference.first(where: { supported.contains($0) }) else { return }
+        if device.activeColorSpace != target {
+            device.activeColorSpace = target
+        }
+        CameraDiagnostics.shared.record("camera_color_space_applied", fields: [
+            "mode": settings.mode.rawValue,
+            "hdr_requested": String(settings.hdrEnabled),
+            "hdr_active": String(wantsHDR),
+            "color_space": String(describing: target),
+            "supported": supported.map { String(describing: $0) }.joined(separator: ",")
+        ])
+    }
+
+    /// Overlay a quality-targeted bitrate and (for HDR HEVC) a 10-bit profile on
+    /// top of `recommendedVideoSettings`. Apple's recommended settings are sized
+    /// conservatively for file size, which visibly soft-compresses 4K/60 HEVC.
+    /// We keep the recommended pixel format / codec but raise the average bit
+    /// rate to a resolution-scaled target and pin Main10 for HDR so the encoder
+    /// actually keeps 10-bit precision. ProRes has no bitrate knob, so it is
+    /// left untouched.
+    private func qualityAdjustedVideoSettings(
+        _ base: [String: Any],
+        codec: CaptureVideoCodec,
+        settings: ShotGuideCaptureSettings
+    ) -> [String: Any] {
+        guard codec == .hevc || codec == .h264 || codec == .av1Experimental else {
+            return base
+        }
+        var result = base
+        let width = (base[AVVideoWidthKey] as? NSNumber)?.intValue ?? 0
+        let height = (base[AVVideoHeightKey] as? NSNumber)?.intValue ?? 0
+        let pixels = width * height
+        // Target ~bits-per-pixel-per-frame tuned for HEVC; scaled by fps.
+        // 4K30 ≈ 55 Mbps, 4K60 ≈ 90 Mbps, 1080p30 ≈ 14 Mbps.
+        let fps = max(24.0, min(240.0, Double(settings.frameRate)))
+        let bppf = codec == .h264 ? 0.14 : 0.09
+        let targetBitrate = Int(Double(pixels) * bppf * fps)
+        guard targetBitrate > 0 else { return base }
+
+        var compression = (result[AVVideoCompressionPropertiesKey] as? [String: Any]) ?? [:]
+        // Only raise, never lower, the recommended average bitrate.
+        let recommended = (compression[AVVideoAverageBitRateKey] as? NSNumber)?.intValue ?? 0
+        compression[AVVideoAverageBitRateKey] = NSNumber(value: max(recommended, targetBitrate))
+        let wantsHDR = settings.hdrEnabled && settings.mode != .portrait
+        if codec == .hevc, wantsHDR {
+            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+        }
+        result[AVVideoCompressionPropertiesKey] = compression
+        CameraDiagnostics.shared.record("camera_video_bitrate_applied", fields: [
+            "codec": String(describing: codec),
+            "width": String(width),
+            "height": String(height),
+            "fps": String(format: "%.0f", fps),
+            "recommended_bitrate": String(recommended),
+            "target_bitrate": String(max(recommended, targetBitrate)),
+            "hdr": String(wantsHDR)
+        ])
+        return result
     }
 
     private func restoreIdlePreviewConfiguration(for settings: ShotGuideCaptureSettings) {

@@ -47,12 +47,6 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     /// Whether the mode levels a residual tilt around a stable horizon instead
     /// of following the device through whole turns. The unified lock follows
     /// the full continuous roll, so it is not a bounded level mode.
-    var isLevelMode: Bool {
-        switch self {
-        case .off: false
-        case .lock360: false
-        }
-    }
 
     /// The clamp width used by the level modes, in degrees. The unified lock is
     /// unbounded, so there is no clamp.
@@ -1119,14 +1113,21 @@ struct HorizonLockGeometry {
 struct HorizonLockStabilizer: Sendable {
     /// High-pass time constant. The accumulated shake angle decays toward zero
     /// with this time constant, so motion slower than ~1/τ (an intentional pan)
-    /// is not fought while a fast shake is. 0.35 s lets deliberate reframing
-    /// through within a third of a second while still cancelling handheld
-    /// tremor. Tradeoff: shorter τ tracks intent faster but leaves more
-    /// low-frequency shake; longer τ smooths more but resists panning.
-    static let highPassTau = 0.35
-    /// Fraction of the crop margin the stabilizer is allowed to use, leaving
-    /// headroom so rounding never samples past the source edge.
-    static let marginUsage = 0.9
+    /// is not fought while a fast shake is. 0.6 s (raised from 0.35) holds the
+    /// image steadier against slow drift and low-frequency handheld sway while
+    /// still letting a deliberate pan through within ~0.6 s. Tradeoff: longer τ
+    /// smooths more (firmer up/down/left-right lock) but resists panning a
+    /// little more; shorter τ tracks intent faster but leaves more low-frequency
+    /// shake.
+    static let highPassTau = 0.6
+    /// Fraction of the crop margin the stabilizer is allowed to use, leaving a
+    /// small headroom so rounding never samples past the source edge. Raised to
+    /// 0.97 so nearly the full crop margin is available to absorb shake.
+    static let marginUsage = 0.97
+    /// Gain applied to the small-angle pixel shift. >1 makes small shake produce
+    /// a visibly firmer correction; the offset is clamped to the crop margin, so
+    /// this only changes how quickly the lock uses its available range.
+    static let translationGain = 1.3
 
     /// Accumulated, high-pass-filtered shake angle in radians (pitch, yaw).
     private var shakePitch = 0.0
@@ -1173,15 +1174,16 @@ struct HorizonLockStabilizer: Sendable {
         // Small-angle pixel shift: a pitch about device-x moves the image
         // vertically, a yaw about device-y moves it horizontally. Use the
         // source dimension as the focal-length proxy (≈ one radian spans the
-        // frame); this is an approximation, exact scale is not required because
-        // the result is clamped to the crop margin anyway.
+        // frame) with a gain so small tremor produces a visible correction;
+        // the result is clamped to the crop margin, so a higher gain only makes
+        // the lock reach its available range sooner, never over-shoots it.
         let w = Double(sourceWidth)
         let h = Double(sourceHeight)
         // Available margin in source pixels on each side after the crop.
         let marginX = (w - w / cropScale) / 2 * Self.marginUsage
         let marginY = (h - h / cropScale) / 2 * Self.marginUsage
-        let rawX = shakeYaw * w
-        let rawY = shakePitch * h
+        let rawX = shakeYaw * w * Self.translationGain
+        let rawY = shakePitch * h * Self.translationGain
         return (
             x: max(-marginX, min(marginX, rawX)),
             y: max(-marginY, min(marginY, rawY))

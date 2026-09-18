@@ -806,42 +806,6 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.topActions")
     }
 
-    private var statusPill: some View {
-        HStack(spacing: 6) {
-            if isRecording && mode != .dualCapture {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 7, height: 7)
-                    .opacity(recordingIndicatorPulse ? 0.25 : 1)
-                    .animation(
-                        .easeInOut(duration: 0.65).repeatForever(autoreverses: true),
-                        value: recordingIndicatorPulse
-                    )
-                    .onAppear { recordingIndicatorPulse = true }
-                    .onDisappear { recordingIndicatorPulse = false }
-                    .accessibilityHidden(true)
-            }
-            if dynamicTypeSize.isAccessibilitySize {
-                Image(systemName: mode.symbolName)
-                    .accessibilityHidden(true)
-            } else {
-                Text(isRecording ? cameraUIString("camera.status.recording") : mode.title)
-                    .font(.caption.weight(.semibold))
-            }
-            Text("·")
-                .foregroundStyle(.white.opacity(0.5))
-            Text(settings.formatTitle)
-                .font(.caption.monospacedDigit())
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 30)
-        .background(.black.opacity(0.38), in: Capsule())
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(isRecording ? "\(cameraUIString("camera.status.recording")), \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
-    }
-
     private func expandedPanel(maxHeight: CGFloat) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
@@ -1362,45 +1326,6 @@ struct CameraControlsView: View {
                     }
                 }
             }
-        }
-    }
-
-    private var lensPicker: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "camera.aperture")
-                .font(.subheadline.weight(.semibold))
-                .accessibilityHidden(true)
-
-            ForEach(availableLenses) { lens in
-                Button {
-                    if mode.usesMultiCamSession {
-                        settings.dualBackLensID = lens.id
-                        settings.zoomFactor = lens.nativeZoomFactor
-                    } else {
-                        settings.position = lens.position
-                        settings.lensID = lens.id
-                        settings.zoomFactor = 1
-                    }
-                    notifySettingsChanged()
-                } label: {
-                    Text(lens.title)
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .frame(minWidth: 44, minHeight: 32)
-                        .background(
-                            (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
-                                ? .white.opacity(0.24)
-                                : .clear,
-                            in: Capsule()
-                        )
-                }
-                .accessibilityLabel(lens.accessibilityTitle)
-                .accessibilityAddTraits(
-                    (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
-                        ? .isSelected
-                        : []
-                )
-            }
-            Spacer(minLength: 0)
         }
     }
 
@@ -2094,24 +2019,6 @@ struct CameraControlsView: View {
         }
     }
 
-    private func controlButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .accessibilityLabel(title)
-    }
-
-    private func iconButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.headline.weight(.semibold))
-                .frame(width: 38, height: 38)
-        }
-        .accessibilityLabel(title)
-    }
-
     private func adjustmentTile<Content: View>(
         title: String,
         value: String,
@@ -2262,40 +2169,6 @@ struct CameraControlsView: View {
             .onChange(of: value) { _, _ in isPresented = false }
             .accessibilityLabel("\(title), \(value)")
         }
-    }
-
-    private var zoomRange: ClosedRange<Double> {
-        if mode == .cinematic,
-           capability.cinematicMinimumZoomFactor.isFinite,
-           capability.cinematicMaximumZoomFactor.isFinite,
-           capability.cinematicMinimumZoomFactor > 0,
-           capability.cinematicMaximumZoomFactor >= capability.cinematicMinimumZoomFactor,
-           capability.cinematicMinimumZoomFactor <= 15 {
-            let minimum = min(14.9, max(0.1, capability.cinematicMinimumZoomFactor))
-            let maximum = min(15, max(minimum + 0.1, capability.cinematicMaximumZoomFactor))
-            return minimum...maximum
-        }
-        let minimum = min(
-            14.9,
-            max(
-                0.1,
-                availableLenses
-                    .map(\.minimumZoomFactor)
-                    .filter { $0.isFinite }
-                    .min() ?? 0.5
-            )
-        )
-        let maximum = min(
-            15,
-            max(
-                minimum + 0.1,
-                availableLenses
-                    .map(\.maximumZoomFactor)
-                    .filter { $0.isFinite }
-                    .max() ?? 10
-            )
-        )
-        return minimum...maximum
     }
 
     private var showsProControls: Bool {
@@ -2828,16 +2701,6 @@ struct CameraControlsView: View {
         )
     }
 
-    private var zoomBinding: Binding<Double> {
-        Binding(
-            get: { settings.clampedZoom },
-            set: {
-                settings.zoomFactor = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
     private var livePhotoBinding: Binding<Bool> {
         Binding(
             get: { settings.livePhotoEnabled },
@@ -2847,26 +2710,6 @@ struct CameraControlsView: View {
                     settings.aspectRatio = .fourByThree
                     if settings.photoCodec == .raw { settings.photoCodec = .heif }
                 }
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var horizonLockBinding: Binding<Bool> {
-        Binding(
-            get: { settings.horizonLockMode.isEnabled },
-            set: {
-                settings.horizonLockMode = $0 ? .lock360 : .off
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var enhancedMicrophoneBinding: Binding<Bool> {
-        Binding(
-            get: { settings.enhancedMicrophoneEnabled },
-            set: {
-                settings.enhancedMicrophoneEnabled = $0
                 notifySettingsChanged()
             }
         )
@@ -3135,60 +2978,6 @@ struct CameraControlsView: View {
 /// easier to see. This is scoped to the panel: the system level is captured
 /// when the tile appears and restored when it disappears, so dismissing the
 /// panel never leaves the device dimmed.
-private struct ViewfinderBrightnessTile: View {
-    @State private var brightness: CGFloat = -1
-    @State private var systemBrightness: CGFloat?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
-            Label {
-                Text("Brightness  \(Int(round(resolved * 100)))%")
-                    .font(CameraSettingsUIStyle.rowFont)
-            } icon: {
-                Image(systemName: "sun.max.fill")
-            }
-            Slider(
-                value: Binding(
-                    get: { resolved },
-                    set: { setBrightness($0) }
-                ),
-                in: 0...1
-            )
-            .tint(.white)
-            .accessibilityLabel("Viewfinder Brightness")
-            .accessibilityIdentifier("shotguide.camera.viewfinderBrightness")
-        }
-        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
-        .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            .white.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-        )
-        .onAppear {
-            if systemBrightness == nil {
-                systemBrightness = UIScreen.main.brightness
-            }
-            if brightness < 0 {
-                brightness = UIScreen.main.brightness
-            }
-        }
-        .onDisappear {
-            if let systemBrightness {
-                UIScreen.main.brightness = systemBrightness
-            }
-        }
-    }
-
-    private var resolved: CGFloat {
-        brightness < 0 ? UIScreen.main.brightness : brightness
-    }
-
-    private func setBrightness(_ value: CGFloat) {
-        brightness = value
-        UIScreen.main.brightness = value
-    }
-}
 
 
 /// Tappable EV readout in the top bar. Tapping opens an exposure-compensation

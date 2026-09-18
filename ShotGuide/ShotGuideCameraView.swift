@@ -2050,12 +2050,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         ])
     }
 
-    private func setDualAspectPaneOrder(_ verticalFirst: Bool) {
-        var configuration = camera.dualAspectPreviewConfiguration
-        configuration.verticalPaneFirst = verticalFirst
-        camera.updateDualAspectPreviewConfiguration(configuration)
-    }
-
     private func setRideHUDStyle(_ style: RideHUDStyle) {
         var updated = camera.settings
         updated.rideHUDStyle = style
