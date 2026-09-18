@@ -593,6 +593,8 @@ actor CameraCaptureService {
             throw error
         }
         if !session.isRunning {
+            // Prefetch Core Motion for Horizon Lock to reduce 0.5-1.5s start delay
+            CoreMotionHorizonLockSource.prefetch()
             CameraDiagnostics.shared.record("single_session_start_running_requested", fields: [
                 "mode": settings.mode.rawValue
             ])
@@ -1894,7 +1896,10 @@ actor CameraCaptureService {
                     outputURL: url,
                     videoSettings: videoSettings,
                     metadata: metadataSnapshot.quickTimeMetadataItems,
-                    includeAudio: requested.includeAudio
+                    includeAudio: requested.includeAudio,
+                    trackTransform: CGAffineTransform(
+                        rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
+                    )
                 )
                 recorder = direct
                 horizonLockRecorder = direct
@@ -2823,6 +2828,27 @@ actor CameraCaptureService {
     ) {
         guard angle.isFinite, timeLapseRecorder == nil,
               enhancedRecorder == nil, horizonLockRecorder == nil else { return }
+        // Horizon Lock owns orientation itself: it bakes the continuous roll
+        // (and, for the level modes, the cardinal reference) into the frame
+        // pixels. Re-applying a 90° cardinal video rotation here on every
+        // portrait↔landscape change fought that — the connection angle jumped
+        // 0↔90↔180↔270 and the preview snapped with it, and rewriting the
+        // processor's base rotation shifted the correction mid-stream so the
+        // horizon stopped holding. While Horizon Lock is active in video mode,
+        // hold the cardinal rotation fixed and do not disturb the processor's
+        // orientation; the roll correction already covers every device angle.
+        if currentSettings.mode == .video,
+           currentSettings.horizonLockMode.isEnabled,
+           horizonLockProcessor != nil {
+            self.physicalOrientation = physicalOrientation
+            CameraDiagnostics.shared.record("capture_rotation_suppressed_horizon_lock", fields: [
+                "requested_angle": String(describing: angle),
+                "held_angle": String(describing: videoRotationAngle),
+                "mode": currentSettings.horizonLockMode.rawValue,
+                "physical_orientation": physicalOrientation.rawValue
+            ])
+            return
+        }
         videoRotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
@@ -3416,7 +3442,18 @@ actor CameraCaptureService {
         }
 
         if settings.mode != .cinematic {
-            if settings.focusControlMode == .manual,
+            // Horizon Lock keeps continuous autofocus (and smooth AF) engaged
+            // regardless of the manual/locked focus setting. The frame is being
+            // rotated and cropped every frame, and a locked or manual focus
+            // drifted out when the device turned; continuous AF with smooth
+            // transitions keeps the subject sharp through the rotation.
+            if settings.mode == .video, settings.horizonPipelineEnabled,
+               device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+                if device.isSmoothAutoFocusSupported {
+                    device.isSmoothAutoFocusEnabled = true
+                }
+            } else if settings.focusControlMode == .manual,
                device.isFocusModeSupported(.locked),
                device.isLockingFocusWithCustomLensPositionSupported {
                 let position = min(max(settings.manualFocusPosition, 0), 1)
@@ -3516,9 +3553,15 @@ actor CameraCaptureService {
             let captureFrameRate = settings.mode.requiresVideoRecording
                 ? (configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : settings.frameRate)
                 : 30
+            // Horizon Lock preview must run at the full requested rate (e.g.
+            // 60 fps). The default preview policy caps at 30 fps for battery,
+            // but that made the horizon preview run at half rate and stutter,
+            // and it forced 60 fps takes down to 30. Treat Horizon Lock like
+            // recording so the cap does not apply.
+            let bypassPreviewCap = settings.mode == .video && settings.horizonPipelineEnabled
             let requestedFrameRate = Self.frameRate(
                 forRequestedCaptureFrameRate: captureFrameRate,
-                preparesRecording: preparesRecording
+                preparesRecording: preparesRecording || bypassPreviewCap
             )
             let frameRateRanges = if settings.mode == .cinematic,
                                      let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
@@ -4506,8 +4549,21 @@ actor CameraCaptureService {
             }
             if connection.isVideoMirroringSupported { connection.isVideoMirrored = mirrorFrontCamera }
             guard output === videoDataOutput,
-                  let stabilization,
                   connection.isVideoStabilizationSupported else { continue }
+            // Horizon Lock must run with video stabilization OFF. Cinematic /
+            // standard stabilization buffers a look-ahead window of frames, and
+            // on device that delayed the delivered frame by ~1.5 s (measured
+            // video_delivery_lag staleness_ms ≈ -1486). The roll correction is
+            // computed from the newest motion sample but was being applied to a
+            // frame captured 1.5 s earlier, so the horizon visibly "lagged" the
+            // phone. Horizon Lock's own per-frame rotation already stabilises
+            // the roll axis, so stabilization is both redundant and the source
+            // of the lag here.
+            if currentSettings.mode == .video, currentSettings.horizonLockMode.isEnabled {
+                connection.preferredVideoStabilizationMode = .off
+                continue
+            }
+            guard let stabilization else { continue }
             switch stabilization {
             case .off: connection.preferredVideoStabilizationMode = .off
             case .standard: connection.preferredVideoStabilizationMode = .standard

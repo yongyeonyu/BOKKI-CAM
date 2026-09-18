@@ -11,54 +11,54 @@ import simd
 /// base orientation; this mode corrects the changing roll in each delivered frame.
 enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     case off
-    case level15 = "level_15"
-    case level30 = "level_30"
     case lock360 = "360_lock"
 
-    static let level: Self = .level15
+    static let level: Self = .lock360
     static let full360: Self = .lock360
+
+    /// Legacy persisted values decode to the current set. The level clamp
+    /// options (level_15/30/60/90) were removed in favour of a single Horizon
+    /// Lock ON state, so any stored level value now reads back as the unified
+    /// `lock360` lock instead of failing to decode and resetting to off.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "level_15", "level_30", "level_60", "level_90":
+            self = .lock360
+        default:
+            self = HorizonLockMode(rawValue: raw) ?? .off
+        }
+    }
 
     var isEnabled: Bool { self != .off }
 
     /// Whether the correction may be re-referenced to the cardinal screen
-    /// orientation.
-    ///
-    /// Level mode corrects a small residual tilt around the orientation the
-    /// capture connection is currently rendering, so it needs the cardinal
-    /// reference. A full-turn correction must stay orientation agnostic: the
+    /// orientation. The unified Horizon Lock is orientation agnostic: the
     /// device roll is one continuous signal and the delivered frame must look
     /// the same whether the phone is held in portrait or landscape, so no
     /// reference rebase, history trim, or frame gate may depend on it.
     var usesOrientationReference: Bool {
         switch self {
         case .off: false
-        case .level15: true
-        case .level30: true
         case .lock360: false
         }
     }
 
     /// Whether the mode levels a residual tilt around a stable horizon instead
-    /// of following the device through whole turns.
-    ///
-    /// Both level modes share the half-turn reduction in
-    /// `HorizonLockAngleFilter.transform`; only the clamp width differs.
+    /// of following the device through whole turns. The unified lock follows
+    /// the full continuous roll, so it is not a bounded level mode.
     var isLevelMode: Bool {
         switch self {
         case .off: false
-        case .level15: true
-        case .level30: true
         case .lock360: false
         }
     }
 
-    /// The clamp width used by the level modes, in degrees. `nil` for the modes
-    /// that have no clamp (off, and the unbounded full-turn lock).
+    /// The clamp width used by the level modes, in degrees. The unified lock is
+    /// unbounded, so there is no clamp.
     var levelClampDegrees: Double? {
         switch self {
         case .off: nil
-        case .level15: 15
-        case .level30: 30
         case .lock360: nil
         }
     }
@@ -66,8 +66,6 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     var maximumCorrectionDegrees: Double {
         switch self {
         case .off: 0
-        case .level15: 15
-        case .level30: 30
         case .lock360: .infinity
         }
     }
@@ -77,8 +75,6 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     var fixedCropMaximumDegrees: Double {
         switch self {
         case .off: 0
-        case .level15: 15
-        case .level30: 30
         case .lock360: 180
         }
     }
@@ -86,9 +82,7 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     var displayName: String {
         switch self {
         case .off: "Off"
-        case .level15: "Level ±15°"
-        case .level30: "Level ±30°"
-        case .lock360: "360 Lock"
+        case .lock360: "On"
         }
     }
 }
@@ -157,6 +151,12 @@ struct HorizonLockTransform: Equatable, Sendable {
     let hostTimestamp: Double
     /// The physical roll correction rendered into the pixel buffer.
     let rotationDegrees: Double
+    /// Electronic stabilization offset in SOURCE pixels, applied on top of the
+    /// roll rotation: the rendered frame is shifted by (−translationX, −translationY)
+    /// so a high-frequency shake is cancelled while the crop margin absorbs the
+    /// motion. Zero when stabilization is off or the shake exceeds the margin.
+    var translationX: Double = 0
+    var translationY: Double = 0
     /// A fixed per-session safe-crop factor. It never changes with the current
     /// roll and determines the reduced output raster dimensions.
     let cropScale: Double
@@ -185,13 +185,17 @@ struct HorizonLockTransform: Equatable, Sendable {
         let outputCenterX = CGFloat(outputDimensions.width) / 2
         let outputCenterY = CGFloat(outputDimensions.height) / 2
         
-        // Correct transform order:
-        // 1. Translate to center for rotation
+        // Transform order:
+        // 1. Translate to output center for rotation
         // 2. Rotate by the correction angle
-        // 3. Translate back to output center
+        // 3. Translate back to source center, then apply the stabilization
+        //    offset so the sampled region shifts to cancel the shake.
         return CGAffineTransform(translationX: outputCenterX, y: outputCenterY)
             .rotated(by: CGFloat(rotationDegrees * .pi / 180))
-            .translatedBy(x: -sourceCenterX, y: -sourceCenterY)
+            .translatedBy(
+                x: -sourceCenterX - CGFloat(translationX),
+                y: -sourceCenterY - CGFloat(translationY)
+            )
     }
 }
 
@@ -253,6 +257,9 @@ protocol HorizonLockMotionSource: AnyObject {
     ) -> HorizonLockMotionReadiness
     func stop()
     @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool
+    /// Configure unbounded gyroscope free-run (360 mode). Optional; no-op by
+    /// default for sources that do not integrate a gyroscope.
+    func setUnboundedGyroFreeRun(_ unbounded: Bool)
     /// One line describing the most recent gravity gate decision.
     ///
     /// 360 mode's on-device failure was a *single* accepted reading taken while
@@ -268,6 +275,7 @@ protocol HorizonLockMotionSource: AnyObject {
 
 extension HorizonLockMotionSource {
     @discardableResult func setFallbackRollRadians(_ radians: Double) -> Bool { false }
+    func setUnboundedGyroFreeRun(_ unbounded: Bool) {}
     var gravityGateDiagnostics: String { "n/a" }
 }
 
@@ -318,6 +326,12 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     private var motionReadiness: HorizonLockMotionReadiness = .stopped
     private var estimator = HorizonLockRollEstimator()
     private var motionGeneration: UInt64 = 0
+    
+    /// Shared prefetch source for warming up Core Motion before capture.
+    /// This reduces the 0.5-1.5s delay when Horizon Lock is first enabled.
+    nonisolated(unsafe) private static var prefetchSource: CoreMotionHorizonLockSource?
+    nonisolated(unsafe) private static var prefetchLock = NSLock()
+    
     private lazy var queue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "com.taption.shotguide.horizon-lock.motion"
@@ -327,6 +341,67 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     }()
 
     var isAvailable: Bool { manager.isDeviceMotionAvailable }
+
+    /// Enable unbounded gyroscope free-run for orientation-agnostic (360) mode.
+    /// Must be set before `start`; it configures how the roll estimator bridges
+    /// a gravity outage. See `HorizonLockRollEstimator.unboundedGyroFreeRun`.
+    func setUnboundedGyroFreeRun(_ unbounded: Bool) {
+        lock.withLock { estimator.unboundedGyroFreeRun = unbounded }
+    }
+    
+    /// Prefetch Core Motion by starting device motion updates early.
+    /// Call this when the camera UI opens to reduce Horizon Lock start delay.
+    /// The prefetched source is reused on the first HorizonLockFrameProcessor.start().
+    static func prefetch() {
+        prefetchLock.withLock {
+            guard prefetchSource == nil else { return }
+            let source = CoreMotionHorizonLockSource()
+            guard source.isAvailable else { return }
+            // Warm up the sensor AND the roll estimator: feeding samples through
+            // the estimator now means the first real frame after start already
+            // has a valid gravity reference and gyro history, instead of the
+            // pipeline reporting "waiting for a timestamped motion sample"
+            // (measured 121 times in one session) while it spins up cold.
+            source.manager.deviceMotionUpdateInterval = 1.0 / 120.0
+            source.manager.startDeviceMotionUpdates(
+                using: .xArbitraryZVertical,
+                to: source.queue
+            ) { [weak source] motion, _ in
+                guard let source, let motion, motion.timestamp.isFinite else { return }
+                let gravity = SIMD3<Double>(motion.gravity.x, motion.gravity.y, motion.gravity.z)
+                let rate = SIMD3<Double>(
+                    motion.rotationRate.x, motion.rotationRate.y, motion.rotationRate.z
+                )
+                let quaternion = finiteQuaternion(motion.attitude.quaternion)
+                source.lock.withLock {
+                    _ = source.estimator.update(
+                        timestamp: motion.timestamp,
+                        quaternion: quaternion,
+                        gravity: gravity,
+                        rotationRate: rate
+                    )
+                }
+            }
+            prefetchSource = source
+        }
+    }
+    
+    /// Stop the prefetched motion source if it wasn't consumed.
+    static func cancelPrefetch() {
+        prefetchLock.withLock {
+            prefetchSource?.manager.stopDeviceMotionUpdates()
+            prefetchSource = nil
+        }
+    }
+    
+    /// Consume the prefetched source, transferring its warmed-up state to a new instance.
+    /// Returns nil if no prefetch was started or if it was already consumed.
+    static func consumePrefetched() -> CoreMotionHorizonLockSource? {
+        prefetchLock.withLock {
+            defer { prefetchSource = nil }
+            return prefetchSource
+        }
+    }
 
     var readiness: HorizonLockMotionReadiness {
         lock.withLock { motionReadiness }
@@ -448,7 +523,27 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
     static func rollRadians(gravityX: Double, gravityY: Double) -> Double? {
         guard gravityX.isFinite, gravityY.isFinite else { return nil }
         let magnitude = hypot(gravityX, gravityY)
-        guard magnitude >= HorizonLockRollEstimator.gravityProjectionThreshold else {
+        guard magnitude >= HorizonLockRollEstimator.gravityProjectionThresholdBase else {
+            return nil
+        }
+        return atan2(-gravityX, -gravityY)
+    }
+    
+    /// Returns roll radians with a dynamic threshold based on gravity outage duration.
+    /// Starts at 0.25, relaxes to 0.35 after 0.5s to improve initial response while
+    /// maintaining noise rejection during sustained flat-device scenarios.
+    static func rollRadians(
+        gravityX: Double,
+        gravityY: Double,
+        outageSeconds: Double
+    ) -> Double? {
+        guard gravityX.isFinite, gravityY.isFinite else { return nil }
+        let magnitude = hypot(gravityX, gravityY)
+        // Dynamic threshold: relax from base to max over the relax duration
+        let relaxProgress = min(1, outageSeconds / HorizonLockRollEstimator.gravityThresholdRelaxSeconds)
+        let threshold = HorizonLockRollEstimator.gravityProjectionThresholdBase
+            + (HorizonLockRollEstimator.gravityProjectionThresholdMax - HorizonLockRollEstimator.gravityProjectionThresholdBase) * relaxProgress
+        guard magnitude >= threshold else {
             return nil
         }
         return atan2(-gravityX, -gravityY)
@@ -568,16 +663,43 @@ struct HorizonLockRollEstimator: Sendable {
     /// mode rendering a quarter-turned image. 0.35 keeps the error near two
     /// degrees and only excludes the last twenty degrees before flat, which is
     /// well outside normal shooting.
-    static let gravityProjectionThreshold = 0.35
-    static let gravityRejoinDurationSeconds = 0.2
+    ///
+    /// HZOPT918A1: Reduced from 0.35 to 0.25 to improve response time.
+    /// Dynamic threshold: starts at 0.25, relaxes to 0.35 after 0.5s if no gravity.
+    static let gravityProjectionThresholdBase = 0.25
+    static let gravityProjectionThresholdMax = 0.35
+    static let gravityThresholdRelaxSeconds = 0.5
+    // HZRESP: shortened from 0.2s so a gravity re-acquisition snaps back to the
+    // true roll quickly instead of easing in over a fifth of a second, which
+    // read as the horizon "slowly catching up" to the phone. Tradeoff: a very
+    // large gravity/gyro disagreement at re-acquisition resolves in ~80 ms
+    // instead of 200 ms, so a rare correction step is a little more abrupt —
+    // acceptable for a live horizon that must feel immediate.
+    static let gravityRejoinDurationSeconds = 0.08
     /// Largest disagreement between the propagated roll and a gravity reading
     /// that is still treated as drift rather than as an untrustworthy reading.
     static let gravityAgreementDegrees = 25.0
-    /// How long the gyroscope may carry the roll when gravity cannot supply it.
-    static let gravityFreeRunLimitSeconds = 1.0
+    /// How long the gyroscope may carry the roll when gravity cannot supply it,
+    /// for the *level* modes. A level mode references a stable horizon, so an
+    /// unbounded free-run would let gyro drift accumulate into a wrong tilt.
+    /// HZOPT918A1: Reduced from 1.0s to 0.5s for faster gravity re-acquisition.
+    static let gravityFreeRunLimitSeconds = 0.5
+    /// Largest single-sample gyro-integrated roll delta accepted while gravity
+    /// is unavailable. At 120 Hz this bounds a real turn to 3000 deg/s, which
+    /// is far above any handheld motion, and rejects a spurious spike.
+    static let maxFreeRunDeltaRadians = 25.0 * .pi / 180
 
     private(set) var rollRadians: Double
     private(set) var sensorCardinalDegrees: Double?
+
+    /// When true, gyroscope integration carries the roll indefinitely while
+    /// gravity is unavailable, instead of being cut at
+    /// `gravityFreeRunLimitSeconds`. 360 lock is orientation-agnostic and must
+    /// keep tracking a spin performed while the phone is flat (where gravity
+    /// gives no usable roll), so it drives the correction straight from the
+    /// gyro z-rate. Level modes keep the bounded free-run so gyro drift cannot
+    /// accumulate into a wrong tilt around their stable horizon.
+    var unboundedGyroFreeRun = false
 
     /// Diagnostics for the most recent gravity reading. `lastGravityRollDegrees`
     /// is the reading itself in degrees, nil when none was available;
@@ -665,9 +787,11 @@ struct HorizonLockRollEstimator: Sendable {
         previousTimestamp = timestamp
         hasSample = true
 
+        // Use dynamic threshold based on outage duration for faster initial response
         let gravityRoll = CoreMotionHorizonLockSource.rollRadians(
             gravityX: gravity.x,
-            gravityY: gravity.y
+            gravityY: gravity.y,
+            outageSeconds: gravityOutageSeconds
         )
         sensorCardinalDegrees = cardinalEstimator.update(
             gravityX: gravity.x,
@@ -740,8 +864,24 @@ struct HorizonLockRollEstimator: Sendable {
             // rest of the session. Stop carrying the twist past the bridge so a
             // wrong estimate can never be held indefinitely.
             gravityOutageSeconds += deltaTime
-            if gravityOutageSeconds <= Self.gravityFreeRunLimitSeconds, let deltaRoll {
-                rollRadians += deltaRoll
+            // Direct sensor drive: while gravity gives no roll, integrate the
+            // gyroscope's optical-axis rotation straight into the correction.
+            //
+            // Level modes bound this at `gravityFreeRunLimitSeconds` because a
+            // level correction references a stable horizon and unbounded gyro
+            // drift would tilt it. 360 lock is orientation-agnostic — a spin
+            // performed while the phone is flat is a real turn the gyro
+            // measures exactly — so it keeps integrating with no time limit,
+            // clamping only a physically impossible per-sample spike. This is
+            // what stops 360 lock from freezing (measured 70% of frames frozen)
+            // when the phone is held near flat and gravity reads `tooFlat`.
+            let withinTimeLimit = gravityOutageSeconds <= Self.gravityFreeRunLimitSeconds
+            if let deltaRoll, unboundedGyroFreeRun || withinTimeLimit {
+                let clamped = max(
+                    -Self.maxFreeRunDeltaRadians,
+                    min(Self.maxFreeRunDeltaRadians, deltaRoll)
+                )
+                rollRadians += clamped
             }
             lastGravityRollDegrees = nil
             lastGravityGate = hypot(gravity.x, gravity.y).isFinite ? .tooFlat : .unavailable
@@ -810,6 +950,20 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
         lock.withLock { entries.removeAll(keepingCapacity: true) }
     }
 
+    /// The most recent sample's unwrapped roll and its timestamp, or nil when
+    /// empty. Used as a clock-offset-immune fallback: aligning the capture PTS
+    /// to Core Motion's timebase can carry a fixed offset (measured ~1.5 s on
+    /// device between the converted PTS and the motion timestamp), which makes
+    /// timestamped interpolation read a stale point every frame and the horizon
+    /// correction jitter against the real device attitude. At preview/record
+    /// rates the newest 120 Hz sample is within ~16 ms of the frame, so using
+    /// it directly is accurate and does not depend on the two clocks agreeing.
+    var latestUnwrappedRoll: (timestamp: Double, roll: Double)? {
+        lock.withLock {
+            entries.last.map { ($0.timestamp, $0.unwrappedRoll) }
+        }
+    }
+
     /// Drops history older than a coordinate-reference boundary. A rebase only
     /// invalidates samples taken before the new reference; entries after the
     /// boundary stay usable so the correction does not stall while waiting for
@@ -844,8 +998,7 @@ final class HorizonLockMotionTimeline: @unchecked Sendable {
     func rollRadians(
         at timestamp: Double,
         maximumExtrapolationSeconds: Double = .infinity
-    ) -> Double? {
-        guard timestamp.isFinite else { return nil }
+    ) -> Double? {        guard timestamp.isFinite else { return nil }
         guard maximumExtrapolationSeconds >= 0 else { return nil }
         lock.lock()
         defer { lock.unlock() }
@@ -951,6 +1104,91 @@ struct HorizonLockGeometry {
     }
 }
 
+/// Gyroscope-based electronic image stabilization (translation only).
+///
+/// Absolute position is not observable from inertial sensors without unbounded
+/// double-integration drift, so this does NOT try to hold a world position.
+/// Instead it treats the gyroscope's pitch (x) and yaw (y) rates as the frame's
+/// angular shake, integrates them into an accumulated angle, and high-pass
+/// filters that accumulation: the low-frequency component (an intentional pan or
+/// tilt) is allowed through and only the high-frequency remainder — the shake —
+/// is cancelled. The shake angle is converted to a source-pixel offset with a
+/// small-angle focal-length approximation and clamped to the crop margin so the
+/// shifted sample never exposes an undefined edge. This is the standard action-
+/// cam EIS approach and pairs with the roll correction that already runs.
+struct HorizonLockStabilizer: Sendable {
+    /// High-pass time constant. The accumulated shake angle decays toward zero
+    /// with this time constant, so motion slower than ~1/τ (an intentional pan)
+    /// is not fought while a fast shake is. 0.35 s lets deliberate reframing
+    /// through within a third of a second while still cancelling handheld
+    /// tremor. Tradeoff: shorter τ tracks intent faster but leaves more
+    /// low-frequency shake; longer τ smooths more but resists panning.
+    static let highPassTau = 0.35
+    /// Fraction of the crop margin the stabilizer is allowed to use, leaving
+    /// headroom so rounding never samples past the source edge.
+    static let marginUsage = 0.9
+
+    /// Accumulated, high-pass-filtered shake angle in radians (pitch, yaw).
+    private var shakePitch = 0.0
+    private var shakeYaw = 0.0
+    private var previousTimestamp: Double?
+
+    mutating func reset() {
+        shakePitch = 0
+        shakeYaw = 0
+        previousTimestamp = nil
+    }
+
+    /// Advance with the latest gyro rates and return the source-pixel offset to
+    /// apply. `rotationRate` is rad/s about device x (pitch) and y (yaw).
+    mutating func offset(
+        timestamp: Double,
+        rotationRate: SIMD3<Double>?,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        cropScale: Double
+    ) -> (x: Double, y: Double) {
+        guard timestamp.isFinite else { return (0, 0) }
+        guard let rate = rotationRate, rate.x.isFinite, rate.y.isFinite else {
+            previousTimestamp = timestamp
+            return (shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale))
+        }
+        let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
+        previousTimestamp = timestamp
+        // Integrate the rate into the shake angle, then decay it (high-pass):
+        // the decay removes the slow, intentional component so only the shake
+        // remains. A larger tau = slower decay = more low frequency retained.
+        let decay = dt > 0 ? exp(-dt / Self.highPassTau) : 1
+        shakePitch = shakePitch * decay + rate.x * dt
+        shakeYaw = shakeYaw * decay + rate.y * dt
+        return shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
+    }
+
+    private func shakeOffset(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        cropScale: Double
+    ) -> (x: Double, y: Double) {
+        guard sourceWidth > 0, sourceHeight > 0, cropScale > 1 else { return (0, 0) }
+        // Small-angle pixel shift: a pitch about device-x moves the image
+        // vertically, a yaw about device-y moves it horizontally. Use the
+        // source dimension as the focal-length proxy (≈ one radian spans the
+        // frame); this is an approximation, exact scale is not required because
+        // the result is clamped to the crop margin anyway.
+        let w = Double(sourceWidth)
+        let h = Double(sourceHeight)
+        // Available margin in source pixels on each side after the crop.
+        let marginX = (w - w / cropScale) / 2 * Self.marginUsage
+        let marginY = (h - h / cropScale) / 2 * Self.marginUsage
+        let rawX = shakeYaw * w
+        let rawY = shakePitch * h
+        return (
+            x: max(-marginX, min(marginX, rawX)),
+            y: max(-marginY, min(marginY, rawY))
+        )
+    }
+}
+
 struct HorizonLockAngleFilter {
     private(set) var mode: HorizonLockMode
     private var previousRoll: Double?
@@ -993,18 +1231,6 @@ struct HorizonLockAngleFilter {
         switch mode {
         case .off:
             target = 0
-        case .level15, .level30:
-            // The horizon is level again every half turn, so reduce against the
-            // nearest half turn before clamping. Reducing against the nearest
-            // full turn flipped the clamp from -15 to +15 at exactly 180
-            // degrees, which is where the image is already level and no
-            // correction is needed.
-            //
-            // Both level modes share the reduction; only the clamp width
-            // differs, so a wider mode cannot reintroduce the half-turn flip.
-            let reduced = unwrappedRoll - (unwrappedRoll / .pi).rounded() * .pi
-            let clamp = mode.levelClampDegrees ?? 15
-            target = min(clamp, max(-clamp, -reduced * 180 / .pi))
         case .lock360:
             target = -relativeDegrees
         }

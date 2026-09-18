@@ -31,6 +31,8 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         var dstHeight: Float
         var cosine: Float
         var sine: Float
+        var translationX: Float
+        var translationY: Float
     }
 
     /// Tracks why the renderer did not engage, so a silent fallback is visible.
@@ -98,7 +100,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
     func render(
         source: CVPixelBuffer,
         destination: CVPixelBuffer,
-        rotationDegrees: Double
+        rotationDegrees: Double,
+        translationX: Double = 0,
+        translationY: Double = 0
     ) -> Bool {
         guard let sourceTextures = textures(from: source) else {
             lastFallbackReason = .unsupportedSourceFormat
@@ -117,10 +121,18 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         let radians = rotationDegrees * .pi / 180
         let cosine = Float(cos(radians))
         let sine = Float(sin(radians))
+        let txLuma = Float(translationX)
+        let tyLuma = Float(translationY)
 
         lock.lock()
         defer { lock.unlock() }
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+        // Untracked command buffer: this render reads one source texture and
+        // writes one destination, both externally synchronised by the pool and
+        // the waitUntilCompleted below, so Metal's automatic hazard tracking is
+        // pure overhead here. Disabling it shaves per-frame CPU encode cost.
+        let bufferDescriptor = MTLCommandBufferDescriptor()
+        bufferDescriptor.retainedReferences = false
+        guard let commandBuffer = commandQueue.makeCommandBuffer(descriptor: bufferDescriptor) else {
             lastFallbackReason = .commandBufferFailed
             return false
         }
@@ -132,7 +144,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 destination: destinationTextures.luma,
                 pipeline: lumaPipeline,
                 cosine: cosine,
-                sine: sine
+                sine: sine,
+                translationX: txLuma,
+                translationY: tyLuma
             )
             encode(
                 commandBuffer: commandBuffer,
@@ -140,7 +154,10 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 destination: destinationChroma,
                 pipeline: chromaPipeline,
                 cosine: cosine,
-                sine: sine
+                sine: sine,
+                // Chroma plane is half resolution, so its pixel offset is half.
+                translationX: txLuma / 2,
+                translationY: tyLuma / 2
             )
         } else {
             encode(
@@ -149,7 +166,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 destination: destinationTextures.luma,
                 pipeline: colorPipeline,
                 cosine: cosine,
-                sine: sine
+                sine: sine,
+                translationX: txLuma,
+                translationY: tyLuma
             )
         }
         commandBuffer.commit()
@@ -171,7 +190,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         destination: MTLTexture,
         pipeline: MTLRenderPipelineState,
         cosine: Float,
-        sine: Float
+        sine: Float,
+        translationX: Float,
+        translationY: Float
     ) {
         var uniforms = Uniforms(
             srcWidth: Float(source.width),
@@ -179,7 +200,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             dstWidth: Float(destination.width),
             dstHeight: Float(destination.height),
             cosine: cosine,
-            sine: sine
+            sine: sine,
+            translationX: translationX,
+            translationY: translationY
         )
         let descriptor = MTLRenderPassDescriptor()
         descriptor.colorAttachments[0].texture = destination

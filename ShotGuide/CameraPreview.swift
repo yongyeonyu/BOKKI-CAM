@@ -3121,7 +3121,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             } ?? "unknown",
             "last_encode_ms": lastEncodeDurationMs.map {
                 String(format: "%.2f", $0)
-            } ?? "unknown"
+            } ?? "unknown",
+            // HZDIAG: what the preview is actually drawing — the applied cardinal
+            // rotation and the delivered image size — so we can tell whether the
+            // baked-in Horizon Lock roll is being shown or overwritten.
+            "applied_preview_rotation": latestOrientation.map {
+                String(format: "%.1f", $0.previewRotationDegrees)
+            } ?? String(format: "%.1f", Double(rotationAngle)),
+            "orientation_epoch": latestOrientation.map { String($0.orientationEpoch) } ?? "none",
+            "image_extent": latestImage.map {
+                "\(Int($0.extent.width))x\(Int($0.extent.height))"
+            } ?? "none"
         ]
         renderLock.unlock()
         CameraDiagnostics.shared.record("lut_preview_heartbeat", fields: fields)

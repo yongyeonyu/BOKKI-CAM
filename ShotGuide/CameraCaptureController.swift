@@ -11109,6 +11109,14 @@ final class CameraCaptureController: ObservableObject {
         settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
             .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
         settings.aspectRatio = .fourByThree
+        // Save to Photos and location tagging are no longer user-toggleable
+        // (removed from Advanced Settings): captures always save to the album
+        // and always carry a location tag.
+        settings.saveToPhotos = true
+        settings.locationTaggingEnabled = true
+        // Enhanced microphone is applied to all video capture (no longer a
+        // user toggle): force it on so every recording uses it.
+        settings.enhancedMicrophoneEnabled = true
         settings.enforceAudioPolicy()
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")

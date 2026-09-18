@@ -1673,6 +1673,10 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var includeAudio: Bool
     var enhancedMicrophoneEnabled: Bool
     var horizonLockMode: HorizonLockMode = .off
+    /// Independent from `horizonLockMode` (roll levelling): when true the gyro
+    /// translation stabilizer runs to damp shake. Either feature enabling turns
+    /// on the Horizon Lock frame pipeline; each applies its own correction.
+    var shakeStabilizationEnabled: Bool = false
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
     var autoMacroEnabled: Bool
@@ -1769,7 +1773,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         mirrorFrontCamera: true,
         focusExposureLocked: false,
         autoMacroEnabled: true,
-        locationTaggingEnabled: false,
+        locationTaggingEnabled: true,
         rideHUDEnabled: false,
         rideHUDStyle: .dashboard,
         rideHUDDerivedOutput: .originalsOnly,
@@ -1807,6 +1811,13 @@ extension ShotGuideCaptureSettings {
         return min(nByNGridDimension, CameraGridLayerKind.maximumDimension)
     }
 
+
+    /// Whether the Horizon Lock frame pipeline must run: either roll levelling
+    /// (horizonLockMode) or the shake stabilizer is enabled. Both need the
+    /// per-frame crop/render path.
+    var horizonPipelineEnabled: Bool {
+        horizonLockMode.isEnabled || shakeStabilizationEnabled
+    }
     var previewGridLayers: [CameraGridLayer] {
         if let dimension = resolvedNByNGridDimension {
             return [CameraGridLayer.nByN(dimension, id: "camera-n-by-n-grid")]

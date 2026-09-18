@@ -604,13 +604,13 @@ struct CameraControlsView: View {
     }
 
     private var exposureStatus: some View {
-        Text("\(cameraUIString("camera.status.ev")) \(exposureText)")
-            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.88))
-            .lineLimit(1)
-            .frame(height: 38)
-            .accessibilityLabel("\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)")
-            .accessibilityIdentifier("shotguide.camera.exposureStatus")
+        ExposureStatusControl(
+            title: "\(cameraUIString("camera.status.ev")) \(exposureText)",
+            accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
+            binding: exposureBinding,
+            resetAction: { settings.exposureBias = 0; notifySettingsChanged() },
+            disabled: settings.exposureControlMode == .manual
+        )
     }
 
     private var portraitDepthBadge: some View {
@@ -669,15 +669,18 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
-            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+        VStack(alignment: .leading, spacing: 1) {
+            Text(currentVideoResolutionTitle)
+            Text("\(settings.aspectRatio.rawValue) · \(currentVideoFrameRateTitle)")
+        }
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsTightening(true)
             .padding(.horizontal, 8)
-            .frame(width: topFormatControlWidth, height: 38)
+            .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
-        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
+        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(settings.aspectRatio.rawValue), \(currentVideoFrameRateTitle) FPS")
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -768,6 +771,19 @@ struct CameraControlsView: View {
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             }
+            if mode == .video {
+                Button {
+                    settings.horizonLockMode = settings.horizonLockMode.isEnabled ? .off : .lock360
+                    notifySettingsChanged()
+                } label: {
+                    Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
+                        .foregroundStyle(settings.horizonLockMode.isEnabled ? .yellow : .white)
+                }
+                .accessibilityLabel("Horizon Lock")
+                .accessibilityValue(settings.horizonLockMode.isEnabled ? "on" : "off")
+                .accessibilityIdentifier("shotguide.camera.horizonLock")
+                .disabled(isRecording)
+            }
             Button(action: onLUT) {
                 Image(systemName: "camera.filters")
             }
@@ -784,7 +800,7 @@ struct CameraControlsView: View {
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
-        .frame(width: 136, height: 38)
+        .frame(width: mode == .video ? 168 : 136, height: 38)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
         .accessibilityIdentifier("shotguide.camera.topActions")
@@ -889,68 +905,20 @@ struct CameraControlsView: View {
                     }
                     .disabled(isRecording)
                 }
-                if mode == .video {
-                    settingMenu(title: "Horizon Lock", value: settings.horizonLockMode.displayName) {
-                        ForEach(HorizonLockMode.allCases, id: \.self) { lockMode in
-                            Button(lockMode.displayName) {
-                                settings.horizonLockMode = lockMode
-                                notifySettingsChanged()
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("shotguide.camera.horizonLock")
-                    .disabled(isRecording)
-                    if settings.horizonLockMode.isEnabled {
-                        Text("Fixed crop · \(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle) FPS · No upscale")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-                    VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
-                        compactToggle(
-                            title: "Enhanced Microphone Mode",
-                            symbol: "mic.fill",
-                            isOn: enhancedMicrophoneBinding
-                        )
-                        .accessibilityIdentifier("shotguide.camera.enhancedMicrophone")
-                        if !enhancedMicrophoneStatus.isEmpty {
-                            Text(enhancedMicrophoneStatus)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.72))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityLabel("Enhanced Microphone Status")
-                                .accessibilityValue(enhancedMicrophoneStatus)
-                                .accessibilityIdentifier("shotguide.camera.enhancedMicrophone.status")
-                        }
-                    }
-                    .disabled(isRecording)
-                }
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
-                    HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                        adjustmentTile(
-                            title: cameraUIString("camera.control.exposure"),
-                            value: exposureText,
-                            symbol: "sun.max",
-                            action: { settings.exposureBias = 0; notifySettingsChanged() }
-                        ) {
-                            Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                                .tint(.white)
-                                .accessibilityLabel(cameraUIString("camera.control.exposure"))
-                        }
-                        .disabled(settings.exposureControlMode == .manual)
-                        adjustmentTile(
-                            title: cameraUIString("camera.control.zoom"),
-                            value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
-                            symbol: "plus.magnifyingglass",
-                            action: { settings.zoomFactor = 1; notifySettingsChanged() }
-                        ) {
-                            Slider(value: zoomBinding, in: zoomRange, step: 0.1)
-                                .tint(.white)
-                                .accessibilityLabel(cameraUIString("camera.control.zoom"))
-                        }
-                        .disabled(isRecording && mode == .timeLapse)
+                    adjustmentTile(
+                        title: cameraUIString("camera.control.exposure"),
+                        value: exposureText,
+                        symbol: "sun.max",
+                        action: { settings.exposureBias = 0; notifySettingsChanged() }
+                    ) {
+                        Slider(value: exposureBinding, in: -2...2, step: 0.1)
+                            .tint(.white)
+                            .accessibilityLabel(cameraUIString("camera.control.exposure"))
                     }
+                    .disabled(settings.exposureControlMode == .manual)
                     videoFormatControls
                     if mode == .cinematic {
                         cinematicControls
@@ -965,7 +933,6 @@ struct CameraControlsView: View {
                 ) {
                     gridSelectionMenuItems
                 }
-                ViewfinderBrightnessTile()
                 actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
                 actionButton(
                     title: cameraUIString("camera.diagnostics.save"),
@@ -2754,16 +2721,9 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
-        if mode == .video, settings.horizonLockMode.isEnabled,
-           let source = (capability.activeVideoResolution ?? settings.videoResolution).dimensions {
-            let output = HorizonLockGeometry.outputDimensions(
-                width: Int(source.width), height: Int(source.height),
-                maximumCorrectionDegrees: settings.horizonLockMode.fixedCropMaximumDegrees
-            )
-            let width = outputIsPortrait ? min(output.width, output.height) : max(output.width, output.height)
-            let height = outputIsPortrait ? max(output.width, output.height) : min(output.width, output.height)
-            return "\(width) × \(height) · Crop"
-        }
+        // Horizon Lock records at the source (full) resolution, so the top-bar
+        // readout shows that actual saved resolution rather than a crop-reduced
+        // estimate — the earlier "… · Crop" value disagreed with the saved file.
         let requested = videoResolutionLabel(settings.videoResolution)
         guard !mode.usesMultiCamSession,
               let applied = capability.activeVideoResolution,
@@ -2773,14 +2733,16 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoFrameRateTitle: String {
-        let requested = Int(settings.frameRate)
-        guard mode.requiresVideoRecording,
-              !mode.usesMultiCamSession,
-              let applied = capability.activeVideoFrameRate,
-              abs(applied - settings.frameRate) > 0.1 else {
-            return "\(requested)"
+        // Show the frame rate actually in effect. When the hardware applied a
+        // rate different from the requested one, display the applied value
+        // alone (previously "60 → 30", which read as if 60 were active).
+        if mode.requiresVideoRecording,
+           !mode.usesMultiCamSession,
+           let applied = capability.activeVideoFrameRate,
+           applied > 0 {
+            return "\(Int(applied.rounded()))"
         }
-        return "\(requested) → \(Int(applied.rounded()))"
+        return "\(Int(settings.frameRate))"
     }
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
@@ -2885,6 +2847,16 @@ struct CameraControlsView: View {
                     settings.aspectRatio = .fourByThree
                     if settings.photoCodec == .raw { settings.photoCodec = .heif }
                 }
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    private var horizonLockBinding: Binding<Bool> {
+        Binding(
+            get: { settings.horizonLockMode.isEnabled },
+            set: {
+                settings.horizonLockMode = $0 ? .lock360 : .off
                 notifySettingsChanged()
             }
         )
@@ -3218,6 +3190,53 @@ private struct ViewfinderBrightnessTile: View {
     }
 }
 
+
+/// Tappable EV readout in the top bar. Tapping opens an exposure-compensation
+/// slider popover; previously the "EV 0" text did nothing when tapped.
+private struct ExposureStatusControl: View {
+    let title: String
+    let accessibilityValue: String
+    let binding: Binding<Double>
+    let resetAction: () -> Void
+    let disabled: Bool
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(disabled ? 0.4 : 0.88))
+                .lineLimit(1)
+                .frame(height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Exposure")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Reset", action: resetAction)
+                        .font(.caption)
+                }
+                Slider(value: binding, in: -2...2, step: 0.1)
+                    .tint(.yellow)
+                    .frame(width: 220)
+                    .accessibilityLabel("Exposure compensation")
+            }
+            .padding(14)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.9))
+            .presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel(accessibilityValue)
+        .accessibilityIdentifier("shotguide.camera.exposureStatus")
+    }
+}
 private struct CameraControlsPreview: View {
     @State private var mode: CameraMode = .photo
     @State private var settings = ShotGuideCaptureSettings.default
