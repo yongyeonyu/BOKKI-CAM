@@ -90,7 +90,16 @@ enum PendingPhotoLibraryMediaStore {
 actor CameraCaptureService {
     /// The preview layer or a custom renderer may attach to this session.
     nonisolated private let sessionStorage = OSAllocatedUnfairLock(initialState: AVCaptureSession())
+    /// Hands out the live session without entering the actor, because a
+    /// preview layer has to be built with it synchronously on the main
+    /// thread. It is a read-only escape hatch: every configuration, teardown
+    /// and swap runs on the actor. Nothing obtained here may be mutated.
     nonisolated var session: AVCaptureSession { sessionStorage.withLock { $0 } }
+    /// Replaced sessions, kept alive for a few generations so a reference
+    /// handed out above is never deallocated while another thread still holds
+    /// it. See replaceSessionIfNeeded(multiCam:).
+    private var retiredSessions: [AVCaptureSession] = []
+    private static let retiredSessionGenerations = 3
     nonisolated let cinematicSubjects: AsyncStream<[CinematicSubject]>
 
     private let photoOutput = AVCapturePhotoOutput()
@@ -239,14 +248,23 @@ actor CameraCaptureService {
         // inside -[AVCaptureOutput detachFromFigCaptureSession:] (SIGABRT). SwiftUI
         // can drop this service mid mode-switch, so mirror the teardown that
         // replaceSessionIfNeeded(multiCam:) performs before swapping a session.
-        sessionStorage.withLock { session in
-            if session.isRunning { session.stopRunning() }
-            session.beginConfiguration()
-            session.controls.forEach(session.removeControl)
-            session.outputs.forEach(session.removeOutput)
-            session.inputs.forEach(session.removeInput)
-            session.commitConfiguration()
-        }
+        sessionStorage.withLock { Self.teardown($0) }
+    }
+
+    /// Strips a session in the canonical order: controls, connections,
+    /// outputs, inputs.
+    ///
+    /// Shared by `deinit` and `replaceSessionIfNeeded(multiCam:)` so the two
+    /// paths cannot drift apart again. It is `nonisolated` because `deinit`
+    /// cannot enter the actor, and it only touches the session it is handed.
+    private static func teardown(_ session: AVCaptureSession) {
+        if session.isRunning { session.stopRunning() }
+        session.beginConfiguration()
+        session.controls.forEach(session.removeControl)
+        for connection in session.connections { session.removeConnection(connection) }
+        session.outputs.forEach(session.removeOutput)
+        session.inputs.forEach(session.removeInput)
+        session.commitConfiguration()
     }
 
     // MARK: Authorization and capability discovery
@@ -2910,13 +2928,23 @@ actor CameraCaptureService {
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         clearEnhancedAudioRoutes()
-        oldSession.beginConfiguration()
-        for control in captureControls where oldSession.controls.contains(control) { oldSession.removeControl(control) }
-        oldSession.outputs.forEach(oldSession.removeOutput)
-        oldSession.inputs.forEach(oldSession.removeInput)
-        oldSession.commitConfiguration()
+        // Every mutation of the session happens here, on the actor. The
+        // `nonisolated` getter only hands the object out; it never configures
+        // it, so teardown and configuration cannot interleave across threads.
+        Self.teardown(oldSession)
         let replacement: AVCaptureSession = multiCam ? AVCaptureMultiCamSession() : AVCaptureSession()
         sessionStorage.withLock { $0 = replacement }
+        // The old session may still be held by an AVCaptureVideoPreviewLayer
+        // on the main thread, which reached it through the nonisolated
+        // getter. Deallocating it now would leave that layer with a dangling
+        // reference, which is what asserted in
+        // -[AVCaptureOutput detachFromFigCaptureSession:] during a rapid
+        // video -> slomo switch. It is stripped already, so keeping the
+        // object alive is harmless: a stale user just sees an empty session.
+        retiredSessions.append(oldSession)
+        if retiredSessions.count > Self.retiredSessionGenerations {
+            retiredSessions.removeFirst(retiredSessions.count - Self.retiredSessionGenerations)
+        }
         currentAudioInput = nil
         currentVideoInput = nil
         activeGraph = nil
