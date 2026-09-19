@@ -195,6 +195,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     var rollEnabledValue: Bool { rollEnabled }
     var translationEnabledValue: Bool { translationEnabled }
     var shakeCropScaleValue: Double { shakeCropScale }
+    /// The pipeline must run whenever roll levelling OR translation
+    /// stabilization is active. `mode != .off` alone is wrong: a shake-only
+    /// configuration uses `mode == .off` (no roll crop) but still needs every
+    /// frame processed so the translation stabilizer can shift it.
+    private var pipelineActive: Bool { mode != .off || translationEnabled }
 
     var isRunning: Bool {
         lock.withLock { started }
@@ -297,7 +302,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     @discardableResult
     func start() throws -> HorizonLockMotionReadiness {
-        guard mode != .off else {
+        guard pipelineActive else {
             stop()
             return .stopped
         }
@@ -386,7 +391,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     }
 
     func process(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame? {
-        guard mode != .off else {
+        guard pipelineActive else {
             let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
             let transform = HorizonLockTransform(
                 presentationTimestamp: timestamp,
@@ -558,7 +563,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             }
             let rate = latestMotionSample?.rotationRate
             let accel = latestMotionSample?.userAcceleration
-            lastRotationRateAvailable = accel != nil
+            lastRotationRateAvailable = rate != nil
             let off = stabilizer.offset(
                 timestamp: frameHostTimestamp,
                 userAcceleration: accel,
