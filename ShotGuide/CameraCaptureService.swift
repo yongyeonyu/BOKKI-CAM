@@ -4591,6 +4591,18 @@ actor CameraCaptureService {
         if connection.isVideoStabilizationSupported {
             if settings.mode == .cinematic || settings.mode == .spatialVideo {
                 connection.preferredVideoStabilizationMode = .cinematicExtended
+            } else if settings.mode == .video && settings.horizonLockMode.isEnabled {
+                // Horizon Lock roll runs its own per-frame correction; OS
+                // stabilization's look-ahead buffering would lag it. Keep off.
+                connection.preferredVideoStabilizationMode = .off
+            } else if settings.mode == .video && settings.shakeStabilizationStrength.isEnabled {
+                // Shake toggle drives iOS hardware stabilization (action-cam).
+                switch settings.shakeStabilizationStrength {
+                case .off: connection.preferredVideoStabilizationMode = .off
+                case .low: connection.preferredVideoStabilizationMode = .standard
+                case .medium: connection.preferredVideoStabilizationMode = .cinematic
+                case .high: connection.preferredVideoStabilizationMode = .cinematicExtended
+                }
             } else {
                 switch settings.stabilization {
                 case .off: connection.preferredVideoStabilizationMode = .off
@@ -4670,6 +4682,26 @@ actor CameraCaptureService {
                 connection.preferredVideoStabilizationMode = .off
                 continue
             }
+            // Shake stabilization now uses iOS HARDWARE video stabilization
+            // (the same engine Apple's Action/Cinematic modes use) instead of a
+            // custom crop+shift pipeline: it is far more robust (no stationary
+            // popping) and applies to preview AND recording via this shared
+            // connection. Strength maps to the OS modes. Only applies when
+            // Horizon Lock roll is OFF (the two are mutually exclusive — the
+            // stabilizer's look-ahead buffering delays frames ~1.5s, which
+            // fights the newest-sample roll correction, per the note above).
+            if currentSettings.mode == .video, currentSettings.shakeStabilizationStrength.isEnabled {
+                let mode: AVCaptureVideoStabilizationMode
+                switch currentSettings.shakeStabilizationStrength {
+                case .off: mode = .off
+                case .low: mode = .standard
+                case .medium: mode = .cinematic
+                case .high: mode = .cinematicExtended
+                }
+                connection.preferredVideoStabilizationMode =
+                    connection.isVideoStabilizationSupported ? mode : .off
+                continue
+            }
             guard let stabilization else { continue }
             switch stabilization {
             case .off: connection.preferredVideoStabilizationMode = .off
@@ -4742,15 +4774,16 @@ actor CameraCaptureService {
         // on; `mode` is forced to a lock mode (for the crop margin) whenever the
         // pipeline runs, while roll/translation are applied per their own flags.
         let rollOn = settings.mode == .video && settings.horizonLockMode.isEnabled
-        let shakeOn = settings.mode == .video && settings.shakeStabilizationEnabled
-        let pipelineOn = rollOn || shakeOn
-        // Roll supplies its own crop via its lock mode; shake supplies its own
-        // crop via `shakeCropScale` (5% / 10% / 15%). When only shake is on the
-        // mode is `.off` (no roll crop) and the shake crop is the only one —
-        // matching the user-selected strength instead of borrowing lock360's
-        // wide 30-degree margin.
+        // Shake stabilization is now handled by iOS HARDWARE video
+        // stabilization on the capture connection (see configureVideoConnections),
+        // NOT the custom crop/shift pipeline. So the custom processor runs for
+        // ROLL levelling only. When only shake is on, the pipeline stays off and
+        // the plain (hardware-stabilized) preview/record path is used.
+        let shakeOn = false
+        let pipelineOn = rollOn
+        // Roll supplies its own crop via its lock mode.
         let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off
-        let shakeCropScale = shakeOn ? settings.shakeStabilizationStrength.cropScale : 1.0
+        let shakeCropScale = 1.0
         guard pipelineOn else {
             horizonLockProcessor?.setReadinessObserver(nil)
             horizonLockProcessor?.stop()
