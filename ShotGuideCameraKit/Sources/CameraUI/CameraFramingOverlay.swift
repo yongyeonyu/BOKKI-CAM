@@ -15,6 +15,10 @@ public struct CameraFramingOverlay: View {
     private let usesLayerComposition: Bool
     private let levelEnabled: Bool
     private var levelAngle: Angle
+    /// Level alignment stage for the bar tint: 0 = off (yellow), 1 = aligned
+    /// (green, ≤2°), 2 = precise (blue, ≤0.5°). Defaults 0 so existing callers
+    /// are unaffected.
+    private var levelStage: Int
     private var visibleAspectRatio: CGFloat?
 
     public init(
@@ -23,6 +27,7 @@ public struct CameraFramingOverlay: View {
         overlayPhoto: CGImage? = nil,
         levelEnabled: Bool,
         levelAngle: Angle = .zero,
+        levelStage: Int = 0,
         visibleAspectRatio: CGFloat? = nil
     ) {
         self.gridPreset = gridPreset
@@ -33,6 +38,7 @@ public struct CameraFramingOverlay: View {
         self.usesLayerComposition = false
         self.levelEnabled = levelEnabled
         self.levelAngle = levelAngle
+        self.levelStage = levelStage
         self.visibleAspectRatio = visibleAspectRatio
     }
 
@@ -42,6 +48,7 @@ public struct CameraFramingOverlay: View {
         overlayPhoto: CGImage? = nil,
         levelEnabled: Bool,
         levelAngle: Angle = .zero,
+        levelStage: Int = 0,
         visibleAspectRatio: CGFloat? = nil,
         pathStrokeStyles: CameraOverlayPathStrokeOverrides = [:]
     ) {
@@ -53,6 +60,7 @@ public struct CameraFramingOverlay: View {
         self.usesLayerComposition = true
         self.levelEnabled = levelEnabled
         self.levelAngle = levelAngle
+        self.levelStage = levelStage
         self.visibleAspectRatio = visibleAspectRatio
     }
 
@@ -96,10 +104,11 @@ public struct CameraFramingOverlay: View {
                 }
                 if levelEnabled {
                     Capsule()
-                        .fill(.yellow)
+                        .fill(levelStage >= 2 ? Color.blue : (levelStage == 1 ? Color.green : Color.yellow))
                         .frame(width: min(proxy.size.width * 0.34, 150), height: 2)
                         .rotationEffect(levelAngle)
                         .shadow(color: .black.opacity(0.48), radius: 2)
+                        .animation(.easeInOut(duration: 0.15), value: levelStage)
                         .accessibilityHidden(true)
                 }
             }

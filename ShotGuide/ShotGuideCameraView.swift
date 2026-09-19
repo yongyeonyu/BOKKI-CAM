@@ -186,9 +186,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: controlsExpanded) { _, isPresented in
                 recordCameraPresentation("controls", isPresented: isPresented)
             }
-            .onChange(of: showingAdvancedSettings) { _, isPresented in
-                recordCameraPresentation("advanced_settings", isPresented: isPresented)
-            }
             .onChange(of: showingLUTPicker) { _, isPresented in
                 recordCameraPresentation("lut_picker", isPresented: isPresented)
             }
@@ -506,7 +503,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         && !camera.settings.mode.usesMultiCamSession
                         && camera.settings.mode != .dualAspect
                         && camera.settings.mode != .multiPhoto
-                        ? camera.settings.horizonLockMode : .off
+                        ? camera.settings.horizonLockMode : .off,
+                    contentRotationDegrees: cameraContentRotationDegrees
                 )
                 .ignoresSafeArea()
 
@@ -724,6 +722,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? 6
                             : (camera.settings.rideHUDEnabled ? 2 : 0)
                     )
+                    // HUDEDIT919H: while editing the Ride HUD, the controls
+                    // surface sits at zIndex 6 (above the HUD at 4) so its own
+                    // top bar renders on top. But that full-canvas surface then
+                    // swallowed the taps meant for the HUD widgets underneath —
+                    // so widget selection/move/resize did nothing. Its own
+                    // controls are already disabled during HUD editing
+                    // (modeSwitchOnly) and the Edit-HUD affordances live in the
+                    // separate DualPreviewLayoutBar (zIndex 5), so make the
+                    // whole surface transparent to touches while editing the HUD
+                    // and let the widgets (and the zIndex-5 bar) receive them.
+                    .allowsHitTesting(!isRideHUDEditing)
                 }
 
                 if camera.activeCaptureGraph == .single,
@@ -979,6 +988,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.activePreviewLUT != nil
                     || camera.activeRegionalLUT != nil
                     || (camera.settings.mode == .video && camera.settings.horizonLockMode.isEnabled)
+                    || (camera.settings.mode.isPhotoMode && camera.settings.horizonLockMode.isEnabled)
                     || (camera.settings.mode == .portrait && camera.settings.portraitLightingEffect != .natural && camera.settings.portraitLightingIntensity > 0) {
                     LUTCameraPreview(
                         sensorDriver: camera.sensorDriver,
@@ -1010,6 +1020,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     )
                 }
             }
+            // PHZLOCK919E preview: in a photo mode with Horizon Lock on, level
+            // the LIVE preview by the same shutter-time roll convention used for
+            // the saved still, so what you see matches what you get. Applied as
+            // a view transform (rotate about centre + crop-scale to hide the
+            // exposed corners) BEFORE .clipped(), so it works on either preview
+            // path (hardware layer or MTKView) without rerouting. Video keeps
+            // its per-frame pipeline and is excluded here.
+            .modifier(
+                PhotoHorizonPreviewLevel(
+                    monitor: camera.levelMonitor,
+                    active: camera.settings.mode.isPhotoMode
+                        && camera.settings.horizonLockMode.isEnabled,
+                    viewport: viewport
+                )
+            )
             .frame(width: viewport.width, height: viewport.height)
             .clipped()
             .contentShape(Rectangle())
@@ -1188,11 +1213,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let menuVideoResolutions = resolutionGroups.values.compactMap { group in
             group.max { $0.frameRate < $1.frameRate }?.resolution
         }
+        // Resolutions below 1920x1080 are not offered in any video mode, nor in
+        // multi-photo (1080p itself stays; 720p and smaller drop out).
         let resolutions: [SensorPreviewMenuOption] = photo
-            ? photoResolutions.map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
+            ? photoResolutions
+                .filter { !multiPhoto || $0.atLeastHD1080 }
+                .map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
                 group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard) }
             : CaptureVideoResolution.sortedUnique(menuVideoResolutions)
-                .filter(\.meetsMinimumVideoResolution)
+                .filter(\.atLeastHD1080)
                 .map { resolution in
                 let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
                 return .init(
@@ -1338,7 +1367,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             return [front.first(where: { $0.kind == .wide }) ?? front.first].compactMap { $0 }
         }
-        return camera.availableLenses
+        // Exclude "Auto ..." virtual devices (auto lens-switching) from the
+        // sensor picker in single modes too — only physical lenses are listed.
+        return camera.availableLenses.filter { !$0.isVirtualDevice }
     }
 
     private func selectedPreviewSensorID(
@@ -1389,7 +1420,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     @ViewBuilder
     private var settingsPanelOverlay: some View {
-        if showingCreatorSettings || showingLUTPicker || showingAdvancedSettings || showingDualRecordingSettings {
+        if showingCreatorSettings || showingLUTPicker || showingDualRecordingSettings {
             ZStack {
                 Color.black.opacity(0.42)
                     .ignoresSafeArea()
@@ -1452,9 +1483,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 onDone: closeSettingsPanels
                             )
                         }
-                    } else {
-                        CameraAdvancedSettingsView(camera: camera, onDone: closeSettingsPanels)
                     }
+                    // Advanced Settings merged into the main settings panel;
+                    // its dedicated sheet was removed.
                 }
                 .frame(maxWidth: 620, maxHeight: 720)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -1610,7 +1641,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onQuickTake: camera.startQuickTake,
             onDiagnostics: camera.exportDiagnostics,
             onLUT: { showingLUTPicker = true },
-            onAdvancedSettings: { showingAdvancedSettings = true },
+            lutIsActive: camera.selectedLUTIdentifier != "identity",
+            processingOptions: $camera.processingOptions,
             onDualRecordingSettings: { showingDualRecordingSettings = true },
             onCreatorSettings: { showingCreatorSettings = true },
             onGuides: {},
@@ -2249,14 +2281,34 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
             .accessibilityElement(children: .combine)
         } else if camera.isRecording {
+            let isLandscape = sceneInterfaceOrientation == .landscapeLeft
+                || sceneInterfaceOrientation == .landscapeRight
             Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(.red.opacity(0.86), in: Capsule())
-                .padding(.top, 70)
-                .frame(maxHeight: .infinity, alignment: .top)
+                .rotationEffect(.degrees(isLandscape ? cameraContentRotationDegrees : 0))
+                .modifier(RecordingTimerPlacement(isLandscape: isLandscape))
+        }
+    }
+
+    /// Portrait: pinned top-center. Landscape: moved to the trailing edge,
+    /// vertically centered (matches the requested placement when the phone is
+    /// held sideways).
+    private struct RecordingTimerPlacement: ViewModifier {
+        let isLandscape: Bool
+        func body(content: Content) -> some View {
+            if isLandscape {
+                content
+                    .padding(.trailing, 24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            } else {
+                content
+                    .padding(.top, 70)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            }
         }
     }
 
@@ -3452,9 +3504,9 @@ private struct CreatorTeleprompterSettingsView: View {
 
 private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
     case select
+    case move
     case freehand
     case line
-    case bezier
     case rectangle
     case ellipse
 
@@ -3462,10 +3514,10 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .select: "Select"
+        case .select: "Point"
+        case .move: "Move"
         case .freehand: "Draw"
         case .line: "Line"
-        case .bezier: "Curve"
         case .rectangle: "Rectangle"
         case .ellipse: "Ellipse"
         }
@@ -3473,10 +3525,10 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
-        case .select: "cursorarrow"
+        case .select: "point.topleft.down.to.point.bottomright.curvepath"
+        case .move: "hand.draw"
         case .freehand: "pencil.tip"
         case .line: "line.diagonal"
-        case .bezier: "point.3.connected.trianglepath.dotted"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
         }
@@ -3506,6 +3558,8 @@ private struct OverlayGridEditorView: View {
     @State private var gestureStart: OverlayNormalizedPoint?
     @State private var livePoints: [OverlayNormalizedPoint] = []
     @State private var movingPathPoint: OverlayPathPointHandle?
+    @State private var selectedPointHandle: OverlayPathPointHandle?
+    @State private var moveDragLast: OverlayNormalizedPoint?
     @State private var selectedPathIndex: Int?
     @State private var errorMessage: String?
 
@@ -3654,6 +3708,18 @@ private struct OverlayGridEditorView: View {
                             enabled: selectedPathIndex != nil,
                             action: deleteSelectedPath
                         )
+                        actionButton(
+                            "plus.circle",
+                            identifier: "addPoint",
+                            enabled: selectedPathIndex != nil,
+                            action: insertPointInSelectedPath
+                        )
+                        actionButton(
+                            "minus.circle",
+                            identifier: "deletePoint",
+                            enabled: selectedPointHandle != nil,
+                            action: deleteSelectedPoint
+                        )
                     }
                     .padding(.horizontal, 2)
                 }
@@ -3685,6 +3751,18 @@ private struct OverlayGridEditorView: View {
                         identifier: "delete",
                         enabled: selectedPathIndex != nil,
                         action: deleteSelectedPath
+                    )
+                    actionButton(
+                        "plus.circle",
+                        identifier: "addPoint",
+                        enabled: selectedPathIndex != nil,
+                        action: insertPointInSelectedPath
+                    )
+                    actionButton(
+                        "minus.circle",
+                        identifier: "deletePoint",
+                        enabled: selectedPointHandle != nil,
+                        action: deleteSelectedPoint
                     )
                 }
                 .padding(8)
@@ -3962,7 +4040,7 @@ private struct OverlayGridEditorView: View {
 
     private var livePath: OverlayVectorPath? {
         switch tool {
-        case .select:
+        case .select, .move:
             return nil
         case .freehand:
             guard livePoints.count >= 2 else { return nil }
@@ -3979,15 +4057,6 @@ private struct OverlayGridEditorView: View {
                 points: livePoints,
                 lineWidth: activeLineWidth,
                 kind: .line,
-                strokeColor: activeStrokeColor,
-                dashPattern: activeDashPattern
-            )
-        case .bezier:
-            guard livePoints.count == 2 else { return nil }
-            return OverlayVectorPath(
-                points: bezierPoints(from: livePoints[0], to: livePoints[1]),
-                lineWidth: activeLineWidth,
-                kind: .cubicBezier,
                 strokeColor: activeStrokeColor,
                 dashPattern: activeDashPattern
             )
@@ -4021,15 +4090,24 @@ private struct OverlayGridEditorView: View {
                 if tool == .select {
                     if gestureStart == nil {
                         gestureStart = point
-                        if let selectedPathIndex,
-                           let handle = nearestPathPointHandle(
+                        // Prefer grabbing a point handle (of the selected path,
+                        // else any path) so points are the primary target.
+                        let searchIndices = selectedPathIndex.map { [$0] } ?? Array(paths.indices)
+                        if let handle = nearestPathPointHandle(
                             to: value.location,
                             in: size,
-                            pathIndices: [selectedPathIndex]
-                           ) {
+                            pathIndices: searchIndices
+                        ) ?? nearestPathPointHandle(
+                            to: value.location,
+                            in: size,
+                            pathIndices: Array(paths.indices)
+                        ) {
                             movingPathPoint = handle
+                            selectedPointHandle = handle
+                            selectedPathIndex = handle.pathIndex
                             pushUndoState()
                         } else {
+                            selectedPointHandle = nil
                             selectedPathIndex = OverlayVectorHitTester().topmostPathIndex(
                                 in: OverlayVectorDocument(paths: paths, version: 3),
                                 at: OverlayProjectedPoint(
@@ -4053,21 +4131,30 @@ private struct OverlayGridEditorView: View {
                     }
                     return
                 }
-                if gestureStart == nil, movingPathPoint == nil {
-                    if tool == .bezier,
-                       let handle = nearestPathPointHandle(
-                        to: value.location,
-                        in: size,
-                        pathIndices: paths.indices.filter { paths[$0].kind == .cubicBezier }
-                       ) {
-                        movingPathPoint = handle
-                        selectedPathIndex = handle.pathIndex
-                        pushUndoState()
-                    } else {
-                        let snapped = snapped(point, relativeTo: nil)
-                        gestureStart = snapped
-                        livePoints = [snapped]
+                if tool == .move {
+                    // Grab the whole shape and translate all its points.
+                    if gestureStart == nil {
+                        gestureStart = point
+                        moveDragLast = point
+                        let hit = OverlayVectorHitTester().topmostPathIndex(
+                            in: OverlayVectorDocument(paths: paths, version: 3),
+                            at: OverlayProjectedPoint(x: value.location.x, y: value.location.y),
+                            projectionRect: OverlayProjectionRect(x: 0, y: 0, width: size.width, height: size.height)
+                        )
+                        if let hit { selectedPathIndex = hit; pushUndoState() }
                     }
+                    if let last = moveDragLast, let index = selectedPathIndex, paths.indices.contains(index) {
+                        let dx = point.x - last.x
+                        let dy = point.y - last.y
+                        translatePath(at: index, dx: dx, dy: dy)
+                        moveDragLast = point
+                    }
+                    return
+                }
+                if gestureStart == nil, movingPathPoint == nil {
+                    let snapped = snapped(point, relativeTo: nil)
+                    gestureStart = snapped
+                    livePoints = [snapped]
                 }
                 if let movingPathPoint {
                     replacePathPoint(
@@ -4079,13 +4166,13 @@ private struct OverlayGridEditorView: View {
                 guard let gestureStart else { return }
                 let current = snapped(point, relativeTo: gestureStart)
                 switch tool {
-                case .select:
+                case .select, .move:
                     return
                 case .freehand:
                     if let last = livePoints.last,
                        normalizedDistance(last, current) < 0.0025 { return }
                     livePoints.append(current)
-                case .line, .bezier, .rectangle, .ellipse:
+                case .line, .rectangle, .ellipse:
                     livePoints = [gestureStart, current]
                 }
             }
@@ -4094,6 +4181,11 @@ private struct OverlayGridEditorView: View {
                     movingPathPoint = nil
                     gestureStart = nil
                     livePoints.removeAll(keepingCapacity: false)
+                    return
+                }
+                if tool == .move {
+                    gestureStart = nil
+                    moveDragLast = nil
                     return
                 }
                 if movingPathPoint != nil {
@@ -4261,11 +4353,23 @@ private struct OverlayGridEditorView: View {
                 let pointIndex = item.index
                 let point = item.point
                 let isBezierControl = sourcePath.kind == .cubicBezier && (pointIndex == 1 || pointIndex == 2)
-                Circle()
-                    .fill(isBezierControl ? .yellow : .white)
-                    .frame(width: isBezierControl ? 10 : 7, height: isBezierControl ? 10 : 7)
-                    .overlay(Circle().stroke(.black, lineWidth: 1))
-                    .position(point)
+                let isSelected = selectedPointHandle?.pathIndex == index
+                    && selectedPointHandle?.pointIndex == pointIndex
+                if isSelected {
+                    // Selected point: larger cyan dot with a bright ring.
+                    Circle()
+                        .fill(Color.cyan)
+                        .frame(width: 16, height: 16)
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .shadow(color: .cyan.opacity(0.8), radius: 4)
+                        .position(point)
+                } else {
+                    Circle()
+                        .fill(isBezierControl ? .yellow : .white)
+                        .frame(width: isBezierControl ? 10 : 7, height: isBezierControl ? 10 : 7)
+                        .overlay(Circle().stroke(.black, lineWidth: 1))
+                        .position(point)
+                }
             }
         }
     }
@@ -4309,6 +4413,59 @@ private struct OverlayGridEditorView: View {
         var points = original.points
         points[handle.pointIndex] = point
         paths[handle.pathIndex] = replacing(original, points: points)
+    }
+
+    /// Translate every point of a path by a normalized delta (Move tool).
+    private func translatePath(at index: Int, dx: Double, dy: Double) {
+        guard paths.indices.contains(index) else { return }
+        let original = paths[index]
+        let moved = original.points.map { p in
+            OverlayNormalizedPoint(
+                x: min(max(p.x + dx, 0), 1),
+                y: min(max(p.y + dy, 0), 1)
+            )
+        }
+        paths[index] = replacing(original, points: moved)
+    }
+
+    /// Delete the currently-selected point handle (Point tool). Removes the
+    /// whole path if it would drop below its minimum renderable point count.
+    private func deleteSelectedPoint() {
+        guard let handle = selectedPointHandle,
+              paths.indices.contains(handle.pathIndex) else { return }
+        let path = paths[handle.pathIndex]
+        guard path.points.indices.contains(handle.pointIndex) else { return }
+        pushUndoState()
+        var points = path.points
+        points.remove(at: handle.pointIndex)
+        let minimumPoints = 2
+        if points.count < minimumPoints {
+            paths.remove(at: handle.pathIndex)
+            selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
+        } else {
+            paths[handle.pathIndex] = replacing(path, points: points)
+        }
+        selectedPointHandle = nil
+    }
+
+    /// Insert a point into the selected path at the midpoint of its longest
+    /// segment (Point tool add action).
+    private func insertPointInSelectedPath() {
+        guard let index = selectedPathIndex, paths.indices.contains(index) else { return }
+        let path = paths[index]
+        guard path.points.count >= 2 else { return }
+        var bestSegment = 0
+        var bestLength = -1.0
+        for i in 0..<(path.points.count - 1) {
+            let d = Double(normalizedDistance(path.points[i], path.points[i + 1]))
+            if d > bestLength { bestLength = d; bestSegment = i }
+        }
+        pushUndoState()
+        var points = path.points
+        let a = points[bestSegment]
+        let b = points[bestSegment + 1]
+        points.insert(OverlayNormalizedPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), at: bestSegment + 1)
+        paths[index] = replacing(path, points: points)
     }
 
     private var measurementText: String? {
@@ -4381,6 +4538,11 @@ private struct CameraLevelFramingOverlay: View {
     @ObservedObject var monitor: CameraLevelMonitor
     let visibleAspectRatio: CGFloat?
     var horizonLockMode: HorizonLockMode = .off
+    /// Device/interface content rotation in degrees (0 portrait, ±90 landscape,
+    /// 180 upside down). The bubble offset is rotated by this so the ball moves
+    /// in the PHYSICALLY-HELD frame (x=left/right, y=up/down) in every
+    /// orientation, matching what portrait feels like.
+    var contentRotationDegrees: Double = 0
 
     var body: some View {
         ZStack {
@@ -4388,8 +4550,11 @@ private struct CameraLevelFramingOverlay: View {
                 gridLayers: gridLayers,
                 overlayDocument: overlayDocument,
                 overlayPhoto: overlayPhoto,
-                levelEnabled: levelEnabled && monitor.isAvailable,
+                // Bubble level (below) replaces the old rotating level bar, so
+                // the framing overlay renders grid/overlay only.
+                levelEnabled: false,
                 levelAngle: monitor.angle,
+                levelStage: 0,
                 visibleAspectRatio: visibleAspectRatio
             )
             if horizonLockMode.isEnabled {
@@ -4402,16 +4567,81 @@ private struct CameraLevelFramingOverlay: View {
             }
             if levelEnabled && monitor.isAvailable {
                 GeometryReader { proxy in
-                    Rectangle()
-                        .fill(.yellow)
-                        .frame(width: 1.5, height: proxy.size.width * 0.092)
-                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                        .rotationEffect(monitor.angle)
+                    // 1:1 square level frame centred in the preview.
+                    let side = min(proxy.size.width, proxy.size.height) * 0.34
+                    let center = CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    // Full-scale tilt: the bubble reaches the frame edge at this
+                    // angle. 15° chosen because a shooting level needs fine
+                    // sensitivity for the small corrections that matter — 15°
+                    // full-scale gives readable travel per degree near centre
+                    // (a wider range would make the bubble barely move for a
+                    // 1–2° tilt, which is exactly the range users correct).
+                    let fullScaleG = sin(15.0 * .pi / 180) // ≈0.259
+                    let half = side / 2
+                    // Map gravity components to bubble offset; clamp to the edge.
+                    let nx = max(-1, min(1, monitor.bubbleX / fullScaleG))
+                    let ny = max(-1, min(1, monitor.bubbleY / fullScaleG))
+                    // Rotate the offset into the physically-held frame so the
+                    // ball's left/right and up/down match the way the phone is
+                    // held (the preview content stays portrait-rendered, so a
+                    // landscape hold swaps the visual axes without this).
+                    let rot = contentRotationDegrees * .pi / 180
+                    let rnx = nx * cos(rot) - ny * sin(rot)
+                    let rny = nx * sin(rot) + ny * cos(rot)
+                    let bubbleColor = levelAlignmentColor(monitor.alignment)
+                    let arm = side / 2 // crosshair arm length = half the (former) box side
+                    // Per-axis colour: an axis is BLUE only when its own offset
+                    // is essentially at the origin (≈0.5° → normalized ~0.033,
+                    // matching the precise band), GREEN when close (~2° → ~0.13),
+                    // else YELLOW. The horizontal arm tracks the left/right (rnx)
+                    // axis, the vertical arm the up/down (rny) axis. Both blue
+                    // ⇒ the bubble is exactly at the centre origin.
+                    let preciseN = sin(0.5 * .pi / 180) / fullScaleG   // ~0.033
+                    let alignedN = sin(2.0 * .pi / 180) / fullScaleG   // ~0.13
+                    let horizontalColor: Color = abs(rnx) <= preciseN
+                        ? .blue : (abs(rnx) <= alignedN ? .green : .yellow)
+                    let verticalColor: Color = abs(rny) <= preciseN
+                        ? .blue : (abs(rny) <= alignedN ? .green : .yellow)
+                    ZStack {
+                        // Horizontal arm — coloured by the left/right axis.
+                        Rectangle()
+                            .fill(horizontalColor.opacity(0.9))
+                            .frame(width: arm * 2, height: 1.5)
+                            .animation(.easeInOut(duration: 0.15), value: horizontalColor)
+                        // Vertical arm — coloured by the up/down axis.
+                        Rectangle()
+                            .fill(verticalColor.opacity(0.9))
+                            .frame(width: 1.5, height: arm * 2)
+                            .animation(.easeInOut(duration: 0.15), value: verticalColor)
+                        Circle()
+                            .stroke(.white.opacity(0.5), lineWidth: 1)
+                            .frame(width: 10, height: 10)
+                        // Small bubble.
+                        Circle()
+                            .fill(bubbleColor)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))
+                            .offset(x: rnx * half, y: rny * half)
+                            .animation(.easeOut(duration: 0.08), value: rnx)
+                            .animation(.easeOut(duration: 0.08), value: rny)
+                            .animation(.easeInOut(duration: 0.15), value: monitor.alignment)
+                    }
+                    .position(center)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
         }
+    }
+}
+
+/// PHZLOCK919E: 3-stage level indicator colour.
+/// off = yellow (tilted), aligned = green (≤2°), precise = blue (≤0.5°).
+private func levelAlignmentColor(_ alignment: CameraLevelMonitor.LevelAlignment) -> Color {
+    switch alignment {
+    case .off: return .yellow
+    case .aligned: return .green
+    case .precise: return .blue
     }
 }
 
@@ -4960,6 +5190,43 @@ private struct RideSpeedometerHUD: View {
             horizontalAccuracy: telemetry?.horizontalAccuracy,
             isFullAccuracy: location?.isFullAccuracy
         )
+    }
+}
+
+/// PHZLOCK919E preview: levels the photo-mode preview live by the device roll,
+/// matching the saved still. Rotates the preview about its centre by the same
+/// roll and scales up by the 30°-budget crop factor so the rotation never
+/// exposes an empty corner inside the clipped viewport.
+private struct PhotoHorizonPreviewLevel: ViewModifier {
+    @ObservedObject var monitor: CameraLevelMonitor
+    let active: Bool
+    let viewport: CGRect
+
+    func body(content: Content) -> some View {
+        // Continuous levelling — NO hard green/yellow switch (that caused a jump
+        // when the correction snapped from 0 to the full residual at the
+        // boundary). Rotation always follows the (small near level) residual
+        // roll. Crop stays at 1.0 across the green band (|roll| ≤ alignedMax)
+        // so a level shot is full-resolution, then ramps up smoothly beyond it,
+        // so there is no discontinuity as the indicator flips colour.
+        let roll = active ? (monitor.gravityRollRadians ?? 0) : 0
+        let maxRad = HorizonLockMode.lock360.fixedCropMaximumDegrees * .pi / 180
+        // Green band half-width in radians (matches CameraLevelMonitor's ~2°
+        // aligned engage). Within it, no crop; beyond it, crop for the excess.
+        let greenBand = 2.0 * .pi / 180
+        let excess = max(0, min(abs(roll), maxRad) - greenBand)
+        let cropScale = active
+            ? CGFloat(HorizonLockGeometry.boundingScale(
+                width: Double(max(1, viewport.width)),
+                height: Double(max(1, viewport.height)),
+                radians: excess
+            ))
+            : 1
+        content
+            .scaleEffect(cropScale)
+            .rotationEffect(.radians(-roll))
+            .animation(.easeInOut(duration: 0.12), value: roll)
+            .animation(.easeInOut(duration: 0.12), value: cropScale)
     }
 }
 

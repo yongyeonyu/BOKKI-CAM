@@ -121,11 +121,17 @@ struct CaptureGraphDescriptor: Equatable, Sendable {
         let usesDirectTimeLapseWriter = settings.mode == .timeLapse
         let usesEnhancedAudioWriter = settings.mode == .video
             && (settings.enhancedMicrophoneEnabled || settings.horizonLockMode.isEnabled)
+        // PHZLOCK919E preview: a photo mode with Horizon Lock on needs live
+        // frames flowing to the sensor driver so the MTKView preview can be
+        // levelled in real time (the hardware AVCaptureVideoPreviewLayer cannot
+        // be rotated). Photo capture still uses photoOutput; this only adds the
+        // video-data tap that feeds the preview.
+        let photoHorizonPreview = settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled
         return CaptureGraphDescriptor(
             mode: settings.mode,
             photoOutput: settings.mode != .cinematic,
             movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter,
-            videoDataOutput: usesEnhancedAudioWriter,
+            videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview,
             metadataOutput: settings.mode == .cinematic,
             audioInput: recordsVideo && !usesDirectTimeLapseWriter
                 ? settings.includeAudio
@@ -587,6 +593,9 @@ struct CapturePhotoResolution: RawRepresentable, Codable, Hashable, Sendable {
 
     var rawValue: String { "\(width)x\(height)" }
     var pixelCount: Int { width * height }
+    /// True for rasters at or above 1920x1080. Modes that drop sub-1080 options
+    /// use this (1080p stays; smaller drops out).
+    var atLeastHD1080: Bool { max(width, height) >= 1_920 && min(width, height) >= 1_080 }
     var dimensions: CMVideoDimensions {
         CMVideoDimensions(width: Int32(width), height: Int32(height))
     }
@@ -711,6 +720,14 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
     var meetsMinimumVideoResolution: Bool {
         guard !isAutomatic else { return true }
         return max(width, height) >= 1_280 && min(width, height) >= 720
+    }
+
+    /// True for rasters at or above 1920x1080. Multi-camera, multi-photo and
+    /// single video modes do not offer anything BELOW 1920x1080 (1080p itself
+    /// stays available; 720p and smaller drop out).
+    var atLeastHD1080: Bool {
+        guard !isAutomatic else { return true }
+        return max(width, height) >= 1_920 && min(width, height) >= 1_080
     }
 
     var dimensions: CMVideoDimensions? {
@@ -1906,6 +1923,16 @@ struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
     let dualFrontFrameRate: Double
     let dualBackResolution: CaptureVideoResolution
     let dualBackFrameRate: Double
+    // Extended per-(mode,camera) settings. Optional so blobs saved before this
+    // field set decode without loss (nil = leave the incoming value untouched).
+    var photoResolution: CapturePhotoResolution?
+    var photoCodec: String?
+    var videoCodec: CaptureVideoCodec?
+    var whiteBalanceControlMode: String?
+    var whiteBalanceTemperature: Float?
+    var whiteBalanceTint: Float?
+    var focusControlMode: String?
+    var manualFocusPosition: Float?
 
     init(settings: ShotGuideCaptureSettings) {
         resolution = settings.videoResolution
@@ -1914,11 +1941,33 @@ struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
         dualFrontFrameRate = settings.dualFrontFrameRate
         dualBackResolution = settings.dualBackVideoResolution
         dualBackFrameRate = settings.dualBackFrameRate
+        photoResolution = settings.photoResolution
+        photoCodec = settings.photoCodec.rawValue
+        videoCodec = settings.videoCodec
+        whiteBalanceControlMode = settings.whiteBalanceControlMode.rawValue
+        whiteBalanceTemperature = settings.whiteBalanceTemperature
+        whiteBalanceTint = settings.whiteBalanceTint
+        focusControlMode = settings.focusControlMode.rawValue
+        manualFocusPosition = settings.manualFocusPosition
     }
 
     func applying(to settings: ShotGuideCaptureSettings) -> ShotGuideCaptureSettings {
-        guard settings.mode.requiresVideoRecording else { return settings }
         var updated = settings
+        // Photo / codec / WB / focus apply in ALL modes.
+        if let photoResolution { updated.photoResolution = photoResolution }
+        if let photoCodec, let codec = CapturePhotoCodec(rawValue: photoCodec) { updated.photoCodec = codec }
+        if let videoCodec { updated.videoCodec = videoCodec }
+        if let whiteBalanceControlMode, let wb = CaptureWhiteBalanceControlMode(rawValue: whiteBalanceControlMode) {
+            updated.whiteBalanceControlMode = wb
+        }
+        if let whiteBalanceTemperature { updated.whiteBalanceTemperature = whiteBalanceTemperature }
+        if let whiteBalanceTint { updated.whiteBalanceTint = whiteBalanceTint }
+        if let focusControlMode, let focus = CaptureFocusControlMode(rawValue: focusControlMode) {
+            updated.focusControlMode = focus
+        }
+        if let manualFocusPosition { updated.manualFocusPosition = manualFocusPosition }
+        // Video-format fields only apply to video-recording modes.
+        guard updated.mode.requiresVideoRecording else { return updated }
         updated.videoResolution = resolution
         switch settings.mode {
         case .slowMotion:

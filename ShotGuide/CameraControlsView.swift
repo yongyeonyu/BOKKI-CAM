@@ -296,6 +296,8 @@ struct CameraControlsView: View {
     @State private var modePickerDragOccurred = false
     @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
+    @State private var showLowPhotoResolutions = false
+    @State private var timeLapseManualInterval = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -331,6 +333,11 @@ struct CameraControlsView: View {
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
     let onLUT: () -> Void
+    /// True when a non-default LUT is selected (selectedLUTIdentifier is not
+    /// "identity"). Drives the LUT icon colour: white on the Apple default,
+    /// yellow when a colour LUT is active.
+    var lutIsActive: Bool = false
+    @Binding var processingOptions: CameraProcessingOptions
     let onAdvancedSettings: () -> Void
     let onDualRecordingSettings: () -> Void
     let onCreatorSettings: () -> Void
@@ -410,6 +417,8 @@ struct CameraControlsView: View {
         onQuickTake: @escaping () -> Void = {},
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
+        lutIsActive: Bool = false,
+        processingOptions: Binding<CameraProcessingOptions> = .constant(CameraProcessingOptions()),
         onAdvancedSettings: @escaping () -> Void = {},
         onDualRecordingSettings: @escaping () -> Void = {},
         onCreatorSettings: @escaping () -> Void = {},
@@ -458,6 +467,8 @@ struct CameraControlsView: View {
         self.onQuickTake = onQuickTake
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
+        self.lutIsActive = lutIsActive
+        self._processingOptions = processingOptions
         self.onAdvancedSettings = onAdvancedSettings
         self.onDualRecordingSettings = onDualRecordingSettings
         self.onCreatorSettings = onCreatorSettings
@@ -485,6 +496,18 @@ struct CameraControlsView: View {
                 topBar
                     .allowsHitTesting(!modeSwitchOnly)
                     .accessibilityHidden(modeSwitchOnly)
+                if !modeSwitchOnly,
+                   settings.whiteBalanceControlMode == .manual,
+                   capability.supportsManualWhiteBalance {
+                    topWhiteBalanceSlider
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if !modeSwitchOnly,
+                   settings.focusControlMode == .manual,
+                   capability.supportsManualFocus {
+                    topManualFocusSlider
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 Spacer(minLength: 0)
                 if isExpanded, expandedHeight > 0 {
                     expandedPanel(maxHeight: expandedHeight)
@@ -500,20 +523,67 @@ struct CameraControlsView: View {
         .safeAreaPadding(.top, 0)
         .dynamicTypeSize(.xSmall ... .xxxLarge)
         .animation(.snappy(duration: 0.24), value: isExpanded)
+        .animation(.snappy(duration: 0.24), value: settings.whiteBalanceControlMode)
+        .animation(.snappy(duration: 0.24), value: settings.focusControlMode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
     }
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 2) {
-            topLeadingStatusGroup
-            Spacer(minLength: 2)
-            topActionCapsule
+        // Two independent elements, NOT sharing one row's width:
+        //  • the action-icon menu bar uses the FULL phone width (below the notch)
+        //  • the resolution chip is a leading overlay in the Dynamic Island band
+        //    (top-left of the notch), so its width never steals from the bar.
+        ZStack(alignment: .topLeading) {
+            // Full-width action/menu bar.
+            HStack(alignment: .center, spacing: 2) {
+                topStatusGroup
+                Spacer(minLength: 2)
+                topActionCapsule
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
+            .background(.black.opacity(0.42), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+
+            // Resolution chip: pinned top-leading, lifted into the Dynamic
+            // Island band. Sits to the LEFT of the Island only.
+            topFormatControl
+                .fixedSize(horizontal: true, vertical: false)
+                .background(.black.opacity(0.42), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                .offset(y: -46)
+
+            // Format + frame chip + device status: pinned top-trailing, lifted
+            // into the Dynamic Island band, to the RIGHT of the Island. Shows
+            // codec (HEIF/JPEG/ProRAW or video codec), frame rate, and the
+            // device-status icon on its right edge.
+            HStack(alignment: .center, spacing: 6) {
+                topFormatTrailingControl
+                resourceStatusButton
+                // Settings gear: rightmost item of the trailing Island widget.
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
+                .accessibilityIdentifier("shotguide.camera.settings")
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .background(.black.opacity(0.42), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+            .offset(y: -46)
+            // Shift the whole trailing chip left by the action-row content inset
+            // so the settings gear's right edge lines up with the rightmost
+            // action icon below it (both then sit outerMargin+contentPadding
+            // from the screen edge).
+            .padding(.trailing, CameraUIControlMetrics.topBarContentHorizontalPadding)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(height: 38)
-        .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
-        .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
         .padding(.top, 0)
         .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
         .padding(.bottom, 22)
@@ -521,18 +591,94 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.topBar")
     }
 
-    private var topLeadingStatusGroup: some View {
+    // Manual white-balance sliders shown directly under the top bar when the
+    // top-bar WB menu is set to Manual. Reuses the same bindings as the
+    // (removed) settings-panel sliders so state and behavior are unchanged.
+    private var topWhiteBalanceSlider: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "thermometer.medium")
+                Text("\(Int(settings.whiteBalanceTemperature))K")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .frame(width: 44, alignment: .leading)
+                Slider(value: whiteBalanceTemperatureBinding, in: 2_000...10_000, step: 50)
+                    .tint(.white)
+                    .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTemperature"))
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                Text(String(Int(settings.whiteBalanceTint)))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .frame(width: 32, alignment: .leading)
+                Slider(value: whiteBalanceTintBinding, in: -150...150, step: 1)
+                    .tint(.white)
+                    .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTint"))
+            }
+            Button {
+                settings.whiteBalanceControlMode = .automatic
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .accessibilityLabel("Close white balance")
+            .accessibilityIdentifier("shotguide.camera.whiteBalance.manualSlider.close")
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.whiteBalance.manualSlider")
+    }
+
+    // Manual focus slider shown directly under the top bar when the top-bar
+    // Focus menu is set to Manual. Reuses the same binding as the (removed)
+    // settings-panel slider so state and behavior are unchanged.
+    private var topManualFocusSlider: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "viewfinder")
+            Text("\(Int(settings.manualFocusPosition * 100))%")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .frame(width: 40, alignment: .leading)
+            Slider(value: manualFocusBinding, in: 0...1, step: 0.005)
+                .tint(.white)
+                .accessibilityLabel(cameraUIString("camera.accessibility.manualFocus"))
+            Button {
+                settings.focusControlMode = .automatic
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .accessibilityLabel("Close focus")
+            .accessibilityIdentifier("shotguide.camera.focus.manualSlider.close")
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.focus.manualSlider")
+    }
+
+    // Status items that stay in the action-menu capsule (the format readout
+    // moved out to its own chip — see topBar / RESDISP919F).
+    private var topStatusGroup: some View {
         HStack(alignment: .center, spacing: 4) {
-            // Resolution/format moved here (leading — left of the Dynamic
-            // Island) so the main action capsule no longer overflows.
-            topFormatControl
-            resourceStatusButton
             exposureStatus
             if isCaptureReady {
                 captureReadyIndicator
-            }
-            if mode == .portrait {
-                portraitDepthBadge
             }
         }
         .frame(height: 38)
@@ -540,7 +686,9 @@ struct CameraControlsView: View {
     }
 
     private var topFormatControlWidth: CGFloat {
-        mode == .portrait ? 124 : 144
+        // RESDISP919F: widened so the chip fills the band left of the Dynamic
+        // Island (was 124/144 which clipped the "· 3:4" readout).
+        mode == .portrait ? 168 : 184
     }
 
     private var resourceStatusButton: some View {
@@ -592,15 +740,63 @@ struct CameraControlsView: View {
 
     @ViewBuilder
     private var topFormatControl: some View {
-        if mode.requiresVideoRecording {
-            if mode.usesMultiCamSession {
-                dualVideoSummaryControl
-            } else {
-                videoFormatControl
-            }
+        if mode.requiresVideoRecording && mode.usesMultiCamSession {
+            dualVideoSummaryControl
         } else {
-            photoFormatControl
+            singleCameraFormatChip
         }
+    }
+
+    // Leading Dynamic-Island chip for single-camera modes. Read-only display of
+    // the current resolution (video adds " · <fps>"). Values are changed from
+    // the settings panel, not by tapping this chip.
+    private var singleCameraFormatChip: some View {
+        let isVideo = mode.requiresVideoRecording && !mode.usesMultiCamSession
+        let label: String = isVideo
+            ? "\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)"
+            : photoResolutionTitle
+        return Text(label)
+            .font(.system(size: isVideo ? 9 : 12, weight: .semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .allowsTightening(true)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 38, alignment: .leading)
+            .accessibilityIdentifier("shotguide.camera.resolutionChip")
+            .accessibilityLabel("\(cameraUIString("camera.menu.resolution")), \(label)")
+    }
+
+    /// Right-of-Dynamic-Island chip: capture format (codec) — read-only display.
+    @ViewBuilder
+    private var topFormatTrailingControl: some View {
+        let text: String = {
+            if mode.requiresVideoRecording {
+                // All video-recording modes (video, creator, multi-camera)
+                // share settings.videoCodec — show it in the trailing widget.
+                return settings.videoCodec.rawValue.uppercased()
+            }
+            if mode.isPhotoMode {
+                return photoCodecTitle
+            }
+            return ""
+        }()
+        if !text.isEmpty {
+            Text(text)
+                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 38)
+                .accessibilityLabel("Format \(text)")
+                .accessibilityIdentifier("shotguide.camera.formatTrailing")
+        }
+    }
+
+    @ViewBuilder
+    private var topFormatTrailingControl_OLD_UNUSED: some View {
+        EmptyView()
     }
 
     private var dualVideoSummaryControl: some View {
@@ -622,7 +818,8 @@ struct CameraControlsView: View {
     }
 
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
-        let title = side == .front ? "Front" : "Rear"
+        // Short F / R labels so the summary fits beside the Dynamic Island.
+        let title = side == .front ? "F" : "R"
         return "\(title) \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side))"
     }
 
@@ -634,99 +831,6 @@ struct CameraControlsView: View {
             resetAction: { settings.exposureBias = 0; notifySettingsChanged() },
             disabled: settings.exposureControlMode == .manual
         )
-    }
-
-    private var portraitDepthBadge: some View {
-        let key: String
-        let symbol: String
-        let isWarning: Bool
-        if !capability.supportsDepth {
-            key = "camera.portrait.depthUnsupported"
-            symbol = "person.crop.circle.badge.xmark"
-            isWarning = true
-        } else if recentResult?.mode == .portrait {
-            let captured = recentResult?.metadata["depthDataAvailable"] == "true"
-            key = captured ? "camera.portrait.depthCaptured" : "camera.portrait.depthMissing"
-            symbol = captured ? "person.crop.circle.fill" : "person.crop.circle.badge.exclamationmark"
-            isWarning = !captured
-        } else {
-            key = "camera.portrait.depthSupported"
-            symbol = "person.crop.circle"
-            isWarning = false
-        }
-        return Image(systemName: symbol)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(isWarning ? .orange : .white.opacity(0.88))
-            .frame(width: 16, height: 38)
-            .accessibilityLabel(cameraUIString(key))
-            .accessibilityIdentifier("shotguide.camera.portraitDepth")
-    }
-
-    private var photoFormatControl: some View {
-        Menu {
-            Section(cameraUIString("camera.menu.format")) {
-                ForEach(availablePhotoCodecs, id: \.self) { codec in
-                    Button {
-                        setPhotoCodec(codec)
-                    } label: {
-                        Label(codec.rawValue.uppercased(), systemImage: settings.photoCodec == codec ? "checkmark" : "")
-                    }
-                    .accessibilityIdentifier("shotguide.camera.photoFormat.codec.\(codec.rawValue)")
-                }
-            }
-        } label: {
-            (
-                Text(photoCodecTitle)
-                + Text(" \(photoResolutionTitle)")
-                    .foregroundStyle(.white.opacity(0.76))
-            )
-                .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .allowsTightening(true)
-                .padding(.horizontal, 8)
-                .frame(width: topFormatControlWidth, height: 38)
-        }
-        .disabled(availablePhotoCodecs.isEmpty)
-        .accessibilityLabel("\(cameraUIString("camera.accessibility.photoFormat")), \(photoFormatTitle)")
-    }
-
-    private var videoFormatControl: some View {
-        Button {
-            isVideoFormatPopoverPresented.toggle()
-        } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(currentVideoResolutionTitle)
-                Text("\(settings.aspectRatio.rawValue) · \(currentVideoFrameRateTitle)")
-            }
-            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-            .allowsTightening(true)
-            .padding(.horizontal, 8)
-            .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isRecording)
-        .popover(
-            isPresented: $isVideoFormatPopoverPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .top
-        ) {
-            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
-                videoFormatControls
-            }
-            .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
-            .foregroundStyle(.white)
-            .background(
-                Color.black.opacity(0.92),
-                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-            )
-            .presentationCompactAdaptation(.popover)
-        }
-        .accessibilityIdentifier("shotguide.camera.videoFormatControl")
-        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(settings.aspectRatio.rawValue), \(currentVideoFrameRateTitle) FPS")
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -777,6 +881,7 @@ struct CameraControlsView: View {
             isGridSelectionPopoverPresented.toggle()
         } label: {
             Image(systemName: gridSelectionSymbolName)
+                .rotationEffect(.degrees(contentRotationDegrees))
         }
         .buttonStyle(.plain)
         .popover(
@@ -816,7 +921,11 @@ struct CameraControlsView: View {
         // the frame in video mode (making the settings menu appear unreachable).
         let livePhotoSupported = capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
         let timerSupported = mode.isPhotoMode
-        let horizonSupported = mode == .video
+        // PHZLOCK919E: Horizon Lock is now offered in photo modes too. Video
+        // uses the per-frame pipeline; photo modes level the still post-capture
+        // (rotate + crop by the shutter-time roll). Shake stabilization stays
+        // video-only (it needs the live capture connection).
+        let horizonSupported = mode == .video || mode.isPhotoMode
         let shakeSupported = mode == .video
         let micSupported = enhancedMicrophoneModeSupported
 
@@ -824,6 +933,7 @@ struct CameraControlsView: View {
             // 1. Flash / torch
             Button(action: cycleLightMode) {
                 Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(lightAccessibilityLabel)
             .disabled(!currentLightSupported)
@@ -835,6 +945,7 @@ struct CameraControlsView: View {
                 notifySettingsChanged()
             } label: {
                 Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             .disabled(!livePhotoSupported || isRecording)
@@ -858,6 +969,7 @@ struct CameraControlsView: View {
             } label: {
                 Image(systemName: "timer")
                     .foregroundStyle(settings.timerDuration > 0 ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(cameraUIString("camera.control.timer"))
             .accessibilityValue(settings.timerDuration == 0
@@ -874,6 +986,7 @@ struct CameraControlsView: View {
             } label: {
                 Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
                     .foregroundStyle(settings.horizonLockMode.isEnabled ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Horizon Lock")
             .accessibilityValue(settings.horizonLockMode.isEnabled ? "on" : "off")
@@ -890,6 +1003,7 @@ struct CameraControlsView: View {
                 Image(systemName: settings.shakeStabilizationStrength.isEnabled
                     ? "hand.raised.fill" : "hand.raised")
                     .foregroundStyle(shakeStabilizationColor)
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Shake Stabilization")
             .accessibilityValue(settings.shakeStabilizationStrength.displayName)
@@ -904,6 +1018,7 @@ struct CameraControlsView: View {
             } label: {
                 Image(systemName: settings.enhancedMicrophoneEnabled ? "mic.badge.plus" : "mic")
                     .foregroundStyle(settings.enhancedMicrophoneEnabled ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Enhanced Microphone")
             .accessibilityValue(settings.enhancedMicrophoneEnabled ? "on" : "off")
@@ -914,26 +1029,78 @@ struct CameraControlsView: View {
             // 7. LUT / color filter (always available)
             Button(action: onLUT) {
                 Image(systemName: "camera.filters")
+                    .foregroundStyle(lutIsActive ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
 
+            // 7b. Focus (moved from settings). Auto / Manual.
+            Menu {
+                Button {
+                    settings.focusControlMode = .automatic
+                    notifySettingsChanged()
+                } label: {
+                    Label(
+                        cameraUIString("camera.value.automatic"),
+                        systemImage: settings.focusControlMode == .automatic ? "checkmark" : ""
+                    )
+                }
+                Button {
+                    settings.focusControlMode = .manual
+                    notifySettingsChanged()
+                } label: {
+                    Label(
+                        cameraUIString("camera.value.manual"),
+                        systemImage: settings.focusControlMode == .manual ? "checkmark" : ""
+                    )
+                }
+            } label: {
+                Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
+                    .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("Focus")
+            .accessibilityValue(settings.focusControlMode == .manual ? "manual" : "automatic")
+            .accessibilityIdentifier("shotguide.camera.focus")
+            .disabled(!capability.supportsManualFocus)
+            .opacity(capability.supportsManualFocus ? 1 : 0.3)
+
+            // 7c. White balance (moved from settings).
+            Menu {
+                ForEach(CaptureWhiteBalanceControlMode.allCases, id: \.self) { wb in
+                    Button {
+                        settings.whiteBalanceControlMode = wb
+                        notifySettingsChanged()
+                    } label: {
+                        Label(
+                            whiteBalanceModeTitle(wb),
+                            systemImage: settings.whiteBalanceControlMode == wb ? "checkmark" : ""
+                        )
+                    }
+                }
+            } label: {
+                Image(systemName: "circle.lefthalf.filled")
+                    .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("White Balance")
+            .accessibilityValue(whiteBalanceModeTitle(settings.whiteBalanceControlMode))
+            .accessibilityIdentifier("shotguide.camera.whiteBalance")
+            .disabled(!capability.supportsManualWhiteBalance)
+            .opacity(capability.supportsManualWhiteBalance ? 1 : 0.3)
+
             // 8. Grid overlay (always available)
             gridSelectionPopoverButton
 
-            // 9. Settings (always available)
-            Button {
-                withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
-            } label: {
-                Image(systemName: "gearshape.fill")
-            }
-            .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
-            .accessibilityIdentifier("shotguide.camera.settings")
+            // Settings gear moved to the top-trailing Dynamic Island widget
+            // (see topBar trailing chip). Removed from the action capsule.
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: 38)
+        .animation(.easeInOut(duration: 0.2), value: contentRotationDegrees)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
         .accessibilityIdentifier("shotguide.camera.topActions")
@@ -1030,13 +1197,26 @@ struct CameraControlsView: View {
                 if showsProControls {
                     proControls
                 }
-                actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
+                // Advanced Settings merged into this panel (button removed).
+                // Processing Quality and Color Style were the merged extras but
+                // are removed at the user's request (Color Style also crashed on
+                // tap and the color-tint feature is non-essential).
+
                 actionButton(
                     title: cameraUIString("camera.diagnostics.save"),
                     symbol: "icloud.and.arrow.up",
                     action: onDiagnostics
                 )
                 .accessibilityIdentifier("button.camera.export_diagnostics")
+
+                HStack {
+                    Text("Version")
+                    Spacer()
+                    Text("\(AppVersionInfo.current.version) (\(AppVersionInfo.current.build))")
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                .font(CameraSettingsUIStyle.rowFont)
+                .accessibilityIdentifier("shotguide.camera.about.version")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -1050,14 +1230,8 @@ struct CameraControlsView: View {
 
     private var photoCameraControls: some View {
         VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-            HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                // Flash and Timer live in the top bar; removed here to avoid
-                // duplicating those controls in the settings menu.
-                if capability.supportsLivePhoto && settings.photoCodec != .raw {
-                    compactToggle(title: cameraUIString("camera.control.livePhoto"), symbol: "livephoto", isOn: livePhotoBinding)
-                }
-            }
-
+            // Flash, Timer and Live Photo live in the top bar; removed here to
+            // avoid duplicating those controls in the settings menu.
             if mode == .portrait {
                 portraitLightingControls
             }
@@ -1162,6 +1336,155 @@ struct CameraControlsView: View {
         .disabled(isRecording)
     }
 
+    // Unique selectable video resolutions for the top-left chip popover,
+    // derived from the active-lens formats, ≥1080 only, largest first.
+    private var videoResolutionChoices: [CaptureVideoResolution] {
+        let lensID = capability.activeVideoDeviceID
+        let raw = capability.formats
+            .filter { lensID == nil || $0.deviceID == lensID }
+            .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
+            .filter(\.atLeastHD1080)
+        return CaptureVideoResolution.sortedUnique(raw).reversed()
+    }
+
+    // Frame-rate choices for the active lens (video modes), high→low.
+    private var videoFrameRateChoices: [Double] {
+        let lensID = capability.activeVideoDeviceID
+        let rates = capability.formats
+            .filter { lensID == nil || $0.deviceID == lensID }
+            .flatMap { [$0.minimumFrameRate, $0.maximumFrameRate] }
+            .filter { $0.isFinite && $0 > 0 }
+        let common: Set<Double> = [24, 25, 30, 60, 120, 240]
+        return Set(rates.map { $0.rounded() }).union(common.filter { rate in
+            rates.contains { $0 >= rate }
+        }).sorted(by: >)
+    }
+
+    // Unified top-left chip popover: Resolution + Aspect + (video) Frame rate.
+    // Used across all single-camera modes so the resolution chip always opens a
+    // resolution/aspect/frame list.
+    private var topLeftFormatPopover: some View {
+        let isVideo = mode.requiresVideoRecording && !mode.usesMultiCamSession
+        return VStack(spacing: 0) {
+            popoverSectionHeader(cameraUIString("camera.menu.resolution"))
+            if isVideo {
+                ForEach(videoResolutionChoices, id: \.self) { resolution in
+                    popoverRow(
+                        title: videoResolutionLabel(resolution),
+                        selected: sameVideoResolution(settings.videoResolution, resolution)
+                    ) {
+                        settings.videoResolution = resolution
+                        notifySettingsChanged()
+                    }
+                    .accessibilityIdentifier("shotguide.camera.videoResolution.\(resolution.rawValue)")
+                }
+            } else {
+                let photoStandard = capability.supportedPhotoResolutions.filter(\.atLeastHD1080)
+                let photoLow = capability.supportedPhotoResolutions.filter { !$0.atLeastHD1080 }
+                ForEach(photoStandard, id: \.self) { resolution in
+                    popoverRow(
+                        title: Self.resolutionOnly(resolution.displayLabel(portrait: outputIsPortrait)),
+                        selected: settings.photoResolution == resolution
+                    ) {
+                        settings.photoResolution = resolution
+                        notifySettingsChanged()
+                    }
+                    .accessibilityIdentifier("shotguide.camera.photoResolution.\(resolution.rawValue)")
+                }
+                if !photoLow.isEmpty {
+                    // Sub-1080 photo resolutions are collapsed under a
+                    // "Low Resolution" more-view so they don't clutter the list.
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { showLowPhotoResolutions.toggle() }
+                    } label: {
+                        HStack {
+                            Text("Low Resolution").font(.system(size: 15))
+                            Spacer()
+                            Image(systemName: showLowPhotoResolutions ? "chevron.down" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("shotguide.camera.photoResolution.lowMore")
+                    if showLowPhotoResolutions {
+                        ForEach(photoLow, id: \.self) { resolution in
+                            popoverRow(
+                                title: Self.resolutionOnly(resolution.displayLabel(portrait: outputIsPortrait)),
+                                selected: settings.photoResolution == resolution
+                            ) {
+                                settings.photoResolution = resolution
+                                notifySettingsChanged()
+                            }
+                            .accessibilityIdentifier("shotguide.camera.photoResolution.\(resolution.rawValue)")
+                        }
+                    }
+                }
+            }
+
+            Divider().overlay(.white.opacity(0.15))
+            popoverSectionHeader("Aspect Ratio")
+            ForEach(CameraAspectRatio.allCases) { ratio in
+                popoverRow(title: ratio.rawValue, selected: settings.aspectRatio == ratio) {
+                    settings.aspectRatio = ratio
+                    notifySettingsChanged()
+                }
+                .accessibilityIdentifier("shotguide.camera.aspect.\(ratio.rawValue)")
+            }
+
+            if isVideo, !videoFrameRateChoices.isEmpty {
+                Divider().overlay(.white.opacity(0.15))
+                popoverSectionHeader("Frame Rate")
+                ForEach(videoFrameRateChoices, id: \.self) { rate in
+                    popoverRow(
+                        title: "\(Int(rate)) FPS",
+                        selected: Int(settings.frameRate) == Int(rate)
+                    ) {
+                        settings.frameRate = rate
+                        notifySettingsChanged()
+                    }
+                    .accessibilityIdentifier("shotguide.camera.frameRate.\(Int(rate))")
+                }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func sameVideoResolution(_ a: CaptureVideoResolution, _ b: CaptureVideoResolution) -> Bool {
+        max(a.width, a.height) == max(b.width, b.height)
+            && min(a.width, a.height) == min(b.width, b.height)
+    }
+
+    private func popoverSectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.7))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+    }
+
+    private func popoverRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            isVideoFormatPopoverPresented = false
+        } label: {
+            HStack {
+                Text(title).font(.system(size: 15))
+                Spacer()
+                if selected { Image(systemName: "checkmark").fontWeight(.semibold) }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRecording)
+    }
+
     private var videoFormatControls: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
@@ -1175,12 +1498,40 @@ struct CameraControlsView: View {
                     }
                 }
                 if mode == .timeLapse {
-                    settingMenu(title: "Interval", value: timeLapseIntervalTitle) {
+                    settingMenu(title: "Interval", value: timeLapseManualInterval ? "Manual · \(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))" : timeLapseIntervalTitle(settings.timeLapseIntervalSeconds)) {
                         ForEach([0.5, 1, 2, 5, 10], id: \.self) { interval in
                             Button(timeLapseIntervalTitle(interval)) {
+                                timeLapseManualInterval = false
                                 settings.timeLapseIntervalSeconds = interval
                                 notifySettingsChanged()
                             }
+                        }
+                        Button("Manual") {
+                            timeLapseManualInterval = true
+                            notifySettingsChanged()
+                        }
+                    }
+                    if timeLapseManualInterval {
+                        // Manual interval: 0.1s granularity, up to 10 minutes.
+                        adjustmentTile(
+                            title: "Interval",
+                            value: timeLapseIntervalTitle(settings.timeLapseIntervalSeconds),
+                            symbol: "timer",
+                            action: { settings.timeLapseIntervalSeconds = 1; notifySettingsChanged() }
+                        ) {
+                            Slider(
+                                value: Binding(
+                                    get: { settings.timeLapseIntervalSeconds },
+                                    set: {
+                                        settings.timeLapseIntervalSeconds = (($0 * 10).rounded() / 10)
+                                        notifySettingsChanged()
+                                    }
+                                ),
+                                in: 0.1...600,
+                                step: 0.1
+                            )
+                            .tint(.white)
+                            .accessibilityLabel("Manual time-lapse interval seconds")
                         }
                     }
                 }
@@ -1300,34 +1651,8 @@ struct CameraControlsView: View {
                         }
                     }
                 }
-                if capability.supportsManualFocus {
-                    settingMenu(
-                        title: "Focus",
-                        value: settings.focusControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
-                    ) {
-                        Button(cameraUIString("camera.value.automatic")) {
-                            settings.focusControlMode = .automatic
-                            notifySettingsChanged()
-                        }
-                        Button(cameraUIString("camera.value.manual")) {
-                            settings.focusControlMode = .manual
-                            notifySettingsChanged()
-                        }
-                    }
-                }
-                if capability.supportsManualWhiteBalance {
-                    settingMenu(
-                        title: "WB",
-                        value: whiteBalanceModeTitle(settings.whiteBalanceControlMode)
-                    ) {
-                        ForEach(CaptureWhiteBalanceControlMode.allCases, id: \.self) { whiteBalanceMode in
-                            Button(whiteBalanceModeTitle(whiteBalanceMode)) {
-                                settings.whiteBalanceControlMode = whiteBalanceMode
-                                notifySettingsChanged()
-                            }
-                        }
-                    }
-                }
+                // Focus and White Balance moved to the top action bar
+                // (shotguide.camera.focus / .whiteBalance). Removed from here.
             }
 
             LazyVGrid(
@@ -1398,43 +1723,11 @@ struct CameraControlsView: View {
                 }
             }
 
-            if settings.focusControlMode == .manual && capability.supportsManualFocus {
-                adjustmentTile(
-                    title: cameraUIString("camera.control.focus"),
-                    value: "\(Int(settings.manualFocusPosition * 100))%",
-                    symbol: "viewfinder",
-                    action: { settings.manualFocusPosition = 0.5; notifySettingsChanged() }
-                ) {
-                    Slider(value: manualFocusBinding, in: 0...1, step: 0.005)
-                        .tint(.white)
-                        .accessibilityLabel(cameraUIString("camera.accessibility.manualFocus"))
-                }
-            }
+            // Manual focus slider moved under the top bar
+            // (shotguide.camera.focus.manualSlider). Removed from here.
 
-            if settings.whiteBalanceControlMode == .manual && capability.supportsManualWhiteBalance {
-                HStack(spacing: 10) {
-                    adjustmentTile(
-                        title: cameraUIString("camera.control.temperature"),
-                        value: "\(Int(settings.whiteBalanceTemperature))K",
-                        symbol: "thermometer.medium",
-                        action: { settings.whiteBalanceTemperature = 5_000; notifySettingsChanged() }
-                    ) {
-                        Slider(value: whiteBalanceTemperatureBinding, in: 2_000...10_000, step: 50)
-                            .tint(.white)
-                            .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTemperature"))
-                    }
-                    adjustmentTile(
-                        title: cameraUIString("camera.control.tint"),
-                        value: String(Int(settings.whiteBalanceTint)),
-                        symbol: "slider.horizontal.3",
-                        action: { settings.whiteBalanceTint = 0; notifySettingsChanged() }
-                    ) {
-                        Slider(value: whiteBalanceTintBinding, in: -150...150, step: 1)
-                            .tint(.white)
-                            .accessibilityLabel(cameraUIString("camera.accessibility.whiteBalanceTint"))
-                    }
-                }
-            }
+            // Manual white-balance sliders moved under the top bar
+            // (shotguide.camera.whiteBalance.manualSlider). Removed from here.
         }
     }
 
@@ -2174,7 +2467,11 @@ struct CameraControlsView: View {
     }
 
     private func timeLapseIntervalTitle(_ interval: Double) -> String {
-        interval == 0.5 ? "0.5s" : "\(Int(interval))s"
+        if interval >= 60 {
+            let minutes = interval / 60
+            return minutes == minutes.rounded() ? "\(Int(minutes))m" : String(format: "%.1fm", minutes)
+        }
+        return interval == interval.rounded() ? "\(Int(interval))s" : String(format: "%.1fs", interval)
     }
 
     private func actionButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -2417,6 +2714,25 @@ struct CameraControlsView: View {
         case .automatic: return cameraUIString("camera.value.automatic")
         case .locked: return cameraUIString("camera.value.locked")
         case .manual: return cameraUIString("camera.value.manual")
+        }
+    }
+
+    private func processingQualityTitle(_ quality: CameraProcessingQuality) -> String {
+        switch quality {
+        case .economy: return "Economy"
+        case .balanced: return "Balanced"
+        case .enhanced: return "Enhanced"
+        case .maximum: return "Maximum"
+        }
+    }
+
+    private func processingStyleTitle(_ style: CameraProcessingStyle) -> String {
+        switch style {
+        case .natural: return "Natural"
+        case .warm: return "Warm"
+        case .cool: return "Cool"
+        case .highContrast: return "High Contrast"
+        case .monochrome: return "Monochrome"
         }
     }
 
@@ -2695,7 +3011,18 @@ struct CameraControlsView: View {
     }
 
     private var photoResolutionTitle: String {
-        mode == .multiPhoto ? "Per Sensor" : settings.photoResolution.displayLabel(portrait: outputIsPortrait)
+        mode == .multiPhoto
+            ? "Per Sensor"
+            : Self.resolutionOnly(settings.photoResolution.displayLabel(portrait: outputIsPortrait))
+    }
+
+    /// Drops the " · A:B" aspect suffix that displayLabel appends, so the
+    /// top-bar resolution chip shows the pixel dimensions only.
+    private static func resolutionOnly(_ label: String) -> String {
+        if let range = label.range(of: " · ") {
+            return String(label[..<range.lowerBound])
+        }
+        return label
     }
 
     private func modeDisplayTitle(_ mode: CameraMode) -> String {
@@ -2728,7 +3055,7 @@ struct CameraControlsView: View {
     }
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
-        resolution.displayLabel(portrait: outputIsPortrait)
+        Self.resolutionOnly(resolution.displayLabel(portrait: outputIsPortrait))
     }
 
     private var currentVideoCodecTitle: String {
@@ -2938,18 +3265,18 @@ struct CameraControlsView: View {
               Divider()
 
               VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    setGridPreset(.off)
+                } label: {
+                    Label("Turn built-in grid off", systemImage: isBuiltInGridSelectionEmpty
+                        ? "checkmark.square.fill" : "square")
+                }
+                .accessibilityIdentifier("shotguide.camera.grid.preset.off")
+
                 Text("Grid")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
-
-            Button {
-                setGridPreset(.off)
-            } label: {
-                Label("Turn built-in grid off", systemImage: isBuiltInGridSelectionEmpty
-                    ? "checkmark.square.fill" : "square")
-            }
-            .accessibilityIdentifier("shotguide.camera.grid.preset.off")
 
             ForEach(CameraGridPreset.allCases.filter { $0 != .off }) { preset in
                 Button {

@@ -103,6 +103,10 @@ actor CameraCaptureService {
     nonisolated let cinematicSubjects: AsyncStream<[CinematicSubject]>
 
     private let photoOutput = AVCapturePhotoOutput()
+    /// PHZLOCK919E: roll (radians) captured at photo shutter time when Horizon
+    /// Lock is on in a photo mode; the finalized still is rotated by −roll and
+    /// cropped to hide the exposed corners. nil = no levelling.
+    private var pendingHorizonPhotoRoll: Double?
     private let movieOutput = AVCaptureMovieFileOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
     private let depthDataOutput = AVCaptureDepthDataOutput()
@@ -860,11 +864,22 @@ actor CameraCaptureService {
     ) {
         videoFrameSink = sink
         videoFrameQueue = queue
-        if let driver = sink as? CameraSensorDriver,
-           let sensorOrientationSnapshot {
-            driver.setPreviewOrientationTarget(orientationResolution(
-                for: sensorOrientationSnapshot
-            ))
+        if let driver = sink as? CameraSensorDriver {
+            // PVORI919G: at cold start the sink is attached before the rotation
+            // coordinator has produced a snapshot, so sensorOrientationSnapshot
+            // was still nil here and the preview target was never seeded — the
+            // first frames rendered with the raw sensor orientation (preview
+            // lay 90° sideways until a later refresh caught up). Compute the
+            // snapshot NOW so the target is published before frames flow; fall
+            // back to any cached snapshot if the device is momentarily absent.
+            if sensorOrientationSnapshot == nil {
+                refreshSensorOrientationSnapshot()
+            }
+            if let sensorOrientationSnapshot {
+                driver.setPreviewOrientationTarget(orientationResolution(
+                    for: sensorOrientationSnapshot
+                ))
+            }
         }
         videoDataMultiplexer.setSink(sink)
         updateVideoDataDelegate()
@@ -891,21 +906,14 @@ actor CameraCaptureService {
         guard let device = resolveDevice(for: requested) else {
             return .unsupported(mode, reason: "The requested video camera is unavailable.")
         }
-        guard let format = preferredVideoFormat(for: device, settings: requested) else {
-            return .unsupported(
-                mode,
-                reason: "The selected video dimensions or frame rate are unsupported by this camera."
-            )
-        }
+        // Horizon Lock does not require the requested (possibly photo-derived,
+        // e.g. 4:3 3024×4032) resolution to have an exact video format. If no
+        // format matches, fall back to the device's active format so Horizon
+        // Lock stays ENABLED instead of being disabled with a scary message —
+        // the per-frame pipeline works at whatever video dimensions the camera
+        // actually delivers.
+        let format = preferredVideoFormat(for: device, settings: requested) ?? device.activeFormat
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        if Self.requiresExactFullSensorVideoFormat(for: requested),
-           let target = requested.videoResolution.dimensions,
-           Int(dimensions.width) != target.width || Int(dimensions.height) != target.height {
-            return .unsupported(
-                mode,
-                reason: "The selected video dimensions are unavailable without a resolution downgrade."
-            )
-        }
         let requestedFrameRate = device.formats.filter {
             let size = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return size.width == dimensions.width && size.height == dimensions.height
@@ -1048,8 +1056,10 @@ actor CameraCaptureService {
 
     func capturePhoto(
         settings: ShotGuideCaptureSettings? = nil,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        horizonRollRadians: Double? = nil
     ) async throws -> CaptureResult {
+        pendingHorizonPhotoRoll = horizonRollRadians
         let previousSettings = currentSettings
         var requested = settings ?? currentSettings
         guard authorizationState() == .authorized else {
@@ -1366,7 +1376,8 @@ actor CameraCaptureService {
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
-        var transformed = transformedPhotoResult(result, settings: settings)
+        var transformed = horizonLevelledPhotoResult(result, settings: settings)
+        transformed = transformedPhotoResult(transformed, settings: settings)
         transformed = portraitProcessedResult(transformed, settings: settings)
         transformed = portraitLightingProcessedResult(transformed, settings: settings)
         if settings.photoCodec == .raw,
@@ -1743,6 +1754,110 @@ actor CameraCaptureService {
         )
     }
 
+    /// PHZLOCK919E: level a still photo by the roll captured at shutter time.
+    /// Photo modes have no per-frame pipeline, so the correction is applied
+    /// once, post-capture: rotate the upright image by −roll and centre-crop to
+    /// hide the corners the rotation exposes. RAW and photoProxy are skipped
+    /// (the levelling must run on a rendered RGB image, not a mosaic). Only
+    /// applied when Horizon Lock is enabled in a photo mode and a usable roll
+    /// was captured.
+    private func horizonLevelledPhotoResult(
+        _ result: CaptureResult,
+        settings: ShotGuideCaptureSettings
+    ) -> CaptureResult {
+        CameraDiagnostics.shared.record("photo_horizon_level_attempt", fields: [
+            "horizon_on": String(settings.horizonLockMode.isEnabled),
+            "is_photo_mode": String(settings.mode.isPhotoMode),
+            "mode": settings.mode.rawValue,
+            "codec": settings.photoCodec.rawValue,
+            "resource_type": result.metadata["resourceType"] ?? "none",
+            "has_paired_video": String(result.pairedVideoURL != nil),
+            "pending_roll_deg": pendingHorizonPhotoRoll.map { String(format: "%.2f", $0 * 180 / .pi) } ?? "nil",
+            "has_data": String(result.data != nil)
+        ])
+        guard settings.horizonLockMode.isEnabled,
+              settings.mode.isPhotoMode,
+              settings.photoCodec != .raw,
+              result.metadata["resourceType"] != "photoProxy",
+              result.pairedVideoURL == nil,
+              let roll = pendingHorizonPhotoRoll,
+              roll.isFinite,
+              abs(roll) > 0.5 * .pi / 180, // ignore sub-0.5° noise
+              let sourceData = result.data,
+              let levelledData = horizonLevelledPhotoData(sourceData, rollRadians: roll, settings: settings)
+        else {
+            return result
+        }
+        CameraDiagnostics.shared.record("photo_horizon_level_applied", fields: [
+            "roll_deg": String(format: "%.2f", roll * 180 / .pi)
+        ])
+        var metadata = result.metadata
+        metadata["shotguideHorizonLevelledDegrees"] = String(format: "%.2f", roll * 180 / .pi)
+        return CaptureResult(
+            kind: result.kind,
+            data: levelledData,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            photoPayload: result.photoPayload,
+            savedToPhotos: result.savedToPhotos
+        )
+    }
+
+    private func horizonLevelledPhotoData(
+        _ data: Data,
+        rollRadians: Double,
+        settings: ShotGuideCaptureSettings
+    ) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        // Rotate in the image's OWN pixel space and PRESERVE the original EXIF
+        // orientation tag. Do NOT bake orientation in and reset to .up — that
+        // double-counted the portrait 90° tag and rotated the saved photo a
+        // whole quarter turn. `rollRadians` is the small residual tilt only.
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        guard width > 1, height > 1 else { return nil }
+        let maxRad = HorizonLockMode.lock360.fixedCropMaximumDegrees * .pi / 180
+        // Crop only for the tilt BEYOND the green band (~2°): within it the
+        // photo is full resolution, beyond it it crops for the excess. This
+        // matches the preview exactly and makes the green→yellow transition
+        // continuous (no jump).
+        let greenBand = 2.0 * .pi / 180
+        let excess = max(0, min(abs(rollRadians), maxRad) - greenBand)
+        let cropScale = CGFloat(HorizonLockGeometry.boundingScale(
+            width: Double(image.width),
+            height: Double(image.height),
+            radians: excess
+        ))
+        let cropW = width / cropScale
+        let cropH = height / cropScale
+        let ci = CIImage(cgImage: image)
+        let center = CGPoint(x: width / 2, y: height / 2)
+        let rotate = CGAffineTransform(translationX: center.x, y: center.y)
+            .rotated(by: rollRadians)
+            .translatedBy(x: -center.x, y: -center.y)
+        let rotated = ci.transformed(by: rotate)
+        let cropRect = CGRect(
+            x: center.x - cropW / 2,
+            y: center.y - cropH / 2,
+            width: cropW,
+            height: cropH
+        ).integral
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        guard let outputCG = ciContext.createCGImage(rotated, from: cropRect) else { return nil }
+        let output = NSMutableData()
+        let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
+        guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
+        // Preserve original properties INCLUDING the orientation tag unchanged.
+        CGImageDestinationAddImage(destination, outputCG, (properties ?? [:]) as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
+    }
+
     private func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
@@ -1835,12 +1950,17 @@ actor CameraCaptureService {
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
-        // Enter the Horizon Lock recording path whenever the frame pipeline is
-        // active — roll OR shake stabilization. Gating on horizonLockMode alone
-        // sent a shake-only recording down the plain path while the processor
-        // was still crop/rendering frames, so the codec check failed with
-        // "Enhanced microphone video codec". Match the pipeline gate exactly.
-        let horizon = requested.mode == .video && requested.horizonPipelineEnabled
+        // Enter the custom Horizon Lock recording path only for ROLL levelling.
+        // Shake stabilization now runs on the iOS HARDWARE video-stabilization
+        // connection (see configureVideoConnections / configureMovieOutput), so
+        // configureHorizonLockProcessor leaves horizonLockProcessor nil for a
+        // shake-only recording (pipelineOn = rollOn). Gating this on
+        // horizonPipelineEnabled (roll OR shake) sent a shake-only recording
+        // into this branch and then threw on the nil processor guard below —
+        // "Could not prepare the camera: Horizon Lock processor". Match the
+        // processor's own gate: the custom pipeline runs for roll only, and a
+        // shake-only take goes down the plain hardware-stabilized path.
+        let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
         if horizon {
             try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
@@ -3232,6 +3352,7 @@ actor CameraCaptureService {
         let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil
             || (currentSettings.mode == .video && currentSettings.enhancedMicrophoneEnabled)
             || (currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled)
+            || (currentSettings.mode.isPhotoMode && currentSettings.horizonLockMode.isEnabled)
         var outputAttached = session.outputs.contains(where: { $0 === videoDataOutput })
         let wasOutputAttached = outputAttached
 
@@ -3549,7 +3670,13 @@ actor CameraCaptureService {
                     device.whiteBalanceMode = .locked
                 }
             case .manual:
-                if device.isWhiteBalanceModeSupported(.locked) {
+                // setWhiteBalanceModeLocked(with:) requires the SEPARATE
+                // custom-gains capability, not just .locked support. Calling it
+                // on a device that only supports plain .locked throws
+                // NSInvalidArgumentException (SIGABRT at launch when a saved
+                // .manual mode is restored). Guard with the correct check and
+                // degrade gracefully.
+                if device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                     let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
                         temperature: min(max(settings.whiteBalanceTemperature, 2_000), 10_000),
                         tint: min(max(settings.whiteBalanceTint, -150), 150)
@@ -3568,6 +3695,18 @@ actor CameraCaptureService {
                             "sync_seconds": String(CMTimeGetSeconds(syncTime))
                         ])
                     }
+                } else if device.isWhiteBalanceModeSupported(.locked) {
+                    // Custom gains unsupported on this device: fall back to a
+                    // plain locked WB instead of crashing.
+                    device.whiteBalanceMode = .locked
+                    CameraDiagnostics.shared.record("manual_white_balance_unsupported_fallback", fields: [
+                        "fallback": "locked"
+                    ])
+                } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                    CameraDiagnostics.shared.record("manual_white_balance_unsupported_fallback", fields: [
+                        "fallback": "auto"
+                    ])
                 }
             }
         }
@@ -3845,12 +3984,26 @@ actor CameraCaptureService {
 
         if settings.mode.requiresVideoRecording,
            Self.requiresExactFullSensorVideoFormat(for: settings) {
-            guard let preferredFormat else { throw CaptureError.unsupported("4032×3024") }
-            let dimensions = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
-            guard dimensions.width == 4_032, dimensions.height == 3_024,
-                  preferredFormat.videoSupportedFrameRateRanges.contains(where: {
-                      $0.minFrameRate <= settings.frameRate && $0.maxFrameRate >= settings.frameRate
-                  }) else { throw CaptureError.unsupported("4032×3024 · \(settings.frameRate) FPS") }
+            // The 4032×3024 full-sensor video format is a best-effort request,
+            // NOT a hard requirement. Throwing here blocked returning to Video
+            // whenever that exact format+fps was unavailable (e.g. the photo
+            // 4:3 resolution had been carried into videoResolution) — the user
+            // got stuck unable to switch back to Video. Instead, keep the
+            // preferred format if it matches, otherwise fall through and let the
+            // normal format selection below pick the best available video
+            // format. Only the frame-rate application changes, never a throw.
+            let matchesFullSensor: Bool = {
+                guard let preferredFormat else { return false }
+                let d = CMVideoFormatDescriptionGetDimensions(preferredFormat.formatDescription)
+                return d.width == 4_032 && d.height == 3_024
+            }()
+            if !matchesFullSensor {
+                CameraDiagnostics.shared.record("video_full_sensor_format_fallback", fields: [
+                    "requested": "4032x3024",
+                    "mode": settings.mode.rawValue,
+                    "frame_rate": String(settings.frameRate)
+                ])
+            }
         }
 
         if input.isCinematicVideoCaptureEnabled, settings.mode != .cinematic {
@@ -4155,13 +4308,15 @@ actor CameraCaptureService {
     ) -> AVCaptureDevice.Format? {
         let target = settings.videoResolution.dimensions
         let requestedFrameRate = settings.frameRate > 0 ? settings.frameRate : 30
+        // Cinematic video has its own native formats (typically 1080p, ≤30fps).
+        // Do NOT require the requested video resolution to have a matching
+        // cinematic format: a carried-over photo resolution (4032×3024) or a
+        // 60fps request would otherwise yield zero candidates → "No camera
+        // available" and a fallback to photo. Accept any cinematic-capable
+        // format and let the selector below pick the closest fps.
         let candidates = device.formats.filter { format in
-            guard format.isCinematicVideoCaptureSupported,
-                  let range = format.videoFrameRateRangeForCinematicVideo else { return false }
-            guard settings.videoResolution == CaptureVideoResolution(width: 4_032, height: 3_024) else { return true }
-            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            return size.width == 4_032 && size.height == 3_024
-                && range.minFrameRate <= requestedFrameRate && range.maxFrameRate >= requestedFrameRate
+            format.isCinematicVideoCaptureSupported
+                && format.videoFrameRateRangeForCinematicVideo != nil
         }
         return candidates.min {
             let lhsRange = $0.videoFrameRateRangeForCinematicVideo!
@@ -4603,6 +4758,15 @@ actor CameraCaptureService {
                 case .medium: connection.preferredVideoStabilizationMode = .cinematic
                 case .high: connection.preferredVideoStabilizationMode = .cinematicExtended
                 }
+                // SHKLOG919B: readback for the movieOutput path (see the
+                // videoDataOutput note for rawValue meanings).
+                CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
+                    "strength": settings.shakeStabilizationStrength.rawValue,
+                    "supported": String(connection.isVideoStabilizationSupported),
+                    "preferred_mode": String(connection.preferredVideoStabilizationMode.rawValue),
+                    "active_mode": String(connection.activeVideoStabilizationMode.rawValue),
+                    "path": "movieOutput"
+                ])
             } else {
                 switch settings.stabilization {
                 case .off: connection.preferredVideoStabilizationMode = .off
@@ -4700,6 +4864,19 @@ actor CameraCaptureService {
                 }
                 connection.preferredVideoStabilizationMode =
                     connection.isVideoStabilizationSupported ? mode : .off
+                // SHKLOG919B: prove the green/yellow/red toggle reaches a real
+                // OS stabilization mode. `preferred` is what we asked for;
+                // `active` is what the OS actually engaged (rawValue: 0=off,
+                // 1=standard, 2=cinematic, 3=cinematicExtended, -1=auto). If
+                // active stays 0 while preferred is non-zero, the format/fps
+                // does not support that mode and the toggle is a no-op.
+                CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
+                    "strength": currentSettings.shakeStabilizationStrength.rawValue,
+                    "supported": String(connection.isVideoStabilizationSupported),
+                    "preferred_mode": String(mode.rawValue),
+                    "active_mode": String(connection.activeVideoStabilizationMode.rawValue),
+                    "path": "videoDataOutput"
+                ])
                 continue
             }
             guard let stabilization else { continue }

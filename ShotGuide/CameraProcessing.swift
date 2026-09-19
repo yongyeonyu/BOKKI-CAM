@@ -4038,18 +4038,35 @@ enum CinematicBackgroundLUTRenderer {
     static func visionBackgroundMask(
         for source: CIImage,
         quality: VNGeneratePersonSegmentationRequest.QualityLevel,
-        usesCPUOnly: Bool = false
+        usesCPUOnly: Bool = false,
+        maximumDimension: CGFloat = 0
     ) -> CIImage? {
         guard !source.extent.isEmpty else { return nil }
+        // Person segmentation is scale-tolerant and the returned mask is
+        // re-normalized to the full frame extent by callers, so run Vision on a
+        // downscaled copy when maximumDimension > 0 (the per-frame video bake
+        // does this — full-res .balanced inference per frame was the dominant
+        // cost). The preview path already downscales for the same reason.
+        let analysis: CIImage
+        let largest = max(source.extent.width, source.extent.height)
+        if maximumDimension > 0, largest > maximumDimension {
+            let scale = maximumDimension / largest
+            analysis = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        } else {
+            analysis = source
+        }
         let request = VNGeneratePersonSegmentationRequest()
         request.usesCPUOnly = usesCPUOnly
         request.qualityLevel = quality
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let handler = VNImageRequestHandler(ciImage: source, options: [:])
+        let handler = VNImageRequestHandler(ciImage: analysis, options: [:])
         do {
             try handler.perform([request])
             guard let observation = request.results?.first else { return nil }
             let personMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
+            // Normalize back to the ORIGINAL (full-res) source extent so the
+            // downscaled mask upsamples to match the frame regardless of the
+            // analysis scale used above.
             return normalizedMask(personMask, to: source.extent)
                 .applyingFilter("CIColorInvert")
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
@@ -4233,6 +4250,19 @@ actor CameraLUTVideoProcessor {
         let amount = min(max(intensity, 0), 1)
         let renderContext = context
         let usesSoftwareRenderer = usesSoftwareRenderer
+        // Prepare the LUT cube(s) ONCE, outside the per-frame closure. Passing
+        // preparedCubeData into filteredImage avoids re-fingerprinting the full
+        // 64^3 cube (786k floats) on every frame of the export.
+        let preparedFullCube = CameraLUTRenderer.prepareCubeData(for: item)
+        let preparedPersonCube = regionalLUT?.person.flatMap {
+            CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+        }
+        let preparedBackgroundCube = regionalLUT?.background.flatMap {
+            CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+        }
+        // Cap the person-segmentation analysis resolution so Vision does not run
+        // full-res inference per frame (the dominant cinematic-bake cost).
+        let segmentationMaxDimension: CGFloat = 720
         let disparityProvider: (any CinematicDisparityMaskProviding)?
 #if canImport(Cinematic)
         let isCinematicAsset = (backgroundOnly || hasRegionalEffect)
@@ -4259,8 +4289,9 @@ actor CameraLUTVideoProcessor {
                     portraitEffectsMatteMask: nil,
                     visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
                         for: request.sourceImage,
-                        quality: .balanced,
-                        usesCPUOnly: usesSoftwareRenderer
+                        quality: .fast,
+                        usesCPUOnly: usesSoftwareRenderer,
+                        maximumDimension: segmentationMaxDimension
                     )
                 ) else {
                     maskReadback.record("unavailable")
@@ -4277,7 +4308,9 @@ actor CameraLUTVideoProcessor {
                     source: request.sourceImage,
                     snapshot: regionalLUT,
                     personMask: personMask,
-                    colorContract: colorProfile.colorContract
+                    colorContract: colorProfile.colorContract,
+                    preparedPersonCubeData: preparedPersonCube,
+                    preparedBackgroundCubeData: preparedBackgroundCube
                 ) else {
                     maskReadback.record("unavailable")
                     return AVCIImageFilteringResult(
@@ -4292,7 +4325,8 @@ actor CameraLUTVideoProcessor {
                 source,
                 item: item,
                 intensity: amount,
-                colorContract: colorProfile.colorContract
+                colorContract: colorProfile.colorContract,
+                preparedCubeData: preparedFullCube
             ) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(
@@ -4315,8 +4349,9 @@ actor CameraLUTVideoProcessor {
                 portraitEffectsMatteMask: nil,
                 visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
                     for: request.sourceImage,
-                    quality: .balanced,
-                    usesCPUOnly: usesSoftwareRenderer
+                    quality: .fast,
+                    usesCPUOnly: usesSoftwareRenderer,
+                    maximumDimension: segmentationMaxDimension
                 )
             ),
                   let blended = CinematicBackgroundLUTRenderer.blendedImage(

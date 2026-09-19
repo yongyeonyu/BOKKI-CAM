@@ -203,7 +203,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         let options = PHImageRequestOptions()
         options.deliveryMode = .fastFormat
         options.resizeMode = .fast
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = false
         let indices = PhotoLibraryPaging.prefetchIndices(selection: selection, count: assets.count)
         let prefetchAssets: [PHAsset] = indices.compactMap { index -> PHAsset? in
             guard assets.indices.contains(index), assets[index].kind == .photo else { return nil }
@@ -219,7 +219,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         )
     }
 
-    func load(_ asset: PHAsset, targetSize: CGSize) {
+    func load(_ asset: PHAsset, targetSize: CGSize, allowNetwork: Bool = false) {
         guard assetID != asset.localIdentifier || self.targetSize != targetSize || state != .loaded else { return }
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
@@ -250,7 +250,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .exact
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = allowNetwork
         options.isSynchronous = false
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
@@ -341,7 +341,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         self.playbackCoordinator = playbackCoordinator
     }
 
-    func load(_ asset: PHAsset) {
+    func load(_ asset: PHAsset, allowNetwork: Bool = false) {
         guard assetID != asset.localIdentifier || state != .loaded else { return }
         stop()
         generation &+= 1
@@ -368,7 +368,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         let posterOptions = PHImageRequestOptions()
         posterOptions.deliveryMode = .fastFormat
         posterOptions.resizeMode = .fast
-        posterOptions.isNetworkAccessAllowed = true
+        posterOptions.isNetworkAccessAllowed = allowNetwork
         posterRequestID = imageManager.requestImage(
             for: asset,
             targetSize: CGSize(width: 1_024, height: 1_024),
@@ -389,7 +389,7 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
 
         let options = PHVideoRequestOptions()
         options.deliveryMode = .highQualityFormat
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = allowNetwork
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
                 guard let self,
@@ -917,7 +917,7 @@ private struct PhotoLibraryImagePage: View {
                 switch loader.state {
                 case .failed(let message):
                     PhotoLibraryRetryView(message: message) {
-                        loader.load(asset, targetSize: targetSize)
+                        loader.load(asset, targetSize: targetSize, allowNetwork: true)
                     }
                 case .loading, .idle:
                     PhotoLibraryLoadProgressView(progress: nil)
@@ -937,7 +937,7 @@ private struct PhotoLibraryImagePage: View {
             }
             if case .failed(let message) = loader.state, loader.image != nil {
                 PhotoLibraryRetryView(message: message) {
-                    loader.load(asset, targetSize: targetSize)
+                    loader.load(asset, targetSize: targetSize, allowNetwork: true)
                 }
             }
         }
@@ -983,13 +983,13 @@ private struct PhotoLibraryVideoPage: View {
                         PhotoLibraryLoadProgressView(progress: progress)
                     } else if case .failed(let message) = loader.state {
                         PhotoLibraryRetryView(message: message) {
-                            loader.load(asset)
+                            loader.load(asset, allowNetwork: true)
                         }
                     }
                 }
             } else if case .failed(let message) = loader.state {
                 PhotoLibraryRetryView(message: message) {
-                    loader.load(asset)
+                    loader.load(asset, allowNetwork: true)
                 }
             } else if case .loading(let progress) = loader.state {
                 PhotoLibraryLoadProgressView(progress: progress)

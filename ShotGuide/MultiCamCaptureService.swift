@@ -5233,7 +5233,7 @@ actor MultiCamCaptureService {
         CaptureVideoResolution.sortedUnique(device.formats.lazy.filter(\.isMultiCamSupported).map { format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return CaptureVideoResolution(width: Int(dimensions.width), height: Int(dimensions.height))
-        }.filter(\.meetsMinimumVideoResolution))
+        }.filter(\.atLeastHD1080))
     }
 
     private static func normalizedFrameRate(

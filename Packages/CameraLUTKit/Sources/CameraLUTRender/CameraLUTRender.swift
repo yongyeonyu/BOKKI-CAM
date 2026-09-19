@@ -111,12 +111,15 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
         guard amount > 0, lut.descriptor.identifier != "identity" else { return source }
-        let expectedFingerprint = Self.fingerprint(of: lut)
-        let prepared = if let preparedCube,
-                          preparedCube.fingerprint == expectedFingerprint {
-            preparedCube
+        // Trust a caller-supplied preparedCube without re-fingerprinting the
+        // full 64^3 cube: hashing ~786k floats on every call is a per-frame
+        // hotspot in the video LUT bake. Only recompute the fingerprint when no
+        // prepared cube was passed (still-image / cold paths).
+        let prepared: CameraPreparedLUTCube
+        if let preparedCube {
+            prepared = preparedCube
         } else {
-            try prepare(lut)
+            prepared = try prepare(lut)
         }
         guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
             throw CameraLUTRenderError.filterUnavailable

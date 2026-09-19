@@ -1864,6 +1864,9 @@ final class CameraCaptureController: ObservableObject {
             && configuration.portraitLightingIntensity > 0
         return configuration.mode == .pano
             || (configuration.mode == .video && configuration.horizonLockMode.isEnabled)
+            // PHZLOCK919E preview: photo modes with Horizon Lock need live
+            // frames so the MTKView preview can be levelled in real time.
+            || (configuration.mode.isPhotoMode && configuration.horizonLockMode.isEnabled)
             || selectedLUTRequiresPreviewFrames
             || qualityLabEnabled
             || analysisEnabled
@@ -2471,8 +2474,19 @@ final class CameraCaptureController: ObservableObject {
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
-        if let remembered = modeVideoFormatMemory[resolvedMode.rawValue] {
+        if let remembered = modeVideoFormatMemory[Self.modeCameraMemoryKey(for: updated)] {
             updated = remembered.applying(to: updated)
+        } else if updated.mode.requiresVideoRecording, !updated.mode.usesMultiCamSession {
+            // No saved value for this (mode, camera): default to the format with
+            // the HIGHEST FRAME RATE first, then highest resolution.
+            if let best = highestFrameRateFormat(for: updated.position, lensID: updated.lensID) {
+                updated.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
+                switch updated.mode {
+                case .slowMotion: updated.frameRate = max(best.maximumFrameRate, 120)
+                case .spatialVideo, .timeLapse: updated.frameRate = 30
+                default: updated.frameRate = best.maximumFrameRate
+                }
+            }
         }
         if resolvedMode == .cinematic { updated.lensID = nil }
         if resolvedMode == .pano || resolvedMode == .multiPhoto { updated.livePhotoEnabled = false }
@@ -2918,7 +2932,7 @@ final class CameraCaptureController: ObservableObject {
                 settings.dualBackVideoResolution = dualAspectPreviewConfiguration.horizontalResolution
                 settings.dualFrontFrameRate = dualAspectPreviewConfiguration.verticalFrameRate
                 settings.dualBackFrameRate = dualAspectPreviewConfiguration.horizontalFrameRate
-                modeVideoFormatMemory[CameraMode.dualCapture.rawValue] = CameraModeVideoFormatMemory(settings: settings)
+                modeVideoFormatMemory[Self.modeCameraMemoryKey(mode: .dualCapture, position: settings.position, lensID: settings.lensID)] = CameraModeVideoFormatMemory(settings: settings)
             }
             setDualPreviewMode(previewMode)
         }
@@ -3386,7 +3400,7 @@ final class CameraCaptureController: ObservableObject {
                     ([crop] + [CaptureVideoResolution.uhd4K, .hd1080, .hd720].filter {
                         max($0.width, $0.height) <= max(crop.width, crop.height)
                             && min($0.width, $0.height) <= min(crop.width, crop.height)
-                    }).filter(\.meetsMinimumVideoResolution)
+                    }).filter(\.atLeastHD1080)
                 )
                 return Array(Set(frameRateCandidates + [format.minimumFrameRate, format.maximumFrameRate])).flatMap { frameRate -> [DualCaptureVideoOption] in
                     guard format.minimumFrameRate <= frameRate,
@@ -3746,6 +3760,14 @@ final class CameraCaptureController: ObservableObject {
         updateVideoRotation()
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
+        // PHZLOCK919E: snapshot the residual roll at shutter time. The save
+        // path crops only for tilt beyond the ~2° green band, so a level shot
+        // is still full-resolution — no need to force nil at green, and passing
+        // the residual keeps the saved photo identical to the continuous
+        // preview (no jump at the green↔yellow boundary).
+        let horizonPhotoRoll: Double? = (settings.horizonLockMode.isEnabled && settings.mode.isPhotoMode)
+            ? levelMonitor.gravityRollRadians
+            : nil
         captureOrientationState = orientationState
         CameraDiagnostics.shared.record("photo_orientation_snapshot", fields: [
             "interface_orientation": orientationState.interfaceOrientation.rawValue,
@@ -3788,7 +3810,8 @@ final class CameraCaptureController: ObservableObject {
                 )
                 let nativeResult = try await captureService.capturePhoto(
                     settings: request,
-                    metadataSnapshot: metadataSnapshot
+                    metadataSnapshot: metadataSnapshot,
+                    horizonRollRadians: horizonPhotoRoll
                 )
                 var result = nativeResult
                 if shouldSaveFinalPhoto, request.photoCodec != .raw,
@@ -3998,10 +4021,18 @@ final class CameraCaptureController: ObservableObject {
                     "planned_strategy": selectedPlan.strategy?.rawValue ?? "unknown"
                 ])
                 await applyMultiPhotoResolutionOverrides()
+                // Horizon Lock in multi-photo: level every sensor's image by the
+                // roll at shutter time (skip RAW, same as the single path).
+                let multiPhotoHorizonRoll: Double? = (settings.horizonLockMode.isEnabled
+                    && settings.photoCodec != .raw)
+                    ? levelMonitor.gravityRollRadians
+                    : nil
                 let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: captureRoles,
                     requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
-                    maximumPhotoPixelCount: maximumPhotoPixelCount
+                    maximumPhotoPixelCount: maximumPhotoPixelCount,
+                    horizonRollRadians: multiPhotoHorizonRoll,
+                    horizonOutputIsHEIF: settings.photoCodec != .jpeg
                 )
                 guard Self.isValidMultiPhotoProductionResult(
                     requestedRoles: captureRoles,
@@ -6131,17 +6162,23 @@ final class CameraCaptureController: ObservableObject {
             || previousSettings.dualFrontFrameRate != updated.dualFrontFrameRate
             || previousSettings.dualBackVideoResolution != updated.dualBackVideoResolution
             || previousSettings.dualBackFrameRate != updated.dualBackFrameRate
+            || previousSettings.photoResolution != updated.photoResolution
+            || previousSettings.photoCodec != updated.photoCodec
+            || previousSettings.videoCodec != updated.videoCodec
+            || previousSettings.whiteBalanceControlMode != updated.whiteBalanceControlMode
+            || previousSettings.whiteBalanceTemperature != updated.whiteBalanceTemperature
+            || previousSettings.whiteBalanceTint != updated.whiteBalanceTint
+            || previousSettings.focusControlMode != updated.focusControlMode
+            || previousSettings.manualFocusPosition != updated.manualFocusPosition
         if modeFormatChanged {
-            if previousSettings.mode.requiresVideoRecording {
-                modeVideoFormatMemory[previousSettings.mode.rawValue] = CameraModeVideoFormatMemory(
-                    settings: previousSettings
-                )
-            }
-            if updated.mode.requiresVideoRecording {
-                modeVideoFormatMemory[updated.mode.rawValue] = CameraModeVideoFormatMemory(
-                    settings: updated
-                )
-            }
+            // Persist per-(mode,camera) for every mode — photo modes save their
+            // photo resolution / codec / WB / focus too.
+            modeVideoFormatMemory[Self.modeCameraMemoryKey(for: previousSettings)] = CameraModeVideoFormatMemory(
+                settings: previousSettings
+            )
+            modeVideoFormatMemory[Self.modeCameraMemoryKey(for: updated)] = CameraModeVideoFormatMemory(
+                settings: updated
+            )
             Self.saveModeVideoFormatMemory(modeVideoFormatMemory)
         }
         let sourceSignature = activeCaptureSignature ?? captureGraphSignature(for: previousSettings)
@@ -6574,7 +6611,7 @@ final class CameraCaptureController: ObservableObject {
         }
         if didChange {
             if settings.mode.requiresVideoRecording {
-                modeVideoFormatMemory[settings.mode.rawValue] = CameraModeVideoFormatMemory(
+                modeVideoFormatMemory[Self.modeCameraMemoryKey(for: settings)] = CameraModeVideoFormatMemory(
                     settings: settings
                 )
                 Self.saveModeVideoFormatMemory(modeVideoFormatMemory)
@@ -11202,6 +11239,46 @@ final class CameraCaptureController: ObservableObject {
 
     private static let modeVideoFormatMemoryKey = "camera.video.modeFormats"
 
+    /// Per-(mode, camera position, lens) key for the format memory so each
+    /// mode AND each camera remembers its own resolution/frame-rate instead of
+    /// carrying one value across camera swaps.
+    private static func modeCameraMemoryKey(for settings: ShotGuideCaptureSettings) -> String {
+        modeCameraMemoryKey(
+            mode: settings.mode,
+            position: settings.position,
+            lensID: settings.lensID
+        )
+    }
+
+    private static func modeCameraMemoryKey(
+        mode: CameraMode,
+        position: CameraLensPosition,
+        lensID: String?
+    ) -> String {
+        "\(mode.rawValue)|\(position.rawValue)|\(lensID ?? "auto")"
+    }
+
+    /// The capability format with the highest frame rate (resolution as the
+    /// tiebreaker) for the given camera position/lens — the default when a
+    /// (mode, camera) has no saved value. Frame rate is prioritised over
+    /// resolution per product requirement.
+    private func highestFrameRateFormat(
+        for position: CameraLensPosition,
+        lensID: String?
+    ) -> CameraFormat? {
+        capability.formats
+            .filter { format in
+                format.position.rawValue == position.rawValue
+                    && (lensID == nil || format.deviceID == lensID)
+            }
+            .max { a, b in
+                if a.maximumFrameRate != b.maximumFrameRate {
+                    return a.maximumFrameRate < b.maximumFrameRate
+                }
+                return a.width * a.height < b.width * b.height
+            }
+    }
+
     private static func loadModeVideoFormatMemory(
         defaults: UserDefaults = .standard
     ) -> [String: CameraModeVideoFormatMemory] {
@@ -11692,7 +11769,10 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
         let requestOptions = PHImageRequestOptions()
         requestOptions.deliveryMode = .highQualityFormat
         requestOptions.resizeMode = .fast
-        requestOptions.isNetworkAccessAllowed = true
+        // Local-only: the album-button thumbnail must never pull from iCloud.
+        // The just-recorded clip is already local; older offloaded assets simply
+        // show no thumbnail rather than triggering a background download.
+        requestOptions.isNetworkAccessAllowed = false
         requestOptions.isSynchronous = false
         imageManager.requestImage(
             for: asset,
@@ -11755,8 +11835,65 @@ final class CameraLevelMonitor: ObservableObject {
     @Published private(set) var yaw: Double = 0
     @Published private(set) var isAvailable = false
     @Published private(set) var userAccelerationG: Double = 0
+    /// Gravity components used to drive the bubble level. `bubbleX` is the
+    /// left/right roll component (gravity.x), `bubbleY` the front/back pitch
+    /// component (gravity.z). Both ~0 when the phone is held perfectly upright
+    /// (portrait) or flat-level, moving toward ±1 as it tilts. Range clamped by
+    /// the view to the bubble's full-scale angle.
+    @Published private(set) var bubbleX: Double = 0
+    @Published private(set) var bubbleY: Double = 0
+    /// Device roll in radians using the same convention as the video Horizon
+    /// Lock pipeline (`atan2(-gx, -gy)`): 0 when the phone is upright, positive
+    /// as it tilts. Used to level a still photo at capture time (PHZLOCK919E).
+    /// nil when gravity is too close to flat to derive a reliable roll.
+    @Published private(set) var gravityRollRadians: Double?
+
+    /// Three-stage horizon alignment relative to the nearest cardinal
+    /// (0 / ±90 / 180), so it works in portrait AND landscape:
+    ///   off      — tilt beyond ~2° (indicator yellow)
+    ///   aligned  — within ~2° (indicator green): level enough, full-res save
+    ///   precise  — within 0.5° (indicator blue): dead-on level
+    /// Hysteresis on each boundary prevents colour flicker on hand shake.
+    enum LevelAlignment { case off, aligned, precise }
+    @Published private(set) var alignment: LevelAlignment = .off
+    /// Kept for existing callers: true for aligned OR precise (green/blue),
+    /// which is the "level enough → save full resolution" condition.
+    var isLevel: Bool { alignment != .off }
+    // Green (aligned) band: engage ≤2°, release >3°.
+    private static let alignedEngageDegrees = 2.0
+    private static let alignedReleaseDegrees = 3.0
+    // Blue (precise) band: engage ≤0.5°, release >0.9°.
+    private static let preciseEngageDegrees = 0.5
+    private static let preciseReleaseDegrees = 0.9
 
     private let motionManager = CMMotionManager()
+
+    private func updateIsLevel(rollDegrees: Double) {
+        // Distance to the nearest cardinal multiple of 90°.
+        let mod = rollDegrees.truncatingRemainder(dividingBy: 90)
+        let distance = min(abs(mod), 90 - abs(mod))
+        // Resolve the aligned (green) band with hysteresis first.
+        var aligned = alignment != .off
+        if aligned {
+            if distance > Self.alignedReleaseDegrees { aligned = false }
+        } else {
+            if distance <= Self.alignedEngageDegrees { aligned = true }
+        }
+        guard aligned else {
+            if alignment != .off { alignment = .off }
+            return
+        }
+        // Within the green band — decide precise (blue) with its own hysteresis.
+        let wasPrecise = alignment == .precise
+        let precise: Bool
+        if wasPrecise {
+            precise = distance <= Self.preciseReleaseDegrees
+        } else {
+            precise = distance <= Self.preciseEngageDegrees
+        }
+        let next: LevelAlignment = precise ? .precise : .aligned
+        if alignment != next { alignment = next }
+    }
 
     func start() {
         guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
@@ -11766,8 +11903,43 @@ final class CameraLevelMonitor: ObservableObject {
             guard let motion else { return }
             let gravity = motion.gravity
             let acceleration = motion.userAcceleration
-            self?.angle = .radians(atan2(gravity.x, -gravity.y))
+            // ONE roll signal for everything: the crosshair rotation, the
+            // green/blue level judgment, AND the photo/preview levelling all use
+            // this same value, so they cannot disagree (the earlier bug: the
+            // crosshair used atan2(gx,-gy) but levelling used atan2(-gx,-gy),
+            // opposite x sign, so the cross read level while the frame was not).
+            let rawRoll = atan2(gravity.x, -gravity.y)
+            self?.angle = .radians(rawRoll)
+            self?.updateIsLevel(rollDegrees: rawRoll * 180 / .pi)
             self?.yaw = motion.attitude.yaw
+            // Bubble, screen-relative in every orientation:
+            //  X (screen left/right) = roll residual vs nearest cardinal, so it
+            //    is the on-screen left/right tilt in portrait AND landscape.
+            //  Y (screen up/down) = pitch = gravity.z (camera pointing up/down),
+            //    which is the same physical meaning whichever way the phone is
+            //    rolled, so it needs no orientation remap.
+            let quarter = Double.pi / 2
+            let bubbleResidual = rawRoll - (rawRoll / quarter).rounded() * quarter
+            self?.bubbleX = sin(bubbleResidual)
+            self?.bubbleY = gravity.z
+            // Need enough horizontal gravity projection for a stable roll; below
+            // that the phone is near-flat and atan2 is noise.
+            let projection = sqrt(gravity.x * gravity.x + gravity.y * gravity.y)
+            if projection >= 0.25 {
+                // Levelling roll: residual tilt relative to the nearest cardinal
+                // using atan2(-gx,-gy) — this is the sign the on-device-verified
+                // level photo used (door/floor came out level). A later attempt
+                // to "unify" this with the crosshair's atan2(gx,-gy) FLIPPED the
+                // x sign and regressed both preview and saved photo, so it is
+                // restored here. The bubble indicator reads raw gravity.x
+                // independently, so this does not affect it.
+                let levelRoll = atan2(-gravity.x, -gravity.y)
+                let quarter = Double.pi / 2
+                let residual = levelRoll - (levelRoll / quarter).rounded() * quarter
+                self?.gravityRollRadians = residual
+            } else {
+                self?.gravityRollRadians = nil
+            }
             self?.userAccelerationG = sqrt(
                 acceleration.x * acceleration.x
                     + acceleration.y * acceleration.y
@@ -11780,5 +11952,9 @@ final class CameraLevelMonitor: ObservableObject {
         motionManager.stopDeviceMotionUpdates()
         isAvailable = false
         userAccelerationG = 0
+        gravityRollRadians = nil
+        alignment = .off
+        bubbleX = 0
+        bubbleY = 0
     }
 }

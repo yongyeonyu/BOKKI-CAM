@@ -320,12 +320,17 @@ struct SensorPreviewMenuView: View {
             }
 
             ForEach(options) { option in
+                let isResolutionPage = identifier == "resolution" || identifier == "resolution.low"
                 Button {
                     isPresented = false
                     action(option.id)
                 } label: {
                     HStack {
                         Text(option.title)
+                            // Resolution popup rows: 2pt smaller than the
+                            // default body size (17 -> 15). Applied to every
+                            // resolution popup in the app via this shared page.
+                            .font(isResolutionPage ? .system(size: 15) : nil)
                         Spacer()
                         if option.id == selectedID {
                             Image(systemName: "checkmark")

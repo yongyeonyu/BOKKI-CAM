@@ -244,14 +244,13 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // rebase, no history trim, no frame gate, and above all no restart of
         // the angle accumulator.
         let usesReference = mode.usesOrientationReference
-        // A 360 lock ignores portrait/landscape entirely: the device roll is
-        // one continuous signal and the frame must look the same whichever way
-        // the phone is held. The capture connection does NOT re-orient the
-        // buffer in this mode (the preview keeps a fixed base), so the mapping
-        // must not subtract a base rotation either — otherwise a portrait↔
-        // landscape transition jumped the correction by 90° as the reported
-        // base flipped 0↔-90. Pin the stored base to 0 and drop mirroring's
-        // orientation dependence so no cardinal change reaches the correction.
+        // 360 lock pins the stored base to 0 (portrait-correct, verified on
+        // device). NOTE: a LANDSCAPE-started lock still needs its own handling
+        // — with base 0 the correction is referenced to portrait, so a level
+        // landscape hold reads ~90° of roll and over-runs the crop. That is a
+        // separate open item (see temp.md HZLAND919A); do NOT "fix" it by
+        // switching this to the real base — that regresses the portrait lock
+        // (preview rotates 90°), which is the common case and must stay correct.
         let effectiveBaseDegrees = usesReference ? baseRotationDegrees : 0
         let rebased = usesReference
             ? motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
