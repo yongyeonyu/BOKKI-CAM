@@ -593,6 +593,8 @@ actor CameraCaptureService {
             throw error
         }
         if !session.isRunning {
+            // Prefetch Core Motion for Horizon Lock to reduce 0.5-1.5s start delay
+            CoreMotionHorizonLockSource.prefetch()
             CameraDiagnostics.shared.record("single_session_start_running_requested", fields: [
                 "mode": settings.mode.rawValue
             ])
@@ -1833,7 +1835,12 @@ actor CameraCaptureService {
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
-        let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
+        // Enter the Horizon Lock recording path whenever the frame pipeline is
+        // active — roll OR shake stabilization. Gating on horizonLockMode alone
+        // sent a shake-only recording down the plain path while the processor
+        // was still crop/rendering frames, so the codec check failed with
+        // "Enhanced microphone video codec". Match the pipeline gate exactly.
+        let horizon = requested.mode == .video && requested.horizonPipelineEnabled
         if horizon {
             try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
@@ -1841,17 +1848,37 @@ actor CameraCaptureService {
             }
             // Resolve the output once, before attaching the writer. A later
             // physical rotation changes compensation, never the file raster.
+            //
+            // Prefer the gravity-derived cardinal; but when the camera is level
+            // (aimed straight ahead) gravity cannot resolve roll and
+            // sensorCardinalDegrees is nil. Previously the whole block was
+            // skipped, leaving videoRotationAngle at its held value (0 =
+            // portrait) — so a LANDSCAPE start with no gravity cue recorded as
+            // portrait, while a portrait start happened to match. Fall back to
+            // the current physicalOrientation (kept up to date even while the
+            // cardinal rotation is suppressed) so the file is oriented to how
+            // the device is actually held at record start, symmetrically for
+            // landscape and portrait.
+            let resolvedCardinal: Double
             if let cardinal = processor.sensorCardinalDegrees {
-                switch cardinal {
-                case 90: physicalOrientation = .landscapeLeft
-                case -90: physicalOrientation = .landscapeRight
-                case 180, -180: physicalOrientation = .portraitUpsideDown
-                default: physicalOrientation = .portrait
+                resolvedCardinal = cardinal
+            } else {
+                switch physicalOrientation {
+                case .landscapeLeft: resolvedCardinal = 90
+                case .landscapeRight: resolvedCardinal = -90
+                case .portraitUpsideDown: resolvedCardinal = 180
+                default: resolvedCardinal = 0
                 }
-                videoRotationAngle = CGFloat((90 - cardinal + 360).truncatingRemainder(dividingBy: 360))
-                orientationEpoch &+= 1
-                refreshSensorOrientationSnapshot()
             }
+            switch resolvedCardinal {
+            case 90: physicalOrientation = .landscapeLeft
+            case -90: physicalOrientation = .landscapeRight
+            case 180, -180: physicalOrientation = .portraitUpsideDown
+            default: physicalOrientation = .portrait
+            }
+            videoRotationAngle = CGFloat((90 - resolvedCardinal + 360).truncatingRemainder(dividingBy: 360))
+            orientationEpoch &+= 1
+            refreshSensorOrientationSnapshot()
             try prepareHorizonLockVideoDataOutput()
             processor.setOrientation(
                 baseRotationDegrees: 90 - Double(videoRotationAngle),
@@ -1867,12 +1894,15 @@ actor CameraCaptureService {
             ])
             guard videoDataOutput.availableVideoCodecTypes.isEmpty
                     || videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
-                  let videoSettings = videoDataOutput.recommendedVideoSettings(
+                  let recommendedVideoSettings = videoDataOutput.recommendedVideoSettings(
                     forVideoCodecType: requested.videoCodec.avCodec,
                     assetWriterOutputFileType: .mov
                   ) else {
                 throw CaptureError.unsupported("Horizon Lock video codec")
             }
+            let videoSettings = qualityAdjustedVideoSettings(
+                recommendedVideoSettings, codec: requested.videoCodec, settings: requested
+            )
             let recorder: HorizonLockMediaSink
             if requested.enhancedMicrophoneEnabled {
                 guard !enhancedAudioDelegates.isEmpty else {
@@ -1894,7 +1924,10 @@ actor CameraCaptureService {
                     outputURL: url,
                     videoSettings: videoSettings,
                     metadata: metadataSnapshot.quickTimeMetadataItems,
-                    includeAudio: requested.includeAudio
+                    includeAudio: requested.includeAudio,
+                    trackTransform: CGAffineTransform(
+                        rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
+                    )
                 )
                 recorder = direct
                 horizonLockRecorder = direct
@@ -1916,9 +1949,12 @@ actor CameraCaptureService {
             }
             try prepareTimeLapseVideoDataOutput()
             guard videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
-                  let videoSettings = videoDataOutput.recommendedVideoSettings(
+                  let recommendedVideoSettings = videoDataOutput.recommendedVideoSettings(
                 forVideoCodecType: requested.videoCodec.avCodec, assetWriterOutputFileType: .mov
             ) else { throw CaptureError.unsupported("Enhanced microphone video codec") }
+            let videoSettings = qualityAdjustedVideoSettings(
+                recommendedVideoSettings, codec: requested.videoCodec, settings: requested
+            )
             let recorder = try EnhancedMicrophoneRecorder(
                 outputURL: url, videoSettings: videoSettings,
                 metadata: metadataSnapshot.quickTimeMetadataItems,
@@ -2823,6 +2859,27 @@ actor CameraCaptureService {
     ) {
         guard angle.isFinite, timeLapseRecorder == nil,
               enhancedRecorder == nil, horizonLockRecorder == nil else { return }
+        // Horizon Lock owns orientation itself: it bakes the continuous roll
+        // (and, for the level modes, the cardinal reference) into the frame
+        // pixels. Re-applying a 90° cardinal video rotation here on every
+        // portrait↔landscape change fought that — the connection angle jumped
+        // 0↔90↔180↔270 and the preview snapped with it, and rewriting the
+        // processor's base rotation shifted the correction mid-stream so the
+        // horizon stopped holding. While Horizon Lock is active in video mode,
+        // hold the cardinal rotation fixed and do not disturb the processor's
+        // orientation; the roll correction already covers every device angle.
+        if currentSettings.mode == .video,
+           currentSettings.horizonLockMode.isEnabled,
+           horizonLockProcessor != nil {
+            self.physicalOrientation = physicalOrientation
+            CameraDiagnostics.shared.record("capture_rotation_suppressed_horizon_lock", fields: [
+                "requested_angle": String(describing: angle),
+                "held_angle": String(describing: videoRotationAngle),
+                "mode": currentSettings.horizonLockMode.rawValue,
+                "physical_orientation": physicalOrientation.rawValue
+            ])
+            return
+        }
         videoRotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
@@ -3416,7 +3473,18 @@ actor CameraCaptureService {
         }
 
         if settings.mode != .cinematic {
-            if settings.focusControlMode == .manual,
+            // Horizon Lock keeps continuous autofocus (and smooth AF) engaged
+            // regardless of the manual/locked focus setting. The frame is being
+            // rotated and cropped every frame, and a locked or manual focus
+            // drifted out when the device turned; continuous AF with smooth
+            // transitions keeps the subject sharp through the rotation.
+            if settings.mode == .video, settings.horizonPipelineEnabled,
+               device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+                if device.isSmoothAutoFocusSupported {
+                    device.isSmoothAutoFocusEnabled = true
+                }
+            } else if settings.focusControlMode == .manual,
                device.isFocusModeSupported(.locked),
                device.isLockingFocusWithCustomLensPositionSupported {
                 let position = min(max(settings.manualFocusPosition, 0), 1)
@@ -3516,9 +3584,15 @@ actor CameraCaptureService {
             let captureFrameRate = settings.mode.requiresVideoRecording
                 ? (configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : settings.frameRate)
                 : 30
+            // Horizon Lock preview must run at the full requested rate (e.g.
+            // 60 fps). The default preview policy caps at 30 fps for battery,
+            // but that made the horizon preview run at half rate and stutter,
+            // and it forced 60 fps takes down to 30. Treat Horizon Lock like
+            // recording so the cap does not apply.
+            let bypassPreviewCap = settings.mode == .video && settings.horizonPipelineEnabled
             let requestedFrameRate = Self.frameRate(
                 forRequestedCaptureFrameRate: captureFrameRate,
-                preparesRecording: preparesRecording
+                preparesRecording: preparesRecording || bypassPreviewCap
             )
             let frameRateRanges = if settings.mode == .cinematic,
                                      let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
@@ -3558,6 +3632,82 @@ actor CameraCaptureService {
                 device.isVideoHDREnabled = settings.hdrEnabled
             }
         }
+        applyColorSpace(to: device, settings: settings)
+    }
+
+    /// Pin the capture color space so HDR is not just a bit flag: enabling HDR
+    /// previously left the device in its default (SDR) color space, so 10-bit
+    /// buffers were tagged/encoded as SDR. Select HLG BT.2020 when HDR is active
+    /// and the format supports it, otherwise the widest SDR space (P3_D65),
+    /// always falling back to sRGB.
+    private func applyColorSpace(to device: AVCaptureDevice, settings: ShotGuideCaptureSettings) {
+        let supported = device.activeFormat.supportedColorSpaces
+        guard !supported.isEmpty else { return }
+        let wantsHDR = settings.hdrEnabled
+            && settings.mode != .portrait
+            && device.activeFormat.isVideoHDRSupported
+            && device.isVideoHDREnabled
+        let preference: [AVCaptureColorSpace] = wantsHDR
+            ? [.HLG_BT2020, .P3_D65, .sRGB]
+            : [.P3_D65, .sRGB]
+        guard let target = preference.first(where: { supported.contains($0) }) else { return }
+        if device.activeColorSpace != target {
+            device.activeColorSpace = target
+        }
+        CameraDiagnostics.shared.record("camera_color_space_applied", fields: [
+            "mode": settings.mode.rawValue,
+            "hdr_requested": String(settings.hdrEnabled),
+            "hdr_active": String(wantsHDR),
+            "color_space": String(describing: target),
+            "supported": supported.map { String(describing: $0) }.joined(separator: ",")
+        ])
+    }
+
+    /// Overlay a quality-targeted bitrate and (for HDR HEVC) a 10-bit profile on
+    /// top of `recommendedVideoSettings`. Apple's recommended settings are sized
+    /// conservatively for file size, which visibly soft-compresses 4K/60 HEVC.
+    /// We keep the recommended pixel format / codec but raise the average bit
+    /// rate to a resolution-scaled target and pin Main10 for HDR so the encoder
+    /// actually keeps 10-bit precision. ProRes has no bitrate knob, so it is
+    /// left untouched.
+    private func qualityAdjustedVideoSettings(
+        _ base: [String: Any],
+        codec: CaptureVideoCodec,
+        settings: ShotGuideCaptureSettings
+    ) -> [String: Any] {
+        guard codec == .hevc || codec == .h264 || codec == .av1Experimental else {
+            return base
+        }
+        var result = base
+        let width = (base[AVVideoWidthKey] as? NSNumber)?.intValue ?? 0
+        let height = (base[AVVideoHeightKey] as? NSNumber)?.intValue ?? 0
+        let pixels = width * height
+        // Target ~bits-per-pixel-per-frame tuned for HEVC; scaled by fps.
+        // 4K30 ≈ 55 Mbps, 4K60 ≈ 90 Mbps, 1080p30 ≈ 14 Mbps.
+        let fps = max(24.0, min(240.0, Double(settings.frameRate)))
+        let bppf = codec == .h264 ? 0.14 : 0.09
+        let targetBitrate = Int(Double(pixels) * bppf * fps)
+        guard targetBitrate > 0 else { return base }
+
+        var compression = (result[AVVideoCompressionPropertiesKey] as? [String: Any]) ?? [:]
+        // Only raise, never lower, the recommended average bitrate.
+        let recommended = (compression[AVVideoAverageBitRateKey] as? NSNumber)?.intValue ?? 0
+        compression[AVVideoAverageBitRateKey] = NSNumber(value: max(recommended, targetBitrate))
+        let wantsHDR = settings.hdrEnabled && settings.mode != .portrait
+        if codec == .hevc, wantsHDR {
+            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+        }
+        result[AVVideoCompressionPropertiesKey] = compression
+        CameraDiagnostics.shared.record("camera_video_bitrate_applied", fields: [
+            "codec": String(describing: codec),
+            "width": String(width),
+            "height": String(height),
+            "fps": String(format: "%.0f", fps),
+            "recommended_bitrate": String(recommended),
+            "target_bitrate": String(max(recommended, targetBitrate)),
+            "hdr": String(wantsHDR)
+        ])
+        return result
     }
 
     private func restoreIdlePreviewConfiguration(for settings: ShotGuideCaptureSettings) {
@@ -4506,8 +4656,21 @@ actor CameraCaptureService {
             }
             if connection.isVideoMirroringSupported { connection.isVideoMirrored = mirrorFrontCamera }
             guard output === videoDataOutput,
-                  let stabilization,
                   connection.isVideoStabilizationSupported else { continue }
+            // Horizon Lock must run with video stabilization OFF. Cinematic /
+            // standard stabilization buffers a look-ahead window of frames, and
+            // on device that delayed the delivered frame by ~1.5 s (measured
+            // video_delivery_lag staleness_ms ≈ -1486). The roll correction is
+            // computed from the newest motion sample but was being applied to a
+            // frame captured 1.5 s earlier, so the horizon visibly "lagged" the
+            // phone. Horizon Lock's own per-frame rotation already stabilises
+            // the roll axis, so stabilization is both redundant and the source
+            // of the lag here.
+            if currentSettings.mode == .video, currentSettings.horizonLockMode.isEnabled {
+                connection.preferredVideoStabilizationMode = .off
+                continue
+            }
+            guard let stabilization else { continue }
             switch stabilization {
             case .off: connection.preferredVideoStabilizationMode = .off
             case .standard: connection.preferredVideoStabilizationMode = .standard
@@ -4574,8 +4737,21 @@ actor CameraCaptureService {
     private func configureHorizonLockProcessor(
         for settings: ShotGuideCaptureSettings
     ) throws {
-        let mode = settings.mode == .video ? settings.horizonLockMode : .off
-        guard mode != .off else {
+        // Roll and shake stabilization are independent features that share the
+        // per-frame crop/render pipeline. The processor runs whenever EITHER is
+        // on; `mode` is forced to a lock mode (for the crop margin) whenever the
+        // pipeline runs, while roll/translation are applied per their own flags.
+        let rollOn = settings.mode == .video && settings.horizonLockMode.isEnabled
+        let shakeOn = settings.mode == .video && settings.shakeStabilizationEnabled
+        let pipelineOn = rollOn || shakeOn
+        // Roll supplies its own crop via its lock mode; shake supplies its own
+        // crop via `shakeCropScale` (5% / 10% / 15%). When only shake is on the
+        // mode is `.off` (no roll crop) and the shake crop is the only one —
+        // matching the user-selected strength instead of borrowing lock360's
+        // wide 30-degree margin.
+        let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off
+        let shakeCropScale = shakeOn ? settings.shakeStabilizationStrength.cropScale : 1.0
+        guard pipelineOn else {
             horizonLockProcessor?.setReadinessObserver(nil)
             horizonLockProcessor?.stop()
             horizonLockProcessor = nil
@@ -4587,7 +4763,9 @@ actor CameraCaptureService {
             return
         }
         let processor: HorizonLockFrameProcessor
-        if let existing = horizonLockProcessor, existing.modeValue == mode {
+        if let existing = horizonLockProcessor, existing.modeValue == mode,
+           existing.rollEnabledValue == rollOn, existing.translationEnabledValue == shakeOn,
+           abs(existing.shakeCropScaleValue - shakeCropScale) < 0.0001 {
             processor = existing
             if !existing.isRunning {
                 existing.setOrientation(
@@ -4600,7 +4778,11 @@ actor CameraCaptureService {
             horizonLockProcessor?.stop()
             let created = HorizonLockFrameProcessor(
                 mode: mode,
-                captureClock: session.synchronizationClock
+                captureClock: session.synchronizationClock,
+                responsiveness: settings.horizonLockResponsiveness,
+                translationEnabled: shakeOn,
+                rollEnabled: rollOn,
+                shakeCropScale: shakeCropScale
             )
             created.setOrientation(
                 baseRotationDegrees: 90 - Double(videoRotationAngle),

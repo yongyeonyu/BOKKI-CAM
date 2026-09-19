@@ -76,6 +76,19 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let mode: HorizonLockMode
+    /// Whether the gyro translation (shake) stabilizer contributes an offset.
+    /// Independent of `mode` (roll): roll and translation are separate features,
+    /// so the frame can carry roll-only, translation-only, both, or neither.
+    private let translationEnabled: Bool
+    /// Whether roll levelling is baked into the frame. Independent of
+    /// translation, and can be false while `mode` is a lock mode (translation
+    /// uses the mode's crop margin without applying roll).
+    private let rollEnabled: Bool
+    /// Crop scale (>= 1) the translation stabilizer needs for shift headroom,
+    /// derived from the selected shake strength (5% / 10% / 15%). Composed with
+    /// the roll crop (whichever is larger wins) so shake-only recording still
+    /// gets its own crop instead of borrowing the roll mode's wide margin.
+    private let shakeCropScale: Double
     private let motionSource: HorizonLockMotionSource
     private let timeline = HorizonLockMotionTimeline()
     private let context: CIContext
@@ -84,6 +97,13 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private let metalRenderer: HorizonLockMetalRenderer?
     private let captureClock: CMClock?
     private var filter: HorizonLockAngleFilter
+    /// Gyro-based translation stabilizer, composed with the roll correction.
+    private var stabilizer = HorizonLockStabilizer()
+    /// Diagnostics: last stabilization offset (source px) and whether a gyro
+    /// rate was available, surfaced in horizon_lock_frame_metrics.
+    private var lastStabOffsetX = 0.0
+    private var lastStabOffsetY = 0.0
+    private var lastRotationRateAvailable = false
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolSignature: String?
     private var formatDescription: CMVideoFormatDescription?
@@ -119,13 +139,31 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     init(
         mode: HorizonLockMode,
-        motionSource: HorizonLockMotionSource = CoreMotionHorizonLockSource(),
+        motionSource: HorizonLockMotionSource? = nil,
         context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
         captureClock: CMClock? = nil,
-        metalRendererEnabled: Bool? = nil
+        metalRendererEnabled: Bool? = nil,
+        responsiveness: HorizonLockResponsiveness = .medium,
+        translationEnabled: Bool = true,
+        rollEnabled: Bool? = nil,
+        shakeCropScale: Double = 1.0
     ) {
         self.mode = mode
-        self.motionSource = motionSource
+        self.translationEnabled = translationEnabled
+        self.shakeCropScale = max(1.0, shakeCropScale.isFinite ? shakeCropScale : 1.0)
+        // Roll correction defaults to whether the mode enables it, but callers
+        // can force it off (roll-disabled, translation-only) while still using
+        // a lock360 mode to obtain the crop margin the translation needs.
+        self.rollEnabled = rollEnabled ?? mode.isEnabled
+        stabilizer.apply(responsiveness)
+        // Use prefetched source if available, otherwise create a new one
+        if let source = motionSource {
+            self.motionSource = source
+        } else if let prefetched = CoreMotionHorizonLockSource.consumePrefetched() {
+            self.motionSource = prefetched
+        } else {
+            self.motionSource = CoreMotionHorizonLockSource()
+        }
         self.context = context
         self.captureClock = captureClock
         let metalEnabled = metalRendererEnabled ?? Self.metalRendererPreference
@@ -143,12 +181,20 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         "com.taption.shotguide.horizonlock.metalRenderer"
 
     static var metalRendererPreference: Bool {
-        UserDefaults.standard.bool(forKey: metalRendererPreferenceKey)
+        // Metal renderer is 2-4x faster than Core Image for horizon rotation.
+        // Default to true; opt-out via UserDefaults if needed.
+        if UserDefaults.standard.object(forKey: metalRendererPreferenceKey) != nil {
+            return UserDefaults.standard.bool(forKey: metalRendererPreferenceKey)
+        }
+        return true
     }
 
     var isAvailable: Bool { motionSource.isAvailable }
 
     var modeValue: HorizonLockMode { mode }
+    var rollEnabledValue: Bool { rollEnabled }
+    var translationEnabledValue: Bool { translationEnabled }
+    var shakeCropScaleValue: Double { shakeCropScale }
 
     var isRunning: Bool {
         lock.withLock { started }
@@ -193,11 +239,20 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // rebase, no history trim, no frame gate, and above all no restart of
         // the angle accumulator.
         let usesReference = mode.usesOrientationReference
+        // A 360 lock ignores portrait/landscape entirely: the device roll is
+        // one continuous signal and the frame must look the same whichever way
+        // the phone is held. The capture connection does NOT re-orient the
+        // buffer in this mode (the preview keeps a fixed base), so the mapping
+        // must not subtract a base rotation either — otherwise a portrait↔
+        // landscape transition jumped the correction by 90° as the reported
+        // base flipped 0↔-90. Pin the stored base to 0 and drop mirroring's
+        // orientation dependence so no cardinal change reaches the correction.
+        let effectiveBaseDegrees = usesReference ? baseRotationDegrees : 0
         let rebased = usesReference
             ? motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
             : false
         let updated = HorizonLockFrameOrientation(
-            baseRotationDegrees: baseRotationDegrees,
+            baseRotationDegrees: effectiveBaseDegrees,
             isMirrored: mirrored
         )
         let change: (old: Double, delta: Double)? = lock.withLock {
@@ -254,6 +309,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         timeline.reset()
         lock.withLock {
             filter.reset(mode: mode)
+            stabilizer.reset()
             lastTransform = nil
             latestSensorCardinalDegrees = nil
             latestMotionSample = nil
@@ -271,6 +327,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             started = true
         }
         publishReadiness(.starting)
+        // 360 lock is orientation-agnostic and must keep tracking a spin made
+        // while the phone is flat (gravity `tooFlat`), so it drives the roll
+        // straight from the gyroscope with no free-run time limit.
+        motionSource.setUnboundedGyroFreeRun(!mode.usesOrientationReference && mode != .off)
         let sourceReadiness = motionSource.start(
             { [weak self] sample in
                 self?.appendMotionSample(sample)
@@ -340,13 +400,19 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         }
         guard lock.withLock({ started }) else {
             lock.withLock { pipeline.nilNotStarted += 1 }
-            return nil
+            // Never withhold a frame from preview: an unstarted processor passes
+            // the original through uncorrected instead of freezing the preview.
+            return Self.passthroughFrame(sampleBuffer)
         }
         if motionSource.readiness == .failed {
             publishReadiness(.failed)
             recordFailure(HorizonLockProcessingError.motionStartFailed)
             lock.withLock { pipeline.nilSourceFailed += 1 }
-            return nil
+            // Motion failed — keep the live preview running with the raw frame
+            // rather than stalling it (this was the "화면 멈춤": process() kept
+            // returning nil so CameraVideoDataMultiplexer never forwarded a
+            // frame to the preview sink, and it froze for 20+ seconds).
+            return Self.passthroughFrame(sampleBuffer)
         }
         guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
               CMSampleBufferGetNumSamples(sampleBuffer) > 0 else {
@@ -377,10 +443,22 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return nil
         }
 
-        let measuredRoll = timeline.rollRadians(
+        // Real-time preview responsiveness: use the newest motion sample
+        // directly rather than interpolating at the frame's (past) host
+        // timestamp. Timestamped interpolation is more temporally precise for
+        // the RECORDED file, but it evaluates the roll at frameHostTimestamp —
+        // up to `maximumMotionExtrapolationSeconds` in the past — which the
+        // user perceives as the horizon "lagging behind" the phone. The newest
+        // 120 Hz sample is within ~8 ms of now, so the correction tracks the
+        // tilt with no visible delay. Tradeoff: the recorded frame's roll may
+        // be a few ms ahead of its exact capture instant, which is invisible at
+        // 120 Hz and far preferable to a laggy live preview.
+        let latest = timeline.latestUnwrappedRoll
+        let interpolated = timeline.rollRadians(
             at: frameHostTimestamp,
             maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
         )
+        let measuredRoll: Double? = latest?.roll ?? interpolated
         // A motion gap shorter than the interruption grace holds the last
         // correction instead of dropping the frame. Dropping used to freeze the
         // preview and then jump, and it also withheld frames from the writer.
@@ -404,7 +482,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             if staleState.failed {
                 lock.withLock { pipeline.nilMotionStale += 1 }
                 publishReadiness(.failed)
-                return nil
+                // Motion went stale past the grace window. Keep the preview
+                // alive with the uncorrected frame instead of returning nil,
+                // which froze the preview until motion recovered (often never
+                // while the phone stayed still).
+                return Self.passthroughFrame(sampleBuffer)
             }
             let held = lock.withLock { lastTransform }
             heldRotationDegrees = held?.rotationDegrees ?? 0
@@ -428,7 +510,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         } else {
             mapping = orientation
         }
-        let rawTransform: HorizonLockTransform
+        var rawTransform: HorizonLockTransform
         if let heldRotationDegrees, let heldCropScale {
             pipeline.passthrough += 1
             rawTransform = HorizonLockTransform(
@@ -451,10 +533,57 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
         }
         lock.unlock()
+        // When translation stabilization is on, ensure the crop is at least the
+        // shake strength's crop (5% / 10% / 15%). If roll is also on and needs a
+        // larger crop, the larger one wins — one composed crop serves both.
+        if translationEnabled, shakeCropScale > rawTransform.cropScale {
+            rawTransform = HorizonLockTransform(
+                presentationTimestamp: rawTransform.presentationTimestamp,
+                hostTimestamp: rawTransform.hostTimestamp,
+                rotationDegrees: rawTransform.rotationDegrees,
+                cropScale: shakeCropScale,
+                sourceWidth: rawTransform.sourceWidth,
+                sourceHeight: rawTransform.sourceHeight
+            )
+        }
+        // Uses the newest motion sample's rotation rate; the stabilizer
+        // high-passes it so panning is preserved and only shake is cancelled,
+        // clamped to the crop margin.
+        let stabOffset = lock.withLock { () -> (x: Double, y: Double) in
+            guard translationEnabled else {
+                lastRotationRateAvailable = false
+                lastStabOffsetX = 0
+                lastStabOffsetY = 0
+                return (0, 0)
+            }
+            let rate = latestMotionSample?.rotationRate
+            let accel = latestMotionSample?.userAcceleration
+            lastRotationRateAvailable = accel != nil
+            let off = stabilizer.offset(
+                timestamp: frameHostTimestamp,
+                userAcceleration: accel,
+                rotationRate: rate,
+                sourceWidth: rawTransform.sourceWidth,
+                sourceHeight: rawTransform.sourceHeight,
+                cropScale: rawTransform.cropScale
+            )
+            lastStabOffsetX = off.x
+            lastStabOffsetY = off.y
+            return off
+        }
+        // The render path (Metal shader and Core Image) applies a positive
+        // angle in the opposite screen direction from what the angle filter
+        // intends: the Metal shader flips the destination row into y-up space
+        // and then samples with R(-angle), while the filter's target is
+        // expressed for a y-down screen. Negating here makes the baked rotation
+        // oppose the device roll (verified on device: the horizon now holds
+        // level instead of rotating with the phone).
         let transform = HorizonLockTransform(
             presentationTimestamp: presentationTimestamp,
             hostTimestamp: rawTransform.hostTimestamp,
-            rotationDegrees: rawTransform.rotationDegrees,
+            rotationDegrees: rollEnabled ? -rawTransform.rotationDegrees : 0,
+            translationX: stabOffset.x,
+            translationY: stabOffset.y,
             cropScale: rawTransform.cropScale,
             sourceWidth: rawTransform.sourceWidth,
             sourceHeight: rawTransform.sourceHeight
@@ -464,7 +593,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
               let output = makeSampleBuffer(rendered, matching: sampleBuffer) else {
             recordFailure(HorizonLockProcessingError.renderFailed)
             lock.withLock { pipeline.nilRenderFailed += 1 }
-            return nil
+            // Never drop the frame on a render failure: returning nil starves
+            // the preview sink and freezes the viewfinder permanently. Hand the
+            // original (uncorrected) frame through so the preview keeps moving
+            // while the transient render error clears.
+            return Self.passthroughFrame(sampleBuffer)
         }
         let previousRotationDegrees = lock.withLock { () -> Double? in
             let previous = lastTransform?.rotationDegrees
@@ -525,6 +658,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "sensor_cardinal": latestSensorCardinalDegrees.map { String($0) } ?? "unresolved",
                 "output": "\(dimensions.width)x\(dimensions.height)",
                 "crop_scale": String(transform.cropScale),
+                "stab_offset": "\(lastStabOffsetX),\(lastStabOffsetY)",
+                "rate_available": String(lastRotationRateAvailable),
+                "rotation_rate": latestMotionSample?.rotationRate.map { "\($0.x),\($0.y),\($0.z)" } ?? "none",
                 "output_pixel_format": String(lastOutputPixelFormat),
                 "fps": String(Double(deliveredFrames) / elapsed),
                 "render_ms": String(
@@ -594,7 +730,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             if metalRenderer.render(
                 source: source,
                 destination: destination,
-                rotationDegrees: transform.rotationDegrees
+                rotationDegrees: transform.rotationDegrees,
+                translationX: transform.translationX,
+                translationY: transform.translationY
             ) {
                 let metalSeconds = ProcessInfo.processInfo.systemUptime - metalStart
                 copyPropagatedAttachments(
@@ -826,6 +964,26 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         if value > .pi { value -= 2 * .pi }
         if value < -.pi { value += 2 * .pi }
         return value
+    }
+
+    /// Wraps the original capture buffer as an identity Horizon Lock frame so
+    /// the preview/writer path keeps receiving frames when the processor cannot
+    /// produce a corrected one (motion unavailable/stale/starting). Returning
+    /// nil in those cases froze the live preview, because
+    /// CameraVideoDataMultiplexer forwards nothing downstream on nil.
+    private static func passthroughFrame(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame {
+        let timestamp = CMTimeGetSeconds(
+            CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        )
+        let transform = HorizonLockTransform(
+            presentationTimestamp: timestamp,
+            hostTimestamp: timestamp,
+            rotationDegrees: 0,
+            cropScale: 1,
+            sourceWidth: 0,
+            sourceHeight: 0
+        )
+        return HorizonLockFrame(sampleBuffer: sampleBuffer, transform: transform)
     }
 
     private static func shortestDegrees(_ degrees: Double) -> Double {

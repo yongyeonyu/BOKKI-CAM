@@ -1,5 +1,66 @@
 # ShotGuide development validation
 
+## ACTCAM919A — action-cam stabilization redesign + top-bar UI (2026-09-19)
+
+Branch `feat/horizon-lock-actioncam`, commit `3bfe492` (PR #1). Physical device
+validation deferred (device was unavailable this session); build verified with
+`xcodebuild ... -destination generic/platform=iOS` → BUILD SUCCEEDED.
+
+### Shake stabilization redesigned as accelerometer translation EIS
+- Root cause of "no effect": the stabilizer integrated the gyroscope
+  `rotationRate` (an angular signal), which cannot cancel the up/down/left/right
+  translational bounce of walking. Replaced with a `userAcceleration`-based
+  translation EIS in `HorizonLockStabilizer` (`ShotGuide/HorizonLock.swift`):
+  accel (G→m/s²) → integrate to velocity → high-pass (keep only the ~1–2 Hz
+  walking-shake band, drop DC/drift and sustained translation) → integrate to a
+  shake displacement with a leak (`displacementLeakTau = 0.6 s`) that bounds
+  double-integration drift and re-centres between shakes → shift the frame in
+  the OPPOSITE screen direction, damped into the crop margin.
+- `HorizonLockMotionSample` now carries `userAcceleration`; captured from
+  `CMDeviceMotion.userAcceleration` in the motion callback.
+- Drift-safety: the raw velocity integrators (`velX/velY`) also get a slow leak
+  (8× the displacement tau) so they cannot grow without bound over a long
+  session — far slower than the high-pass, so it does not eat the shake band.
+
+### Rotation lock (roll) and shake stabilization stay independent
+- `horizonPipelineEnabled = horizonLockMode.isEnabled || shakeStabilizationEnabled`;
+  the frame processor carries independent `rollEnabled` / `translationEnabled`
+  flags (roll-only, shake-only, both, or neither).
+- Crop sourcing reworked: roll supplies its own crop via its lock mode; shake
+  supplies its own crop via `shakeCropScale`. When only shake is on the mode is
+  `.off` (no roll crop) and the shake crop is the only one; when both are on the
+  larger crop wins (composed once in `HorizonLockFrameProcessor`). Previously
+  shake-only borrowed lock360's wide 30° margin regardless of strength.
+
+### Shake strength: 3 levels with crop + colour
+- New `ShakeStabilizationStrength` enum (off / low 5% / medium 10% / high 15%),
+  each mapping to a crop scale `1/(1-f)`. The top-bar button cycles
+  Off → 5% → 10% → 15% → Off and colours the icon white/green/yellow/red.
+- `shakeStabilizationEnabled` retained as a compatibility accessor over the enum
+  so existing call sites (pipeline gate, capture service) are unchanged.
+
+### Top-bar UI reconfiguration (`ShotGuide/CameraControlsView.swift`)
+- Unified icon order across ALL modes: every icon always renders in the same
+  position; icons not applicable to the current mode are disabled and dimmed
+  (opacity 0.3) instead of hidden, so the layout never shifts between modes.
+- Removed the fixed-width capsule (`.frame(width: mode == .video ? 168 : 136)`)
+  that clipped the trailing settings gear in video mode (which made the settings
+  menu appear unreachable/empty); the capsule is now content-sized.
+- Resolution/format readout moved out of the crowded capsule to the leading
+  status group (left of the Dynamic Island).
+- System status bar (the clock left of the Dynamic Island) hidden app-wide via
+  `.statusBarHidden(true)` / `.persistentSystemOverlays(.hidden)` in
+  `ShotGuide/ShotGuideApp.swift`.
+
+### Deferred / not yet done
+- Physical-device validation of the new translation EIS (walking test), and
+  tuning of the device→screen axis mapping sign and `displacementGain` (6.0)
+  from on-device `stab_offset` logs.
+- Shake stabilization for photo-family modes (photo/portrait/pano/multiPhoto),
+  and the creator-mode top-menu consolidation (both discussed, not implemented).
+
+Updated: 2026-09-19 KST
+
 ## ALLRUN0908 — integrated implementation, physical gates pending (2026-09-08)
 
 - Current main preserves the existing 90705 development changes. No temporary branch/worktree or TestFlight upload is part of this run.

@@ -45,6 +45,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private let requestedVideoSettings: [String: Any]
     private let metadata: [AVMetadataItem]
     private let includeAudio: Bool
+    /// Track transform (rotation) baked into the recorded file so a portrait
+    /// take is stored upright. Fixed at start from the capture orientation, so
+    /// the video stays locked to the orientation recording began in.
+    private let trackTransform: CGAffineTransform
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -70,7 +74,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         outputURL: URL,
         videoSettings: [String: Any],
         metadata: [AVMetadataItem],
-        includeAudio: Bool = true
+        includeAudio: Bool = true,
+        trackTransform: CGAffineTransform = .identity
     ) throws {
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
             throw HorizonLockRecorderError.writer("Horizon Lock output URL already exists.")
@@ -79,6 +84,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         requestedVideoSettings = videoSettings
         self.metadata = metadata
         self.includeAudio = includeAudio
+        self.trackTransform = trackTransform
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
@@ -299,6 +305,11 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             sourceFormatHint: format
         )
         videoInput.expectsMediaDataInRealTime = true
+        // Bake the capture orientation into the track so a portrait take is
+        // stored upright. Horizon Lock delivers a raw (landscape-raster) crop
+        // with no rotation metadata, so without this the saved file came out
+        // sideways even though the preview was correct.
+        videoInput.transform = trackTransform
         let audioInput: AVAssetWriterInput?
         if includeAudio {
             let input = AVAssetWriterInput(

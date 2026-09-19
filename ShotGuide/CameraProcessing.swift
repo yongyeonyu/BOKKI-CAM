@@ -986,10 +986,16 @@ final class ClearSceneSelectiveFusionEngine {
         frameCount: Int
     ) -> [Float] {
         var output = [Float](repeating: 0, count: frameCount * 2)
+        let capacity = frameCount * 2
         for route in activeRoutes {
             let weight = weights[route.routeID, default: 0]
             guard weight > 0 else { continue }
-            for sampleIndex in 0..<(frameCount * 2) {
+            // A selected route can be shorter than the mix block (routes are
+            // clipped with prefix() but never zero-padded). Clamp to the
+            // route's actual sample count so a short anchor never indexes past
+            // its buffer; the missing tail stays silent (0) in the output.
+            let usable = min(capacity, route.samples.count)
+            for sampleIndex in 0..<usable {
                 output[sampleIndex] += finiteSample(route.samples[sampleIndex]) * weight
             }
         }

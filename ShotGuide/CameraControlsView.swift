@@ -295,6 +295,7 @@ struct CameraControlsView: View {
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
     @State private var isGridSelectionPopoverPresented = false
+    @State private var isVideoFormatPopoverPresented = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -350,6 +351,16 @@ struct CameraControlsView: View {
             let visible: CameraMode = candidate == .dualAspect ? .dualCapture : candidate
             if !result.contains(visible) { result.append(visible) }
         }
+    }
+
+    /// The current mode as it appears in `visibleModes`. `.dualAspect` is shown
+    /// as `.dualCapture`, so a raw `firstIndex(of: mode)` would return nil for
+    /// it — which collapsed every mode item to the viewport center (all behind
+    /// the shutter, so none tappable). Mapping first keeps the picker indexable
+    /// and the buttons hit-testable after any mode switch.
+    private var pickerCurrentMode: CameraMode {
+        let mapped: CameraMode = mode == .dualAspect ? .dualCapture : mode
+        return visibleModes.contains(mapped) ? mapped : (visibleModes.first ?? mapped)
     }
 
     private var boundedPopoverHeight: CGFloat {
@@ -497,7 +508,6 @@ struct CameraControlsView: View {
         HStack(alignment: .center, spacing: 2) {
             topLeadingStatusGroup
             Spacer(minLength: 2)
-            topFormatControl
             topActionCapsule
         }
         .frame(height: 38)
@@ -513,6 +523,9 @@ struct CameraControlsView: View {
 
     private var topLeadingStatusGroup: some View {
         HStack(alignment: .center, spacing: 4) {
+            // Resolution/format moved here (leading — left of the Dynamic
+            // Island) so the main action capsule no longer overflows.
+            topFormatControl
             resourceStatusButton
             exposureStatus
             if isCaptureReady {
@@ -543,6 +556,16 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("Device status")
         .accessibilityValue(resourceHealth.accessibilityValue)
+    }
+
+    /// White (off) → green (5%) → yellow (10%) → red (15%).
+    private var shakeStabilizationColor: Color {
+        switch settings.shakeStabilizationStrength {
+        case .off: return .white
+        case .low: return .green
+        case .medium: return .yellow
+        case .high: return .red
+        }
     }
 
     private var resourceStatusColor: Color {
@@ -604,13 +627,13 @@ struct CameraControlsView: View {
     }
 
     private var exposureStatus: some View {
-        Text("\(cameraUIString("camera.status.ev")) \(exposureText)")
-            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.88))
-            .lineLimit(1)
-            .frame(height: 38)
-            .accessibilityLabel("\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)")
-            .accessibilityIdentifier("shotguide.camera.exposureStatus")
+        ExposureStatusControl(
+            title: "\(cameraUIString("camera.status.ev")) \(exposureText)",
+            accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
+            binding: exposureBinding,
+            resetAction: { settings.exposureBias = 0; notifySettingsChanged() },
+            disabled: settings.exposureControlMode == .manual
+        )
     }
 
     private var portraitDepthBadge: some View {
@@ -669,15 +692,41 @@ struct CameraControlsView: View {
     }
 
     private var videoFormatControl: some View {
-        Text("\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)")
-            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+        Button {
+            isVideoFormatPopoverPresented.toggle()
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(currentVideoResolutionTitle)
+                Text("\(settings.aspectRatio.rawValue) · \(currentVideoFrameRateTitle)")
+            }
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsTightening(true)
             .padding(.horizontal, 8)
-            .frame(width: topFormatControlWidth, height: 38)
+            .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRecording)
+        .popover(
+            isPresented: $isVideoFormatPopoverPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .top
+        ) {
+            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
+                videoFormatControls
+            }
+            .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
+            .foregroundStyle(.white)
+            .background(
+                Color.black.opacity(0.92),
+                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+            )
+            .presentationCompactAdaptation(.popover)
+        }
         .accessibilityIdentifier("shotguide.camera.videoFormatControl")
-        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(currentVideoFrameRateTitle) FPS")
+        .accessibilityLabel("\(cameraUIString("camera.accessibility.videoFormat")), \(currentVideoResolutionTitle), \(settings.aspectRatio.rawValue), \(currentVideoFrameRateTitle) FPS")
     }
 
     private var availablePhotoCodecs: [CapturePhotoCodec] {
@@ -751,29 +800,128 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.grid")
     }
 
+    /// Enhanced microphone is offered in the recording modes that route audio
+    /// through the capture pipeline: standard video, cinematic, and the
+    /// multi-cam modes (creator, dual capture).
+    private var enhancedMicrophoneModeSupported: Bool {
+        mode == .video || mode == .cinematic || mode == .creator || mode == .dualCapture
+    }
+
     private var topActionCapsule: some View {
-        HStack(spacing: 12) {
-            if currentLightSupported {
-                Button(action: cycleLightMode) {
-                    Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
-                }
-                .accessibilityLabel(lightAccessibilityLabel)
+        // Unified top-bar icon order across every mode. Every icon is always
+        // rendered in the same position; icons that do not apply to the current
+        // mode are disabled and dimmed rather than hidden, so the layout never
+        // shifts between modes. The capsule is content-sized (no fixed width),
+        // which fixes the previous clipping that pushed the settings gear out of
+        // the frame in video mode (making the settings menu appear unreachable).
+        let livePhotoSupported = capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
+        let timerSupported = mode.isPhotoMode
+        let horizonSupported = mode == .video
+        let shakeSupported = mode == .video
+        let micSupported = enhancedMicrophoneModeSupported
+
+        return HStack(spacing: 12) {
+            // 1. Flash / torch
+            Button(action: cycleLightMode) {
+                Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
             }
-            if capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw {
+            .accessibilityLabel(lightAccessibilityLabel)
+            .disabled(!currentLightSupported)
+            .opacity(currentLightSupported ? 1 : 0.3)
+
+            // 2. Live Photo
             Button {
                 settings.livePhotoEnabled.toggle()
                 notifySettingsChanged()
             } label: {
                 Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
-                }
-                .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
             }
+            .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
+            .disabled(!livePhotoSupported || isRecording)
+            .opacity(livePhotoSupported ? 1 : 0.3)
+
+            // 3. Timer
+            Menu {
+                ForEach([0, 3, 10], id: \.self) { seconds in
+                    Button {
+                        settings.timerDuration = TimeInterval(seconds)
+                        notifySettingsChanged()
+                    } label: {
+                        Label(
+                            seconds == 0
+                                ? cameraUIString("camera.value.off")
+                                : "\(seconds)\(cameraUIString("camera.value.seconds"))",
+                            systemImage: Int(settings.timerDuration) == seconds ? "checkmark" : "timer"
+                        )
+                    }
+                }
+            } label: {
+                Image(systemName: "timer")
+                    .foregroundStyle(settings.timerDuration > 0 ? .yellow : .white)
+            }
+            .accessibilityLabel(cameraUIString("camera.control.timer"))
+            .accessibilityValue(settings.timerDuration == 0
+                ? cameraUIString("camera.value.off")
+                : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))")
+            .accessibilityIdentifier("shotguide.camera.timer")
+            .disabled(!timerSupported || isRecording)
+            .opacity(timerSupported ? 1 : 0.3)
+
+            // 4. Horizon Lock
+            Button {
+                settings.horizonLockMode = settings.horizonLockMode.isEnabled ? .off : .lock360
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
+                    .foregroundStyle(settings.horizonLockMode.isEnabled ? .yellow : .white)
+            }
+            .accessibilityLabel("Horizon Lock")
+            .accessibilityValue(settings.horizonLockMode.isEnabled ? "on" : "off")
+            .accessibilityIdentifier("shotguide.camera.horizonLock")
+            .disabled(!horizonSupported || isRecording)
+            .opacity(horizonSupported ? 1 : 0.3)
+
+            // 5. Shake Stabilization — tap cycles Off → 5% → 10% → 15% → Off,
+            // shown white(off)/green(5%)/yellow(10%)/red(15%).
+            Button {
+                settings.shakeStabilizationStrength = settings.shakeStabilizationStrength.next()
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: settings.shakeStabilizationStrength.isEnabled
+                    ? "hand.raised.fill" : "hand.raised")
+                    .foregroundStyle(shakeStabilizationColor)
+            }
+            .accessibilityLabel("Shake Stabilization")
+            .accessibilityValue(settings.shakeStabilizationStrength.displayName)
+            .accessibilityIdentifier("shotguide.camera.shakeStabilization")
+            .disabled(!shakeSupported || isRecording)
+            .opacity(shakeSupported ? 1 : 0.3)
+
+            // 6. Enhanced Microphone
+            Button {
+                settings.enhancedMicrophoneEnabled.toggle()
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: settings.enhancedMicrophoneEnabled ? "mic.badge.plus" : "mic")
+                    .foregroundStyle(settings.enhancedMicrophoneEnabled ? .yellow : .white)
+            }
+            .accessibilityLabel("Enhanced Microphone")
+            .accessibilityValue(settings.enhancedMicrophoneEnabled ? "on" : "off")
+            .accessibilityIdentifier("shotguide.camera.enhancedMic")
+            .disabled(!micSupported || isRecording)
+            .opacity(micSupported ? 1 : 0.3)
+
+            // 7. LUT / color filter (always available)
             Button(action: onLUT) {
                 Image(systemName: "camera.filters")
             }
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
+
+            // 8. Grid overlay (always available)
             gridSelectionPopoverButton
+
+            // 9. Settings (always available)
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
             } label: {
@@ -784,46 +932,11 @@ struct CameraControlsView: View {
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
-        .frame(width: 136, height: 38)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(height: 38)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cameraUIString("camera.accessibility.controls"))
         .accessibilityIdentifier("shotguide.camera.topActions")
-    }
-
-    private var statusPill: some View {
-        HStack(spacing: 6) {
-            if isRecording && mode != .dualCapture {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 7, height: 7)
-                    .opacity(recordingIndicatorPulse ? 0.25 : 1)
-                    .animation(
-                        .easeInOut(duration: 0.65).repeatForever(autoreverses: true),
-                        value: recordingIndicatorPulse
-                    )
-                    .onAppear { recordingIndicatorPulse = true }
-                    .onDisappear { recordingIndicatorPulse = false }
-                    .accessibilityHidden(true)
-            }
-            if dynamicTypeSize.isAccessibilitySize {
-                Image(systemName: mode.symbolName)
-                    .accessibilityHidden(true)
-            } else {
-                Text(isRecording ? cameraUIString("camera.status.recording") : mode.title)
-                    .font(.caption.weight(.semibold))
-            }
-            Text("·")
-                .foregroundStyle(.white.opacity(0.5))
-            Text(settings.formatTitle)
-                .font(.caption.monospacedDigit())
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: 30)
-        .background(.black.opacity(0.38), in: Capsule())
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(isRecording ? "\(cameraUIString("camera.status.recording")), \(settings.formatTitle)" : "\(mode.title), \(settings.formatTitle)")
     }
 
     private func expandedPanel(maxHeight: CGFloat) -> some View {
@@ -889,69 +1002,27 @@ struct CameraControlsView: View {
                     }
                     .disabled(isRecording)
                 }
-                if mode == .video {
-                    settingMenu(title: "Horizon Lock", value: settings.horizonLockMode.displayName) {
-                        ForEach(HorizonLockMode.allCases, id: \.self) { lockMode in
-                            Button(lockMode.displayName) {
-                                settings.horizonLockMode = lockMode
-                                notifySettingsChanged()
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("shotguide.camera.horizonLock")
-                    .disabled(isRecording)
-                    if settings.horizonLockMode.isEnabled {
-                        Text("Fixed crop · \(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle) FPS · No upscale")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-                    VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
-                        compactToggle(
-                            title: "Enhanced Microphone Mode",
-                            symbol: "mic.fill",
-                            isOn: enhancedMicrophoneBinding
-                        )
-                        .accessibilityIdentifier("shotguide.camera.enhancedMicrophone")
-                        if !enhancedMicrophoneStatus.isEmpty {
-                            Text(enhancedMicrophoneStatus)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.72))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityLabel("Enhanced Microphone Status")
-                                .accessibilityValue(enhancedMicrophoneStatus)
-                                .accessibilityIdentifier("shotguide.camera.enhancedMicrophone.status")
-                        }
-                    }
-                    .disabled(isRecording)
-                }
                 if mode.isPhotoMode {
                     photoCameraControls
                 } else {
-                    HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                        adjustmentTile(
-                            title: cameraUIString("camera.control.exposure"),
-                            value: exposureText,
-                            symbol: "sun.max",
-                            action: { settings.exposureBias = 0; notifySettingsChanged() }
-                        ) {
-                            Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                                .tint(.white)
-                                .accessibilityLabel(cameraUIString("camera.control.exposure"))
-                        }
-                        .disabled(settings.exposureControlMode == .manual)
-                        adjustmentTile(
-                            title: cameraUIString("camera.control.zoom"),
-                            value: "\(settings.clampedZoom.formatted(.number.precision(.fractionLength(1))))x",
-                            symbol: "plus.magnifyingglass",
-                            action: { settings.zoomFactor = 1; notifySettingsChanged() }
-                        ) {
-                            Slider(value: zoomBinding, in: zoomRange, step: 0.1)
-                                .tint(.white)
-                                .accessibilityLabel(cameraUIString("camera.control.zoom"))
-                        }
-                        .disabled(isRecording && mode == .timeLapse)
-                    }
+                    // Exposure is controlled from the top-bar EV control; the
+                    // duplicate settings-menu tile was removed.
                     videoFormatControls
+                    if settings.horizonPipelineEnabled {
+                        settingMenu(
+                            title: "Stabilization Response",
+                            value: settings.horizonLockResponsiveness.displayName
+                        ) {
+                            ForEach(HorizonLockResponsiveness.allCases, id: \.self) { level in
+                                Button(level.displayName) {
+                                    settings.horizonLockResponsiveness = level
+                                    notifySettingsChanged()
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("shotguide.camera.horizonResponsiveness")
+                        .disabled(isRecording)
+                    }
                     if mode == .cinematic {
                         cinematicControls
                     }
@@ -959,13 +1030,6 @@ struct CameraControlsView: View {
                 if showsProControls {
                     proControls
                 }
-                settingMenu(
-                    title: cameraUIString("camera.grid.title"),
-                    value: gridSelectionTitle
-                ) {
-                    gridSelectionMenuItems
-                }
-                ViewfinderBrightnessTile()
                 actionButton(title: "Advanced Settings", symbol: "gearshape", action: onAdvancedSettings)
                 actionButton(
                     title: cameraUIString("camera.diagnostics.save"),
@@ -987,36 +1051,12 @@ struct CameraControlsView: View {
     private var photoCameraControls: some View {
         VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
             HStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                if currentLightSupported {
-                    Button(action: cycleLightMode) {
-                        Label(cameraUIString("camera.control.flash"), systemImage: lightEnabled ? "bolt.fill" : "bolt.slash")
-                    }
-                    .buttonStyle(.bordered)
-                }
+                // Flash and Timer live in the top bar; removed here to avoid
+                // duplicating those controls in the settings menu.
                 if capability.supportsLivePhoto && settings.photoCodec != .raw {
                     compactToggle(title: cameraUIString("camera.control.livePhoto"), symbol: "livephoto", isOn: livePhotoBinding)
                 }
-                settingMenu(title: cameraUIString("camera.control.timer"), value: settings.timerDuration == 0 ? cameraUIString("camera.value.off") : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))") {
-                    ForEach([0, 3, 10], id: \.self) { seconds in
-                        Button(seconds == 0 ? cameraUIString("camera.value.off") : "\(seconds)\(cameraUIString("camera.value.seconds"))") {
-                            settings.timerDuration = TimeInterval(seconds)
-                            notifySettingsChanged()
-                        }
-                    }
-                }
             }
-
-            adjustmentTile(
-                title: cameraUIString("camera.control.exposure"),
-                value: exposureText,
-                symbol: "sun.max",
-                action: { settings.exposureBias = 0; notifySettingsChanged() }
-            ) {
-                Slider(value: exposureBinding, in: -2...2, step: 0.1)
-                    .tint(.white)
-                    .accessibilityLabel(cameraUIString("camera.control.exposure"))
-            }
-            .disabled(settings.exposureControlMode == .manual)
 
             if mode == .portrait {
                 portraitLightingControls
@@ -1398,45 +1438,6 @@ struct CameraControlsView: View {
         }
     }
 
-    private var lensPicker: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "camera.aperture")
-                .font(.subheadline.weight(.semibold))
-                .accessibilityHidden(true)
-
-            ForEach(availableLenses) { lens in
-                Button {
-                    if mode.usesMultiCamSession {
-                        settings.dualBackLensID = lens.id
-                        settings.zoomFactor = lens.nativeZoomFactor
-                    } else {
-                        settings.position = lens.position
-                        settings.lensID = lens.id
-                        settings.zoomFactor = 1
-                    }
-                    notifySettingsChanged()
-                } label: {
-                    Text(lens.title)
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .frame(minWidth: 44, minHeight: 32)
-                        .background(
-                            (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
-                                ? .white.opacity(0.24)
-                                : .clear,
-                            in: Capsule()
-                        )
-                }
-                .accessibilityLabel(lens.accessibilityTitle)
-                .accessibilityAddTraits(
-                    (mode.usesMultiCamSession ? settings.dualBackLensID : settings.lensID) == lens.id
-                        ? .isSelected
-                        : []
-                )
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
     private var modePicker: some View {
         GeometryReader { proxy in
             ZStack {
@@ -1515,7 +1516,7 @@ struct CameraControlsView: View {
         _ candidate: CameraMode,
         viewportWidth: CGFloat
     ) -> CGFloat {
-        guard let currentIndex = visibleModes.firstIndex(of: mode),
+        guard let currentIndex = visibleModes.firstIndex(of: pickerCurrentMode),
               let candidateIndex = visibleModes.firstIndex(of: candidate) else {
             return viewportWidth / 2
         }
@@ -1527,7 +1528,7 @@ struct CameraControlsView: View {
     }
 
     private var displayedModePickerDrag: CGFloat {
-        guard let currentIndex = visibleModes.firstIndex(of: mode) else {
+        guard let currentIndex = visibleModes.firstIndex(of: pickerCurrentMode) else {
             return modePickerHorizontalDrag
         }
         let minimum = -CGFloat(max(0, visibleModes.count - currentIndex - 1))
@@ -2127,24 +2128,6 @@ struct CameraControlsView: View {
         }
     }
 
-    private func controlButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .accessibilityLabel(title)
-    }
-
-    private func iconButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.headline.weight(.semibold))
-                .frame(width: 38, height: 38)
-        }
-        .accessibilityLabel(title)
-    }
-
     private func adjustmentTile<Content: View>(
         title: String,
         value: String,
@@ -2295,40 +2278,6 @@ struct CameraControlsView: View {
             .onChange(of: value) { _, _ in isPresented = false }
             .accessibilityLabel("\(title), \(value)")
         }
-    }
-
-    private var zoomRange: ClosedRange<Double> {
-        if mode == .cinematic,
-           capability.cinematicMinimumZoomFactor.isFinite,
-           capability.cinematicMaximumZoomFactor.isFinite,
-           capability.cinematicMinimumZoomFactor > 0,
-           capability.cinematicMaximumZoomFactor >= capability.cinematicMinimumZoomFactor,
-           capability.cinematicMinimumZoomFactor <= 15 {
-            let minimum = min(14.9, max(0.1, capability.cinematicMinimumZoomFactor))
-            let maximum = min(15, max(minimum + 0.1, capability.cinematicMaximumZoomFactor))
-            return minimum...maximum
-        }
-        let minimum = min(
-            14.9,
-            max(
-                0.1,
-                availableLenses
-                    .map(\.minimumZoomFactor)
-                    .filter { $0.isFinite }
-                    .min() ?? 0.5
-            )
-        )
-        let maximum = min(
-            15,
-            max(
-                minimum + 0.1,
-                availableLenses
-                    .map(\.maximumZoomFactor)
-                    .filter { $0.isFinite }
-                    .max() ?? 10
-            )
-        )
-        return minimum...maximum
     }
 
     private var showsProControls: Bool {
@@ -2754,16 +2703,9 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
-        if mode == .video, settings.horizonLockMode.isEnabled,
-           let source = (capability.activeVideoResolution ?? settings.videoResolution).dimensions {
-            let output = HorizonLockGeometry.outputDimensions(
-                width: Int(source.width), height: Int(source.height),
-                maximumCorrectionDegrees: settings.horizonLockMode.fixedCropMaximumDegrees
-            )
-            let width = outputIsPortrait ? min(output.width, output.height) : max(output.width, output.height)
-            let height = outputIsPortrait ? max(output.width, output.height) : min(output.width, output.height)
-            return "\(width) × \(height) · Crop"
-        }
+        // Horizon Lock records at the source (full) resolution, so the top-bar
+        // readout shows that actual saved resolution rather than a crop-reduced
+        // estimate — the earlier "… · Crop" value disagreed with the saved file.
         let requested = videoResolutionLabel(settings.videoResolution)
         guard !mode.usesMultiCamSession,
               let applied = capability.activeVideoResolution,
@@ -2773,14 +2715,16 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoFrameRateTitle: String {
-        let requested = Int(settings.frameRate)
-        guard mode.requiresVideoRecording,
-              !mode.usesMultiCamSession,
-              let applied = capability.activeVideoFrameRate,
-              abs(applied - settings.frameRate) > 0.1 else {
-            return "\(requested)"
+        // Show the frame rate actually in effect. When the hardware applied a
+        // rate different from the requested one, display the applied value
+        // alone (previously "60 → 30", which read as if 60 were active).
+        if mode.requiresVideoRecording,
+           !mode.usesMultiCamSession,
+           let applied = capability.activeVideoFrameRate,
+           applied > 0 {
+            return "\(Int(applied.rounded()))"
         }
-        return "\(requested) → \(Int(applied.rounded()))"
+        return "\(Int(settings.frameRate))"
     }
 
     private func videoResolutionLabel(_ resolution: CaptureVideoResolution) -> String {
@@ -2866,16 +2810,6 @@ struct CameraControlsView: View {
         )
     }
 
-    private var zoomBinding: Binding<Double> {
-        Binding(
-            get: { settings.clampedZoom },
-            set: {
-                settings.zoomFactor = $0
-                notifySettingsChanged()
-            }
-        )
-    }
-
     private var livePhotoBinding: Binding<Bool> {
         Binding(
             get: { settings.livePhotoEnabled },
@@ -2885,16 +2819,6 @@ struct CameraControlsView: View {
                     settings.aspectRatio = .fourByThree
                     if settings.photoCodec == .raw { settings.photoCodec = .heif }
                 }
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var enhancedMicrophoneBinding: Binding<Bool> {
-        Binding(
-            get: { settings.enhancedMicrophoneEnabled },
-            set: {
-                settings.enhancedMicrophoneEnabled = $0
                 notifySettingsChanged()
             }
         )
@@ -2941,7 +2865,7 @@ struct CameraControlsView: View {
 
     @ViewBuilder
     private var gridSelectionMenuItems: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 clearGridSelection()
             } label: {
@@ -2950,7 +2874,9 @@ struct CameraControlsView: View {
             }
             .accessibilityIdentifier("shotguide.camera.grid.off")
 
-            Text("Overlay")
+            HStack(alignment: .top, spacing: 12) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Overlay")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -3007,10 +2933,12 @@ struct CameraControlsView: View {
                     ? "checkmark.square.fill" : "square")
             }
             .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
+              }
 
-            Divider()
+              Divider()
 
-            Text("Grid")
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Grid")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
@@ -3057,6 +2985,8 @@ struct CameraControlsView: View {
                 )
             }
             .accessibilityIdentifier("shotguide.camera.grid.nByN")
+              }
+            }
         }
     }
 
@@ -3163,61 +3093,54 @@ struct CameraControlsView: View {
 /// easier to see. This is scoped to the panel: the system level is captured
 /// when the tile appears and restored when it disappears, so dismissing the
 /// panel never leaves the device dimmed.
-private struct ViewfinderBrightnessTile: View {
-    @State private var brightness: CGFloat = -1
-    @State private var systemBrightness: CGFloat?
+
+
+/// Tappable EV readout in the top bar. Tapping opens an exposure-compensation
+/// slider popover; previously the "EV 0" text did nothing when tapped.
+private struct ExposureStatusControl: View {
+    let title: String
+    let accessibilityValue: String
+    let binding: Binding<Double>
+    let resetAction: () -> Void
+    let disabled: Bool
+    @State private var isPresented = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
-            Label {
-                Text("Brightness  \(Int(round(resolved * 100)))%")
-                    .font(CameraSettingsUIStyle.rowFont)
-            } icon: {
-                Image(systemName: "sun.max.fill")
-            }
-            Slider(
-                value: Binding(
-                    get: { resolved },
-                    set: { setBrightness($0) }
-                ),
-                in: 0...1
-            )
-            .tint(.white)
-            .accessibilityLabel("Viewfinder Brightness")
-            .accessibilityIdentifier("shotguide.camera.viewfinderBrightness")
+        Button {
+            isPresented.toggle()
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(disabled ? 0.4 : 0.88))
+                .lineLimit(1)
+                .frame(height: 38)
+                .contentShape(Rectangle())
         }
-        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
-        .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            .white.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-        )
-        .onAppear {
-            if systemBrightness == nil {
-                systemBrightness = UIScreen.main.brightness
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Exposure")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Reset", action: resetAction)
+                        .font(.caption)
+                }
+                Slider(value: binding, in: -2...2, step: 0.1)
+                    .tint(.yellow)
+                    .frame(width: 220)
+                    .accessibilityLabel("Exposure compensation")
             }
-            if brightness < 0 {
-                brightness = UIScreen.main.brightness
-            }
+            .padding(14)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.9))
+            .presentationCompactAdaptation(.popover)
         }
-        .onDisappear {
-            if let systemBrightness {
-                UIScreen.main.brightness = systemBrightness
-            }
-        }
-    }
-
-    private var resolved: CGFloat {
-        brightness < 0 ? UIScreen.main.brightness : brightness
-    }
-
-    private func setBrightness(_ value: CGFloat) {
-        brightness = value
-        UIScreen.main.brightness = value
+        .accessibilityLabel(accessibilityValue)
+        .accessibilityIdentifier("shotguide.camera.exposureStatus")
     }
 }
-
 private struct CameraControlsPreview: View {
     @State private var mode: CameraMode = .photo
     @State private var settings = ShotGuideCaptureSettings.default

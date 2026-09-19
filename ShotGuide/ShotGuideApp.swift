@@ -33,6 +33,11 @@ struct ShotGuideApp: App {
                     CaptureIdleScheduler.cancelPriorityRecovery()
                 }
             }
+            // Hide the system status bar (the clock shown left of the Dynamic
+            // Island) so the camera surface is full-bleed and the moved
+            // resolution readout owns that top-left area.
+            .statusBarHidden(true)
+            .persistentSystemOverlays(.hidden)
         }
     }
 }

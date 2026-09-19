@@ -20,6 +20,8 @@ struct HorizonLockUniforms {
     float dstHeight;
     float cosine;
     float sine;
+    float translationX;
+    float translationY;
 };
 
 struct HorizonLockVaryings {
@@ -41,7 +43,12 @@ float2 hzSourceCoordinate(float2 destinationPixel, constant HorizonLockUniforms&
         u.cosine * centred.x + u.sine * centred.y,
         -u.sine * centred.x + u.cosine * centred.y
     );
-    float2 source = unrotated + float2(u.srcWidth, u.srcHeight) * 0.5;
+    // Stabilization: shift the sampled source region by the shake offset so the
+    // rendered frame holds steady. Both axes are added in this y-up sampling
+    // space; the offsets are already expressed in that space by the caller, and
+    // on device the vertical correction was inverted when y was negated here.
+    float2 source = unrotated + float2(u.srcWidth, u.srcHeight) * 0.5
+        + float2(u.translationX, u.translationY);
     return float2(source.x / u.srcWidth, 1.0 - source.y / u.srcHeight);
 }
 
