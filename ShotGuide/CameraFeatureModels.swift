@@ -1673,10 +1673,18 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var includeAudio: Bool
     var enhancedMicrophoneEnabled: Bool
     var horizonLockMode: HorizonLockMode = .off
-    /// Independent from `horizonLockMode` (roll levelling): when true the gyro
-    /// translation stabilizer runs to damp shake. Either feature enabling turns
-    /// on the Horizon Lock frame pipeline; each applies its own correction.
-    var shakeStabilizationEnabled: Bool = false
+    /// Independent from `horizonLockMode` (roll levelling): drives the
+    /// translation (up/down/left/right) shake stabilizer. The strength also
+    /// selects how much the frame is cropped in (5% / 10% / 15%) to create the
+    /// shift headroom the correction needs. Either feature enabling turns on the
+    /// Horizon Lock frame pipeline; each applies its own correction.
+    var shakeStabilizationStrength: ShakeStabilizationStrength = .off
+    /// Compatibility accessor: true whenever any stabilization strength is
+    /// selected. Existing call sites (pipeline gate, capture service) read this.
+    var shakeStabilizationEnabled: Bool {
+        get { shakeStabilizationStrength != .off }
+        set { shakeStabilizationStrength = newValue ? .medium : .off }
+    }
     /// Horizon-lock correction responsiveness (fast ~ slow). Drives the
     /// stabilizer's output smoothing and slew limit.
     var horizonLockResponsiveness: HorizonLockResponsiveness = .medium
@@ -1815,9 +1823,11 @@ extension ShotGuideCaptureSettings {
     }
 
 
-    /// Whether the Horizon Lock frame pipeline must run: either roll levelling
-    /// (horizonLockMode) or the shake stabilizer is enabled. Both need the
-    /// per-frame crop/render path.
+    /// Whether the Horizon Lock frame pipeline must run. Runs when EITHER
+    /// feature is on — roll levelling (horizonLockMode) OR shake stabilization
+    /// (shakeStabilizationEnabled) — because both share the per-frame crop/
+    /// render path. The two are independent toggles: roll-only, shake-only,
+    /// both, or neither. When both are off, no correction runs at all.
     var horizonPipelineEnabled: Bool {
         horizonLockMode.isEnabled || shakeStabilizationEnabled
     }

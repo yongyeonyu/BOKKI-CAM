@@ -43,6 +43,56 @@ enum HorizonLockResponsiveness: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// Translation (up/down/left/right) shake stabilization strength. The strength
+/// selects the crop-in percentage that creates the shift headroom the
+/// correction needs: a larger crop gives the stabilizer more room to move the
+/// frame against shake, at the cost of a tighter field of view. Tapping the
+/// top-bar button cycles Off -> 5% -> 10% -> 15% -> Off, shown green/yellow/red.
+enum ShakeStabilizationStrength: String, CaseIterable, Codable, Sendable {
+    case off
+    case low     // 5%
+    case medium  // 10%
+    case high    // 15%
+
+    /// Crop-in as a fraction (0.05 = crop 5% in on each axis). 0 when off.
+    var cropInFraction: Double {
+        switch self {
+        case .off: 0
+        case .low: 0.05
+        case .medium: 0.10
+        case .high: 0.15
+        }
+    }
+
+    /// Multiplicative crop scale (>= 1) the stabilizer requires. 1 / (1 - crop)
+    /// so a 10% crop maps to ~1.111x zoom, leaving that margin for the shift.
+    var cropScale: Double {
+        let f = cropInFraction
+        return f > 0 ? 1.0 / (1.0 - f) : 1.0
+    }
+
+    var isEnabled: Bool { self != .off }
+
+    /// Cycle order for the top-bar button: Off -> 5% -> 10% -> 15% -> Off.
+    func next() -> ShakeStabilizationStrength {
+        switch self {
+        case .off: .low
+        case .low: .medium
+        case .medium: .high
+        case .high: .off
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .off: "Off"
+        case .low: "5%"
+        case .medium: "10%"
+        case .high: "15%"
+        }
+    }
+}
+
 /// Per-frame horizon correction is intentionally a Video-only capture feature.
 /// The existing RotationCoordinator remains responsible for the sensor-to-device
 /// base orientation; this mode corrects the changing roll in each delivered frame.
@@ -106,14 +156,14 @@ enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
     /// Overscan is sized for the maximum roll the crop must hide without
     /// exposing an empty corner. A full 180° would force ~2x zoom (a rectangle
     /// rotated 90° needs its diagonal covered); in practice hand-held roll stays
-    /// well under 45°, so we size the crop for 45°. That cuts the zoom from
-    /// ~2.04x to ~1.4x — a much wider field of view. Tradeoff: a roll beyond 45°
-    /// can briefly expose a corner; the correction still tracks, it just runs
-    /// out of crop margin at extreme angles.
+    /// well under 30°, so we size the crop for 30°. That cuts the zoom to
+    /// ~1.76x (from ~2.04x at 180° / ~1.96x at 45°) — a wider field of view.
+    /// Tradeoff: a roll beyond 30° can briefly expose a corner; the correction
+    /// still tracks, it just runs out of crop margin at extreme angles.
     var fixedCropMaximumDegrees: Double {
         switch self {
         case .off: 0
-        case .lock360: 45
+        case .lock360: 30
         }
     }
 
@@ -258,6 +308,9 @@ struct HorizonLockMotionSample: Equatable, Sendable {
     let quaternion: simd_quatd?
     let gravity: SIMD3<Double>?
     let rotationRate: SIMD3<Double>?
+    /// Gravity-removed device-frame acceleration in G. Drives the translation
+    /// (up/down/left/right) shake stabilizer via velocity integration.
+    let userAcceleration: SIMD3<Double>?
     let sensorCardinalDegrees: Double?
 
     init(
@@ -266,6 +319,7 @@ struct HorizonLockMotionSample: Equatable, Sendable {
         quaternion: simd_quatd? = nil,
         gravity: SIMD3<Double>? = nil,
         rotationRate: SIMD3<Double>? = nil,
+        userAcceleration: SIMD3<Double>? = nil,
         sensorCardinalDegrees: Double? = nil
     ) {
         self.hostTimestamp = hostTimestamp
@@ -273,6 +327,7 @@ struct HorizonLockMotionSample: Equatable, Sendable {
         self.quaternion = quaternion
         self.gravity = gravity
         self.rotationRate = rotationRate
+        self.userAcceleration = userAcceleration
         self.sensorCardinalDegrees = sensorCardinalDegrees
     }
 }
@@ -508,6 +563,11 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
                 motion.rotationRate.y,
                 motion.rotationRate.z
             )
+            let rawUserAcceleration = SIMD3<Double>(
+                motion.userAcceleration.x,
+                motion.userAcceleration.y,
+                motion.userAcceleration.z
+            )
             let quaternion = Self.finiteQuaternion(motion.attitude.quaternion)
             let gravity = Self.finiteVector(rawGravity)
             let rotationRate = Self.finiteVector(rawRotationRate)
@@ -535,6 +595,7 @@ final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchecked Sen
                         quaternion: quaternion,
                         gravity: gravity,
                         rotationRate: rotationRate,
+                        userAcceleration: rawUserAcceleration,
                         sensorCardinalDegrees: estimate.sensorCardinalDegrees
                     )
                 )
@@ -1155,15 +1216,19 @@ struct HorizonLockGeometry {
 /// shifted sample never exposes an undefined edge. This is the standard action-
 /// cam EIS approach and pairs with the roll correction that already runs.
 struct HorizonLockStabilizer: Sendable {
-    /// High-pass time constant. The accumulated shake angle decays toward zero
-    /// with this time constant, so motion slower than ~1/τ (an intentional pan)
-    /// is not fought while a fast shake is. 0.6 s (raised from 0.35) holds the
-    /// image steadier against slow drift and low-frequency handheld sway while
-    /// still letting a deliberate pan through within ~0.6 s. Tradeoff: longer τ
-    /// smooths more (firmer up/down/left-right lock) but resists panning a
-    /// little more; shorter τ tracks intent faster but leaves more low-frequency
-    /// shake.
-    static let highPassTau = 0.6
+    /// High-pass cutoff (Hz) for separating shake from intended motion. The
+    /// two-stage cascade rolls off at −40dB/dec, so a ~2Hz walking bounce is
+    /// removed while a ~0.3Hz deliberate pan passes through. 0.5Hz is the knee.
+    static let highPassCutoffHz = 0.3
+    /// Acceleration limit on the applied offset, as a fraction of the source
+    /// dimension per second². Bounds the change in follow velocity so the
+    /// correction path stays C¹-smooth through shake reversals (no visible
+    /// corner). Paired with the velocity cap (maxSlewFractionPerSecond).
+    static let maxAccelFractionPerSecond2 = 12.0
+    /// Fraction of the crop margin below which the correction runs at full gain;
+    /// above it the gain eases to 0 at the edge (cosine ease-out) so travel
+    /// decelerates into the boundary instead of hard-clipping.
+    static let dampStart = 0.7
     /// Fraction of the crop margin the stabilizer is allowed to use, leaving a
     /// small headroom so rounding never samples past the source edge. Raised to
     /// 0.97 so nearly the full crop margin is available to absorb shake.
@@ -1173,8 +1238,8 @@ struct HorizonLockStabilizer: Sendable {
     /// this only changes how quickly the lock uses its available range. Yaw
     /// (left-right) is tuned; pitch (up-down) gets a higher gain because in
     /// hand-held use vertical shake is under-corrected relative to horizontal.
-    static let yawGain = 1.3
-    static let pitchGain = 2.2
+    static let yawGain = 2.0
+    static let pitchGain = 3.0
     /// The vertical (pitch) axis gets its low-pass time constant multiplied by
     /// this, so up-down correction eases in more smoothly than left-right and
     /// stops feeling like it snaps. 2.2 = noticeably gentler y tracking.
@@ -1198,47 +1263,101 @@ struct HorizonLockStabilizer: Sendable {
         outputSmoothingTau = responsiveness.smoothingTau
     }
 
-    /// Accumulated, high-pass-filtered shake angle in radians (pitch, yaw).
-    private var shakePitch = 0.0
-    private var shakeYaw = 0.0
+    /// Accumulated shake displacement estimate, per screen axis, in metres.
+    /// Pipeline per axis: userAcceleration (G) -> m/s^2 -> velocity (integrate)
+    /// -> high-pass the velocity (remove the DC/low-frequency drift and any
+    /// steady walking translation) -> displacement (integrate the high-passed
+    /// velocity) -> leak the displacement back toward zero (bounds the
+    /// unavoidable double-integration drift and re-centres between shakes). The
+    /// residual displacement is the shake to cancel; it is converted to pixels
+    /// and applied in the OPPOSITE screen direction.
+    private var velX = 0.0            // integrated acceleration (m/s), pre-HP
+    private var velY = 0.0
+    private var hpVelX = 0.0          // high-passed velocity (m/s)
+    private var hpVelY = 0.0
+    private var lpVelX = 0.0          // low-pass estimate subtracted for the HP
+    private var lpVelY = 0.0
+    private var dispX = 0.0           // integrated shake displacement (m)
+    private var dispY = 0.0
     private var previousTimestamp: Double?
-    /// Last applied (smoothed) offset in source pixels, so the next frame can
-    /// rate-limit and low-pass toward the new target instead of snapping.
+    /// Last applied (smoothed) offset in source pixels, plus its follow
+    /// velocity, so the next frame can apply an ACCELERATION limit (2nd-order)
+    /// instead of a plain slew — a velocity cap alone leaves visible corners
+    /// when the shake reverses; limiting acceleration keeps the path C¹-smooth.
     private var smoothedX = 0.0
     private var smoothedY = 0.0
+    private var followVelX = 0.0
+    private var followVelY = 0.0
 
     mutating func reset() {
-        shakePitch = 0
-        shakeYaw = 0
+        velX = 0; velY = 0
+        hpVelX = 0; hpVelY = 0
+        lpVelX = 0; lpVelY = 0
+        dispX = 0; dispY = 0
         previousTimestamp = nil
-        smoothedX = 0
-        smoothedY = 0
+        smoothedX = 0; smoothedY = 0
+        followVelX = 0; followVelY = 0
     }
 
-    /// Advance with the latest gyro rates and return the source-pixel offset to
-    /// apply. `rotationRate` is rad/s about device x (pitch) and y (yaw).
+    /// Gravity constant to convert userAcceleration (reported in G) to m/s^2.
+    private static let gravityMetersPerSecond2 = 9.80665
+    /// Displacement leak time constant (seconds). The estimated shake
+    /// displacement decays toward zero with this constant, which both bounds
+    /// double-integration drift and slowly re-centres the frame between shakes
+    /// (a walking translation is not held forever). ~0.6s keeps a walking
+    /// bounce corrected while releasing sustained motion.
+    private static let displacementLeakTau = 0.6
+    /// Metres-of-shake to fraction-of-frame gain. A hand-held walking bounce is
+    /// on the order of a couple of centimetres; this maps that to a visible
+    /// fraction of the frame. Tuned on device; the offset is margin-clamped so
+    /// an over-large value only means the lock reaches its travel limit sooner.
+    private static let displacementGain = 6.0
+
+    /// Advance with the newest motion sample and return the source-pixel offset
+    /// to apply. Translation stabilization is driven by `userAcceleration`
+    /// (gravity-removed, in G); `rotationRate` is accepted for signature
+    /// compatibility but no longer used here (roll is handled separately).
     mutating func offset(
         timestamp: Double,
+        userAcceleration: SIMD3<Double>?,
         rotationRate: SIMD3<Double>?,
         sourceWidth: Int,
         sourceHeight: Int,
         cropScale: Double
     ) -> (x: Double, y: Double) {
         guard timestamp.isFinite else { return (0, 0) }
-        guard let rate = rotationRate, rate.x.isFinite, rate.y.isFinite else {
-            let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
-            previousTimestamp = timestamp
+        let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
+        previousTimestamp = timestamp
+        guard let accel = userAcceleration, accel.x.isFinite, accel.y.isFinite, dt > 0 else {
+            // No usable sample this frame: hold and smooth toward the last
+            // displacement target so the correction does not snap.
             let target = shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
             return smooth(toward: target, dt: dt, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
         }
-        let dt = previousTimestamp.map { max(0, min(0.1, timestamp - $0)) } ?? 0
-        previousTimestamp = timestamp
-        // Integrate the rate into the shake angle, then decay it (high-pass):
-        // the decay removes the slow, intentional component so only the shake
-        // remains. A larger tau = slower decay = more low frequency retained.
-        let decay = dt > 0 ? exp(-dt / Self.highPassTau) : 1
-        shakePitch = shakePitch * decay + rate.x * dt
-        shakeYaw = shakeYaw * decay + rate.y * dt
+        // Device-frame accel (G) -> m/s^2. With `.xArbitraryZVertical`, device
+        // x maps to the screen horizontal and device y to the screen vertical.
+        let ax = accel.x * Self.gravityMetersPerSecond2
+        let ay = accel.y * Self.gravityMetersPerSecond2
+        // 1. Integrate acceleration into velocity. A slow leak keeps the raw
+        //    integrator from drifting without bound over a long session (float
+        //    precision) while being far slower than the high-pass, so it does
+        //    not eat the shake band.
+        let velLeak = exp(-dt / (Self.displacementLeakTau * 8))
+        velX = velX * velLeak + ax * dt
+        velY = velY * velLeak + ay * dt
+        // 2. High-pass the velocity: subtract a slow low-pass estimate so the
+        //    DC bias (integration drift) and any sustained translation are
+        //    removed, leaving the oscillatory shake component.
+        let alphaLP = 1 - exp(-2 * Double.pi * Self.highPassCutoffHz * dt)
+        lpVelX += (velX - lpVelX) * alphaLP
+        lpVelY += (velY - lpVelY) * alphaLP
+        hpVelX = velX - lpVelX
+        hpVelY = velY - lpVelY
+        // 3. Integrate the high-passed velocity into a shake displacement, and
+        //    leak it back toward zero to bound drift and re-centre.
+        let leak = exp(-dt / Self.displacementLeakTau)
+        dispX = dispX * leak + hpVelX * dt
+        dispY = dispY * leak + hpVelY * dt
         let target = shakeOffset(sourceWidth: sourceWidth, sourceHeight: sourceHeight, cropScale: cropScale)
         return smooth(toward: target, dt: dt, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
     }
@@ -1256,35 +1375,29 @@ struct HorizonLockStabilizer: Sendable {
         guard dt > 0 else {
             smoothedX = target.x
             smoothedY = target.y
+            followVelX = 0
+            followVelY = 0
             return target
         }
-        let minDim = Double(min(sourceWidth, sourceHeight))
-        // Rate-limit each axis against ITS OWN dimension, not a shared minimum.
-        // In portrait the vertical offset legitimately swings wider than the
-        // horizontal one, so a single shared step budget throttles up/down
-        // motion more than left/right — which read as "left-right locks but
-        // up-down lags". Per-axis budgets let vertical keep up.
-        _ = minDim
-        let maxStepX = maxSlewFractionPerSecond * Double(sourceWidth) * dt
-        let maxStepY = maxSlewFractionPerSecond * Double(sourceHeight) * dt
-        // 1) low-pass toward target
+        let vMaxX = maxSlewFractionPerSecond * Double(sourceWidth)
+        let vMaxY = maxSlewFractionPerSecond * Double(sourceHeight)
+        let aMaxX = Self.maxAccelFractionPerSecond2 * Double(sourceWidth)
+        let aMaxY = Self.maxAccelFractionPerSecond2 * Double(sourceHeight)
+        // A light low-pass on the target first removes single-frame spikes.
         let alpha = 1 - exp(-dt / outputSmoothingTau)
-        // Vertical (pitch) correction was measured jerking ~1.4x more than
-        // horizontal, so up-down felt like it snapped rather than tracked
-        // smoothly the way left-right does. Give the y axis a gentler low-pass
-        // (a longer effective tau) so it eases toward the target — the pitch
-        // gain already produces enough travel, it just needed smoothing.
         let alphaY = 1 - exp(-dt / (outputSmoothingTau * Self.pitchSmoothingMultiplier))
-        var nx = smoothedX + (target.x - smoothedX) * alpha
-        var ny = smoothedY + (target.y - smoothedY) * alphaY
-        // 2) rate limit the per-frame change, per axis
-        let dx = nx - smoothedX
-        let dy = ny - smoothedY
-        if abs(dx) > maxStepX { nx = smoothedX + (dx > 0 ? maxStepX : -maxStepX) }
-        if abs(dy) > maxStepY { ny = smoothedY + (dy > 0 ? maxStepY : -maxStepY) }
-        smoothedX = nx
-        smoothedY = ny
-        return (x: nx, y: ny)
+        let tx = smoothedX + (target.x - smoothedX) * alpha
+        let ty = smoothedY + (target.y - smoothedY) * alphaY
+        func step(pos: Double, vel: inout Double, targetPos: Double,
+                  vMax: Double, aMax: Double) -> Double {
+            let desiredVel = (targetPos - pos) / dt
+            let vClampedByAccel = max(vel - aMax * dt, min(vel + aMax * dt, desiredVel))
+            vel = max(-vMax, min(vMax, vClampedByAccel))
+            return pos + vel * dt
+        }
+        smoothedX = step(pos: smoothedX, vel: &followVelX, targetPos: tx, vMax: vMaxX, aMax: aMaxX)
+        smoothedY = step(pos: smoothedY, vel: &followVelY, targetPos: ty, vMax: vMaxY, aMax: aMaxY)
+        return (x: smoothedX, y: smoothedY)
     }
 
     private func shakeOffset(
@@ -1293,23 +1406,39 @@ struct HorizonLockStabilizer: Sendable {
         cropScale: Double
     ) -> (x: Double, y: Double) {
         guard sourceWidth > 0, sourceHeight > 0, cropScale > 1 else { return (0, 0) }
-        // Small-angle pixel shift: a pitch about device-x moves the image
-        // vertically, a yaw about device-y moves it horizontally. Use the
-        // source dimension as the focal-length proxy (≈ one radian spans the
-        // frame) with a gain so small tremor produces a visible correction;
-        // the result is clamped to the crop margin, so a higher gain only makes
-        // the lock reach its available range sooner, never over-shoots it.
         let w = Double(sourceWidth)
         let h = Double(sourceHeight)
-        // Available margin in source pixels on each side after the crop.
         let marginX = (w - w / cropScale) / 2 * Self.marginUsage
         let marginY = (h - h / cropScale) / 2 * Self.marginUsage
-        let rawX = shakeYaw * w * Self.yawGain
-        let rawY = shakePitch * h * Self.pitchGain
+        // Shake displacement (m) -> pixel offset, scaled by the source
+        // dimension and a gain, applied in the OPPOSITE direction (a device
+        // shift right must move the image left to hold the framing). Yaw/pitch
+        // gains keep the horizontal/vertical feel matched to the old tuning.
+        let rawX = -dispX * w * Self.displacementGain * Self.yawGain
+        let rawY = -dispY * h * Self.displacementGain * Self.pitchGain
         return (
-            x: max(-marginX, min(marginX, rawX)),
-            y: max(-marginY, min(marginY, rawY))
+            x: Self.damp(rawX, margin: marginX),
+            y: Self.damp(rawY, margin: marginY)
         )
+    }
+
+    /// Cosine ease-out of `value` as it approaches ±`margin`. Keeps full value
+    /// below `dampStart`·margin, then smoothly rolls the gain to 0 at the edge.
+    private static func damp(_ value: Double, margin: Double) -> Double {
+        guard margin > 0 else { return 0 }
+        let rho = abs(value) / margin
+        let g: Double
+        if rho < dampStart {
+            g = 1
+        } else if rho < 1 {
+            g = 0.5 * (1 + cos(Double.pi * (rho - dampStart) / (1 - dampStart)))
+        } else {
+            g = 0
+        }
+        // Applying g to value alone would let a very large raw value past 1.0
+        // still exceed the margin; cap the eased result at the margin too.
+        let eased = value * g
+        return max(-margin, min(margin, eased))
     }
 }
 

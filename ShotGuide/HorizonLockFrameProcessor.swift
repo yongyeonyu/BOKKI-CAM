@@ -76,6 +76,19 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let mode: HorizonLockMode
+    /// Whether the gyro translation (shake) stabilizer contributes an offset.
+    /// Independent of `mode` (roll): roll and translation are separate features,
+    /// so the frame can carry roll-only, translation-only, both, or neither.
+    private let translationEnabled: Bool
+    /// Whether roll levelling is baked into the frame. Independent of
+    /// translation, and can be false while `mode` is a lock mode (translation
+    /// uses the mode's crop margin without applying roll).
+    private let rollEnabled: Bool
+    /// Crop scale (>= 1) the translation stabilizer needs for shift headroom,
+    /// derived from the selected shake strength (5% / 10% / 15%). Composed with
+    /// the roll crop (whichever is larger wins) so shake-only recording still
+    /// gets its own crop instead of borrowing the roll mode's wide margin.
+    private let shakeCropScale: Double
     private let motionSource: HorizonLockMotionSource
     private let timeline = HorizonLockMotionTimeline()
     private let context: CIContext
@@ -130,9 +143,18 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
         captureClock: CMClock? = nil,
         metalRendererEnabled: Bool? = nil,
-        responsiveness: HorizonLockResponsiveness = .medium
+        responsiveness: HorizonLockResponsiveness = .medium,
+        translationEnabled: Bool = true,
+        rollEnabled: Bool? = nil,
+        shakeCropScale: Double = 1.0
     ) {
         self.mode = mode
+        self.translationEnabled = translationEnabled
+        self.shakeCropScale = max(1.0, shakeCropScale.isFinite ? shakeCropScale : 1.0)
+        // Roll correction defaults to whether the mode enables it, but callers
+        // can force it off (roll-disabled, translation-only) while still using
+        // a lock360 mode to obtain the crop margin the translation needs.
+        self.rollEnabled = rollEnabled ?? mode.isEnabled
         stabilizer.apply(responsiveness)
         // Use prefetched source if available, otherwise create a new one
         if let source = motionSource {
@@ -170,6 +192,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     var isAvailable: Bool { motionSource.isAvailable }
 
     var modeValue: HorizonLockMode { mode }
+    var rollEnabledValue: Bool { rollEnabled }
+    var translationEnabledValue: Bool { translationEnabled }
+    var shakeCropScaleValue: Double { shakeCropScale }
 
     var isRunning: Bool {
         lock.withLock { started }
@@ -485,7 +510,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         } else {
             mapping = orientation
         }
-        let rawTransform: HorizonLockTransform
+        var rawTransform: HorizonLockTransform
         if let heldRotationDegrees, let heldCropScale {
             pipeline.passthrough += 1
             rawTransform = HorizonLockTransform(
@@ -508,15 +533,35 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
         }
         lock.unlock()
-        // Gyro translation stabilization, composed with the roll correction.
+        // When translation stabilization is on, ensure the crop is at least the
+        // shake strength's crop (5% / 10% / 15%). If roll is also on and needs a
+        // larger crop, the larger one wins — one composed crop serves both.
+        if translationEnabled, shakeCropScale > rawTransform.cropScale {
+            rawTransform = HorizonLockTransform(
+                presentationTimestamp: rawTransform.presentationTimestamp,
+                hostTimestamp: rawTransform.hostTimestamp,
+                rotationDegrees: rawTransform.rotationDegrees,
+                cropScale: shakeCropScale,
+                sourceWidth: rawTransform.sourceWidth,
+                sourceHeight: rawTransform.sourceHeight
+            )
+        }
         // Uses the newest motion sample's rotation rate; the stabilizer
         // high-passes it so panning is preserved and only shake is cancelled,
         // clamped to the crop margin.
         let stabOffset = lock.withLock { () -> (x: Double, y: Double) in
+            guard translationEnabled else {
+                lastRotationRateAvailable = false
+                lastStabOffsetX = 0
+                lastStabOffsetY = 0
+                return (0, 0)
+            }
             let rate = latestMotionSample?.rotationRate
-            lastRotationRateAvailable = rate != nil
+            let accel = latestMotionSample?.userAcceleration
+            lastRotationRateAvailable = accel != nil
             let off = stabilizer.offset(
                 timestamp: frameHostTimestamp,
+                userAcceleration: accel,
                 rotationRate: rate,
                 sourceWidth: rawTransform.sourceWidth,
                 sourceHeight: rawTransform.sourceHeight,
@@ -536,7 +581,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let transform = HorizonLockTransform(
             presentationTimestamp: presentationTimestamp,
             hostTimestamp: rawTransform.hostTimestamp,
-            rotationDegrees: -rawTransform.rotationDegrees,
+            rotationDegrees: rollEnabled ? -rawTransform.rotationDegrees : 0,
             translationX: stabOffset.x,
             translationY: stabOffset.y,
             cropScale: rawTransform.cropScale,

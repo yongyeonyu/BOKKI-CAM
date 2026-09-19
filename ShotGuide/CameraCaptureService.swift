@@ -1835,7 +1835,12 @@ actor CameraCaptureService {
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
-        let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
+        // Enter the Horizon Lock recording path whenever the frame pipeline is
+        // active — roll OR shake stabilization. Gating on horizonLockMode alone
+        // sent a shake-only recording down the plain path while the processor
+        // was still crop/rendering frames, so the codec check failed with
+        // "Enhanced microphone video codec". Match the pipeline gate exactly.
+        let horizon = requested.mode == .video && requested.horizonPipelineEnabled
         if horizon {
             try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
@@ -4732,8 +4737,21 @@ actor CameraCaptureService {
     private func configureHorizonLockProcessor(
         for settings: ShotGuideCaptureSettings
     ) throws {
-        let mode = settings.mode == .video ? settings.horizonLockMode : .off
-        guard mode != .off else {
+        // Roll and shake stabilization are independent features that share the
+        // per-frame crop/render pipeline. The processor runs whenever EITHER is
+        // on; `mode` is forced to a lock mode (for the crop margin) whenever the
+        // pipeline runs, while roll/translation are applied per their own flags.
+        let rollOn = settings.mode == .video && settings.horizonLockMode.isEnabled
+        let shakeOn = settings.mode == .video && settings.shakeStabilizationEnabled
+        let pipelineOn = rollOn || shakeOn
+        // Roll supplies its own crop via its lock mode; shake supplies its own
+        // crop via `shakeCropScale` (5% / 10% / 15%). When only shake is on the
+        // mode is `.off` (no roll crop) and the shake crop is the only one —
+        // matching the user-selected strength instead of borrowing lock360's
+        // wide 30-degree margin.
+        let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off
+        let shakeCropScale = shakeOn ? settings.shakeStabilizationStrength.cropScale : 1.0
+        guard pipelineOn else {
             horizonLockProcessor?.setReadinessObserver(nil)
             horizonLockProcessor?.stop()
             horizonLockProcessor = nil
@@ -4745,7 +4763,9 @@ actor CameraCaptureService {
             return
         }
         let processor: HorizonLockFrameProcessor
-        if let existing = horizonLockProcessor, existing.modeValue == mode {
+        if let existing = horizonLockProcessor, existing.modeValue == mode,
+           existing.rollEnabledValue == rollOn, existing.translationEnabledValue == shakeOn,
+           abs(existing.shakeCropScaleValue - shakeCropScale) < 0.0001 {
             processor = existing
             if !existing.isRunning {
                 existing.setOrientation(
@@ -4759,7 +4779,10 @@ actor CameraCaptureService {
             let created = HorizonLockFrameProcessor(
                 mode: mode,
                 captureClock: session.synchronizationClock,
-                responsiveness: settings.horizonLockResponsiveness
+                responsiveness: settings.horizonLockResponsiveness,
+                translationEnabled: shakeOn,
+                rollEnabled: rollOn,
+                shakeCropScale: shakeCropScale
             )
             created.setOrientation(
                 baseRotationDegrees: 90 - Double(videoRotationAngle),
