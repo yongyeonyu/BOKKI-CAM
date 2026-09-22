@@ -4,6 +4,14 @@ Completed verification logs were cleared on 2026-09-19. Record NEW on-device
 test evidence here (build number, device, what was checked, pass/fail). Current
 implementation state and the pending on-device checklist live in `temp.md`.
 
+## GLDRAT922A — Golden Ratio composition guide (2026-09-22)
+
+- Replaced the built-in Golden Ratio preset's four straight ratio lines with a runtime-generated Golden Ratio Card construction: nine successive golden-square dividers and 144 quarter-circle samples form a 153-segment Fibonacci spiral. The outer card border is omitted and no external SVG or raster asset is bundled. Portrait projection rotates the canonical landscape guide by 90 degrees; other presets and persisted `goldenRatio` raw values are unchanged.
+- Renamed the menu item to `Golden ratio guide` / `황금비율 구도` and uses a solid one-point white guide style. The shared `CameraGridPreset.segments(in:)` path feeds SwiftUI and UIKit preview renderers, so single, MultiPhoto, Dual Aspect, and MultiCam use the same geometry; circular PiP retains its existing center-cross reduction.
+- `swiftc -frontend -parse` and `git diff --check` passed. The focused `CameraUIContractTests/testGridPresetProjectsIntoVisibleBounds` test passed 1/1 and covers 153 segments, portrait/landscape bounds, and default stroke style. `swift build --package-path ShotGuideCameraKit --target CameraUI` exited 0, and the signed iOS arm64 Debug build ended with exact `** BUILD SUCCEEDED **`; strict code-sign verification passed.
+- Installed and launched ShotGuide 1.0.0 (90920) on the connected iPhone 18 Pro Max (`iPhone19,7`), iOS 27.2. Launch arguments selected Video and `camera.gridPreset=goldenRatio`. The clean portrait screenshot visibly shows the square subdivision and continuous spiral over a live camera image without leaving the preview bounds. Screenshot SHA-256: `f2e50460cc24744703d55b1460f268696466d3b6dd2f0b3ab8df654a50426a56`.
+- The app was gracefully terminated after capture; final CoreDevice process inventory contained zero ShotGuide matches. Evidence: `build/validation/GLDRAT922A/validation-summary.md`, `golden-ratio-focused-test.log`, `camera-ui-build.log`, `ios-device-signed-build.log`, `install.json`, `launch-clean.json`, `iphone18-golden-ratio-clean.png`, and `processes-after-terminate.json`.
+
 ## GIT18D922A — main push and iPhone 18 install (2026-09-22)
 
 - Preserved and committed the existing 193-file integration as `c80079f26d5344d7334c0154e3b30d9f9c311301`, fast-forwarded local `main`, merged the concurrent remote `main` commit without changing the integrated tree, and pushed merge commit `dcde4fca61c148118be8440944f41dc2cab3770c`.

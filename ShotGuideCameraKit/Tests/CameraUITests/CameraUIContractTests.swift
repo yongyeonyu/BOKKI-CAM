@@ -104,6 +104,30 @@ final class CameraUIContractTests: XCTestCase {
         let square = CameraGridPreset.square.segments(in: CGSize(width: 300, height: 600))
         XCTAssertEqual(square.first?.0, CGPoint(x: 0, y: 150))
         XCTAssertEqual(square.first?.1, CGPoint(x: 300, y: 150))
+
+        let landscapeSize = CGSize(width: 1_600, height: 900)
+        let landscapeGoldenRatio = CameraGridPreset.goldenRatio.segments(in: landscapeSize)
+        XCTAssertEqual(landscapeGoldenRatio.count, 153)
+        XCTAssertTrue(landscapeGoldenRatio.allSatisfy {
+            [$0.0, $0.1].allSatisfy { point in
+                point.x >= 0 && point.x <= landscapeSize.width
+                    && point.y >= 0 && point.y <= landscapeSize.height
+            }
+        })
+
+        let portraitSize = CGSize(width: 900, height: 1_600)
+        let portraitGoldenRatio = CameraGridPreset.goldenRatio.segments(in: portraitSize)
+        XCTAssertEqual(portraitGoldenRatio.count, landscapeGoldenRatio.count)
+        XCTAssertTrue(portraitGoldenRatio.allSatisfy {
+            [$0.0, $0.1].allSatisfy { point in
+                point.x >= 0 && point.x <= portraitSize.width
+                    && point.y >= 0 && point.y <= portraitSize.height
+            }
+        })
+        XCTAssertEqual(
+            CameraGridLayer(preset: .goldenRatio).strokeStyle,
+            .goldenRatioGuide
+        )
     }
 
     func testGridSelectionMigrationPreservesAdditiveSelection() {

@@ -158,7 +158,7 @@
     ,"camera.grid.fourByFour" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "4×4" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "4×4" } } } }
     ,"camera.grid.centerCross" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Center cross" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "중앙 십자" } } } }
     ,"camera.grid.square" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Square center" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "정사각 중심" } } } }
-    ,"camera.grid.goldenRatio" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Golden ratio" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "황금비" } } } }
+    ,"camera.grid.goldenRatio" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Golden ratio guide" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "황금비율 구도" } } } }
     ,"camera.multiPhoto.layout.hero" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Main view and three cameras" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "메인과 3개 카메라" } } } }
     ,"camera.multiPhoto.layout.vertical" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Vertical filmstrip" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "세로 필름스트립" } } } }
     ,"camera.multiPhoto.layout.horizontal" : { "localizations" : { "en" : { "stringUnit" : { "state" : "translated", "value" : "Horizontal filmstrip" } }, "ko" : { "stringUnit" : { "state" : "translated", "value" : "가로 필름스트립" } } } }

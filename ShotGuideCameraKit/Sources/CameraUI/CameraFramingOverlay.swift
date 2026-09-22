@@ -161,7 +161,15 @@ public struct CameraFramingOverlay: View {
                 path.addLine(to: CGPoint(x: rect.minX + end.x, y: rect.minY + end.y))
             }
         }
-        .stroke(.white.opacity(0.62), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+        .stroke(
+            .white.opacity(0.62),
+            style: StrokeStyle(
+                lineWidth: 1,
+                lineCap: .round,
+                lineJoin: .round,
+                dash: gridPreset == .goldenRatio ? [] : [5, 5]
+            )
+        )
     }
 
     private func composedGridLayers(in rect: CGRect) -> some View {
@@ -172,14 +180,27 @@ public struct CameraFramingOverlay: View {
                     path.move(to: CGPoint(x: rect.minX + start.x, y: rect.minY + start.y))
                     path.addLine(to: CGPoint(x: rect.minX + end.x, y: rect.minY + end.y))
                 }
+                let layerStyle = goldenRatioStrokeStyle(for: layer)
                 context.stroke(
                     path,
-                    with: .color(layer.strokeStyle.color.swiftUIColor),
-                    style: strokeStyle(layer.strokeStyle, fallbackLineWidth: 1)
+                    with: .color(layerStyle.color.swiftUIColor),
+                    style: strokeStyle(layerStyle, fallbackLineWidth: 1)
                 )
             }
         }
         .mask(Rectangle().path(in: rect))
+    }
+
+    private func goldenRatioStrokeStyle(for layer: CameraGridLayer) -> CameraOverlayStrokeStyle {
+        guard case .preset(.goldenRatio) = layer.kind,
+              layer.strokeStyle == .defaultGrid else {
+            return layer.strokeStyle
+        }
+        return CameraOverlayStrokeStyle(
+            color: .gridWhite,
+            lineWidth: layer.strokeStyle.lineWidth,
+            dash: []
+        )
     }
 
     private func vectorOverlay(

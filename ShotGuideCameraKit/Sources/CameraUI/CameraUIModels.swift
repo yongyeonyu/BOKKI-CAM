@@ -61,6 +61,12 @@ public struct CameraOverlayStrokeStyle: Codable, Equatable, Sendable {
         dash: [5, 5]
     )
 
+    public static let goldenRatioGuide = CameraOverlayStrokeStyle(
+        color: .gridWhite,
+        lineWidth: 1,
+        dash: []
+    )
+
     public static let defaultPath = CameraOverlayStrokeStyle(
         color: .pathYellow
     )
@@ -120,12 +126,14 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
                 (CGPoint(x: 0, y: 1), CGPoint(x: 0, y: 0))
             ]
         case .goldenRatio:
-            let phi = 0.6180339887
-            return lineSegments(fractions: [1 - phi, phi])
+            return goldenRatioGuideSegments(in: CGSize(width: 1, height: 1))
         }
     }
 
     public func segments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        if self == .goldenRatio {
+            return goldenRatioGuideSegments(in: size)
+        }
         guard self != .square else {
             let side = min(size.width, size.height)
             let origin = CGPoint(
@@ -145,6 +153,146 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
                 CGPoint(x: end.x * size.width, y: end.y * size.height)
             )
         }
+    }
+
+    /// Builds the familiar Golden Ratio Card without bundling an image asset.
+    /// Repeatedly removing a square from a golden rectangle creates the divider
+    /// lines; quarter-circle samples inside those squares form one continuous
+    /// Fibonacci spiral. The outer card border is deliberately omitted.
+    private func goldenRatioGuideSegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+
+        let phi = CGFloat((1 + sqrt(5.0)) / 2)
+        let isLandscape = size.width >= size.height
+        func project(_ point: CGPoint) -> CGPoint {
+            let normalizedX = point.x / phi
+            if isLandscape {
+                return CGPoint(
+                    x: normalizedX * size.width,
+                    y: point.y * size.height
+                )
+            }
+            return CGPoint(
+                x: (1 - point.y) * size.width,
+                y: normalizedX * size.height
+            )
+        }
+
+        var remaining = CGRect(x: 0, y: 0, width: phi, height: 1)
+        var result: [(CGPoint, CGPoint)] = []
+        let arcSegmentCount = 16
+
+        for iteration in 0..<9 {
+            let direction = iteration % 4
+            let square: CGRect
+            let divider: (CGPoint, CGPoint)
+
+            switch direction {
+            case 0:
+                let side = remaining.height
+                square = CGRect(x: remaining.minX, y: remaining.minY, width: side, height: side)
+                divider = (
+                    CGPoint(x: square.maxX, y: remaining.minY),
+                    CGPoint(x: square.maxX, y: remaining.maxY)
+                )
+                remaining = CGRect(
+                    x: square.maxX,
+                    y: remaining.minY,
+                    width: remaining.width - side,
+                    height: remaining.height
+                )
+            case 1:
+                let side = remaining.width
+                square = CGRect(x: remaining.minX, y: remaining.minY, width: side, height: side)
+                divider = (
+                    CGPoint(x: remaining.minX, y: square.maxY),
+                    CGPoint(x: remaining.maxX, y: square.maxY)
+                )
+                remaining = CGRect(
+                    x: remaining.minX,
+                    y: square.maxY,
+                    width: remaining.width,
+                    height: remaining.height - side
+                )
+            case 2:
+                let side = remaining.height
+                square = CGRect(
+                    x: remaining.maxX - side,
+                    y: remaining.minY,
+                    width: side,
+                    height: side
+                )
+                divider = (
+                    CGPoint(x: square.minX, y: remaining.minY),
+                    CGPoint(x: square.minX, y: remaining.maxY)
+                )
+                remaining = CGRect(
+                    x: remaining.minX,
+                    y: remaining.minY,
+                    width: remaining.width - side,
+                    height: remaining.height
+                )
+            default:
+                let side = remaining.width
+                square = CGRect(
+                    x: remaining.minX,
+                    y: remaining.maxY - side,
+                    width: side,
+                    height: side
+                )
+                divider = (
+                    CGPoint(x: remaining.minX, y: square.minY),
+                    CGPoint(x: remaining.maxX, y: square.minY)
+                )
+                remaining = CGRect(
+                    x: remaining.minX,
+                    y: remaining.minY,
+                    width: remaining.width,
+                    height: remaining.height - side
+                )
+            }
+
+            result.append((project(divider.0), project(divider.1)))
+
+            let center: CGPoint
+            let startAngle: CGFloat
+            let endAngle: CGFloat
+            switch direction {
+            case 0:
+                center = CGPoint(x: square.minX, y: square.minY)
+                startAngle = .pi / 2
+                endAngle = 0
+            case 1:
+                center = CGPoint(x: square.maxX, y: square.minY)
+                startAngle = .pi
+                endAngle = .pi / 2
+            case 2:
+                center = CGPoint(x: square.maxX, y: square.maxY)
+                startAngle = -.pi / 2
+                endAngle = -.pi
+            default:
+                center = CGPoint(x: square.minX, y: square.maxY)
+                startAngle = 0
+                endAngle = -.pi / 2
+            }
+
+            var previous = CGPoint(
+                x: center.x + square.width * cos(startAngle),
+                y: center.y + square.width * sin(startAngle)
+            )
+            for step in 1...arcSegmentCount {
+                let progress = CGFloat(step) / CGFloat(arcSegmentCount)
+                let angle = startAngle + (endAngle - startAngle) * progress
+                let next = CGPoint(
+                    x: center.x + square.width * cos(angle),
+                    y: center.y + square.width * sin(angle)
+                )
+                result.append((project(previous), project(next)))
+                previous = next
+            }
+        }
+
+        return result
     }
 
     private func lineSegments(fractions: [CGFloat]) -> [(CGPoint, CGPoint)] {
@@ -265,7 +413,9 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
         self.init(
             id: id,
             kind: .preset(preset),
-            strokeStyle: strokeStyle,
+            strokeStyle: preset == .goldenRatio && strokeStyle == .defaultGrid
+                ? .goldenRatioGuide
+                : strokeStyle,
             isVisible: isVisible
         )
     }

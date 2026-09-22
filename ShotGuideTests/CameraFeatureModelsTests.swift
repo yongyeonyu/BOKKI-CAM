@@ -1028,7 +1028,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraGridPreset.thirds.normalizedSegments.count, 4)
         XCTAssertEqual(CameraGridPreset.fourByFour.normalizedSegments.count, 6)
         XCTAssertEqual(CameraGridPreset.centerCross.normalizedSegments.count, 2)
-        XCTAssertEqual(CameraGridPreset.goldenRatio.normalizedSegments.count, 4)
+        XCTAssertEqual(CameraGridPreset.goldenRatio.normalizedSegments.count, 153)
         XCTAssertEqual(CameraGridPreset.square.segments(in: CGSize(width: 400, height: 200)).count, 4)
         XCTAssertEqual(
             CameraGridPreset.square.segments(in: CGSize(width: 400, height: 200)).first?.0,
