@@ -48,20 +48,16 @@
             default = "YES">
          </TestPlanReference>
          <TestPlanReference
-            reference = "container:ShotGuideUITests/ShotGuideUITestsSoak.xctestplan"
-            default = "NO">
+            reference = "container:ShotGuideUITests/ShotGuideUITestsSoak.xctestplan">
          </TestPlanReference>
          <TestPlanReference
-            reference = "container:ShotGuideUITests/ShotGuideUITestsWorstCase.xctestplan"
-            default = "NO">
+            reference = "container:ShotGuideUITests/ShotGuideUITestsWorstCase.xctestplan">
          </TestPlanReference>
          <TestPlanReference
-            reference = "container:ShotGuideUITests/ShotGuideUITestsMultiPhoto.xctestplan"
-            default = "NO">
+            reference = "container:ShotGuideUITests/ShotGuideUITestsMultiPhoto.xctestplan">
          </TestPlanReference>
          <TestPlanReference
-            reference = "container:ShotGuideUITests/ShotGuideUITestsCameraCapability.xctestplan"
-            default = "NO">
+            reference = "container:ShotGuideUITests/ShotGuideUITestsCameraCapability.xctestplan">
          </TestPlanReference>
       </TestPlans>
    </TestAction>
@@ -83,6 +79,11 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
    </ProfileAction>
-   <AnalyzeAction buildConfiguration = "Debug" />
-   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES" />
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
 </Scheme>

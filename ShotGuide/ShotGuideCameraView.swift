@@ -1,14 +1,20 @@
 import AVFoundation
 import AVKit
+import enum CameraCore.HorizonLeveling
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
 import enum CameraCore.MultiCameraRole
+import enum CameraCore.HorizonLockMode
 import struct CameraCore.OverlayNormalizedPoint
 import struct CameraCore.OverlayVectorColor
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
 import CameraOverlayKit
+import CameraModesKit
+import MultiCameraModes
+import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
+import PanoramaModeKit
 import CameraUI
 import CoreImage
 import CoreLocation
@@ -77,7 +83,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
-    @State private var multiPhotoRoleOrder = CameraCaptureController.multiPhotoProductionRoles
+    @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
     @State private var presentedSensorMenuID: String?
     @State private var sensorMenuPages: [String: SensorPreviewMenuPage] = [:]
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
@@ -403,6 +409,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     } else if camera.activeCaptureGraph == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
+                            captureSessionCoordinator: camera.captureSessionCoordinator,
+                            captureGeneration: camera.dualPreviewCaptureGeneration,
                             allowsCustomization: camera.settings.mode != .creator,
                             fillsPreviewBounds: camera.settings.mode == .creator,
                             graphGeneration: camera.dualPreviewGeneration,
@@ -984,12 +992,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private func singleCameraPreview() -> some View {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
+            let routeDecision = singleCameraPreviewRouteDecision
             ZStack {
-                if camera.activePreviewLUT != nil
-                    || camera.activeRegionalLUT != nil
-                    || (camera.settings.mode == .video && camera.settings.horizonLockMode.isEnabled)
-                    || (camera.settings.mode.isPhotoMode && camera.settings.horizonLockMode.isEnabled)
-                    || (camera.settings.mode == .portrait && camera.settings.portraitLightingEffect != .natural && camera.settings.portraitLightingIntensity > 0) {
+                if routeDecision.route == .processedFrames {
                     LUTCameraPreview(
                         sensorDriver: camera.sensorDriver,
                         item: camera.activePreviewLUT,
@@ -1020,7 +1025,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     )
                 }
             }
-            // PHZLOCK919E preview: in a photo mode with Horizon Lock on, level
+            // PHZLOCK91E preview: in a photo mode with Horizon Lock on, level
             // the LIVE preview by the same shutter-time roll convention used for
             // the saved still, so what you see matches what you get. Applied as
             // a view transform (rotate about centre + crop-scale to hide the
@@ -1036,6 +1041,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 )
             )
             .frame(width: viewport.width, height: viewport.height)
+            .onAppear {
+                recordSingleCameraPreviewRoute(routeDecision)
+            }
+            .onChange(of: routeDecision) { _, decision in
+                recordSingleCameraPreviewRoute(decision)
+            }
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture { location in
@@ -1065,6 +1076,29 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             .position(x: viewport.midX, y: viewport.midY)
         }
+    }
+
+    private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
+        SingleCameraPreviewRoutePolicy.resolve(
+            mode: camera.settings.mode,
+            hasPreviewLUT: camera.activePreviewLUT != nil,
+            hasRegionalLUT: camera.activeRegionalLUT != nil,
+            horizonLockEnabled: camera.settings.horizonLockMode.isEnabled,
+            portraitLightingEnabled: camera.settings.mode == .portrait
+                && camera.settings.portraitLightingEffect != .natural
+                && camera.settings.portraitLightingIntensity > 0
+        )
+    }
+
+    private func recordSingleCameraPreviewRoute(_ decision: SingleCameraPreviewRouteDecision) {
+        CameraDiagnostics.shared.record("single_preview_route_decision", fields: [
+            "route": decision.route.rawValue,
+            "mode": camera.settings.mode.rawValue,
+            "has_preview_lut": String(decision.hasPreviewLUT),
+            "has_regional_lut": String(decision.hasRegionalLUT),
+            "horizon_lock_enabled": String(decision.horizonLockEnabled),
+            "portrait_lighting_enabled": String(decision.portraitLightingEnabled)
+        ])
     }
 
     private func singlePreviewViewport(in size: CGSize) -> CGRect {
@@ -4635,7 +4669,7 @@ private struct CameraLevelFramingOverlay: View {
     }
 }
 
-/// PHZLOCK919E: 3-stage level indicator colour.
+/// PHZLOCK91E: 3-stage level indicator colour.
 /// off = yellow (tilted), aligned = green (≤2°), precise = blue (≤0.5°).
 private func levelAlignmentColor(_ alignment: CameraLevelMonitor.LevelAlignment) -> Color {
     switch alignment {
@@ -5193,7 +5227,7 @@ private struct RideSpeedometerHUD: View {
     }
 }
 
-/// PHZLOCK919E preview: levels the photo-mode preview live by the device roll,
+/// PHZLOCK91E preview: levels the photo-mode preview live by the device roll,
 /// matching the saved still. Rotates the preview about its centre by the same
 /// roll and scales up by the 30°-budget crop factor so the rotation never
 /// exposes an empty corner inside the clipped viewport.
@@ -5216,7 +5250,7 @@ private struct PhotoHorizonPreviewLevel: ViewModifier {
         let greenBand = 2.0 * .pi / 180
         let excess = max(0, min(abs(roll), maxRad) - greenBand)
         let cropScale = active
-            ? CGFloat(HorizonLockGeometry.boundingScale(
+            ? CGFloat(HorizonLeveling.boundingScale(
                 width: Double(max(1, viewport.width)),
                 height: Double(max(1, viewport.height)),
                 radians: excess

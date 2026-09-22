@@ -32,6 +32,10 @@
           {
             "key": "SHOTGUIDE_RUN_PERFORMANCE_FIVE",
             "value": "1"
+          },
+          {
+            "key": "SHOTGUIDE_RUN_HORIZON_LANDSCAPE",
+            "value": "1"
           }
         ]
       }
@@ -58,6 +62,7 @@
         "ShotGuideUITests/testDualFormatSummaryUsesPerCameraValues",
         "ShotGuideUITests/testDualRecordingKeepsWaveformsLiveThroughFileFinalization",
         "ShotGuideUITests/testLUTSelectionKeepsSingleCameraOrientationOnRealDevice",
+        "ShotGuideUITests/testHZICN9221ALandscapeHorizonLockRecordsOnRealDevice",
         "ShotGuideUITests/testModeDragStartsFromLeftCaptureAndRightOnRealDevice",
         "ShotGuideUITests/testPHOTOS907ADeniedLibraryOffersSettingsRecovery",
         "ShotGuideUITests/testPHLUT9071APhotoLUTKeepsZoomAndModeControlsAfterResume",

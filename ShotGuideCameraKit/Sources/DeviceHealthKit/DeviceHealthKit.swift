@@ -53,6 +53,160 @@ public enum DeviceResourceFeature: String, Codable, CaseIterable, Sendable {
     case lutProcessing
 }
 
+/// Runtime camera facts used to present the resource status without coupling
+/// the status model to a capture framework or an app-owned diagnostics type.
+public struct CameraResourceHealthSnapshot: Equatable, Sendable {
+    public let thermalState: String
+    public let memoryPressure: String
+    public let cameraHardwareCost: Double?
+    public let cameraSystemPressureCost: Double?
+    public let droppedFrameCount: UInt64
+    public let writerBackPressureCount: UInt64
+
+    public init(
+        thermalState: String,
+        memoryPressure: String,
+        cameraHardwareCost: Double? = nil,
+        cameraSystemPressureCost: Double? = nil,
+        droppedFrameCount: UInt64 = 0,
+        writerBackPressureCount: UInt64 = 0
+    ) {
+        self.thermalState = thermalState
+        self.memoryPressure = memoryPressure
+        self.cameraHardwareCost = cameraHardwareCost
+        self.cameraSystemPressureCost = cameraSystemPressureCost
+        self.droppedFrameCount = droppedFrameCount
+        self.writerBackPressureCount = writerBackPressureCount
+    }
+}
+
+public struct CameraResourceHealthPlan: Equatable, Sendable {
+    public let tier: DeviceResourceAllocationTier
+
+    public init(tier: DeviceResourceAllocationTier) {
+        self.tier = tier
+    }
+}
+
+public enum CameraResourceHealthLevel: String, CaseIterable, Sendable {
+    case stable
+    case attention
+    case highLoad
+    case limiting
+    case critical
+
+    public var title: String {
+        switch self {
+        case .stable: "Ready"
+        case .attention: "Attention"
+        case .highLoad: "High load"
+        case .limiting: "Limited"
+        case .critical: "Critical"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .stable: "checkmark.circle.fill"
+        case .attention: "gauge.with.dots.needle.33percent"
+        case .highLoad: "gauge.with.dots.needle.67percent"
+        case .limiting: "arrow.down.right.circle.fill"
+        case .critical: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+public struct CameraResourceHealth: Equatable, Sendable {
+    private static let nearThermalLimitCameraCost = 0.90
+
+    public let level: CameraResourceHealthLevel
+    public let thermalState: String
+    public let memoryPressure: String
+    public let tier: String
+    public let droppedFrameCount: UInt64
+    public let writerBackPressureCount: UInt64
+
+    public static let unavailable = CameraResourceHealth(
+        level: .attention,
+        thermalState: "unknown",
+        memoryPressure: "unknown",
+        tier: "unknown",
+        droppedFrameCount: 0,
+        writerBackPressureCount: 0
+    )
+
+    public init(
+        level: CameraResourceHealthLevel,
+        thermalState: String,
+        memoryPressure: String,
+        tier: String,
+        droppedFrameCount: UInt64,
+        writerBackPressureCount: UInt64
+    ) {
+        self.level = level
+        self.thermalState = thermalState
+        self.memoryPressure = memoryPressure
+        self.tier = tier
+        self.droppedFrameCount = droppedFrameCount
+        self.writerBackPressureCount = writerBackPressureCount
+    }
+
+    public static func evaluate(
+        snapshot: CameraResourceHealthSnapshot?,
+        plan: CameraResourceHealthPlan?,
+        thermalStateOverride: String? = nil
+    ) -> Self {
+        guard let snapshot else { return .unavailable }
+        let thermal = (thermalStateOverride ?? snapshot.thermalState).lowercased()
+        let memory = snapshot.memoryPressure.lowercased()
+        let cameraLoadNearThermalLimit = [
+            snapshot.cameraHardwareCost,
+            snapshot.cameraSystemPressureCost
+        ].contains { cost in
+            guard let cost else { return false }
+            return cost.isFinite && cost >= Self.nearThermalLimitCameraCost
+        }
+        let level: CameraResourceHealthLevel
+        if thermal == "critical" || memory == "critical" {
+            level = .critical
+        } else if thermal == "serious" || memory == "warning" || plan?.tier == .survival {
+            level = .limiting
+        } else if snapshot.droppedFrameCount > 0 || snapshot.writerBackPressureCount > 0 {
+            level = .highLoad
+        } else if thermal == "fair" || cameraLoadNearThermalLimit {
+            level = .attention
+        } else {
+            level = .stable
+        }
+        return Self(
+            level: level,
+            thermalState: thermal,
+            memoryPressure: snapshot.memoryPressure,
+            tier: plan?.tier.rawValue ?? "unknown",
+            droppedFrameCount: snapshot.droppedFrameCount,
+            writerBackPressureCount: snapshot.writerBackPressureCount
+        )
+    }
+
+    public var shouldPresentWarning: Bool {
+        thermalState == "critical" || memoryPressure.lowercased() == "critical"
+    }
+
+    public var statusTitle: String {
+        if thermalState == "unknown", level != .critical { return "Checking" }
+        return level.title
+    }
+
+    public var statusSymbolName: String {
+        if thermalState == "unknown", level != .critical { return "questionmark.circle.fill" }
+        return level.symbolName
+    }
+
+    public var accessibilityValue: String {
+        "Status \(statusTitle), temperature \(thermalState), memory \(memoryPressure), resources \(tier)"
+    }
+}
+
 /// Immutable runtime facts consumed by the device policy. The package never
 /// owns or changes a capture session.
 public struct ResourceSnapshot: Codable, Equatable, Sendable {

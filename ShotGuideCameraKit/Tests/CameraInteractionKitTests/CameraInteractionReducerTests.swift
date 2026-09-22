@@ -308,4 +308,59 @@ final class CameraInteractionReducerTests: XCTestCase {
         XCTAssertEqual(operations.first?.expectedStartupGeneration, 41)
         XCTAssertEqual(operations.last?.expectedStartupGeneration, 140)
     }
+
+    func testModeChangeDecisionDefersBeforeSameModeNoOp() {
+        XCTAssertEqual(
+            resolveModeChange(requested: .photo, busy: true),
+            .deferUntilIdle
+        )
+        XCTAssertEqual(
+            resolveModeChange(requested: .video, transitioning: true),
+            .deferUntilIdle
+        )
+    }
+
+    func testModeChangeDecisionRejectsRecordingPanoramaAndUnavailableRequests() {
+        XCTAssertEqual(
+            resolveModeChange(requested: .video, busy: true, recording: true),
+            .reject
+        )
+        XCTAssertEqual(
+            resolveModeChange(requested: .video, busy: true, panoramaCapturing: true),
+            .reject
+        )
+        XCTAssertEqual(
+            resolveModeChange(requested: .photo, available: false, busy: true),
+            .reject
+        )
+        XCTAssertEqual(
+            resolveModeChange(requested: .photo, available: false),
+            .reject
+        )
+    }
+
+    func testModeChangeDecisionOnlyChangesAnAvailableIdleDifferentMode() {
+        XCTAssertEqual(resolveModeChange(requested: .video), .change)
+        XCTAssertEqual(resolveModeChange(requested: .photo), .unchanged)
+    }
+
+    private func resolveModeChange(
+        requested: CameraMode,
+        current: CameraMode = .photo,
+        available: Bool = true,
+        busy: Bool = false,
+        transitioning: Bool = false,
+        recording: Bool = false,
+        panoramaCapturing: Bool = false
+    ) -> CameraModeChangeDecision {
+        CameraModeChangePolicy.decision(
+            requestedMode: requested,
+            currentMode: current,
+            isRequestedModeAvailable: available,
+            isBusy: busy,
+            isModeTransitioning: transitioning,
+            isRecording: recording,
+            isPanoramaCapturing: panoramaCapturing
+        )
+    }
 }

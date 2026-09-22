@@ -24,4 +24,80 @@ final class SensorEngineTests: XCTestCase {
         XCTAssertThrowsError(try planner.selectLens(id: nil, position: .front, from: lenses))
         XCTAssertThrowsError(try planner.selectLens(id: "missing", position: .back, from: lenses))
     }
+
+    func testHorizonLockGravityProjectionAndCardinalNormalization() {
+        XCTAssertNil(HorizonLockGravityRoll.rollRadians(gravityX: 0.01, gravityY: 0.01))
+        XCTAssertNil(HorizonLockGravityRoll.rollRadians(
+            gravityX: 0.01,
+            gravityY: 0.01,
+            outageSeconds: 0
+        ))
+        XCTAssertEqual(
+            HorizonLockSensorCardinalEstimator.cardinalDegrees(for: -.pi),
+            180
+        )
+    }
+
+    func testHorizonLockActivationKeepsPortraitAndLandscapeCardinalBases() {
+        for requested in [0.0, 90.0, -90.0] {
+            XCTAssertEqual(
+                HorizonLockFrameOrientation.latchedBaseRotationDegrees(
+                    requested: requested,
+                    current: 0,
+                    isRunning: false,
+                    usesOrientationReference: false
+                ),
+                requested
+            )
+        }
+    }
+
+    func testHorizonLockRunningFullTurnKeepsItsActivationBase() {
+        XCTAssertEqual(
+            HorizonLockFrameOrientation.latchedBaseRotationDegrees(
+                requested: 0,
+                current: 90,
+                isRunning: true,
+                usesOrientationReference: false
+            ),
+            90
+        )
+        XCTAssertEqual(
+            HorizonLockFrameOrientation.latchedBaseRotationDegrees(
+                requested: -90,
+                current: 0,
+                isRunning: true,
+                usesOrientationReference: true
+            ),
+            -90
+        )
+    }
+
+    func testHorizonLockGyroFreeRunIsBoundedUnlessExplicitlyUnbounded() {
+        var bounded = HorizonLockRollEstimator()
+        var unbounded = HorizonLockRollEstimator()
+        unbounded.unboundedGyroFreeRun = true
+
+        for index in 0...8 {
+            let timestamp = Double(index) * 0.125
+            let gravity = SIMD3<Double>(0, 0, -1)
+            let rate = SIMD3<Double>(0, 0, 1)
+            _ = bounded.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: gravity,
+                rotationRate: rate
+            )
+            _ = unbounded.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: gravity,
+                rotationRate: rate
+            )
+        }
+
+        XCTAssertEqual(bounded.rollRadians, 0.5, accuracy: 0.000_001)
+        XCTAssertEqual(bounded.lastGravityGate, .tooFlat)
+        XCTAssertEqual(unbounded.rollRadians, 1.0, accuracy: 0.000_001)
+    }
 }

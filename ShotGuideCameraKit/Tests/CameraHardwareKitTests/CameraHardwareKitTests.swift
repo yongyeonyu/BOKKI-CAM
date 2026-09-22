@@ -3,6 +3,28 @@ import XCTest
 @testable import CameraHardwareKit
 
 final class CameraHardwareKitTests: XCTestCase {
+    func testMultiCameraDeviceTypeOrderIsStable() {
+#if os(iOS) || os(tvOS) || os(visionOS) || targetEnvironment(macCatalyst)
+        XCTAssertEqual(
+            CameraHardwareDiscovery.multiCameraVideoDeviceTypes,
+            [
+                .builtInTrueDepthCamera,
+                .builtInWideAngleCamera,
+                .builtInUltraWideCamera,
+                .builtInTelephotoCamera,
+                .builtInDualCamera,
+                .builtInDualWideCamera,
+                .builtInTripleCamera
+            ]
+        )
+#else
+        XCTAssertEqual(
+            CameraHardwareDiscovery.multiCameraVideoDeviceTypes,
+            [.builtInWideAngleCamera]
+        )
+#endif
+    }
+
     func testAuthorizationMappingCoversPublicStates() {
         XCTAssertEqual(CameraHardwareDiscovery.authorizationState(.authorized), .authorized)
         XCTAssertEqual(CameraHardwareDiscovery.authorizationState(.notDetermined), .notDetermined)

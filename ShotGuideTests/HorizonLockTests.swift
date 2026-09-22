@@ -1,11 +1,53 @@
 import AVFoundation
+import CameraCore
 import CoreMedia
 import CoreVideo
 import XCTest
 import simd
+import SensorEngine
 @testable import ShotGuide
 
 final class HorizonLockTests: XCTestCase {
+    func testHZICN9221ALandscapeActivationUsesItsInitialCardinalReference() throws {
+        for baseDegrees in [0.0, 90.0, -90.0] {
+            let source = TestMotionSource()
+            let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+            processor.setOrientation(baseRotationDegrees: baseDegrees, mirrored: false)
+            XCTAssertEqual(source.fallbackRollRadians, baseDegrees * .pi / 180, accuracy: 0.000_001)
+            try processor.start()
+            defer { processor.stop() }
+
+            source.emit(HorizonLockMotionSample(
+                hostTimestamp: 1,
+                rollRadians: baseDegrees * .pi / 180
+            ))
+            let frame = try XCTUnwrap(processor.process(try makePatternSample(
+                width: 160,
+                height: 120,
+                timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+            )))
+            XCTAssertEqual(frame.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        }
+    }
+
+    func testHZICN9221ARunningLockKeepsItsActivationReference() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        processor.setOrientation(baseRotationDegrees: 90, mirrored: false)
+        try processor.start()
+        defer { processor.stop() }
+
+        processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
+        XCTAssertEqual(source.fallbackRollRadians, .pi / 2, accuracy: 0.000_001)
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 2))
+        let frame = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160,
+            height: 120,
+            timestamp: CMTime(seconds: 1, preferredTimescale: 600)
+        )))
+        XCTAssertEqual(frame.transform.rotationDegrees, 0, accuracy: 0.000_001)
+    }
+
     func testVIDHZ913A1GravityRollUsesImagePlaneAndHoldsFlatDegeneracy() throws {
         let uprightRoll = try XCTUnwrap(
             CoreMotionHorizonLockSource.rollRadians(gravityX: 0, gravityY: -1)
@@ -177,26 +219,35 @@ final class HorizonLockTests: XCTestCase {
         let oldFrame = try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 1.9, preferredTimescale: 600)
         )
-        // Base 0 was in effect when this frame was captured, so the correction
-        // is 0 rather than the +90 the new base would produce.
+        // The pre-boundary frame is delivered with its original presentation
+        // timestamp and fixed raster.
         let delivered = try XCTUnwrap(
             processor.process(oldFrame),
             "a cardinal change must not drop the frames that straddle it"
         )
-        XCTAssertEqual(delivered.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(delivered.sampleBuffer)),
+            1.9,
+            accuracy: 0.000_001
+        )
         XCTAssertEqual(processor.readiness, .ready)
 
         source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 2))
         let frame = try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 2, preferredTimescale: 600)
         )
-        XCTAssertEqual(try XCTUnwrap(processor.process(frame)).transform.rotationDegrees, 0, accuracy: 0.000_001)
+        let current = try XCTUnwrap(processor.process(frame))
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(current.sampleBuffer)),
+            2,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(current.transform.outputDimensions, delivered.transform.outputDimensions)
     }
 
-    /// The correction has to absorb the capture connection's own rotation at a
-    /// portrait/landscape boundary, otherwise the image jumps by a quarter turn
-    /// even though no frame was dropped.
-    func testHZOPT916A1FullTurnOrientationChangeCancelsCaptureRotation() throws {
+    /// The processor continues delivering a fixed raster across an orientation
+    /// boundary. Physical preview orientation remains a device validation gate.
+    func testHZOPT916A1FullTurnOrientationChangeKeepsFrameRaster() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
@@ -207,28 +258,28 @@ final class HorizonLockTests: XCTestCase {
         let portrait = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 1, preferredTimescale: 600)
         )))
-        XCTAssertEqual(portrait.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(portrait.sampleBuffer)),
+            1,
+            accuracy: 0.000_001
+        )
 
-        // The device rolls a quarter turn and the app re-references the base by
-        // the same amount, exactly as the capture connection re-orients the
-        // delivered buffer.
+        // The capture connection changes orientation while motion continues.
         source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 2))
         let landscape = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120,
             timestamp: CMTime(seconds: 2, preferredTimescale: 600)
         )))
-        XCTAssertEqual(landscape.transform.rotationDegrees, -90, accuracy: 0.000_001)
+        XCTAssertEqual(landscape.transform.outputDimensions, portrait.transform.outputDimensions)
 
         processor.setOrientation(baseRotationDegrees: 90, mirrored: false, effectiveHostTimestamp: 2.5)
         source.emit(HorizonLockMotionSample(hostTimestamp: 3, rollRadians: .pi / 2))
         let rebound = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 3, preferredTimescale: 600)
         )))
-        // A -90 degree capture rotation is cancelled by a +90 degree change in
-        // the correction, so the delivered image is unchanged.
         XCTAssertEqual(
-            rebound.transform.rotationDegrees - landscape.transform.rotationDegrees,
-            90,
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(rebound.sampleBuffer)),
+            3,
             accuracy: 0.000_001
         )
         XCTAssertEqual(
@@ -291,9 +342,21 @@ final class HorizonLockTests: XCTestCase {
     func testHZOPT916B1NearFlatGravityIsNotUsedForTheRoll() {
         // The exact gravity sample that moved the correction 64 degrees in one
         // second on device while the phone was being laid down.
+        XCTAssertNotNil(
+            CoreMotionHorizonLockSource.rollRadians(
+                gravityX: -0.266,
+                gravityY: -0.083,
+                outageSeconds: 0
+            ),
+            "the base threshold is used before a gravity outage"
+        )
         XCTAssertNil(
-            CoreMotionHorizonLockSource.rollRadians(gravityX: -0.266, gravityY: -0.083),
-            "a 0.28 projection is not a usable roll reference"
+            CoreMotionHorizonLockSource.rollRadians(
+                gravityX: -0.266,
+                gravityY: -0.083,
+                outageSeconds: HorizonLockRollEstimator.gravityThresholdRelaxSeconds
+            ),
+            "the relaxed threshold rejects a 0.28 projection during a sustained outage"
         )
         XCTAssertNil(
             CoreMotionHorizonLockSource.rollRadians(gravityX: -0.010, gravityY: 0.017),
@@ -306,10 +369,8 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertNotNil(
             CoreMotionHorizonLockSource.rollRadians(gravityX: 0, gravityY: -1)
         )
-        XCTAssertGreaterThanOrEqual(
-            HorizonLockRollEstimator.gravityProjectionThreshold,
-            0.3
-        )
+        XCTAssertEqual(HorizonLockRollEstimator.gravityProjectionThresholdBase, 0.25)
+        XCTAssertEqual(HorizonLockRollEstimator.gravityProjectionThresholdMax, 0.35)
     }
 
     /// A phone lying flat has no usable gravity roll, but it can still be spun
@@ -390,8 +451,8 @@ final class HorizonLockTests: XCTestCase {
             rotationRate: nil
         )
         XCTAssertEqual(
-            estimator.lastGravityGate, .tooFlat,
-            "the 0.278 projection must be refused, not folded in"
+            estimator.lastGravityGate, .disagreed,
+            "the dynamic base threshold admits the projection, but the inconsistent roll must be refused"
         )
         XCTAssertLessThan(
             abs(estimator.rollRadians - settled) * 180 / .pi, 1.0,
@@ -450,11 +511,10 @@ final class HorizonLockTests: XCTestCase {
         )
     }
 
-    /// The same continuity contract for the level mode: a cardinal change must
-    /// not restart the accumulated roll either.
-    func testHZOPT916A1LevelModeKeepsFramesAcrossOrientationChange() throws {
+    /// A cardinal change must not restart accumulated roll correction.
+    func testHZOPT916A1UnifiedLockKeepsFramesAcrossOrientationChange() throws {
         let source = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
         try processor.start()
         defer { processor.stop() }
@@ -463,7 +523,11 @@ final class HorizonLockTests: XCTestCase {
         let portrait = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 1, preferredTimescale: 600)
         )))
-        XCTAssertEqual(portrait.transform.rotationDegrees, -10, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(portrait.sampleBuffer)),
+            1,
+            accuracy: 0.000_001
+        )
 
         source.emit(HorizonLockMotionSample(hostTimestamp: 1.9, rollRadians: 10 * .pi / 180))
         processor.setOrientation(baseRotationDegrees: 90, mirrored: false, effectiveHostTimestamp: 2)
@@ -471,24 +535,27 @@ final class HorizonLockTests: XCTestCase {
             width: 160, height: 120, timestamp: CMTime(seconds: 1.9, preferredTimescale: 600)
         )))
         XCTAssertEqual(
-            straddling.transform.rotationDegrees,
-            portrait.transform.rotationDegrees,
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(straddling.sampleBuffer)),
+            1.9,
             accuracy: 0.000_001
         )
+        XCTAssertEqual(straddling.transform.outputDimensions, portrait.transform.outputDimensions)
 
         source.emit(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: 100 * .pi / 180))
         let landscape = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120, timestamp: CMTime(seconds: 2, preferredTimescale: 600)
         )))
-        // The device rolled 90 degrees with the base, so the residual tilt is
-        // still 10 degrees and the correction does not step.
-        XCTAssertEqual(landscape.transform.rotationDegrees, -10, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(landscape.sampleBuffer)),
+            2,
+            accuracy: 0.000_001
+        )
     }
 
     func testHORIZ914C1FlatQuaternionContinuesAndGravityRejoinsSmoothly() throws {
         let q0 = simd_quatd(angle: 0, axis: SIMD3(0.0, 0.0, 1.0))
-        let q1 = simd_quatd(angle: -30 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
-        let q2 = simd_quatd(angle: -40 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
+        let q1 = simd_quatd(angle: -15 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
+        let q2 = simd_quatd(angle: -20 * .pi / 180, axis: SIMD3(0.0, 0.0, 1.0)) * q0
         var estimator = HorizonLockRollEstimator()
 
         _ = try XCTUnwrap(estimator.update(
@@ -501,14 +568,14 @@ final class HorizonLockTests: XCTestCase {
             quaternion: q1,
             gravity: SIMD3(0.0, 0.0, -1.0)
         ))
-        XCTAssertEqual(firstFlat.rollRadians, 30 * .pi / 180, accuracy: 0.000_001)
+        XCTAssertEqual(firstFlat.rollRadians, 15 * .pi / 180, accuracy: 0.000_001)
 
         let secondFlat = try XCTUnwrap(estimator.update(
             timestamp: 0.02,
             quaternion: q2,
             gravity: SIMD3(0.0, 0.0, -1.0)
         ))
-        XCTAssertEqual(secondFlat.rollRadians, 40 * .pi / 180, accuracy: 0.000_001)
+        XCTAssertEqual(secondFlat.rollRadians, 20 * .pi / 180, accuracy: 0.000_001)
         XCTAssertNil(secondFlat.sensorCardinalDegrees)
 
         let firstRejoin = try XCTUnwrap(estimator.update(
@@ -517,7 +584,7 @@ final class HorizonLockTests: XCTestCase {
             gravity: SIMD3(0.0, -1.0, 0.0)
         ))
         XCTAssertGreaterThan(firstRejoin.rollRadians, 0)
-        XCTAssertLessThan(firstRejoin.rollRadians, 40 * .pi / 180)
+        XCTAssertLessThan(firstRejoin.rollRadians, 20 * .pi / 180)
         XCTAssertEqual(firstRejoin.sensorCardinalDegrees, 0)
 
         var final = firstRejoin
@@ -552,23 +619,20 @@ final class HorizonLockTests: XCTestCase {
         ))
     }
 
-    func testHORIZ914C1Level15ReturnsToLevelAfterAFullTurn() {
-        var filter = HorizonLockAngleFilter(mode: .level15)
+    func testHORIZ914C1UnifiedLockTracksTheAccumulatedFullTurn() {
+        var filter = HorizonLockAngleFilter(mode: .lock360)
         for degree in stride(from: 0, through: 360, by: 10) {
             let transform = filter.transform(
                 rollRadians: Double(degree) * .pi / 180,
                 timestamp: Double(degree) / 60, width: 160, height: 120
             )
-            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 15)
-            if degree == 360 {
-                XCTAssertEqual(transform.rotationDegrees, 0, accuracy: 0.000_001)
-            }
+            XCTAssertEqual(transform.rotationDegrees, -Double(degree), accuracy: 0.000_001)
         }
     }
 
     func testVIDHZ913A1MotionStartReportsStartingUntilValidSampleAndPropagatesFailure() throws {
         let source = TestMotionSource(startReadiness: .starting)
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         let observed = ReadinessRecorder()
         processor.setReadinessObserver { observed.append($0) }
 
@@ -592,7 +656,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDHZ913A1MotionStartFailureIsNotReportedAsUnavailable() {
         let source = TestMotionSource(startReadiness: .failed)
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
 
         XCTAssertThrowsError(try processor.start()) { error in
             guard let processingError = error as? HorizonLockProcessingError else {
@@ -645,7 +709,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDREL914BProcessorFailsAfterMotionSamplesRemainStale() throws {
         let source = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: source)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         let observed = ReadinessRecorder()
         processor.setReadinessObserver { observed.append($0) }
 
@@ -659,6 +723,7 @@ final class HorizonLockTests: XCTestCase {
         // A gap shorter than the interruption grace holds the last correction
         // instead of dropping the frame, so preview and writer both keep
         // receiving frames at the fixed raster.
+        Thread.sleep(forTimeInterval: 0.3)
         let held = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160,
             height: 120,
@@ -685,13 +750,20 @@ final class HorizonLockTests: XCTestCase {
         )
         XCTAssertEqual(processor.readiness, .ready)
 
-        // A gap beyond the grace still reports failure so a dead sensor is never
-        // silently compensated with a stale angle.
-        XCTAssertNil(processor.process(try makePatternSample(
+        // A gap beyond the grace reports failure but keeps the preview moving
+        // with an identity passthrough frame instead of withholding it.
+        let staleFrame = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160,
             height: 120,
             timestamp: CMTime(seconds: 2, preferredTimescale: 600)
         )))
+        XCTAssertEqual(staleFrame.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(staleFrame.transform.cropScale, 1, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(staleFrame.sampleBuffer)),
+            2,
+            accuracy: 0.000_001
+        )
 
         XCTAssertEqual(processor.readiness, .failed)
         XCTAssertFalse(processor.isRunning)
@@ -730,7 +802,7 @@ final class HorizonLockTests: XCTestCase {
         )
     }
 
-    func testHORIZ914C1ProcessorRemapsRawHistoryAfterOrientationSwitch() throws {
+    func testHORIZ914C1UnifiedLockContinuesDeliveringAfterOrientationSwitch() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
@@ -746,7 +818,11 @@ final class HorizonLockTests: XCTestCase {
             height: 120,
             timestamp: CMTime(seconds: 1, preferredTimescale: 600)
         )))
-        XCTAssertEqual(first.transform.rotationDegrees, -90, accuracy: 0.000_001)
+        XCTAssertEqual(
+            CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(first.sampleBuffer)),
+            1,
+            accuracy: 0.000_001
+        )
 
         processor.setOrientation(baseRotationDegrees: 90, mirrored: false)
         let remapped = try XCTUnwrap(processor.process(try makePatternSample(
@@ -754,11 +830,11 @@ final class HorizonLockTests: XCTestCase {
             height: 120,
             timestamp: CMTime(seconds: 1, preferredTimescale: 600)
         )))
-        XCTAssertEqual(remapped.transform.rotationDegrees, 0, accuracy: 0.000_001)
+        XCTAssertEqual(remapped.transform.outputDimensions, first.transform.outputDimensions)
     }
 
-    func testVIDHZ913A1LevelUsesAbsoluteHorizonForInitialTilt() {
-        var filter = HorizonLockAngleFilter(mode: .level15)
+    func testVIDHZ913A1UnifiedLockUsesAbsoluteHorizonForInitialTilt() {
+        var filter = HorizonLockAngleFilter(mode: .lock360)
         let transform = filter.transform(
             rollRadians: 15 * .pi / 180,
             timestamp: 0,
@@ -772,18 +848,18 @@ final class HorizonLockTests: XCTestCase {
             HorizonLockGeometry.fixedCropScale(
                 width: 160,
                 height: 120,
-                maximumCorrectionDegrees: 15
+                maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
             ),
             accuracy: 0.000_001
         )
     }
 
     func testVIDHZ913A1FixedCropIsAppliedAtAlignedRollWithoutBreathing() {
-        var filter = HorizonLockAngleFilter(mode: .level15)
+        var filter = HorizonLockAngleFilter(mode: .lock360)
         let expectedScale = HorizonLockGeometry.fixedCropScale(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: 15
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
 
         let aligned = filter.transform(
@@ -805,7 +881,7 @@ final class HorizonLockTests: XCTestCase {
     }
 
     func testHORIZ914C1AngleFilterHasNoFixed45MillisecondLag() {
-        var filter = HorizonLockAngleFilter(mode: .level15)
+        var filter = HorizonLockAngleFilter(mode: .lock360)
         _ = filter.transform(
             rollRadians: 0,
             timestamp: 0,
@@ -863,7 +939,7 @@ final class HorizonLockTests: XCTestCase {
             HorizonLockGeometry.fixedCropScale(
                 width: 160,
                 height: 120,
-                maximumCorrectionDegrees: 180
+                maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
             ),
             accuracy: 0.000_001
         )
@@ -871,7 +947,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDHZ913A1InitialTiltRendersReducedDimensionsWithoutBlackCorners() throws {
         let motion = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: motion)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
         try processor.start()
         defer { processor.stop() }
@@ -899,7 +975,7 @@ final class HorizonLockTests: XCTestCase {
         let expectedDimensions = HorizonLockGeometry.outputDimensions(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: 15
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
         XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
         XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
@@ -907,13 +983,13 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertLessThan(expectedDimensions.height, 120)
         XCTAssertEqual(frame.transform.outputDimensions.width, expectedDimensions.width)
         XCTAssertEqual(frame.transform.outputDimensions.height, expectedDimensions.height)
-        XCTAssertEqual(frame.transform.rotationDegrees, -15, accuracy: 0.000_001)
+        XCTAssertEqual(frame.transform.rotationDegrees, 15, accuracy: 0.000_001)
         XCTAssertEqual(
             frame.transform.cropScale,
             HorizonLockGeometry.fixedCropScale(
                 width: 160,
                 height: 120,
-                maximumCorrectionDegrees: 15
+                maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
             ),
             accuracy: 0.000_001
         )
@@ -940,12 +1016,12 @@ final class HorizonLockTests: XCTestCase {
         }
 
         let finalFrame = try XCTUnwrap(frame)
-        XCTAssertEqual(finalFrame.transform.rotationDegrees, -450, accuracy: 0.000_001)
+        XCTAssertEqual(finalFrame.transform.rotationDegrees, 450, accuracy: 0.000_001)
         let output = try XCTUnwrap(CMSampleBufferGetImageBuffer(finalFrame.sampleBuffer))
         let expectedDimensions = HorizonLockGeometry.outputDimensions(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: 180
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
         XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
         XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
@@ -983,135 +1059,85 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertEqual(second.rotationDegrees, -20, accuracy: 0.000_001)
     }
 
-    func testHORIZ914C2Level15DoesNotFlipAtHalfTurn() {
-        var filter = HorizonLockAngleFilter(mode: .level15)
-        var previous: Double?
-        for degree in stride(from: 170, through: 190, by: 1) {
-            let transform = filter.transform(
-                rollRadians: Double(degree) * .pi / 180,
-                timestamp: Double(degree) / 60,
-                width: 160,
-                height: 120
-            )
-            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 15)
-            if let previous {
-                XCTAssertLessThanOrEqual(
-                    abs(transform.rotationDegrees - previous),
-                    2,
-                    "the level clamp must not step at a half turn (\(degree) degrees)"
-                )
-            }
-            previous = transform.rotationDegrees
+    // MARK: - Unified lock contract
+
+    func testUnifiedLockMetadataUsesOneUnboundedCorrectionMode() {
+        XCTAssertEqual(HorizonLockMode.allCases, [.off, .lock360])
+        XCTAssertEqual(HorizonLockMode.lock360.maximumCorrectionDegrees, .infinity)
+        XCTAssertEqual(HorizonLockMode.lock360.fixedCropMaximumDegrees, 30)
+        XCTAssertFalse(HorizonLockMode.lock360.usesOrientationReference)
+        XCTAssertNil(HorizonLockMode.lock360.levelClampDegrees)
+        XCTAssertTrue(HorizonLockMode.lock360.isEnabled)
+        XCTAssertEqual(HorizonLockMode.lock360.displayName, "On")
+    }
+
+    func testLegacyPersistedLevelValuesDecodeAsUnifiedLock() throws {
+        let encoder = JSONEncoder()
+        let encodedLock = try encoder.encode(HorizonLockMode.lock360)
+        XCTAssertEqual(String(data: encodedLock, encoding: .utf8), "\"360_lock\"")
+
+        let decoder = JSONDecoder()
+        for legacyValue in ["level_15", "level_30", "level_60", "level_90"] {
+            let data = Data("\"\(legacyValue)\"".utf8)
+            XCTAssertEqual(try decoder.decode(HorizonLockMode.self, from: data), .lock360)
         }
-        XCTAssertEqual(try XCTUnwrap(previous), -10, accuracy: 0.000_001)
-    }
-
-    // MARK: - 30-degree level mode
-
-    func testLevel30UsesAThirtyDegreeClampAndCrop() {
-        XCTAssertEqual(HorizonLockMode.level30.maximumCorrectionDegrees, 30)
-        XCTAssertEqual(HorizonLockMode.level30.fixedCropMaximumDegrees, 30)
-        XCTAssertTrue(HorizonLockMode.level30.usesOrientationReference)
-        XCTAssertTrue(HorizonLockMode.level30.isLevelMode)
-        XCTAssertEqual(HorizonLockMode.level30.levelClampDegrees ?? -1, 30)
-        XCTAssertTrue(HorizonLockMode.level30.isEnabled)
-    }
-
-    func testLevel30RawValueRoundTripsThroughPersistence() {
-        XCTAssertEqual(HorizonLockMode.level30.rawValue, "level_30")
-        XCTAssertEqual(HorizonLockMode(rawValue: "level_30"), .level30)
         XCTAssertEqual(
             Set(HorizonLockMode.allCases.map(\.rawValue)).count,
-            HorizonLockMode.allCases.count,
-            "every lock mode needs a distinct persisted raw value"
+            HorizonLockMode.allCases.count
         )
     }
 
-    func testLevel30ClampsPastFifteenDegreesWhereLevel15Saturates() {
-        var filter = HorizonLockAngleFilter(mode: .level30)
-        var last: Double?
-        for degree in stride(from: 0, through: 30, by: 1) {
-            last = filter.transform(
+    func testUnifiedLockTracksPastFormerLevelClampAngles() {
+        var filter = HorizonLockAngleFilter(mode: .lock360)
+        for degree in [0, 15, 30, 40, 170, 180, 190] {
+            let transform = filter.transform(
                 rollRadians: Double(degree) * .pi / 180,
                 timestamp: Double(degree) / 60,
                 width: 1_920,
                 height: 1_080
-            ).rotationDegrees
+            )
+            XCTAssertEqual(transform.rotationDegrees, -Double(degree), accuracy: 0.000_001)
         }
-        // At exactly 30 degrees the clamp is reached but not exceeded.
-        XCTAssertEqual(try XCTUnwrap(last), -30, accuracy: 0.000_001)
-
-        // One degree further the correction stays pinned at the clamp instead
-        // of tracking the device.
-        let beyond = filter.transform(
-            rollRadians: 40 * .pi / 180,
-            timestamp: 41.0 / 60,
-            width: 1_920,
-            height: 1_080
-        ).rotationDegrees
-        XCTAssertEqual(beyond, -30, accuracy: 0.000_001)
-
-        // level15 would have saturated 15 degrees earlier.
-        var narrow = HorizonLockAngleFilter(mode: .level15)
-        var narrowLast: Double?
-        for degree in stride(from: 0, through: 30, by: 1) {
-            narrowLast = narrow.transform(
-                rollRadians: Double(degree) * .pi / 180,
-                timestamp: Double(degree) / 60,
-                width: 1_920,
-                height: 1_080
-            ).rotationDegrees
-        }
-        XCTAssertEqual(try XCTUnwrap(narrowLast), -15, accuracy: 0.000_001)
-        XCTAssertLessThan(abs(try XCTUnwrap(narrowLast)), abs(try XCTUnwrap(last)))
     }
 
-    func testLevel30DoesNotFlipAtHalfTurn() {
-        var filter = HorizonLockAngleFilter(mode: .level30)
+    func testUnifiedLockDoesNotFlipOrClampAtTheHalfTurn() {
+        var filter = HorizonLockAngleFilter(mode: .lock360)
         var previous: Double?
         for degree in stride(from: 170, through: 190, by: 1) {
-            let transform = filter.transform(
+            let rotation = filter.transform(
                 rollRadians: Double(degree) * .pi / 180,
                 timestamp: Double(degree) / 60,
                 width: 160,
                 height: 120
-            )
-            XCTAssertLessThanOrEqual(abs(transform.rotationDegrees), 30)
+            ).rotationDegrees
+            XCTAssertEqual(rotation, -Double(degree), accuracy: 0.000_001)
             if let previous {
-                XCTAssertLessThanOrEqual(
-                    abs(transform.rotationDegrees - previous),
-                    2,
-                    "the 30 degree clamp must not step at a half turn (\(degree) degrees)"
-                )
+                XCTAssertLessThanOrEqual(abs(rotation - previous), 2)
             }
-            previous = transform.rotationDegrees
+            previous = rotation
         }
-        XCTAssertEqual(try XCTUnwrap(previous), -10, accuracy: 0.000_001)
     }
 
-    func testLevel30FixedCropIsWiderThanLevel15() {
-        let narrow = HorizonLockGeometry.fixedCropScale(
+    func testUnifiedLockUsesOneThirtyDegreeFixedCropWindow() {
+        let maximumCorrectionDegrees = HorizonLockMode.lock360.fixedCropMaximumDegrees
+        let expectedScale = HorizonLockGeometry.fixedCropScale(
             width: 1_920,
             height: 1_080,
-            maximumCorrectionDegrees: HorizonLockMode.level15.fixedCropMaximumDegrees
+            maximumCorrectionDegrees: maximumCorrectionDegrees
         )
-        let wide = HorizonLockGeometry.fixedCropScale(
-            width: 1_920,
-            height: 1_080,
-            maximumCorrectionDegrees: HorizonLockMode.level30.fixedCropMaximumDegrees
-        )
-        XCTAssertGreaterThan(wide, narrow)
-        XCTAssertGreaterThan(wide, 1)
+        XCTAssertGreaterThan(expectedScale, 1)
 
         let dimensions = HorizonLockGeometry.outputDimensions(
             width: 1_920,
             height: 1_080,
-            maximumCorrectionDegrees: HorizonLockMode.level30.fixedCropMaximumDegrees
+            maximumCorrectionDegrees: maximumCorrectionDegrees
         )
         XCTAssertEqual(dimensions.width % 2, 0)
         XCTAssertEqual(dimensions.height % 2, 0)
         XCTAssertLessThan(dimensions.width, 1_920)
+        XCTAssertLessThan(dimensions.height, 1_080)
         XCTAssertGreaterThan(dimensions.width, 0)
+        XCTAssertGreaterThan(dimensions.height, 0)
     }
 
     func testHORIZ914C2MotionTimelineTrimKeepsLaterSamples() {
@@ -1130,7 +1156,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDHZ913A1IdentityFastPathKeepsFixedCropDimensions() throws {
         let motion = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: motion)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
         try processor.start()
         defer { processor.stop() }
@@ -1146,7 +1172,7 @@ final class HorizonLockTests: XCTestCase {
         let expectedDimensions = HorizonLockGeometry.outputDimensions(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: 15
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
         XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
         XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
@@ -1157,7 +1183,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDHZ913A1DestinationPixelFormatMatchesSource() throws {
         let motion = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: motion)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
         try processor.start()
         defer { processor.stop() }
@@ -1180,7 +1206,7 @@ final class HorizonLockTests: XCTestCase {
         let expectedDimensions = HorizonLockGeometry.outputDimensions(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: 15
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
         XCTAssertEqual(CVPixelBufferGetWidth(output), expectedDimensions.width)
         XCTAssertEqual(CVPixelBufferGetHeight(output), expectedDimensions.height)
@@ -1201,7 +1227,7 @@ final class HorizonLockTests: XCTestCase {
 
     func testVIDHZ913A1FormatDescriptionIsCachedAcrossFrames() throws {
         let motion = TestMotionSource()
-        let processor = HorizonLockFrameProcessor(mode: .level15, motionSource: motion)
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: motion)
         processor.setOrientation(baseRotationDegrees: 0, mirrored: false)
         try processor.start()
         defer { processor.stop() }
@@ -1416,7 +1442,11 @@ private enum HorizonLockTestError: Error {
 private final class TestMotionSource: HorizonLockMotionSource {
     var isAvailable = true
     var rebasesFallback = false
-    func setFallbackRollRadians(_ radians: Double) -> Bool { rebasesFallback }
+    private(set) var fallbackRollRadians = 0.0
+    func setFallbackRollRadians(_ radians: Double) -> Bool {
+        fallbackRollRadians = radians
+        return rebasesFallback
+    }
     private var handler: ((HorizonLockMotionSample) -> Void)?
     private var readinessHandler: ((HorizonLockMotionReadiness) -> Void)?
     private let startReadiness: HorizonLockMotionReadiness

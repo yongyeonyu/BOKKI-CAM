@@ -69,6 +69,26 @@ import Testing
     #expect(object["schemaVersion"] as? Int == CaptureSettings.currentSchemaVersion)
 }
 
+@Test func cameraModeResolvesAudioInclusionForEveryMode() {
+    let recordingModes: [CameraMode] = [
+        .video, .cinematic, .slowMotion, .spatialVideo,
+        .dualCapture, .dualAspect, .creator
+    ]
+    for mode in recordingModes {
+        #expect(mode.resolvedAudioInclusion(requested: false))
+        #expect(mode.resolvedAudioInclusion(requested: true))
+    }
+
+    let photoModes: [CameraMode] = [.photo, .portrait, .pano, .spatialPhoto, .multiPhoto]
+    for mode in photoModes {
+        #expect(!mode.resolvedAudioInclusion(requested: false))
+        #expect(mode.resolvedAudioInclusion(requested: true))
+    }
+
+    #expect(!CameraMode.timeLapse.resolvedAudioInclusion(requested: false))
+    #expect(!CameraMode.timeLapse.resolvedAudioInclusion(requested: true))
+}
+
 @Test func captureSettingsRejectsUnsupportedFutureSchema() throws {
     let future = Data("""
     {"schemaVersion":999,"mode":"photo","position":"back"}

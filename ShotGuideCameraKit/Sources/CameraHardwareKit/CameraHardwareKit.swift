@@ -124,8 +124,8 @@ public struct MicrophoneReadinessReport: Codable, Equatable, Sendable {
 /// Owns public AVFoundation hardware discovery without creating or mutating a
 /// capture session. Session lifecycle remains with the application runtime.
 public enum CameraHardwareDiscovery {
-    public static var videoDeviceTypes: [AVCaptureDevice.DeviceType] {
-#if os(iOS) || os(tvOS)
+    public static let multiCameraVideoDeviceTypes: [AVCaptureDevice.DeviceType] = {
+#if os(iOS) || os(tvOS) || os(visionOS) || targetEnvironment(macCatalyst)
         [
             .builtInTrueDepthCamera,
             .builtInWideAngleCamera,
@@ -135,6 +135,14 @@ public enum CameraHardwareDiscovery {
             .builtInDualWideCamera,
             .builtInTripleCamera
         ]
+#else
+        [.builtInWideAngleCamera]
+#endif
+    }()
+
+    public static var videoDeviceTypes: [AVCaptureDevice.DeviceType] {
+#if os(iOS) || os(tvOS)
+        multiCameraVideoDeviceTypes
 #else
         [.builtInWideAngleCamera]
 #endif
@@ -218,61 +226,7 @@ public enum CameraHardwareDiscovery {
     public static func sensorRegistryDescriptor(
         for device: AVCaptureDevice
     ) -> SensorRegistryDescriptor {
-        let formats = device.formats.enumerated().compactMap { index, format -> VideoFormat? in
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let ranges = format.videoSupportedFrameRateRanges
-            guard dimensions.width > 0,
-                  dimensions.height > 0,
-                  let minimumFrameRate = ranges.map(\.minFrameRate).min(),
-                  let maximumFrameRate = ranges.map(\.maxFrameRate).max(),
-                  maximumFrameRate > 0 else { return nil }
-#if os(iOS) || os(tvOS)
-            let supportsHDR = format.isVideoHDRSupported
-#else
-            let supportsHDR = false
-#endif
-            return VideoFormat(
-                id: "format-\(index)-\(dimensions.width)x\(dimensions.height)-\(maximumFrameRate)",
-                width: Int(dimensions.width),
-                height: Int(dimensions.height),
-                minimumFrameRate: minimumFrameRate,
-                maximumFrameRate: maximumFrameRate,
-                supportsHDR: supportsHDR
-            )
-        }
-        let ranges = device.formats.flatMap(\.videoSupportedFrameRateRanges)
-        let dimensions = device.formats.map {
-            CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-        }
-        let photoDimensions = device.formats.flatMap(\.supportedMaxPhotoDimensions)
-#if os(iOS) || os(tvOS)
-        let isVirtualDevice = !device.constituentDevices.isEmpty
-        let supportsHDR = device.formats.contains { $0.isVideoHDRSupported }
-        let supportsDepth = device.formats.contains { !$0.supportedDepthDataFormats.isEmpty }
-        let supportsMultiCam = device.formats.contains { $0.isMultiCamSupported }
-#else
-        let isVirtualDevice = false
-        let supportsHDR = false
-        let supportsDepth = false
-        let supportsMultiCam = false
-#endif
-        return SensorRegistryDescriptor(
-            id: device.uniqueID,
-            position: device.position == .front ? "front" : "back",
-            sensorKind: sensorKind(for: device.deviceType).rawValue,
-            deviceType: device.deviceType.rawValue,
-            isVirtualDevice: isVirtualDevice,
-            minimumFrameRate: ranges.map(\.minFrameRate).min() ?? 0,
-            maximumFrameRate: ranges.map(\.maxFrameRate).max() ?? 0,
-            maximumWidth: dimensions.map { Int($0.width) }.max() ?? 0,
-            maximumHeight: dimensions.map { Int($0.height) }.max() ?? 0,
-            maximumPhotoWidth: photoDimensions.map { Int($0.width) }.max() ?? 0,
-            maximumPhotoHeight: photoDimensions.map { Int($0.height) }.max() ?? 0,
-            supportsHDR: supportsHDR,
-            supportsDepth: supportsDepth,
-            supportsMultiCam: supportsMultiCam,
-            formats: formats
-        )
+        formatSnapshot(for: device).sensorRegistryDescriptor
     }
 
     public static func makeDefaultAudioInput() -> AVCaptureDeviceInput? {

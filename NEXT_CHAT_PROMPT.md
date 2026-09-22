@@ -1,4 +1,6 @@
-# ShotGuide 새 채팅 인계 — TFBLD913A1
+# ShotGuide 보관 인계 기록 — TFBLD913A1 (2026-09-13)
+
+> 이 파일의 배포 상태는 2026-09-13 기록이며 현재 상태가 아닙니다. 현재 작업·미완료 항목은 `temp.md`, 실기기 증거는 `test.md`, package 구조와 최신 검증은 `docs/camera-package-architecture.md` 및 `docs/development-validation.md`에서 확인하세요.
 
 > **HZOPT916A1 이어가기**: Horizon Lock 360° 보정 결함(T13) 수정 작업의 재개 절차·함정·환경은
 > `HZOPT916A1_CONTINUATION.md` 를 읽으세요(커밋 `b72b57b`, 단위 348통과, 남은 건 T12/LUT 육안·E5/회전 정지 제품결정).

@@ -1,7 +1,11 @@
 import enum CameraCore.CameraMode
+import enum CameraCore.HorizonLockResponsiveness
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiPhotoCompositionFOV
+import CameraInteractionKit
+import CameraMediaProcessing
 import CameraUI
+import MultiCameraModes
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -921,7 +925,7 @@ struct CameraControlsView: View {
         // the frame in video mode (making the settings menu appear unreachable).
         let livePhotoSupported = capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
         let timerSupported = mode.isPhotoMode
-        // PHZLOCK919E: Horizon Lock is now offered in photo modes too. Video
+        // PHZLOCK91E: Horizon Lock is now offered in photo modes too. Video
         // uses the per-frame pipeline; photo modes level the still post-capture
         // (rotate + crop by the shutter-time roll). Shake stabilization stays
         // video-only (it needs the live capture connection).

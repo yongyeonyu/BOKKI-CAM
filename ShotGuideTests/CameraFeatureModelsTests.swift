@@ -7,6 +7,8 @@ import CoreLocation
 import ImageIO
 import MetalKit
 import LUTKit
+import MultiCameraModeRuntime
+import MultiCameraRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CaptureClock
@@ -19,6 +21,8 @@ import struct CameraCore.DualRecordingConfiguration
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import CameraUI
+import CameraPreviewKit
+import StillModes
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
 import struct CameraCore.MultiPhotoLUTConfiguration
@@ -30,8 +34,11 @@ import struct CameraCore.OverlayVectorPath
 import struct CameraCore.SensorUprightSnapshot
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
+import VideoModes
 import XCTest
 @testable import DualCameraEngine
+@testable import MultiCameraModes
+@testable import MultiPhotoModeRuntime
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
@@ -66,7 +73,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testVIDEN914A1HorizonFailurePreservesRequestedFrameRateWithoutStoredValue() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
-        settings.horizonLockMode = .level15
+        settings.horizonLockMode = .lock360
         settings.frameRate = 60
 
         let resolved = CameraCaptureController.settingsAfterHorizonLockFailure(
@@ -92,29 +99,6 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         XCTAssertEqual(settings.mode, .video)
         XCTAssertEqual(settings.horizonLockMode, .lock360)
-    }
-
-    func testVIDLOG914AEnhancedMicrophoneAllowsCompatibleFullSensorVideoFallback() {
-        var settings = ShotGuideCaptureSettings.default
-        settings.mode = .video
-        settings.videoResolution = CaptureVideoResolution(width: 4_032, height: 3_024)
-
-        XCTAssertTrue(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
-
-        settings.enhancedMicrophoneEnabled = true
-        XCTAssertFalse(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
-
-        settings.horizonLockMode = .level15
-        XCTAssertFalse(
-            CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings),
-            "Enhanced Microphone and Horizon Lock must share the compatible-format fallback."
-        )
-
-        settings.mode = .timeLapse
-        XCTAssertTrue(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
-
-        settings.videoResolution = .uhd4K
-        XCTAssertFalse(CameraCaptureService.requiresExactFullSensorVideoFormat(for: settings))
     }
 
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
@@ -623,34 +607,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(restored[MultiCameraRole.backTelephoto.rawValue])
     }
 
-    func testSENUPR0971TimeLapseRemovesAlreadyAppliedRotation() {
-        let point = CGPoint(x: 0.17, y: 0.73)
-        for mirrored in [false, true] {
-            for capture in [0.0, 90, 180, 270] {
-                for applied in [0.0, 90, 180, 270] {
-                    let residual = CameraCaptureService.timeLapseResidualRotation(
-                        capture: capture, applied: applied, mirrored: mirrored
-                    )
-                    let writer = CameraSourceToDisplayTransform(rotationDegrees: Double(residual), mirrorsHorizontally: false)
-                    let buffer = CameraSourceToDisplayTransform(rotationDegrees: applied, mirrorsHorizontally: mirrored)
-                    let target = CameraSourceToDisplayTransform(rotationDegrees: capture, mirrorsHorizontally: mirrored)
-                    let actual = buffer.sourcePoint(fromDisplayPoint: writer.sourcePoint(fromDisplayPoint: point))
-                    let expected = target.sourcePoint(fromDisplayPoint: point)
-                    XCTAssertEqual(actual.x, expected.x, accuracy: 0.0001)
-                    XCTAssertEqual(actual.y, expected.y, accuracy: 0.0001)
-                    if capture == applied { XCTAssertEqual(residual, 0) }
-                }
-            }
-        }
-    }
-
-    func testLUTPreviewHDRRequestsTenBitOnlyWhenSupported() {
-        let eight = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        let ten = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight, ten], hdrEnabled: true), ten)
-        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight, ten], hdrEnabled: false), eight)
-        XCTAssertEqual(CameraCaptureService.preferredVideoDataPixelFormat(available: [eight], hdrEnabled: true), eight)
-    }
     @MainActor
     func testLUTPreviewDeclaresItsDisplayColorSpace() throws {
         let preview = LUTCameraPreviewView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
@@ -836,18 +792,12 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testMultiCamPreviewDoesNotAttachToStoppedGraphAndDetachesBothLayers() async {
+    func testMultiCamPreviewDoesNotAttachToStoppedGraph() async {
         let service = MultiCamCaptureService()
         let front = AVCaptureVideoPreviewLayer()
         let back = AVCaptureVideoPreviewLayer()
-        let connections = await service.attachPreviewConnections(frontLayer: front, backLayer: back)
-        XCTAssertTrue(connections.isEmpty)
-        XCTAssertNil(front.session)
-        XCTAssertNil(back.session)
-
-        front.setSessionWithNoConnection(service.session)
-        back.setSessionWithNoConnection(service.session)
-        await service.detachPreviewConnections(frontLayer: front, backLayer: back)
+        let attachmentID = await service.attachPreviewConnections(frontLayer: front, backLayer: back)
+        XCTAssertNil(attachmentID)
         XCTAssertNil(front.session)
         XCTAssertNil(back.session)
     }
@@ -1015,102 +965,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
-    func testPreviewProcessingCadenceReducesWorkForPowerAndThermalPressure() {
-        let nominal = CameraPreviewProcessingCadence.resolve(
-            thermalState: .nominal,
-            lowPowerMode: false
-        )
-        let lowPower = CameraPreviewProcessingCadence.resolve(
-            thermalState: .nominal,
-            lowPowerMode: true
-        )
-        let fair = CameraPreviewProcessingCadence.resolve(
-            thermalState: .fair,
-            lowPowerMode: false
-        )
-        let serious = CameraPreviewProcessingCadence.resolve(
-            thermalState: .serious,
-            lowPowerMode: false
-        )
-        let critical = CameraPreviewProcessingCadence.resolve(
-            thermalState: .critical,
-            lowPowerMode: false
-        )
-
-        XCTAssertEqual(nominal.maximumFramesPerSecond, 30)
-        XCTAssertEqual(lowPower.maximumFramesPerSecond, 20)
-        XCTAssertEqual(fair.maximumFramesPerSecond, 30)
-        XCTAssertEqual(serious.maximumFramesPerSecond, 24)
-        XCTAssertEqual(critical.maximumFramesPerSecond, 10)
-        let bounds = CGSize(width: 393, height: 852)
-        let hotSize = serious.drawableSize(bounds: bounds, scale: 3)
-        XCTAssertEqual(hotSize.height, 960)
-        XCTAssertEqual(hotSize.width / hotSize.height, bounds.width / bounds.height, accuracy: 0.002)
-        let normalSize = nominal.drawableSize(bounds: bounds, scale: 3)
-        XCTAssertLessThan(hotSize.width * hotSize.height * serious.maximumFramesPerSecond,
-                          normalSize.width * normalSize.height * nominal.maximumFramesPerSecond)
-        XCTAssertEqual(nominal.segmentationSampleStride, 1)
-        XCTAssertEqual(lowPower.segmentationSampleStride, 1)
-        XCTAssertEqual(fair.segmentationSampleStride, 1)
-        XCTAssertEqual(serious.segmentationSampleStride, 1)
-        XCTAssertEqual(critical.segmentationSampleStride, 1)
-        XCTAssertTrue(nominal.samplesSegmentation(frameIndex: 1))
-        XCTAssertTrue(nominal.samplesSegmentation(frameIndex: 2))
-        XCTAssertFalse(nominal.samplesSegmentation(frameIndex: 0))
-        XCTAssertLessThan(serious.maximumSegmentationDimension, nominal.maximumSegmentationDimension)
-        XCTAssertLessThan(critical.maximumSegmentationDimension, serious.maximumSegmentationDimension)
-
-        XCTAssertGreaterThan(critical.analysisSampleStride, nominal.analysisSampleStride)
-        var nextEligibleUptime: TimeInterval?
-        XCTAssertTrue(nominal.acceptsFrame(
-            at: 10,
-            nextEligibleUptime: &nextEligibleUptime
-        ))
-        XCTAssertFalse(nominal.acceptsFrame(
-            at: 10 + nominal.minimumFrameInterval / 2,
-            nextEligibleUptime: &nextEligibleUptime
-        ))
-        XCTAssertTrue(nominal.acceptsFrame(
-            at: 10 + nominal.minimumFrameInterval * 1.01,
-            nextEligibleUptime: &nextEligibleUptime
-        ))
-
-        var fairNextEligibleUptime: TimeInterval?
-        let acceptedAtThirtyFPS = (0...30).reduce(into: 0) { count, frame in
-            if fair.acceptsFrame(
-                at: Double(frame) / 30,
-                nextEligibleUptime: &fairNextEligibleUptime
-            ) {
-                count += 1
-            }
-        }
-        XCTAssertTrue((30...31).contains(acceptedAtThirtyFPS))
-    }
-
-    func testIdlePreviewFrameRateCapsHighSpeedCaptureUntilRecordingStarts() {
-        XCTAssertEqual(
-            CameraCaptureService.frameRate(
-                forRequestedCaptureFrameRate: 120,
-                preparesRecording: false
-            ),
-            30
-        )
-        XCTAssertEqual(
-            CameraCaptureService.frameRate(
-                forRequestedCaptureFrameRate: 120,
-                preparesRecording: true
-            ),
-            120
-        )
-        XCTAssertEqual(
-            CameraCaptureService.frameRate(
-                forRequestedCaptureFrameRate: 24,
-                preparesRecording: false
-            ),
-            24
-        )
-    }
-
     func testVideoOutputStoragePolicyAddsOnlyDistinctProcessingOriginals() {
         let frontProcessed = URL(fileURLWithPath: "/tmp/front-processed.mov")
         let backProcessed = URL(fileURLWithPath: "/tmp/back-processed.mov")
@@ -1141,33 +995,6 @@ final class CameraFeatureModelsTests: XCTestCase {
             ),
             [frontProcessed, backProcessed, backOriginal]
         )
-    }
-
-    func testMultiPhotoProductionPolicyAllowsOnlyExactRequestedRearRoles() {
-        XCTAssertEqual(
-            CameraCaptureController.multiPhotoProductionRoles,
-            [.backUltraWide, .backWide, .backTelephoto]
-        )
-        XCTAssertTrue(CameraCaptureController.isValidMultiPhotoProductionResult(
-            requestedRoles: [.backWide],
-            capturedRoles: [.backWide]
-        ))
-        XCTAssertTrue(CameraCaptureController.isValidMultiPhotoProductionResult(
-            requestedRoles: [.backUltraWide, .backWide, .backTelephoto],
-            capturedRoles: [.backTelephoto, .backUltraWide, .backWide]
-        ))
-        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
-            requestedRoles: [.backWide, .front],
-            capturedRoles: [.backWide, .front]
-        ))
-        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
-            requestedRoles: [.backWide],
-            capturedRoles: [.backWide, .front]
-        ))
-        XCTAssertFalse(CameraCaptureController.isValidMultiPhotoProductionResult(
-            requestedRoles: [.backUltraWide, .backWide],
-            capturedRoles: [.backWide]
-        ))
     }
 
     func testMultiPhotoProcessingIdentityRejectsStaleLifecycleOrReplacement() {
@@ -1531,18 +1358,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(contract.stabilizationEnabled)
         XCTAssertTrue(contract.includeAudio)
         XCTAssertFalse(contract.saveToPhotos)
-    }
-
-    func testNearestSupportedVideoFrameRateUsesSupportedLowerRange() {
-        let ranges: [(minimum: Double, maximum: Double)] = [
-            (24, 30),
-            (60, 60)
-        ]
-
-        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 30, ranges: ranges), 30)
-        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 45, ranges: ranges), 30)
-        XCTAssertEqual(nearestSupportedVideoFrameRate(requested: 20, ranges: ranges), 24)
-        XCTAssertNil(nearestSupportedVideoFrameRate(requested: 30, ranges: []))
     }
 
     func testCapabilityGatesUnavailableModes() {
@@ -2026,100 +1841,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.processingMode, .hardwareOnly)
     }
 
-    func testMultiCamFormatPlanKeyReusesCameraFormatsAcrossEncodingQualityChanges() {
-        let high = DualCaptureVideoConfiguration(
-            resolution: .hd1080,
-            frameRate: 30,
-            codec: .hevc,
-            encodingQuality: .high,
-            processingMode: .hardwareOnly
-        )
-        let economy = DualCaptureVideoConfiguration(
-            resolution: .hd1080,
-            frameRate: 30,
-            codec: .hevc,
-            encodingQuality: .economy,
-            processingMode: .hardwareOnly
-        )
-        let highKey = MultiCamFormatPlanKey(
-            frontDeviceID: "front",
-            backDeviceID: "back",
-            frontSensorGeneration: 1,
-            backSensorGeneration: 2,
-            configuration: high
-        )
-        let economyKey = MultiCamFormatPlanKey(
-            frontDeviceID: "front",
-            backDeviceID: "back",
-            frontSensorGeneration: 1,
-            backSensorGeneration: 2,
-            configuration: economy
-        )
-
-        XCTAssertEqual(highKey, economyKey)
-        let frontPriority = DualCaptureVideoConfiguration(
-            resolution: .hd1080, frameRate: 30, codec: .hevc,
-            encodingQuality: .high, processingMode: .hardwareOnly, mainPane: .front
-        )
-        XCTAssertNotEqual(highKey, MultiCamFormatPlanKey(
-            frontDeviceID: "front", backDeviceID: "back",
-            frontSensorGeneration: 1, backSensorGeneration: 2,
-            configuration: frontPriority
-        ))
-
-        let hdrKey = MultiCamFormatPlanKey(
-            frontDeviceID: "front",
-            backDeviceID: "back",
-            frontSensorGeneration: 1,
-            backSensorGeneration: 2,
-            configuration: DualCaptureVideoConfiguration(
-                resolution: .hd1080,
-                frameRate: 30,
-                codec: .hevc,
-                hdrEnabled: true,
-                processingMode: .hardwareOnly
-            )
-        )
-        XCTAssertNotEqual(highKey, hdrKey)
-    }
-
-    func testMultiCamFormatPlanCacheEvictsOldestPlanAndSupportsInvalidation() {
-        func key(_ generation: UInt64) -> MultiCamFormatPlanKey {
-            MultiCamFormatPlanKey(
-                frontDeviceID: "front",
-                backDeviceID: "back",
-                frontSensorGeneration: generation,
-                backSensorGeneration: generation,
-                configuration: .default1080p30
-            )
-        }
-        let option = DualCaptureVideoOption(
-            resolution: .hd1080,
-            frameRate: 30,
-            width: 1_920,
-            height: 1_080
-        )
-        let plan = ValidatedMultiCamFormatPlan(
-            frontOption: option,
-            backOption: option,
-            frontFormatID: "front-format",
-            backFormatID: "back-format",
-            hdrApplied: false
-        )
-        var cache = MultiCamFormatPlanCache(capacity: 2)
-
-        cache.insert(plan, for: key(1))
-        cache.insert(plan, for: key(2))
-        cache.insert(plan, for: key(3))
-
-        XCTAssertNil(cache.plan(for: key(1)))
-        XCTAssertEqual(cache.plan(for: key(2)), plan)
-        XCTAssertEqual(cache.plan(for: key(3)), plan)
-
-        cache.removePlan(for: key(2))
-        XCTAssertNil(cache.plan(for: key(2)))
-    }
-
     func testVideoCodecCapabilityDoesNotAdvertiseUngatedAV1() {
         var capability = CaptureCapability.unavailable
         capability.supportedVideoCodecs = [.h264, .hevc]
@@ -2208,6 +1929,24 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         XCTAssertEqual(restored.videoResolution, source.videoResolution)
         XCTAssertEqual(restored.frameRate, 120)
+    }
+
+    func testModeVideoFormatMemoryUsesSharedFrameRatePolicy() {
+        var source = ShotGuideCaptureSettings.default
+        source.mode = .video
+        source.frameRate = 60
+        let memory = CameraModeVideoFormatMemory(settings: source)
+
+        for (mode, expectedFrameRate) in [
+            (CameraMode.spatialVideo, 30.0),
+            (.timeLapse, 30.0),
+            (.cinematic, 60.0),
+            (.video, 60.0)
+        ] {
+            var target = ShotGuideCaptureSettings.default
+            target.mode = mode
+            XCTAssertEqual(memory.applying(to: target).frameRate, expectedFrameRate)
+        }
     }
 
     func testPhotoResolutionMigratesLegacyValuesAndPersistsExactDimensions() throws {
@@ -2429,37 +2168,123 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureController.usesBackgroundOnlyPhotoLUT(for: .video))
     }
 
-    func testZoomReadbackDistinguishesPhysicalDigitalAndClampedResults() {
+    func testPreviewSinkNoOpRequiresActualVideoBinding() {
+        XCTAssertTrue(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: false,
+            consumerRequired: true,
+            outputAttached: false,
+            delegateMatches: false,
+            callbackQueueMatches: false
+        ))
+        XCTAssertTrue(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: true,
+            consumerRequired: true,
+            outputAttached: true,
+            delegateMatches: true,
+            callbackQueueMatches: true
+        ))
+        XCTAssertFalse(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: true,
+            consumerRequired: true,
+            outputAttached: false,
+            delegateMatches: true,
+            callbackQueueMatches: true
+        ))
+        XCTAssertFalse(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: true,
+            consumerRequired: true,
+            outputAttached: true,
+            delegateMatches: false,
+            callbackQueueMatches: true
+        ))
+        XCTAssertFalse(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: true,
+            consumerRequired: true,
+            outputAttached: true,
+            delegateMatches: true,
+            callbackQueueMatches: false
+        ))
+        XCTAssertTrue(CameraCaptureService.videoFrameBindingIsCurrent(
+            isConfigured: true,
+            consumerRequired: false,
+            outputAttached: false,
+            delegateMatches: true,
+            callbackQueueMatches: true
+        ))
+    }
+
+    func testDepthBindingRefreshSkipsOnlyCleanDetachedState() {
+        XCTAssertFalse(CameraCaptureService.previewDepthBindingNeedsRefresh(
+            wantsDepth: false,
+            outputAttached: false,
+            delegatePresent: false,
+            callbackQueuePresent: false
+        ))
+        XCTAssertTrue(CameraCaptureService.previewDepthBindingNeedsRefresh(
+            wantsDepth: true,
+            outputAttached: false,
+            delegatePresent: false,
+            callbackQueuePresent: false
+        ))
+        XCTAssertTrue(CameraCaptureService.previewDepthBindingNeedsRefresh(
+            wantsDepth: false,
+            outputAttached: true,
+            delegatePresent: false,
+            callbackQueuePresent: false
+        ))
+        XCTAssertTrue(CameraCaptureService.previewDepthBindingNeedsRefresh(
+            wantsDepth: false,
+            outputAttached: false,
+            delegatePresent: true,
+            callbackQueuePresent: false
+        ))
+        XCTAssertTrue(CameraCaptureService.previewDepthBindingNeedsRefresh(
+            wantsDepth: false,
+            outputAttached: false,
+            delegatePresent: false,
+            callbackQueuePresent: true
+        ))
+    }
+
+    func testZoomReadbackPolicyDistinguishesPhysicalDigitalAndClampedResults() {
         XCTAssertEqual(
-            CameraZoomReadback.source(
+            VideoZoomPolicy.classifyReadback(
                 requestedDisplayFactor: 2,
                 appliedDisplayFactor: 2,
-                activeLensNativeFactor: 2
-            ),
+                activeLensNativeFactor: 2,
+                physicalNativeDisplayFactors: [1, 2],
+                usesCinematicRange: false
+            ).source,
             .physical
         )
         XCTAssertEqual(
-            CameraZoomReadback.source(
+            VideoZoomPolicy.classifyReadback(
                 requestedDisplayFactor: 2,
                 appliedDisplayFactor: 2,
-                activeLensNativeFactor: 1
-            ),
+                activeLensNativeFactor: 1,
+                physicalNativeDisplayFactors: [1],
+                usesCinematicRange: false
+            ).source,
             .digital
         )
         XCTAssertEqual(
-            CameraZoomReadback.source(
+            VideoZoomPolicy.classifyReadback(
                 requestedDisplayFactor: 2,
                 appliedDisplayFactor: 1,
-                activeLensNativeFactor: 1
-            ),
+                activeLensNativeFactor: 1,
+                physicalNativeDisplayFactors: [1],
+                usesCinematicRange: false
+            ).source,
             .clamped
         )
         XCTAssertEqual(
-            CameraZoomReadback.source(
+            VideoZoomPolicy.classifyReadback(
                 requestedDisplayFactor: 1,
                 appliedDisplayFactor: 1,
-                activeLensNativeFactor: nil
-            ),
+                activeLensNativeFactor: nil,
+                physicalNativeDisplayFactors: [1],
+                usesCinematicRange: false
+            ).source,
             .unavailable
         )
     }
@@ -2534,30 +2359,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(result.metadata["overlay"])
     }
 
-    func testAdaptiveFocusStackPlannerUsesBoundedPlansAndNativeFallback() {
-        let daylight = AdaptiveFocusStackPlanner.plan(nearSubject: true)
-        XCTAssertEqual(daylight.frameCount, 3)
-        XCTAssertEqual(daylight.focusOffsets.count, 3)
-        XCTAssertTrue(daylight.requiresStableScene)
-        XCTAssertFalse(daylight.usesNativeSingleFrame)
-
-        let uncertain = AdaptiveFocusStackPlanner.plan(nearSubject: true, focusConfidence: 0.5)
-        XCTAssertEqual(uncertain.frameCount, 5)
-
-        let lowLight = AdaptiveFocusStackPlanner.plan(
-            nearSubject: true,
-            lowLight: true,
-            focusConfidence: 0.2
-        )
-        XCTAssertEqual(lowLight.frameCount, 7)
-        XCTAssertEqual(lowLight.focusOffsets.count, 7)
-
-        let moving = AdaptiveFocusStackPlanner.plan(nearSubject: true, motionScore: 0.8)
-        XCTAssertEqual(moving, .nativeSingleFrame)
-        let distant = AdaptiveFocusStackPlanner.plan(nearSubject: false)
-        XCTAssertEqual(distant, .nativeSingleFrame)
-    }
-
     func testPhotoCapturePayloadPreservesNativeImageAndAuxiliaryValues() throws {
         let payload = PhotoCapturePayload(
             imageData: Data([1, 2, 3]),
@@ -2575,32 +2376,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(payload.timestampSeconds, 123.5)
         XCTAssertEqual(payload.lensPosition, 0.42)
         XCTAssertTrue(payload.nativeOriginalPreserved)
-    }
-
-    func testDualCapturePolicyIsCapabilityAndCostGated() {
-        let supported = DualCaptureSupportPolicy.evaluate(
-            isMultiCamSupported: true,
-            hasFrontCamera: true,
-            hasBackCamera: true,
-            canAddIndependentOutputs: true,
-            supportsAudio: true,
-            hardwareCost: 0.8,
-            systemPressureCost: 0.4
-        )
-        XCTAssertTrue(supported.isSupported)
-        XCTAssertTrue(supported.supportsIndependentVideoOutputs)
-        XCTAssertNil(supported.reason)
-
-        let overBudget = DualCaptureSupportPolicy.evaluate(
-            isMultiCamSupported: true,
-            hasFrontCamera: true,
-            hasBackCamera: true,
-            canAddIndependentOutputs: true,
-            supportsAudio: true,
-            hardwareCost: 1.01,
-            systemPressureCost: 0
-        )
-        XCTAssertFalse(overBudget.isSupported)
     }
 
     func testDualCaptureManifestReportsNonNegativeOffsetsFromSharedEpoch() throws {
@@ -2695,28 +2470,6 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: JSONEncoder().encode(manifest)
         )
         XCTAssertEqual(decoded.recordingConfiguration, contract)
-    }
-
-    func testDualCaptureAudioStoragePlanSeparatesStagingFromExportedWAVs() {
-        let movOnly = DualCaptureAudioStoragePlan.make(
-            routeIDs: ["front", "back", "unused", "front", ""],
-            assignedRouteIDs: ["front", "back", "missing", "front"],
-            savePerRouteWAV: false
-        )
-        XCTAssertEqual(movOnly.routeIDs, ["front", "back", "unused"])
-        XCTAssertEqual(movOnly.assignedRouteIDs, ["front", "back"])
-        XCTAssertEqual(movOnly.unusedRouteIDs, ["unused"])
-        XCTAssertEqual(movOnly.finalMixRouteIDs, ["front", "back", "unused"])
-        XCTAssertEqual(movOnly.stagingWAVRouteIDs, ["unused"])
-        XCTAssertTrue(movOnly.exportedWAVRouteIDs.isEmpty)
-
-        let movAndWAV = DualCaptureAudioStoragePlan.make(
-            routeIDs: ["front", "back", "unused"],
-            assignedRouteIDs: ["front", "back"],
-            savePerRouteWAV: true
-        )
-        XCTAssertEqual(movAndWAV.stagingWAVRouteIDs, ["front", "back", "unused"])
-        XCTAssertEqual(movAndWAV.exportedWAVRouteIDs, ["front", "back", "unused"])
     }
 
     func testDualCaptureTakeMapsEveryActualRouteToOneFinalMixSource() throws {
@@ -3009,68 +2762,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(configuration.hasLensSelection)
         XCTAssertFalse(configuration.usesIndependentLenses)
         XCTAssertEqual(configuration.sourcePolicy, .sharedSensorCrop)
-    }
-
-    func testDualAspectAudioRoutingPrefersDirectionalRoutesAndPreservesUnusedRoutes() throws {
-        let routes = [
-            DualAspectAudioRouteSnapshot(id: "ambient", label: "Ambient"),
-            DualAspectAudioRouteSnapshot(id: "rear-mic", label: "Rear", position: .back),
-            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Front", position: .front),
-            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Duplicate", position: .front)
-        ]
-
-        let plan = DualAspectAudioRoutingPlan(routes: routes)
-
-        XCTAssertEqual(plan.mode, .independent)
-        XCTAssertEqual(plan.verticalRouteID, "front-mic")
-        XCTAssertEqual(plan.horizontalRouteID, "rear-mic")
-        XCTAssertEqual(plan.unusedRouteIDs, ["ambient"])
-        XCTAssertNil(plan.fallbackReason)
-        XCTAssertEqual(plan.availableRoutes.map(\.id), ["ambient", "front-mic", "rear-mic"])
-
-        let decoded = try JSONDecoder().decode(
-            DualAspectAudioRoutingPlan.self,
-            from: JSONEncoder().encode(plan)
-        )
-        XCTAssertEqual(decoded, plan)
-    }
-
-    func testDualAspectAudioRoutingUsesDeterministicFallbackWhenOneDirectionalRouteIsMissing() {
-        let plan = DualAspectAudioRoutingPlan(routes: [
-            DualAspectAudioRouteSnapshot(id: "aux", label: "Aux"),
-            DualAspectAudioRouteSnapshot(id: "front-mic", label: "Front", position: .front)
-        ])
-
-        XCTAssertEqual(plan.mode, .independent)
-        XCTAssertEqual(plan.verticalRouteID, "front-mic")
-        XCTAssertEqual(plan.horizontalRouteID, "aux")
-        XCTAssertEqual(plan.fallbackReason, .missingDirectionalRoute)
-        XCTAssertTrue(plan.unusedRouteIDs.isEmpty)
-    }
-
-    func testDualAspectAudioRoutingReadbackPreservesSharedAndUnavailableReasons() throws {
-        let shared = DualAspectAudioRoutingPlan(routes: [
-            DualAspectAudioRouteSnapshot(id: "device-mic", label: "Device")
-        ])
-        XCTAssertEqual(shared.mode, .sharedFallback)
-        XCTAssertTrue(shared.usesSharedRoute)
-        XCTAssertEqual(shared.verticalRouteID, "device-mic")
-        XCTAssertEqual(shared.horizontalRouteID, "device-mic")
-        XCTAssertEqual(shared.fallbackReason, .onlyOneAvailableRoute)
-
-        let unavailable = DualAspectAudioRoutingPlan(routes: [])
-        XCTAssertEqual(unavailable.mode, .unavailable)
-        XCTAssertNil(unavailable.verticalRouteID)
-        XCTAssertNil(unavailable.horizontalRouteID)
-        XCTAssertEqual(unavailable.fallbackReason, .noAvailableRoutes)
-
-        let decoded = try JSONDecoder().decode(
-            DualAspectAudioRoutingPlan.self,
-            from: JSONEncoder().encode(shared)
-        )
-        XCTAssertEqual(decoded.mode, .sharedFallback)
-        XCTAssertEqual(decoded.fallbackReason, .onlyOneAvailableRoute)
-        XCTAssertEqual(decoded.availableRoutes.map(\.id), ["device-mic"])
     }
 
     func testDualAspectSourcePolicyMigratesLegacyDistinctLensPayload() throws {
@@ -3974,79 +3665,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         wait(for: [publication], timeout: 0.1)
     }
 
-    func testDualCapturePairSelectorAdmitsIPadCenterStageUltraWideCamera() {
-        let frontUltraWide = DualCaptureDeviceDescriptor(
-            id: "ipad-front-ultrawide",
-            position: .front,
-            deviceType: AVCaptureDevice.DeviceType.builtInUltraWideCamera.rawValue,
-            isVirtual: false
-        )
-        let backWide = DualCaptureDeviceDescriptor(
-            id: "ipad-back-wide",
-            position: .back,
-            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            isVirtual: false
-        )
-        XCTAssertEqual(
-            DualCaptureDevicePairSelector.select(from: [[frontUltraWide, backWide]]),
-            DualCaptureDevicePairSelection(
-                frontID: frontUltraWide.id,
-                backID: backWide.id
-            )
-        )
-    }
-
-    func testDualCapturePairSelectorRejectsCamerasOutsideSameSupportedSet() {
-        let front = DualCaptureDeviceDescriptor(
-            id: "front",
-            position: .front,
-            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            isVirtual: false
-        )
-        let back = DualCaptureDeviceDescriptor(
-            id: "back",
-            position: .back,
-            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            isVirtual: false
-        )
-        XCTAssertNil(DualCaptureDevicePairSelector.select(from: [[front], [back]]))
-    }
-
-    func testDualCapturePairSelectorUsesRequestedCompatibleBackCamera() {
-        let front = DualCaptureDeviceDescriptor(
-            id: "front",
-            position: .front,
-            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            isVirtual: false
-        )
-        let backWide = DualCaptureDeviceDescriptor(
-            id: "back-wide",
-            position: .back,
-            deviceType: AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            isVirtual: false
-        )
-        let backTelephoto = DualCaptureDeviceDescriptor(
-            id: "back-telephoto",
-            position: .back,
-            deviceType: AVCaptureDevice.DeviceType.builtInTelephotoCamera.rawValue,
-            isVirtual: false
-        )
-
-        XCTAssertEqual(
-            DualCaptureDevicePairSelector.select(
-                from: [[front, backWide], [front, backTelephoto]],
-                preferredBackID: backTelephoto.id
-            ),
-            DualCaptureDevicePairSelection(frontID: front.id, backID: backTelephoto.id)
-        )
-        XCTAssertNil(
-            DualCaptureDevicePairSelector.select(
-                from: [[front, backWide], [front, backTelephoto]],
-                preferredBackID: "unsupported"
-            )
-        )
-    }
-
     func testCameraDiagnosticsWritesJSONLAndBuildsExportPackage() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDiagnosticsTests-\(UUID().uuidString)", isDirectory: true)
@@ -4173,191 +3791,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(CameraReliabilitySoakProfile.requested(arguments: [
             "app", "-ShotGuideUITestSoak", "-ShotGuideUITestSoakProfile", "invalid"
         ]))
-    }
-
-    func testDualCaptureBitratePlannerKeepsFHD60BelowAggregateBudget() {
-        let plan = DualCaptureBitratePlanner.plan(
-            frontDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
-            frontFrameRate: 60,
-            backDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
-            backFrameRate: 60,
-            codec: .hevc,
-            bitrateMultiplier: 1
-        )
-
-        XCTAssertFalse(plan.wasConstrained)
-        XCTAssertEqual(plan.requestedFrontBitsPerSecond, 13_685_760)
-        XCTAssertEqual(plan.appliedFrontBitsPerSecond, plan.requestedFrontBitsPerSecond)
-        XCTAssertEqual(plan.appliedBackBitsPerSecond, plan.requestedBackBitsPerSecond)
-    }
-
-    func testDualCaptureBitratePlannerCapsDual4K30WithoutReducingFormat() {
-        let plan = DualCaptureBitratePlanner.plan(
-            frontDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
-            frontFrameRate: 30,
-            backDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
-            backFrameRate: 30,
-            codec: .hevc,
-            bitrateMultiplier: 1
-        )
-
-        XCTAssertTrue(plan.wasConstrained)
-        XCTAssertEqual(plan.requestedFrontBitsPerSecond, 27_371_520)
-        XCTAssertEqual(plan.appliedFrontBitsPerSecond, 15_000_000)
-        XCTAssertEqual(plan.appliedBackBitsPerSecond, 15_000_000)
-        XCTAssertLessThanOrEqual(
-            plan.appliedFrontBitsPerSecond + plan.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
-        )
-    }
-
-    func testDualCaptureBitratePlannerPreservesQualityLevelsBelow4KCap() {
-        let dimensions = CMVideoDimensions(width: 3_840, height: 2_160)
-        let balanced = DualCaptureBitratePlanner.plan(
-            frontDimensions: dimensions,
-            frontFrameRate: 30,
-            backDimensions: dimensions,
-            backFrameRate: 30,
-            codec: .hevc,
-            bitrateMultiplier: 0.82
-        )
-        let economy = DualCaptureBitratePlanner.plan(
-            frontDimensions: dimensions,
-            frontFrameRate: 30,
-            backDimensions: dimensions,
-            backFrameRate: 30,
-            codec: .hevc,
-            bitrateMultiplier: 0.65
-        )
-
-        XCTAssertEqual(balanced.appliedFrontBitsPerSecond, 12_300_000)
-        XCTAssertEqual(balanced.appliedBackBitsPerSecond, 12_300_000)
-        XCTAssertEqual(economy.appliedFrontBitsPerSecond, 9_750_000)
-        XCTAssertEqual(economy.appliedBackBitsPerSecond, 9_750_000)
-        XCTAssertLessThan(
-            economy.appliedFrontBitsPerSecond,
-            balanced.appliedFrontBitsPerSecond
-        )
-    }
-
-    func testDualCaptureBitratePlannerPreservesFloorForAsymmetricAndH264Streams() {
-        let asymmetric = DualCaptureBitratePlanner.plan(
-            frontDimensions: CMVideoDimensions(width: 3_840, height: 2_160),
-            frontFrameRate: 60,
-            backDimensions: CMVideoDimensions(width: 640, height: 480),
-            backFrameRate: 30,
-            codec: .hevc,
-            bitrateMultiplier: 1
-        )
-        let h264 = DualCaptureBitratePlanner.plan(
-            frontDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
-            frontFrameRate: 60,
-            backDimensions: CMVideoDimensions(width: 1_920, height: 1_080),
-            backFrameRate: 60,
-            codec: .h264,
-            bitrateMultiplier: 1
-        )
-
-        XCTAssertEqual(
-            asymmetric.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.minimumStreamBitsPerSecond
-        )
-        XCTAssertLessThanOrEqual(
-            asymmetric.appliedFrontBitsPerSecond + asymmetric.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
-        )
-        XCTAssertTrue(h264.wasConstrained)
-        XCTAssertEqual(h264.appliedFrontBitsPerSecond, 15_000_000)
-        XCTAssertEqual(h264.appliedBackBitsPerSecond, 15_000_000)
-    }
-
-    func testDualCaptureStorageBudgetUsesSeventyPercentWriteSafetyMargin() {
-        let budget = DualCaptureStorageBudget(
-            measuredWriteBytesPerSecond: 10_000_000,
-            reservedNonVideoBitsPerSecond: 1_000_000
-        )
-
-        XCTAssertEqual(budget.safeWriteBitsPerSecond, 56_000_000)
-        XCTAssertEqual(budget.maximumVideoBitsPerSecond, 55_000_000)
-        XCTAssertEqual(budget.requiredBitsPerSecond(videoBitsPerSecond: 54_000_000), 55_000_000)
-        XCTAssertEqual(budget.state(for: 55_000_000), "within")
-        XCTAssertEqual(budget.state(for: 55_000_001), "over")
-    }
-
-    func testDualCaptureStorageBudgetDoesNotPretendUnknownThroughputIsSafe() {
-        let budget = DualCaptureStorageBudget(
-            measuredWriteBytesPerSecond: nil,
-            reservedNonVideoBitsPerSecond: 1_000_000
-        )
-
-        XCTAssertNil(budget.safeWriteBitsPerSecond)
-        XCTAssertNil(budget.maximumVideoBitsPerSecond)
-        XCTAssertEqual(budget.state(for: 30_000_000), "unknown")
-    }
-
-    func testDualCaptureStoragePressureEscalatesAndRecoversWithHysteresis() {
-        var controller = DualCaptureStoragePressureController()
-        let pressure = { (now: TimeInterval) in
-            controller.observe(
-                requiredBitsPerSecond: 80_000_000,
-                safeVideoBitsPerSecond: 20_000_000,
-                backPressureRate: 0,
-                now: now
-            )
-        }
-
-        XCTAssertEqual(pressure(0)?.to, .bandwidthWarning)
-        XCTAssertEqual(pressure(2)?.to, .bitrateReduce)
-        XCTAssertEqual(pressure(4)?.to, .resolutionFPSReduce)
-        XCTAssertEqual(pressure(6)?.to, .emergencyDrop)
-        XCTAssertEqual(controller.adaptationAction, .dropVideoFrames)
-
-        XCTAssertNil(controller.observe(
-            requiredBitsPerSecond: 10_000_000,
-            safeVideoBitsPerSecond: 20_000_000,
-            backPressureRate: 0,
-            now: 8
-        ))
-        XCTAssertEqual(controller.observe(
-            requiredBitsPerSecond: 10_000_000,
-            safeVideoBitsPerSecond: 20_000_000,
-            backPressureRate: 0,
-            now: 10
-        )?.to, .resolutionFPSReduce)
-        XCTAssertEqual(controller.state, .resolutionFPSReduce)
-    }
-
-    func testDualCaptureSegmentProfilePlannerChangesOnlyAtPressureLevel() {
-        let base = DualCaptureSegmentProfile(
-            width: 3_840,
-            height: 2_160,
-            frameRate: 60,
-            videoBitsPerSecond: 40_000_000
-        )
-
-        XCTAssertEqual(
-            DualCaptureSegmentProfilePlanner.profile(for: .normal, base: base),
-            base
-        )
-        let bitrate = DualCaptureSegmentProfilePlanner.profile(for: .bitrateReduce, base: base)
-        XCTAssertEqual(bitrate.width, 3_840)
-        XCTAssertEqual(bitrate.height, 2_160)
-        XCTAssertEqual(bitrate.frameRate, 60)
-        XCTAssertLessThan(bitrate.videoBitsPerSecond, base.videoBitsPerSecond)
-
-        let reduced = DualCaptureSegmentProfilePlanner.profile(
-            for: .resolutionFPSReduce,
-            base: base
-        )
-        XCTAssertEqual(reduced.width, 1_920)
-        XCTAssertEqual(reduced.height, 1_080)
-        XCTAssertEqual(reduced.frameRate, 30)
-        XCTAssertLessThan(reduced.videoBitsPerSecond, bitrate.videoBitsPerSecond)
-        XCTAssertEqual(
-            DualCaptureSegmentProfilePlanner.profile(for: .emergencyDrop, base: base),
-            reduced
-        )
-        XCTAssertEqual(DualCaptureSegmentProfilePlanner.segmentDurationSeconds, 3)
     }
 
     func testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers() throws {
@@ -4545,34 +3978,34 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     func testDualCaptureAutomaticQualityPrefersHighestResolutionAtRequestedFPS() {
         let options = [
-            DualCaptureVideoOption(resolution: .hd1080, frameRate: 60, width: 1_920, height: 1_080),
-            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160),
-            DualCaptureVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080)
+            MultiCameraVideoOption(resolution: .hd1080, frameRate: 60, width: 1_920, height: 1_080),
+            MultiCameraVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160),
+            MultiCameraVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080)
         ]
-        let requested = DualCaptureVideoConfiguration(
+        let requested = MultiCameraCaptureConfiguration(
             resolution: .automatic,
             frameRate: 30,
             codec: .hevc
         )
 
         XCTAssertEqual(
-            MultiCamCaptureService.rankedFallbacks(for: requested, options: options).first,
+            MultiCameraVideoFormatPolicy.rankedFallbacks(for: requested, options: options).first,
             options[1]
         )
     }
 
     func testDualCaptureExplicitQualityNeverExceedsRequestedLimits() {
         let options = [
-            DualCaptureVideoOption(resolution: .hd720, frameRate: 60, width: 1_280, height: 720),
-            DualCaptureVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080),
-            DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160)
+            MultiCameraVideoOption(resolution: .hd720, frameRate: 60, width: 1_280, height: 720),
+            MultiCameraVideoOption(resolution: .hd1080, frameRate: 30, width: 1_920, height: 1_080),
+            MultiCameraVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160)
         ]
-        let requested = DualCaptureVideoConfiguration(
+        let requested = MultiCameraCaptureConfiguration(
             resolution: .hd1080,
             frameRate: 30,
             codec: .h264
         )
-        let ranked = MultiCamCaptureService.rankedFallbacks(for: requested, options: options)
+        let ranked = MultiCameraVideoFormatPolicy.rankedFallbacks(for: requested, options: options)
 
         XCTAssertEqual(ranked.first, options[1])
         XCTAssertFalse(ranked.contains(options[0]))
@@ -5027,4 +4460,5 @@ final class CameraFeatureModelsTests: XCTestCase {
             XCTAssertEqual(CaptureVideoResolution(rawValue: preset.rawValue), preset)
         }
     }
+
 }

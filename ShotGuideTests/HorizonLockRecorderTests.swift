@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
+import CameraCore
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -24,7 +25,7 @@ final class HorizonLockRecorderTests: XCTestCase {
         let outputDimensions = HorizonLockGeometry.outputDimensions(
             width: 160,
             height: 120,
-            maximumCorrectionDegrees: HorizonLockMode.level15.fixedCropMaximumDegrees
+            maximumCorrectionDegrees: HorizonLockMode.lock360.fixedCropMaximumDegrees
         )
         let pixelBuffer = try makePixelBuffer(
             width: outputDimensions.width,

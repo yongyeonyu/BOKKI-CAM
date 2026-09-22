@@ -31,6 +31,11 @@ public enum CameraMode: String, CaseIterable, Codable, Hashable, Identifiable, S
 
     public var isPhotoMode: Bool { !requiresVideoRecording }
 
+    public func resolvedAudioInclusion(requested: Bool) -> Bool {
+        if self == .timeLapse { return false }
+        return requiresVideoRecording || requested
+    }
+
     public var usesMultiCamSession: Bool {
         self == .dualCapture || self == .creator
     }
@@ -882,11 +887,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     }
 
     private mutating func enforceAudioPolicy() {
-        if mode == .timeLapse {
-            includeAudio = false
-        } else if mode.requiresVideoRecording {
-            includeAudio = true
-        }
+        includeAudio = mode.resolvedAudioInclusion(requested: includeAudio)
     }
 }
 

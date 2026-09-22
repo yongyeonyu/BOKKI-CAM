@@ -1,8 +1,9 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraPreviewKit
 import CameraUI
 import CoreImage
-import DualCameraEngine
+import MultiPhotoModeRuntime
 import LUTKit
 import MetalKit
 import QuartzCore
@@ -74,7 +75,7 @@ struct MultiPhotoPreview: View {
         photoResolutionLabels: [MultiCameraRole: String] = [:],
         photoResolutions: [MultiCameraRole: CapturePhotoResolution] = [:],
         previewPlan: MultiPhotoPreviewPlan? = nil,
-        selectedRoles: Set<MultiCameraRole> = Set(CameraCaptureController.multiPhotoProductionRoles),
+        selectedRoles: Set<MultiCameraRole> = Set(MultiPhotoProductionResultPolicy.allowedRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
         gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
@@ -90,7 +91,7 @@ struct MultiPhotoPreview: View {
     ) {
         self.service = service
         self.roles = Self.orderedUnique(roles).filter {
-            CameraCaptureController.multiPhotoProductionRoles.contains($0)
+            MultiPhotoProductionResultPolicy.allowedRoles.contains($0)
         }
         self._roleOrder = roleOrder
         self.layout = layout
@@ -102,7 +103,7 @@ struct MultiPhotoPreview: View {
         self.photoResolutions = photoResolutions
         self.previewPlan = previewPlan
         self.selectedRoles = selectedRoles.intersection(
-            Set(CameraCaptureController.multiPhotoProductionRoles)
+            Set(MultiPhotoProductionResultPolicy.allowedRoles)
         )
         self.focusStates = focusStates
         self.gridLayers = gridLayers

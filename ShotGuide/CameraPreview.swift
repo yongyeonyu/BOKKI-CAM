@@ -1,13 +1,18 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
 import CameraContracts
+import CameraModesKit
 import CameraPreviewKit
+import CameraSessionRuntime
+import DualAspectModeRuntime
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
 import struct CameraCore.OverlayVectorDocument
 import CameraOverlayKit
+import CameraMediaProcessing
 import CameraUI
+import MultiCameraModes
 import CoreImage
 import CoreVideo
 import LUTKit
@@ -1171,6 +1176,18 @@ final class CameraSensorDriver: NSObject,
         let timestamp: CMTime
     }
 
+    private enum OwnedBufferCopyFailure: String, Equatable {
+        case poolAllocation = "pool_allocation"
+        case directAllocation = "direct_allocation"
+        case poolUnavailable = "pool_unavailable"
+        case pixelCopy = "pixel_copy"
+    }
+
+    private enum OwnedBufferCopyResult {
+        case success(CVPixelBuffer)
+        case failure(OwnedBufferCopyFailure)
+    }
+
     private let lock = NSLock()
     private var latestBuffer: CVPixelBuffer?
     private var latestPresentationTimestamp: CMTime?
@@ -1183,6 +1200,22 @@ final class CameraSensorDriver: NSObject,
     private var frameSequence: UInt64 = 0
     private var frameDeliveryEnabled = true
     private var frameDeliveryGeneration: UInt64 = 0
+    private var frameCopyPolicy: CameraPreviewFrameCopyPolicy = .fullRate
+    private var lastResolvedCopyCadence = CameraPreviewProcessingCadence.resolve(
+        thermalState: .nominal,
+        lowPowerMode: false
+    )
+    private var copyCadenceResolvedUptime: TimeInterval = 0
+    private var activeCopyCadence: CameraPreviewProcessingCadence?
+    private var nextEligibleCopyUptime: TimeInterval?
+    private var inputFrameCount: UInt64 = 0
+    private var cadenceSkippedFrameCount: UInt64 = 0
+    private var bufferAllocationFailureCount: UInt64 = 0
+    private var pixelCopyFailureCount: UInt64 = 0
+    private var staleFrameDropCount: UInt64 = 0
+    private var lastCopyFailureDiagnosticUptime: TimeInterval = 0
+    private var lastCopyCadenceDiagnosticUptime: TimeInterval = 0
+    private let diagnosticLabel: String
     private var lastReportedFrameSignature: String?
     private let recentBufferLimit: Int
     private var pixelBufferPool: CVPixelBufferPool?
@@ -1191,8 +1224,9 @@ final class CameraSensorDriver: NSObject,
     private var preparedPixelFormatType: OSType?
     private var preparedPoolMaximumBufferCount: Int?
 
-    init(bufferLimit: Int = 6) {
+    init(bufferLimit: Int = 6, diagnosticLabel: String = "single_camera") {
         recentBufferLimit = max(1, min(bufferLimit, 12))
+        self.diagnosticLabel = diagnosticLabel
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
     }
@@ -1281,6 +1315,14 @@ final class CameraSensorDriver: NSObject,
             latestDepthFrame = nil
             lastDepthNormalizationUptime = 0
             frameSequence = 0
+            activeCopyCadence = nil
+            nextEligibleCopyUptime = nil
+            inputFrameCount = 0
+            cadenceSkippedFrameCount = 0
+            bufferAllocationFailureCount = 0
+            pixelCopyFailureCount = 0
+            staleFrameDropCount = 0
+            lastCopyFailureDiagnosticUptime = 0
             recentBuffers.removeAll(keepingCapacity: false)
             pixelBufferPool = nil
             preallocatedPoolBuffers.removeAll(keepingCapacity: false)
@@ -1290,6 +1332,36 @@ final class CameraSensorDriver: NSObject,
             lastReportedFrameSignature = nil
         }
         lock.unlock()
+    }
+
+    func setFrameCopyPolicy(_ policy: CameraPreviewFrameCopyPolicy) {
+        lock.lock()
+        if frameCopyPolicy != policy {
+            frameCopyPolicy = policy
+            activeCopyCadence = nil
+            nextEligibleCopyUptime = nil
+        }
+        lock.unlock()
+    }
+
+    func copyMetricsSnapshot() -> (
+        inputFrames: UInt64,
+        deliveredFrames: UInt64,
+        cadenceSkippedFrames: UInt64,
+        allocationFailures: UInt64,
+        pixelCopyFailures: UInt64,
+        staleFrames: UInt64
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (
+            inputFrameCount,
+            frameSequence,
+            cadenceSkippedFrameCount,
+            bufferAllocationFailureCount,
+            pixelCopyFailureCount,
+            staleFrameDropCount
+        )
     }
 
     /// Reserves the app-owned preview/capture buffers once per sensor format.
@@ -1370,16 +1442,52 @@ final class CameraSensorDriver: NSObject,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let appOwnedBuffer = Self.isAppOwnedBuffer(sampleBuffer)
         lock.lock()
         guard frameDeliveryEnabled else {
             lock.unlock()
             return
         }
+        inputFrameCount &+= 1
+        if frameCopyPolicy == .thermalLimitedPreview {
+            let cadence = appOwnedBuffer ? lastResolvedCopyCadence : resolvedCopyCadence(at: now)
+            guard frameCopyPolicy.shouldCopyBuffer(
+                isAppOwnedBuffer: appOwnedBuffer,
+                cadence: cadence,
+                at: now,
+                activeCadence: &activeCopyCadence,
+                nextEligibleUptime: &nextEligibleCopyUptime
+            ) else {
+                cadenceSkippedFrameCount &+= 1
+                let cadenceDiagnostic: [String: String]?
+                if now - lastCopyCadenceDiagnosticUptime >= 5 {
+                    lastCopyCadenceDiagnosticUptime = now
+                    cadenceDiagnostic = [
+                        "driver": diagnosticLabel,
+                        "cadence_maximum_fps": String(cadence.maximumFramesPerSecond),
+                        "input_frames": String(inputFrameCount),
+                        "delivered_frames": String(frameSequence),
+                        "cadence_skipped_frames": String(cadenceSkippedFrameCount),
+                        "allocation_failures": String(bufferAllocationFailureCount),
+                        "pixel_copy_failures": String(pixelCopyFailureCount),
+                        "stale_frames": String(staleFrameDropCount)
+                    ]
+                } else {
+                    cadenceDiagnostic = nil
+                }
+                lock.unlock()
+                if let cadenceDiagnostic {
+                    CameraDiagnostics.shared.record("camera_preview_copy_cadence", fields: cadenceDiagnostic)
+                }
+                return
+            }
+        }
         let deliveryGeneration = frameDeliveryGeneration
         let target = previewOrientationTarget
         lock.unlock()
         let appliedRotation = Double(connection.videoRotationAngle)
-        guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let sourceWidth = CVPixelBufferGetWidth(sourceBuffer)
         let sourceHeight = CVPixelBufferGetHeight(sourceBuffer)
         let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
@@ -1390,6 +1498,7 @@ final class CameraSensorDriver: NSObject,
         lock.unlock()
         if shouldReportDimensions {
             CameraDiagnostics.shared.record("camera_preview_buffer_dimensions", fields: [
+                "driver": diagnosticLabel,
                 "width": String(sourceWidth),
                 "height": String(sourceHeight),
                 "pixel_format": String(sourcePixelFormat),
@@ -1402,25 +1511,33 @@ final class CameraSensorDriver: NSObject,
         // never handed back to AVFoundation, so retaining them is safe and
         // avoids a full-resolution memcpy on the capture queue for every frame.
         let pixelBuffer: CVPixelBuffer
-        if Self.isAppOwnedBuffer(sampleBuffer) {
+        if appOwnedBuffer {
             pixelBuffer = sourceBuffer
-        } else if let owned = makeOwnedPixelBuffer(from: sourceBuffer) {
-            pixelBuffer = owned
         } else {
-            CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
-                "width": String(sourceWidth),
-                "height": String(sourceHeight),
-                "pixel_format": String(sourcePixelFormat)
-            ])
-            return
+            switch makeOwnedPixelBuffer(from: sourceBuffer) {
+            case let .success(owned):
+                pixelBuffer = owned
+            case let .failure(failure):
+                recordBufferCopyFailure(
+                    failure,
+                    width: sourceWidth,
+                    height: sourceHeight,
+                    pixelFormat: sourcePixelFormat,
+                    generation: deliveryGeneration,
+                    at: now
+                )
+                return
+            }
         }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         lock.lock()
         guard frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
+            staleFrameDropCount &+= 1
             lock.unlock()
             return
         }
         guard target?.orientationEpoch == previewOrientationTarget?.orientationEpoch else {
+            staleFrameDropCount &+= 1
             lock.unlock()
             return
         }
@@ -1525,7 +1642,54 @@ final class CameraSensorDriver: NSObject,
         }
     }
 
-    private func makeOwnedPixelBuffer(from source: CVPixelBuffer) -> CVPixelBuffer? {
+    private func resolvedCopyCadence(at uptime: TimeInterval) -> CameraPreviewProcessingCadence {
+        guard uptime - copyCadenceResolvedUptime >= 0.5 else { return lastResolvedCopyCadence }
+        let processInfo = ProcessInfo.processInfo
+        lastResolvedCopyCadence = CameraPreviewProcessingCadence.resolve(
+            thermalState: processInfo.thermalState,
+            lowPowerMode: processInfo.isLowPowerModeEnabled
+        )
+        copyCadenceResolvedUptime = uptime
+        return lastResolvedCopyCadence
+    }
+
+    private func recordBufferCopyFailure(
+        _ failure: OwnedBufferCopyFailure,
+        width: Int,
+        height: Int,
+        pixelFormat: OSType,
+        generation: UInt64,
+        at uptime: TimeInterval
+    ) {
+        lock.lock()
+        guard frameDeliveryEnabled, frameDeliveryGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        if failure == .pixelCopy {
+            pixelCopyFailureCount &+= 1
+        } else {
+            bufferAllocationFailureCount &+= 1
+        }
+        let failureCount = bufferAllocationFailureCount + pixelCopyFailureCount
+        let shouldReport = uptime - lastCopyFailureDiagnosticUptime >= 1
+        if shouldReport { lastCopyFailureDiagnosticUptime = uptime }
+        let cadenceSkippedFrames = cadenceSkippedFrameCount
+        lock.unlock()
+
+        guard shouldReport else { return }
+        CameraDiagnostics.shared.record("camera_preview_buffer_copy_failed", fields: [
+            "driver": diagnosticLabel,
+            "width": String(width),
+            "height": String(height),
+            "pixel_format": String(pixelFormat),
+            "failure_reason": failure.rawValue,
+            "failure_count": String(failureCount),
+            "cadence_skipped_frames": String(cadenceSkippedFrames)
+        ])
+    }
+
+    private func makeOwnedPixelBuffer(from source: CVPixelBuffer) -> OwnedBufferCopyResult {
         let width = CVPixelBufferGetWidth(source)
         let height = CVPixelBufferGetHeight(source)
         let pixelFormatType = CVPixelBufferGetPixelFormatType(source)
@@ -1570,7 +1734,9 @@ final class CameraSensorDriver: NSObject,
             )
             // A valid pool is the ownership boundary. In particular, do not
             // bypass its threshold with an unbounded direct allocation.
-            guard status == kCVReturnSuccess, destination != nil else { return nil }
+            guard status == kCVReturnSuccess, destination != nil else {
+                return .failure(.poolAllocation)
+            }
         } else if pool == nil {
             let status = CVPixelBufferCreate(
                 kCFAllocatorDefault,
@@ -1583,12 +1749,15 @@ final class CameraSensorDriver: NSObject,
                 ] as CFDictionary,
                 &destination
             )
-            guard status == kCVReturnSuccess else { return nil }
+            guard status == kCVReturnSuccess, destination != nil else {
+                return .failure(.directAllocation)
+            }
         } else {
-            return nil
+            return .failure(.poolUnavailable)
         }
-        guard let destination, Self.copyPixelBuffer(source, to: destination) else { return nil }
-        return destination
+        guard let destination else { return .failure(.directAllocation) }
+        guard Self.copyPixelBuffer(source, to: destination) else { return .failure(.pixelCopy) }
+        return .success(destination)
     }
 
     static func copyPixelBuffer(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
@@ -1889,11 +2058,20 @@ final class CameraPreviewView: UIView {
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool
     ) {
-        if previewLayer.session !== session || self.connectionGeneration != connectionGeneration {
+        let needsSessionRebind = previewLayer.session !== session
+            || self.connectionGeneration != connectionGeneration
+        if needsSessionRebind {
             invalidateRotationCoordinator()
             previewLayer.session = nil
             previewLayer.session = session
             self.connectionGeneration = connectionGeneration
+            var bindFields = diagnosticVisibilityFields()
+            bindFields["generation"] = String(connectionGeneration)
+            bindFields["session_bound"] = String(previewLayer.session === session)
+            bindFields["session_running"] = String(session.isRunning)
+            bindFields["session_interrupted"] = String(session.isInterrupted)
+            CameraDiagnostics.shared.record("single_preview_layer_bound", fields: bindFields)
+            scheduleReadbacks(for: session, generation: connectionGeneration)
         }
         isMirrored = mirrored
         self.rotationAngle = rotationAngle
@@ -1938,6 +2116,93 @@ final class CameraPreviewView: UIView {
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = isMirrored
+        }
+    }
+
+    private func diagnosticVisibilityFields() -> [String: String] {
+        var effectiveAlpha = CGFloat(1)
+        var hiddenAncestor = false
+        var ancestor: UIView? = self
+        while let view = ancestor {
+            effectiveAlpha *= view.alpha
+            hiddenAncestor = hiddenAncestor || view.isHidden
+            ancestor = view.superview
+        }
+        let visibleBounds: String
+        if let window {
+            let windowRect = convert(bounds, to: window).intersection(window.bounds)
+            visibleBounds = "\(Int(windowRect.width.rounded()))x\(Int(windowRect.height.rounded()))"
+        } else {
+            visibleBounds = "unattached"
+        }
+        return [
+            "layer_bounds": "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))",
+            "window_attached": String(window != nil),
+            "view_hidden": String(isHidden),
+            "hidden_ancestor": String(hiddenAncestor),
+            "view_alpha": String(format: "%.3f", alpha),
+            "effective_alpha": String(format: "%.3f", effectiveAlpha),
+            "visible_bounds": visibleBounds
+        ]
+    }
+
+    private func scheduleReadbacks(for session: AVCaptureSession, generation: Int) {
+        for delayMilliseconds in SingleCameraPreviewReadbackPolicy.delayMilliseconds {
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + .milliseconds(delayMilliseconds)
+            ) { [weak self, weak session] in
+                guard let self else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "view_deallocated"
+                    ])
+                    return
+                }
+                guard let session else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "session_deallocated"
+                    ])
+                    return
+                }
+                guard self.previewLayer.session === session else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "session_rebound"
+                    ])
+                    return
+                }
+                guard self.connectionGeneration == generation else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "current_generation": String(self.connectionGeneration),
+                        "reason": "generation_changed"
+                    ])
+                    return
+                }
+                let connection = self.previewLayer.connection
+                let state = SingleCameraPreviewReadbackPolicy.classify(
+                    sessionRunning: session.isRunning,
+                    sessionInterrupted: session.isInterrupted,
+                    isPreviewing: self.previewLayer.isPreviewing,
+                    connectionAvailable: connection != nil,
+                    connectionEnabled: connection?.isEnabled ?? false
+                )
+                var fields = self.diagnosticVisibilityFields()
+                fields["delay_ms"] = String(delayMilliseconds)
+                fields["generation"] = String(generation)
+                fields["session_running"] = String(session.isRunning)
+                fields["session_interrupted"] = String(session.isInterrupted)
+                fields["is_previewing"] = String(self.previewLayer.isPreviewing)
+                fields["connection_available"] = String(connection != nil)
+                fields["connection_enabled"] = String(connection?.isEnabled ?? false)
+                fields["state"] = state.rawValue
+                CameraDiagnostics.shared.record("single_preview_layer_readback", fields: fields)
+            }
         }
     }
 
@@ -2688,10 +2953,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if let regionalLUT {
             if regionalLUT.hasEffect {
                 if let backgroundMask,
-                   let regionalImage = CinematicBackgroundLUTRenderer.regionalImage(
+                   let regionalImage = CameraRegionalLUTRenderer.render(
                         source: oriented,
                         snapshot: regionalLUT,
-                        personMask: CinematicBackgroundLUTRenderer.normalizedMask(
+                        personMask: CameraMaskCompositor.normalizedMask(
                             backgroundMask,
                             to: oriented.extent
                         ).applyingFilter("CIColorInvert"),
@@ -2717,7 +2982,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             ) {
                 if backgroundOnly {
                     if let backgroundMask,
-                       let blended = CinematicBackgroundLUTRenderer.blendedImage(
+                       let blended = CameraMaskCompositor.blendedImage(
                             source: oriented,
                             filtered: lutImage,
                             backgroundMask: backgroundMask
@@ -2841,15 +3106,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 rotationAngle: frame.rotationAngle,
                 mirrored: frame.mirrored
             )
-            let analysisImage = Self.segmentationInputImage(
+            let analysisImage = CameraPersonMaskRenderer.analysisImage(
                 oriented,
                 maximumDimension: frame.maximumAnalysisDimension
             )
             let mask = CinematicBackgroundLUTRenderer.visionBackgroundMask(
                 for: analysisImage,
-                quality: .fast
+                quality: CameraPersonMaskQualityPolicy.quality(for: .livePreview)
             ).map {
-                CinematicBackgroundLUTRenderer.normalizedMask($0, to: oriented.extent)
+                CameraMaskCompositor.normalizedMask($0, to: oriented.extent)
             }
             var nextFrame: SegmentationFrame?
             var didPublish = false
@@ -2908,7 +3173,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             rotationAngle: frame.rotationAngle,
             mirrored: frame.mirrored
         )
-        guard let mask = CinematicBackgroundLUTRenderer.depthBackgroundMask(
+        guard let mask = CameraMaskCompositor.depthBackgroundMask(
             orientedDepth,
             threshold: 0.5,
             isDisparity: false,
@@ -2919,16 +3184,6 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             backgroundMask: mask,
             source: "avdepthdata_preview"
         )
-    }
-
-    static func segmentationInputImage(
-        _ image: CIImage,
-        maximumDimension: CGFloat
-    ) -> CIImage {
-        let largestDimension = max(image.extent.width, image.extent.height)
-        guard largestDimension > maximumDimension, maximumDimension > 0 else { return image }
-        let scale = maximumDimension / largestDimension
-        return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
     }
 
     static func orientedImage(
@@ -3087,12 +3342,19 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         lastHeartbeatUptime = now
+        let copyMetrics = sensorDriver?.copyMetricsSnapshot()
         let fields: [String: String] = [
             "lut_color_basis": usesVideoColorProfile ? "recorded_video" : "display_p3_photo",
             "source_color_primaries": latestColorProfile.colorPrimaries,
             "source_transfer_function": latestColorProfile.transferFunction,
             "source_color_range": latestColorProfile.colorContract.input.range.rawValue,
             "received_frames": String(receivedFrameCount),
+            "driver_input_frames": String(copyMetrics?.inputFrames ?? 0),
+            "driver_delivered_frames": String(copyMetrics?.deliveredFrames ?? 0),
+            "copy_cadence_skipped_frames": String(copyMetrics?.cadenceSkippedFrames ?? 0),
+            "copy_allocation_failures": String(copyMetrics?.allocationFailures ?? 0),
+            "copy_plane_failures": String(copyMetrics?.pixelCopyFailures ?? 0),
+            "stale_driver_frames": String(copyMetrics?.staleFrames ?? 0),
             "accepted_frames": String(acceptedFrameCount),
             "submitted_frames": String(submittedFrameCount),
             "completed_frames": String(completedFrameCount),
@@ -3907,10 +4169,7 @@ struct DualAspectCropCenter: Equatable, Codable, Sendable {
     }
 }
 
-enum DualAspectSourcePolicy: String, CaseIterable, Codable, Hashable, Sendable {
-    case sharedSensorCrop
-    case independentSensors
-
+extension DualAspectSourcePolicy {
     private var localizationKey: String {
         switch self {
         case .sharedSensorCrop: "camera.dualAspect.source.sharedSensorCrop"
@@ -5900,6 +6159,8 @@ struct MultiCamPreview: UIViewRepresentable {
     let allowsCustomization: Bool
     let fillsPreviewBounds: Bool
     let session: AVCaptureMultiCamSession
+    let captureSessionCoordinator: CaptureSessionCoordinator
+    let captureGeneration: CaptureGeneration?
     let previewService: MultiCamCaptureService
     let graphGeneration: Int
     let rotationAngle: CGFloat
@@ -5924,6 +6185,8 @@ struct MultiCamPreview: UIViewRepresentable {
 
     init(
         session: AVCaptureMultiCamSession,
+        captureSessionCoordinator: CaptureSessionCoordinator,
+        captureGeneration: CaptureGeneration?,
         allowsCustomization: Bool = true,
         fillsPreviewBounds: Bool = false,
         graphGeneration: Int = 0,
@@ -5951,6 +6214,8 @@ struct MultiCamPreview: UIViewRepresentable {
         self.allowsCustomization = allowsCustomization
         self.fillsPreviewBounds = fillsPreviewBounds
         self.session = session
+        self.captureSessionCoordinator = captureSessionCoordinator
+        self.captureGeneration = captureGeneration
         self.previewService = previewService
         self.graphGeneration = graphGeneration
         self.rotationAngle = rotationAngle
@@ -5983,6 +6248,8 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onPaneFramesChanged = onPaneFramesChanged
         view.configure(
             session: session,
+            captureSessionCoordinator: captureSessionCoordinator,
+            captureGeneration: captureGeneration,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
@@ -6013,6 +6280,8 @@ struct MultiCamPreview: UIViewRepresentable {
         uiView.onPaneFramesChanged = onPaneFramesChanged
         uiView.configure(
             session: session,
+            captureSessionCoordinator: captureSessionCoordinator,
+            captureGeneration: captureGeneration,
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
@@ -6050,8 +6319,11 @@ final class MultiCamPreviewView: UIView {
     private let backLayer: AVCaptureVideoPreviewLayer
     private weak var session: AVCaptureMultiCamSession?
     private let previewService: MultiCamCaptureService
+    private var captureSessionCoordinator: CaptureSessionCoordinator?
     private var previewConnectionTask: Task<Void, Never>?
     private var previewConnectionGeneration: Int?
+    private var previewConnectionCaptureGeneration: CaptureGeneration?
+    private var previewConnectionAttachmentID: UUID?
     private var rotationAngle: CGFloat = 90
     private var usesHorizonLevelRotation = true
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
@@ -6098,6 +6370,8 @@ final class MultiCamPreviewView: UIView {
 
     func configure(
         session: AVCaptureMultiCamSession,
+        captureSessionCoordinator: CaptureSessionCoordinator,
+        captureGeneration: CaptureGeneration?,
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
@@ -6134,31 +6408,64 @@ final class MultiCamPreviewView: UIView {
         self.frontOutputRotation = frontOutputRotation
         self.backOutputRotation = backOutputRotation
         configuredGridLayers = gridLayers
-        if self.session !== session {
+        let sessionChanged = self.session !== session
+        if sessionChanged {
             previewConnectionTask?.cancel()
-            disconnectPreviewLayers()
             invalidateRotationCoordinators()
             self.session = session
             previewConnectionStates.removeAll()
         }
-        if previewConnectionGeneration != graphGeneration {
+        self.captureSessionCoordinator = captureSessionCoordinator
+        if sessionChanged
+            || previewConnectionGeneration != graphGeneration
+            || previewConnectionCaptureGeneration != captureGeneration {
             previewConnectionGeneration = graphGeneration
+            previewConnectionCaptureGeneration = captureGeneration
             previewConnectionStates.removeAll()
             let previousTask = previewConnectionTask
+            let previousAttachmentID = previewConnectionAttachmentID
+            previewConnectionAttachmentID = nil
             previousTask?.cancel()
-            previewConnectionTask = Task { @MainActor [weak self, frontLayer, backLayer, previewService] in
+            previewConnectionTask = Task { @MainActor [weak self, frontLayer, backLayer, previewService, captureSessionCoordinator] in
                 await previousTask?.value
-                guard !Task.isCancelled else { return }
+                if let previousAttachmentID {
+                    await Self.detachPreviewAttachment(
+                        previousAttachmentID,
+                        service: previewService,
+                        coordinator: captureSessionCoordinator
+                    )
+                }
+                guard !Task.isCancelled, let captureGeneration else { return }
                 let startedUptime = ProcessInfo.processInfo.systemUptime
-                let connections = await previewService.attachPreviewConnections(
-                    frontLayer: frontLayer, backLayer: backLayer
-                )
-                guard !Task.isCancelled, let self,
-                      self.session === session,
-                      self.previewConnectionGeneration == graphGeneration else {
-                    await previewService.detachPreviewConnections(connections)
+                let attachmentID: UUID?
+                do {
+                    attachmentID = try await captureSessionCoordinator.performGraphOperation(
+                        expectedFamily: .multiCam,
+                        generation: captureGeneration
+                    ) { lease in
+                        try await lease.checkpoint()
+                        return await previewService.attachPreviewConnections(
+                            frontLayer: frontLayer,
+                            backLayer: backLayer
+                        )
+                    }
+                } catch {
                     return
                 }
+                guard !Task.isCancelled, let self,
+                      self.session === session,
+                      self.previewConnectionGeneration == graphGeneration,
+                      self.previewConnectionCaptureGeneration == captureGeneration else {
+                    if let attachmentID {
+                        await Self.detachPreviewAttachment(
+                            attachmentID,
+                            service: previewService,
+                            coordinator: captureSessionCoordinator
+                        )
+                    }
+                    return
+                }
+                self.previewConnectionAttachmentID = attachmentID
                 let elapsed = (ProcessInfo.processInfo.systemUptime - startedUptime) * 1_000
                 for (layer, position) in [(frontLayer, AVCaptureDevice.Position.front), (backLayer, .back)] {
                     let input = layer.connection?.inputPorts
@@ -6641,12 +6948,39 @@ final class MultiCamPreviewView: UIView {
 
     private func disconnectPreviewLayers() {
         previewConnectionGeneration = nil
+        previewConnectionCaptureGeneration = nil
         let previousTask = previewConnectionTask
+        previewConnectionTask = nil
+        let previousAttachmentID = previewConnectionAttachmentID
+        previewConnectionAttachmentID = nil
         previousTask?.cancel()
-        guard session != nil else { return }
-        previewConnectionTask = Task { [previewService, frontLayer, backLayer] in
+        guard let captureSessionCoordinator,
+              previousTask != nil || previousAttachmentID != nil else { return }
+        Task { @MainActor [previewService, captureSessionCoordinator] in
             await previousTask?.value
-            await previewService.detachPreviewConnections(frontLayer: frontLayer, backLayer: backLayer)
+            guard let previousAttachmentID else { return }
+            await Self.detachPreviewAttachment(
+                previousAttachmentID,
+                service: previewService,
+                coordinator: captureSessionCoordinator
+            )
+        }
+    }
+
+    private static func detachPreviewAttachment(
+        _ attachmentID: UUID,
+        service: MultiCamCaptureService,
+        coordinator: CaptureSessionCoordinator
+    ) async {
+        let snapshot = await coordinator.snapshot()
+        guard let plan = snapshot.plan,
+              plan.signature.family == .multiCam else { return }
+        _ = try? await coordinator.performGraphOperation(
+            expectedFamily: .multiCam,
+            generation: plan.generation
+        ) { lease in
+            try await lease.checkpoint()
+            await service.detachPreviewConnections(attachmentID: attachmentID)
         }
     }
 
@@ -6676,13 +7010,19 @@ final class MultiCamPreviewView: UIView {
         case .cannotAdd: "multicam_preview_connection_failed"
         case .connected: "multicam_preview_connection_added"
         }
+        let previewLayer = position == .front ? frontLayer : backLayer
         var fields: [String: String] = [
             "position": position == .front ? "front" : "back",
             "graph_generation": String(graphGeneration),
             "session_running": String(session.isRunning),
             "input_count": String(session.inputs.count),
             "connection_count": String(session.connections.count),
-            "layer_has_session": String((position == .front ? frontLayer : backLayer).session === session)
+            "layer_has_session": String(previewLayer.session === session),
+            "layer_is_previewing": String(previewLayer.isPreviewing),
+            "connection_available": String(previewLayer.connection != nil),
+            "connection_enabled": String(previewLayer.connection?.isEnabled ?? false),
+            "layer_bounds": "\(Int(previewLayer.bounds.width.rounded()))x"
+                + "\(Int(previewLayer.bounds.height.rounded()))"
         ]
         if let elapsedMilliseconds {
             fields["elapsed_milliseconds"] = String(format: "%.3f", elapsedMilliseconds)
@@ -6905,5 +7245,15 @@ extension MultiCamPreviewView: UIGestureRecognizerDelegate {
             return pipContains(touch.location(in: self))
         }
         return true
+    }
+}
+
+extension CameraSensorDriver: DualAspectPreviewFrameSink {
+    func receive(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        captureOutput(output, didOutput: sampleBuffer, from: connection)
     }
 }

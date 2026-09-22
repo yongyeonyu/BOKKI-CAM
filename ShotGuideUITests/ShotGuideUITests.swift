@@ -491,6 +491,94 @@ final class ShotGuideUITests: XCTestCase {
         app = nil
     }
 
+    func testHZICN9221ALandscapeHorizonLockRecordsOnRealDevice() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_HORIZON_LANDSCAPE"] == "1",
+            "가로 수평고정 실기기 전용 실행에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "가로 수평고정은 실제 iPhone 또는 iPad에서 검증합니다.")
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestOrientation",
+            "-camera.video.horizonLockMode", "off",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+
+        let orientation = app.staticTexts["shotguide.camera.orientationReadback"]
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        let capture = app.buttons["shotguide.capture"]
+        let captureReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback")
+            .firstMatch
+        XCTAssertTrue(orientation.waitForExistence(timeout: 10))
+        XCTAssertNotNil(waitForAccessibilityValuePrefix(
+            "landscapeLeft|90|", in: orientation, timeout: 60
+        ))
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        XCTAssertTrue(horizon.isEnabled && horizon.isHittable)
+        XCTAssertEqual(horizon.value as? String, "off")
+
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        keepScreenshot("HZICN9221A landscape-left lock enabled")
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        keepScreenshot("HZICN9221A landscape-left recording")
+
+        XCTAssertNotNil(waitForAccessibilityValuePrefix(
+            "landscapeRight|-90|", in: orientation, timeout: 45
+        ))
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        keepScreenshot("HZICN9221A landscape-right icon rotation during recording")
+
+        capture.tap()
+        allowPhotoLibraryPromptIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=video",
+            in: captureReadback,
+            timeout: 30,
+            allowingPhotoLibraryPrompt: true
+        ) else {
+            XCTFail("가로 수평고정 영상 저장 readback이 완료되지 않았습니다.")
+            return
+        }
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+        XCTAssertEqual(captureField("videoDecode", in: value), "true")
+        XCTAssertGreaterThan(captureIntegerField("videoSamples", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("audioSamples", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureIntegerField("audioTrackCount", in: value) ?? 0, 0)
+        XCTAssertGreaterThan(captureDoubleField("durationSeconds", in: value) ?? 0, 2)
+        XCTAssertLessThanOrEqual(
+            captureDoubleField("videoMaxPTSRegressionMs", in: value) ?? .greatestFiniteMagnitude,
+            0.001,
+            value
+        )
+        XCTAssertLessThanOrEqual(
+            captureDoubleField("avStartSkewMs", in: value) ?? .greatestFiniteMagnitude,
+            120,
+            value
+        )
+        let presentationWidth = captureIntegerField("presentationWidth", in: value) ?? 0
+        let presentationHeight = captureIntegerField("presentationHeight", in: value) ?? 0
+        XCTAssertGreaterThan(
+            presentationWidth,
+            presentationHeight,
+            "가로 시작 영상의 저장 track 표시 방향이 가로가 아닙니다: \(value)"
+        )
+        XCTAssertEqual(captureField("previewRestored", in: value), "true")
+        XCTAssertEqual(captureField("errorCount", in: value), "0")
+    }
+
     func testIntegratedCreatorMenusRemainSelectable() throws {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
         launchAndAssertSurface()
@@ -4221,6 +4309,9 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = [
             "-ShotGuideInitialMode",
             "dualCapture",
+            "-camera.video.multiCamProcessingMode",
+            "hardwareOnly",
+            "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestSkipPhotoSave"
         ]
         launchAndAssertSurface()
@@ -4252,6 +4343,14 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testVideoShutterCapturesValidatedMovieOnRealDevice() throws {
+        try assertValidatedVideoSave(enhancedMicrophoneEnabled: false)
+    }
+
+    func testEnhancedMicrophoneVideoShutterCapturesValidatedMovieOnRealDevice() throws {
+        try assertValidatedVideoSave(enhancedMicrophoneEnabled: true)
+    }
+
+    private func assertValidatedVideoSave(enhancedMicrophoneEnabled: Bool) throws {
         try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
@@ -4259,9 +4358,19 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "video",
-            "-ShotGuideUITestCaptureReliability"
+            "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.audio.enhancedMicrophoneEnabled",
+            enhancedMicrophoneEnabled ? "YES" : "NO"
         ]
         launchAndAssertSurface()
+
+        let enhancedMicrophone = app.buttons["shotguide.camera.enhancedMic"]
+        XCTAssertTrue(enhancedMicrophone.waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            enhancedMicrophone.value as? String,
+            enhancedMicrophoneEnabled ? "on" : "off"
+        )
 
         let capture = app.buttons["shotguide.capture"]
         let readback = app.descendants(matching: .any)

@@ -19,7 +19,7 @@ for manifest in "${package_manifests[@]}"; do
 done
 swift package --package-path ShotGuideCameraKit show-dependencies --format json >/dev/null
 
-typeset -a contract_roots mode_roots interaction_roots ui_roots hardware_roots health_roots runtime_roots
+typeset -a contract_roots mode_roots interaction_roots ui_roots hardware_roots health_roots runtime_roots mode_runtime_roots multi_photo_runtime_roots multi_camera_runtime_roots multi_camera_mode_runtime_roots dual_aspect_runtime_roots single_camera_runtime_roots
 contract_roots=(Packages/CameraContracts/Sources)
 
 while IFS= read -r source_root; do
@@ -27,7 +27,8 @@ while IFS= read -r source_root; do
 done < <(
   find Packages -mindepth 2 -maxdepth 2 -type d -path '*CameraMode/Sources' -print
   find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d \
-    \( -name '*CameraMode' -o -name CameraModesKit \) -print
+    \( -name '*CameraMode' -o -name CameraModesKit -o -name '*Modes' \
+       -o -name MultiPhotoModeKit -o -name PanoramaModeKit \) -print
 )
 
 while IFS= read -r source_root; do
@@ -62,6 +63,42 @@ while IFS= read -r source_root; do
   runtime_roots+=("$source_root")
 done < <(
   find Packages ShotGuideCameraKit/Sources -type d -name CameraSessionRuntime -print
+)
+
+while IFS= read -r source_root; do
+  mode_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name VideoModeRuntime -print
+)
+
+while IFS= read -r source_root; do
+  multi_photo_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name MultiPhotoModeRuntime -print
+)
+
+while IFS= read -r source_root; do
+  multi_camera_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name MultiCameraRuntime -print
+)
+
+while IFS= read -r source_root; do
+  multi_camera_mode_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name MultiCameraModeRuntime -print
+)
+
+while IFS= read -r source_root; do
+  dual_aspect_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name DualAspectModeRuntime -print
+)
+
+while IFS= read -r source_root; do
+  single_camera_runtime_roots+=("$source_root")
+done < <(
+  find ShotGuideCameraKit/Sources -mindepth 1 -maxdepth 1 -type d -name SingleCameraModeRuntime -print
 )
 
 failure_count=0
@@ -140,13 +177,61 @@ check_sources \
   "${runtime_roots[@]}"
 
 check_sources \
+  'mode runtime targets must not own capture sessions or UI' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|AVCapture(Session|MultiCamSession|DeviceInput|PhotoOutput)|\.(startRunning|stopRunning)[[:space:]]*\(|CameraCaptureService|MultiCamCaptureService|MultiPhotoCaptureService' \
+  "${mode_runtime_roots[@]}"
+
+check_sources \
+  'MultiPhotoModeRuntime must not import UI or another capture service' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|CameraCaptureService|MultiCamCaptureService|DualAspectLensCaptureService' \
+  "${multi_photo_runtime_roots[@]}"
+
+check_sources \
+  'MultiCameraRuntime must not own capture graphs, UI, or app-only adapters' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|AVCapture(Session|MultiCamSession|DeviceInput|PhotoOutput|MovieFileOutput)|CameraCaptureService|MultiCamCaptureService|DualAspectLensCaptureService|CameraDiagnostics|CaptureMetadataSnapshot|MediaTrackReadback|DualCaptureSyncManifest' \
+  "${multi_camera_runtime_roots[@]}"
+
+check_sources \
+  'MultiCameraModeRuntime must keep UI, persistence, and app-only adapters outside the package' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|CameraDiagnostics|CaptureMetadataSnapshot|CameraSensorDriver|AudioWaveformMeter|DualCaptureSyncManifest|DualCaptureTake|CameraPrivacySanitizer|MultiCamCaptureService|DualAspectLensCaptureService|DualAspectVideoProcessor|MediaTrackReadback' \
+  "${multi_camera_mode_runtime_roots[@]}"
+
+check_sources \
+  'DualAspectModeRuntime must keep app UI, persistence, diagnostics, and preview adapters outside the package' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|CameraCaptureService|MultiCamCaptureService|CameraDiagnostics|CaptureMetadataSnapshot|CameraPrivacySanitizer|DualAspectVideoProcessor|CameraSensorDriver|AudioWaveformMeter|DualCaptureSyncManifest|DualCaptureTake' \
+  "${dual_aspect_runtime_roots[@]}"
+
+check_sources \
+  'SingleCameraModeRuntime must own only AVFoundation session lifecycle, not app UI or capture orchestration' \
+  '^[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+(UIKit|SwiftUI)([[:space:]]|$)|CameraCaptureService|MultiCamCaptureService|CameraSensorDriver|HorizonLockFrameProcessor|CameraDiagnostics' \
+  "${single_camera_runtime_roots[@]}"
+
+check_sources \
+  'DualCaptureRecordingCoordinator must be owned by MultiCameraRuntime' \
+  '^[[:space:]]*(public[[:space:]]+)?(final[[:space:]]+)?class[[:space:]]+DualCaptureRecordingCoordinator' \
+  ShotGuide
+
+check_sources \
+  'AVFoundation stabilization mode writes must be owned by VideoModeRuntime' \
+  'preferredVideoStabilizationMode[[:space:]]*=' \
+  ShotGuide
+
+check_sources \
   'CameraCaptureController must route backend lifecycle through CaptureSessionCoordinator' \
   '(captureService|multiCamService|dualAspectLensService|multiPhotoCaptureService)\.(start|reconfigure|reset|stop|preparePreview)[[:space:]]*\(' \
   ShotGuide/CameraCaptureController.swift
 
-for module_name in CameraModesKit CameraInteractionKit CameraUI; do
+for module_name in CameraModesKit MultiCameraModes MultiCameraRuntime DualAspectModeRuntime VideoModes VideoModeRuntime MultiPhotoModeRuntime PanoramaModeKit CameraInteractionKit CameraUI SingleCameraModeRuntime; do
   if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" ShotGuide; then
     print -u2 "Boundary violation: production app must import ${module_name}"
+    (( failure_count += 1 ))
+  fi
+done
+
+for module_name in StillModes MultiCameraModes MultiPhotoModeKit PanoramaModeKit VideoModes; do
+  if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" \
+    ShotGuideCameraKit/Sources/CameraModesKit; then
+    print -u2 "Boundary violation: CameraModesKit registry must import ${module_name}"
     (( failure_count += 1 ))
   fi
 done

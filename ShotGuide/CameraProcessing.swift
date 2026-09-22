@@ -1,6 +1,9 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraMediaProcessing
 import CameraOverlayKit
+import CameraPreviewKit
+import CameraQualityCore
 #if canImport(Cinematic)
 import Cinematic
 #endif
@@ -14,6 +17,55 @@ import LUTKit
 @preconcurrency import UIKit
 import UniformTypeIdentifiers
 import Vision
+
+enum CameraMediaReadbackAdapter {
+    static func captureError(_ error: Error) -> Error {
+        switch error {
+        case let error as MediaTrackReadbackError:
+            return CaptureError.captureFailed(error.localizedDescription)
+        case let error as MediaTrackGeometryError:
+            return CaptureError.captureFailed(error.localizedDescription)
+        default:
+            return error
+        }
+    }
+
+    static func recordSkewFailure(_ error: Error) {
+        guard let error = error as? MediaTrackReadbackError,
+              case .audioVideoSkew(let evidence) = error else { return }
+        CameraDiagnostics.shared.record("movie_track_skew_rejected", fields: skewFields(evidence))
+    }
+
+    static func skewFields(_ evidence: MediaTrackSkewEvidence) -> [String: String] {
+        let isEndSkew = evidence.kind == .end
+        return [
+            "label": evidence.label,
+            "reason": isEndSkew ? "end_skew" : "start_skew",
+            "skew_seconds": String(format: "%.6f", evidence.skewSeconds),
+            "tolerance_seconds": String(format: "%.6f", evidence.toleranceSeconds),
+            "skew_direction": isEndSkew
+                ? (evidence.audioEndSeconds > evidence.video.maximumEndSeconds
+                    ? "audio_longer" : "audio_shorter")
+                : (evidence.audioStartSeconds > evidence.video.minimumPresentationSeconds
+                    ? "audio_later" : "audio_earlier"),
+            "video_start_seconds": String(format: "%.6f", evidence.video.minimumPresentationSeconds),
+            "video_end_seconds": String(format: "%.6f", evidence.video.maximumEndSeconds),
+            "video_span_seconds": String(
+                format: "%.6f",
+                evidence.video.maximumEndSeconds - evidence.video.minimumPresentationSeconds
+            ),
+            "video_sample_count": String(evidence.video.sampleCount),
+            "audio_start_seconds": String(format: "%.6f", evidence.audioStartSeconds),
+            "audio_end_seconds": String(format: "%.6f", evidence.audioEndSeconds),
+            "audio_span_seconds": String(
+                format: "%.6f",
+                evidence.audioEndSeconds - evidence.audioStartSeconds
+            ),
+            "audio_sample_count": String(evidence.audio.reduce(0) { $0 + $1.sampleCount }),
+            "audio_track_count": String(evidence.audio.count)
+        ]
+    }
+}
 
 struct DualAspectDerivative: Codable, Equatable, Sendable {
     let aspectRatio: String
@@ -142,308 +194,6 @@ enum DualAspectRecordingRotation {
     private static func normalized(_ degrees: Double) -> Double {
         let value = degrees.isFinite ? degrees.truncatingRemainder(dividingBy: 360) : 0
         return value < 0 ? value + 360 : value
-    }
-}
-
-struct MediaSampleTimeline: Equatable, Sendable {
-    let sampleCount: Int
-    let firstPresentationSeconds: Double
-    let minimumPresentationSeconds: Double
-    let lastPresentationSeconds: Double
-    let maximumEndSeconds: Double
-    let maximumRegressionSeconds: Double
-}
-
-struct MovieTrackReadback: Equatable, Sendable {
-    let durationSeconds: Double
-    let video: MediaSampleTimeline
-    let audio: [MediaSampleTimeline]
-
-    var firstAudioPresentationSeconds: Double? {
-        audio.map(\.minimumPresentationSeconds).min()
-    }
-
-    var lastAudioEndSeconds: Double? {
-        audio.map(\.maximumEndSeconds).max()
-    }
-
-    var audioSampleCount: Int {
-        audio.reduce(0) { $0 + $1.sampleCount }
-    }
-}
-
-enum MediaTrackReadback {
-    private static let startToleranceSeconds = 0.12
-    static let durationToleranceSeconds = 0.35
-    private static let audioRegressionToleranceSeconds = 0.001
-    private static let videoRegressionToleranceSeconds = 0.25
-    /// How much shorter than the video track the audio track may be before the
-    /// recording is treated as broken.
-    ///
-    /// A movie whose audio ends before its video is still valid and playable:
-    /// playback runs to the video's end and the tail is simply quiet. The two
-    /// tracks are produced by independent hardware clocks, and on the 4K60
-    /// Horizon Lock path the video tap's timeline was measured to run ~0.63 s
-    /// longer than the true recording duration while the audio track matched
-    /// its own sample count exactly. Holding a shortfall to the same 0.35 s
-    /// used for an overrun therefore destroyed otherwise good takes, so a
-    /// shortfall is only fatal once it is large enough to mean the audio track
-    /// genuinely failed. An overrun is still held to `durationToleranceSeconds`,
-    /// because audio past the last frame is never played.
-    private static let audioUnderrunToleranceSeconds = 2.0
-
-    /// Decides whether an audio track ending `endOverrunSeconds` from the video
-    /// track's end is acceptable.
-    ///
-    /// The sign matters: positive means the audio runs past the last video
-    /// frame, negative means it stops short. An overrun is never played, so it
-    /// is held to `durationToleranceSeconds`; a shortfall only leaves a quiet
-    /// tail, so it is held to the much looser `audioUnderrunToleranceSeconds`.
-    nonisolated static func acceptsAudioEndOverrun(_ endOverrunSeconds: Double) -> Bool {
-        endOverrunSeconds > 0
-            ? endOverrunSeconds <= durationToleranceSeconds
-            : -endOverrunSeconds <= audioUnderrunToleranceSeconds
-    }
-
-    static func validateMovie(
-        at url: URL,
-        expectsAudio: Bool,
-        label: String
-    ) async throws -> MovieTrackReadback {
-        let asset = AVURLAsset(url: url)
-        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("\(label) 영상 트랙이 없습니다.")
-        }
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        guard !expectsAudio || !audioTracks.isEmpty else {
-            throw CaptureError.captureFailed("\(label) 오디오 트랙이 없습니다.")
-        }
-        let duration = try await asset.load(.duration)
-        guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
-            throw CaptureError.captureFailed("\(label) 재생 시간이 유효하지 않습니다.")
-        }
-
-        let video = try await timeline(asset: asset, track: videoTrack, label: "\(label) 영상")
-        try validate(
-            video,
-            label: "\(label) 영상",
-            regressionToleranceSeconds: videoRegressionToleranceSeconds
-        )
-        var audio: [MediaSampleTimeline] = []
-        for (index, track) in audioTracks.enumerated() {
-            let summary = try await timeline(
-                asset: asset,
-                track: track,
-                label: "\(label) 오디오 \(index + 1)"
-            )
-            try validate(
-                summary,
-                label: "\(label) 오디오 \(index + 1)",
-                regressionToleranceSeconds: audioRegressionToleranceSeconds
-            )
-            audio.append(summary)
-        }
-
-        if let audioStart = audio.map(\.minimumPresentationSeconds).min() {
-            let startSkew = abs(audioStart - video.minimumPresentationSeconds)
-            guard startSkew <= startToleranceSeconds else {
-                recordSkewFailure(
-                    label: label,
-                    reason: "start_skew",
-                    video: video,
-                    audio: audio,
-                    audioStartSeconds: audioStart,
-                    audioEndSeconds: audio.map(\.maximumEndSeconds).max() ?? audioStart,
-                    toleranceSeconds: startToleranceSeconds
-                )
-                throw CaptureError.captureFailed("\(label) 오디오와 영상 시작 PTS가 일치하지 않습니다.")
-            }
-        }
-        if let audioEnd = audio.map(\.maximumEndSeconds).max() {
-            // Signed: positive means the audio runs past the last video frame,
-            // negative means it stops short of it. The two directions are held
-            // to different limits — see `audioUnderrunToleranceSeconds`.
-            let endOverrun = audioEnd - video.maximumEndSeconds
-            let toleranceSeconds = endOverrun > 0
-                ? durationToleranceSeconds
-                : audioUnderrunToleranceSeconds
-            guard acceptsAudioEndOverrun(endOverrun) else {
-                recordSkewFailure(
-                    label: label,
-                    reason: "end_skew",
-                    video: video,
-                    audio: audio,
-                    audioStartSeconds: audio.map(\.minimumPresentationSeconds).min() ?? audioEnd,
-                    audioEndSeconds: audioEnd,
-                    toleranceSeconds: toleranceSeconds
-                )
-                throw CaptureError.captureFailed("\(label) 오디오와 영상 길이가 일치하지 않습니다.")
-            }
-        }
-        return MovieTrackReadback(
-            durationSeconds: duration.seconds,
-            video: video,
-            audio: audio
-        )
-    }
-
-    /// Records the measured A/V timeline mismatch that is about to reject a take.
-    ///
-    /// The thrown error carries only a human-readable sentence, so a rejected
-    /// 60 fps recording left no trace of *how far* the tracks diverged or in
-    /// which direction — the failure diagnostic recorded just the file
-    /// extension. Reconstructing the skew from aggregate frame counters is
-    /// unsound: a take whose counters implied a ~0.02 s skew was rejected by
-    /// this very check. The numbers therefore have to come from the same
-    /// sample walk that performs the comparison.
-    private static func recordSkewFailure(
-        label: String,
-        reason: String,
-        video: MediaSampleTimeline,
-        audio: [MediaSampleTimeline],
-        audioStartSeconds: Double,
-        audioEndSeconds: Double,
-        toleranceSeconds: Double
-    ) {
-        let isEndSkew = reason == "end_skew"
-        let skewSeconds = isEndSkew
-            ? abs(audioEndSeconds - video.maximumEndSeconds)
-            : abs(audioStartSeconds - video.minimumPresentationSeconds)
-        CameraDiagnostics.shared.record("movie_track_skew_rejected", fields: [
-            "label": label,
-            "reason": reason,
-            "skew_seconds": String(format: "%.6f", skewSeconds),
-            "tolerance_seconds": String(format: "%.6f", toleranceSeconds),
-            "skew_direction": isEndSkew
-                ? (audioEndSeconds > video.maximumEndSeconds ? "audio_longer" : "audio_shorter")
-                : (audioStartSeconds > video.minimumPresentationSeconds ? "audio_later" : "audio_earlier"),
-            "video_start_seconds": String(format: "%.6f", video.minimumPresentationSeconds),
-            "video_end_seconds": String(format: "%.6f", video.maximumEndSeconds),
-            "video_span_seconds": String(
-                format: "%.6f",
-                video.maximumEndSeconds - video.minimumPresentationSeconds
-            ),
-            "video_sample_count": String(video.sampleCount),
-            "audio_start_seconds": String(format: "%.6f", audioStartSeconds),
-            "audio_end_seconds": String(format: "%.6f", audioEndSeconds),
-            "audio_span_seconds": String(format: "%.6f", audioEndSeconds - audioStartSeconds),
-            "audio_sample_count": String(audio.reduce(0) { $0 + $1.sampleCount }),
-            "audio_track_count": String(audio.count)
-        ])
-    }
-
-    static func validateAudio(
-        at url: URL,
-        expectedDurationSeconds: Double,
-        label: String
-    ) async throws -> MediaSampleTimeline {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw CaptureError.captureFailed("\(label) 오디오 트랙이 없습니다.")
-        }
-        let duration = try await asset.load(.duration)
-        guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
-            throw CaptureError.captureFailed("\(label) 재생 시간이 유효하지 않습니다.")
-        }
-        let summary = try await timeline(asset: asset, track: track, label: label)
-        try validate(
-            summary,
-            label: label,
-            regressionToleranceSeconds: audioRegressionToleranceSeconds
-        )
-        guard abs(summary.maximumEndSeconds - expectedDurationSeconds) <= durationToleranceSeconds else {
-            throw CaptureError.captureFailed("\(label)와 영상 길이가 일치하지 않습니다.")
-        }
-        return summary
-    }
-
-    private static func timeline(
-        asset: AVAsset,
-        track: AVAssetTrack,
-        label: String
-    ) async throws -> MediaSampleTimeline {
-        let timeRange = try await track.load(.timeRange)
-        guard timeRange.start.isNumeric,
-              timeRange.duration.isNumeric,
-              timeRange.start.seconds.isFinite,
-              timeRange.duration.seconds.isFinite,
-              timeRange.duration.seconds > 0 else {
-            throw CaptureError.captureFailed("\(label) 트랙 시간이 유효하지 않습니다.")
-        }
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("\(label) sample reader를 구성할 수 없습니다.")
-        }
-        reader.add(output)
-        guard reader.startReading() else {
-            throw reader.error ?? CaptureError.captureFailed("\(label) sample reader를 시작할 수 없습니다.")
-        }
-
-        var sampleCount = 0
-        var first = 0.0
-        var minimum = Double.greatestFiniteMagnitude
-        var last = 0.0
-        var maximumEnd = -Double.greatestFiniteMagnitude
-        var previous: Double?
-        var maximumRegression = 0.0
-        while let sample = output.copyNextSampleBuffer() {
-            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
-            let presentationTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-            guard presentationTime.isNumeric, presentationTime.seconds.isFinite else {
-                reader.cancelReading()
-                throw CaptureError.captureFailed("\(label) sample PTS가 유효하지 않습니다.")
-            }
-            let presentationSeconds = presentationTime.seconds
-            if sampleCount == 0 { first = presentationSeconds }
-            minimum = min(minimum, presentationSeconds)
-            if let previous {
-                maximumRegression = max(maximumRegression, previous - presentationSeconds)
-            }
-            previous = presentationSeconds
-            last = presentationSeconds
-            let sampleDuration = CMSampleBufferGetOutputDuration(sample)
-            let endSeconds = sampleDuration.isNumeric && sampleDuration.seconds.isFinite
-                ? presentationSeconds + max(0, sampleDuration.seconds)
-                : presentationSeconds
-            maximumEnd = max(maximumEnd, endSeconds)
-            sampleCount += 1
-        }
-        guard reader.status == .completed else {
-            throw reader.error ?? CaptureError.captureFailed("\(label) sample readback이 완료되지 않았습니다.")
-        }
-        guard sampleCount > 0 else {
-            throw CaptureError.captureFailed("\(label) sample이 없습니다.")
-        }
-
-        let trackStart = timeRange.start.seconds
-        let trackEnd = CMTimeRangeGetEnd(timeRange).seconds
-        guard abs(minimum - trackStart) <= startToleranceSeconds,
-              abs(maximumEnd - trackEnd) <= durationToleranceSeconds else {
-            throw CaptureError.captureFailed("\(label) sample PTS와 트랙 범위가 일치하지 않습니다.")
-        }
-        return MediaSampleTimeline(
-            sampleCount: sampleCount,
-            firstPresentationSeconds: first,
-            minimumPresentationSeconds: minimum,
-            lastPresentationSeconds: last,
-            maximumEndSeconds: maximumEnd,
-            maximumRegressionSeconds: maximumRegression
-        )
-    }
-
-    private static func validate(
-        _ timeline: MediaSampleTimeline,
-        label: String,
-        regressionToleranceSeconds: Double
-    ) throws {
-        guard abs(timeline.minimumPresentationSeconds) <= startToleranceSeconds else {
-            throw CaptureError.captureFailed("\(label) sample 시작 PTS가 0 기준이 아닙니다.")
-        }
-        guard timeline.maximumRegressionSeconds <= regressionToleranceSeconds else {
-            throw CaptureError.captureFailed("\(label) sample PTS가 역행했습니다.")
-        }
     }
 }
 
@@ -2395,11 +2145,17 @@ actor DualAspectVideoProcessor {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw CaptureError.captureFailed("동시비율 결과 영상 트랙을 확인할 수 없습니다.")
         }
-        let readback = try await MediaTrackReadback.validateMovie(
-            at: url,
-            expectsAudio: expectsAudio,
-            label: "동시비율 결과"
-        )
+        let readback: MovieTrackReadback
+        do {
+            readback = try await MediaTrackReadback.validateMovie(
+                at: url,
+                expectsAudio: expectsAudio,
+                label: "동시비율 결과"
+            )
+        } catch {
+            CameraMediaReadbackAdapter.recordSkewFailure(error)
+            throw CameraMediaReadbackAdapter.captureError(error)
+        }
         let naturalSize = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
         let isIdentity = abs(transform.a - 1) < 0.001
@@ -3017,29 +2773,17 @@ enum CameraLUTRenderer {
     }
 }
 
-/// One display policy for single- and multi-sensor previews; capture layout does not alter color.
-struct CameraPreviewDisplayColorPlan: Equatable {
-    let colorContract: CameraImageColorContract
-    let toneMapHDRInput: Bool
-    let usesExtendedDynamicRangeContent: Bool
-
+/// AVFoundation/Core Image adapters for the package-owned display-color policy.
+extension CameraPreviewDisplayColorPlan {
     static func resolve(
         profile: CameraVideoColorProfile,
         usesVideoColorProfile: Bool,
         supportsExtendedDynamicRangeContent: Bool
     ) -> Self {
-        let inputIsHDR = profile.colorContract.input.dynamicRange == .hdr
-        guard usesVideoColorProfile, inputIsHDR, supportsExtendedDynamicRangeContent else {
-            return Self(
-                colorContract: profile.sdrPreviewColorContract,
-                toneMapHDRInput: inputIsHDR,
-                usesExtendedDynamicRangeContent: false
-            )
-        }
-        return Self(
-            colorContract: profile.colorContract,
-            toneMapHDRInput: false,
-            usesExtendedDynamicRangeContent: true
+        resolve(
+            sourceColorContract: profile.colorContract,
+            usesVideoColorProfile: usesVideoColorProfile,
+            supportsExtendedDynamicRangeContent: supportsExtendedDynamicRangeContent
         )
     }
 
@@ -3092,11 +2836,7 @@ struct CameraVideoColorProfile: Equatable, Sendable {
     let yCbCrMatrix: String
 
     var sdrPreviewColorContract: CameraImageColorContract {
-        CameraImageColorContract(
-            input: colorContract.input,
-            working: .displayP3SDR8Full,
-            output: .displayP3SDR8Full
-        )
+        CameraPreviewDisplayColorPlan.sdrPreviewColorContract(for: colorContract)
     }
 
     static func sourceColorSpace(
@@ -3162,21 +2902,13 @@ struct CameraVideoColorProfile: Equatable, Sendable {
         } else {
             transferValue = .rec709
         }
-        let isLinearHDR = transferValue == .linear && gamut == .rec2020
-        let isHDR = transferValue == .hlg || transferValue == .pq || isLinearHDR
-        let descriptor = CameraColorDescriptor(
+        let colorContract = CameraVideoColorProfilePolicy.resolve(
             gamut: gamut,
             transferFunction: transferValue,
-            range: range,
-            bitDepth: isLinearHDR ? .sixteenFloat : (isHDR ? .ten : .eight),
-            dynamicRange: isHDR ? .hdr : .sdr
+            range: range
         )
         return CameraVideoColorProfile(
-            colorContract: CameraImageColorContract(
-                input: descriptor,
-                working: descriptor,
-                output: descriptor
-            ),
+            colorContract: colorContract,
             colorPrimaries: primaries,
             transferFunction: transfer,
             yCbCrMatrix: matrix
@@ -3770,6 +3502,15 @@ enum PhotoDepthMapNormalizer {
 }
 
 enum CinematicBackgroundLUTRenderer {
+    private static let hardwareRenderContext = CIContext(options: [.cacheIntermediates: false])
+    private static let softwareRenderContext = CIContext(options: [
+        .cacheIntermediates: false,
+        .useSoftwareRenderer: true
+    ])
+
+    private static func renderContext(usesSoftwareRenderer: Bool) -> CIContext {
+        usesSoftwareRenderer ? softwareRenderContext : hardwareRenderContext
+    }
     static func apply(
         _ item: CameraLUTItem,
         intensity: Double,
@@ -3807,9 +3548,9 @@ enum CinematicBackgroundLUTRenderer {
             ) else {
                 throw CaptureError.captureFailed("영역 LUT 심도 마스크를 만들 수 없습니다.")
             }
-            let personMask = normalizedMask(resolvedMask.mask, to: source.extent)
+            let personMask = CameraMaskCompositor.normalizedMask(resolvedMask.mask, to: source.extent)
                 .applyingFilter("CIColorInvert")
-            guard let blended = regionalImage(
+            guard let blended = CameraRegionalLUTRenderer.render(
                 source: source,
                 snapshot: regionalLUT,
                 personMask: personMask,
@@ -3837,35 +3578,22 @@ enum CinematicBackgroundLUTRenderer {
             throw CaptureError.captureFailed("배경 LUT를 적용할 수 없습니다.")
         }
 
-        var maskSource = "unavailable"
-        var mask = depthData.flatMap { data -> CIImage? in
-            guard let container = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
-            return depthBackgroundMask(
-                CIImage(cgImage: image),
-                threshold: 0.5,
-                isDisparity: depthIsDisparity,
-                to: source.extent
-            )
-        }
-        if mask != nil { maskSource = "avdepthdata" }
-        if mask == nil, let portraitEffectsMatte,
-           let container = CGImageSourceCreateWithData(portraitEffectsMatte as CFData, nil),
-           let image = CGImageSourceCreateImageAtIndex(container, 0, nil) {
-            mask = normalizedMask(CIImage(cgImage: image), to: source.extent)
-                .applyingFilter("CIColorInvert")
-            maskSource = "portrait_effects_matte"
-        }
-        if mask == nil {
-            mask = visionBackgroundMask(for: source, quality: .accurate, usesCPUOnly: usesSoftwareRenderer)
-            if mask != nil { maskSource = "vision_person_segmentation" }
-        }
-        guard let mask,
-              let blended = blendedImage(source: source, filtered: filtered, backgroundMask: mask) else {
+        guard let resolvedMask = backgroundMask(
+            for: source,
+            depthData: depthData,
+            depthIsDisparity: depthIsDisparity,
+            portraitEffectsMatte: portraitEffectsMatte,
+            usesSoftwareRenderer: usesSoftwareRenderer
+        ),
+              let blended = CameraMaskCompositor.blendedImage(
+                source: source,
+                filtered: filtered,
+                backgroundMask: resolvedMask.mask
+              ) else {
             throw CaptureError.captureFailed("배경 심도 마스크를 만들 수 없습니다.")
         }
 
-        let context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+        let context = renderContext(usesSoftwareRenderer: usesSoftwareRenderer)
         guard let outputImage = context.createCGImage(blended, from: blended.extent) else {
             throw CaptureError.captureFailed("배경 LUT 사진을 렌더링할 수 없습니다.")
         }
@@ -3883,7 +3611,7 @@ enum CinematicBackgroundLUTRenderer {
         guard CGImageDestinationFinalize(destination) else {
             throw CaptureError.captureFailed("배경 LUT 사진을 저장할 수 없습니다.")
         }
-        return (output as Data, maskSource)
+        return (output as Data, resolvedMask.source)
     }
 
     static func orientedSourceImage(from imageData: Data) -> CIImage? {
@@ -3891,66 +3619,6 @@ enum CinematicBackgroundLUTRenderer {
             data: imageData,
             options: [.applyOrientationProperty: true]
         )
-    }
-
-    static func blendedImage(
-        source: CIImage,
-        filtered: CIImage,
-        backgroundMask: CIImage
-    ) -> CIImage? {
-        guard !source.extent.isEmpty else { return nil }
-        return filtered.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: source,
-            kCIInputMaskImageKey: normalizedMask(backgroundMask, to: source.extent)
-        ]).cropped(to: source.extent)
-    }
-
-    static func regionalImage(
-        source: CIImage,
-        snapshot: RegionLUTSnapshot,
-        personMask: CIImage,
-        colorContract: CameraImageColorContract,
-        preparedPersonCubeData: CameraPreparedLUTCube? = nil,
-        preparedBackgroundCubeData: CameraPreparedLUTCube? = nil,
-        qualityContext: CameraProcessingQualityContext? = nil
-    ) -> CIImage? {
-        guard !source.extent.isEmpty else { return nil }
-        guard snapshot.hasEffect else { return source }
-
-        let personImage: CIImage
-        if let person = snapshot.person {
-            guard let filtered = CameraLUTRenderer.filteredImage(
-                source,
-                item: CameraLUTItem(cube: person),
-                intensity: snapshot.personIntensity,
-                colorContract: colorContract,
-                preparedCubeData: preparedPersonCubeData,
-                qualityContext: qualityContext
-            ) else { return nil }
-            personImage = filtered
-        } else {
-            personImage = source
-        }
-
-        let backgroundImage: CIImage
-        if let background = snapshot.background {
-            guard let filtered = CameraLUTRenderer.filteredImage(
-                source,
-                item: CameraLUTItem(cube: background),
-                intensity: snapshot.backgroundIntensity,
-                colorContract: colorContract,
-                preparedCubeData: preparedBackgroundCubeData,
-                qualityContext: qualityContext
-            ) else { return nil }
-            backgroundImage = filtered
-        } else {
-            backgroundImage = source
-        }
-
-        return personImage.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: backgroundImage,
-            kCIInputMaskImageKey: normalizedMask(personMask, to: source.extent)
-        ]).cropped(to: source.extent)
     }
 
     static func backgroundMask(
@@ -3963,7 +3631,7 @@ enum CinematicBackgroundLUTRenderer {
         let depthMask = depthData.flatMap { data -> CIImage? in
             guard let container = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
-            return depthBackgroundMask(
+            return CameraMaskCompositor.depthBackgroundMask(
                 CIImage(cgImage: image),
                 threshold: 0.5,
                 isDisparity: depthIsDisparity,
@@ -3973,31 +3641,18 @@ enum CinematicBackgroundLUTRenderer {
         let portraitMask = portraitEffectsMatte.flatMap { data -> CIImage? in
             guard let container = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
-            return normalizedMask(CIImage(cgImage: image), to: source.extent)
+            return CameraMaskCompositor.normalizedMask(CIImage(cgImage: image), to: source.extent)
                 .applyingFilter("CIColorInvert")
         }
-        return selectBackgroundMask(
+        return CameraMaskCompositor.selectBackgroundMask(
             depthMask: depthMask,
             portraitEffectsMatteMask: portraitMask,
             visionMask: visionBackgroundMask(
                 for: source,
-                quality: .accurate,
+                quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
                 usesCPUOnly: usesSoftwareRenderer
             )
         )
-    }
-
-    static func selectBackgroundMask(
-        depthMask: CIImage?,
-        portraitEffectsMatteMask: CIImage?,
-        visionMask: @autoclosure () -> CIImage?
-    ) -> (mask: CIImage, source: String)? {
-        if let depthMask { return (mask: depthMask, source: "avdepthdata") }
-        if let portraitEffectsMatteMask {
-            return (mask: portraitEffectsMatteMask, source: "portrait_effects_matte")
-        }
-        guard let visionMask = visionMask() else { return nil }
-        return (mask: visionMask, source: "vision_person_segmentation")
     }
 
     private static func encodedData(
@@ -4006,10 +3661,7 @@ enum CinematicBackgroundLUTRenderer {
         sourceData: Data,
         usesSoftwareRenderer: Bool
     ) throws -> Data {
-        let context = CIContext(options: [
-            .cacheIntermediates: false,
-            .useSoftwareRenderer: usesSoftwareRenderer
-        ])
+        let context = renderContext(usesSoftwareRenderer: usesSoftwareRenderer)
         guard let outputImage = context.createCGImage(image, from: image.extent) else {
             throw CaptureError.captureFailed("영역 LUT 사진을 렌더링할 수 없습니다.")
         }
@@ -4041,78 +3693,20 @@ enum CinematicBackgroundLUTRenderer {
         usesCPUOnly: Bool = false,
         maximumDimension: CGFloat = 0
     ) -> CIImage? {
-        guard !source.extent.isEmpty else { return nil }
-        // Person segmentation is scale-tolerant and the returned mask is
-        // re-normalized to the full frame extent by callers, so run Vision on a
-        // downscaled copy when maximumDimension > 0 (the per-frame video bake
-        // does this — full-res .balanced inference per frame was the dominant
-        // cost). The preview path already downscales for the same reason.
-        let analysis: CIImage
-        let largest = max(source.extent.width, source.extent.height)
-        if maximumDimension > 0, largest > maximumDimension {
-            let scale = maximumDimension / largest
-            analysis = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        } else {
-            analysis = source
-        }
-        let request = VNGeneratePersonSegmentationRequest()
-        request.usesCPUOnly = usesCPUOnly
-        request.qualityLevel = quality
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let handler = VNImageRequestHandler(ciImage: analysis, options: [:])
         do {
-            try handler.perform([request])
-            guard let observation = request.results?.first else { return nil }
-            let personMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
-            // Normalize back to the ORIGINAL (full-res) source extent so the
-            // downscaled mask upsamples to match the frame regardless of the
-            // analysis scale used above.
-            return normalizedMask(personMask, to: source.extent)
-                .applyingFilter("CIColorInvert")
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
-                .cropped(to: source.extent)
+            return try CameraPersonMaskRenderer.backgroundMask(
+                for: source,
+                quality: quality,
+                usesCPUOnly: usesCPUOnly,
+                maximumDimension: maximumDimension
+            )
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "cinematic_vision_mask_failed")
             return nil
         }
     }
 
-    static func depthBackgroundMask(
-        _ depth: CIImage,
-        threshold: Float,
-        isDisparity: Bool,
-        to extent: CGRect
-    ) -> CIImage? {
-        guard threshold.isFinite, threshold > 0, !depth.extent.isEmpty else { return nil }
-        let width = max(Double(threshold) * 0.18, 0.01)
-        let magnitude = 1 / width
-        let slope = isDisparity ? -magnitude : magnitude
-        let bias = 0.5 - slope * Double(threshold)
-        let geometry = normalizedMask(depth, to: extent)
-        return geometry.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: slope, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: slope, y: 0, z: 0, w: 0),
-            "inputBVector": CIVector(x: slope, y: 0, z: 0, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 1)
-        ])
-        .applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
-            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
-        ])
-        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2])
-        .cropped(to: extent)
-    }
 
-    static func normalizedMask(_ mask: CIImage, to extent: CGRect) -> CIImage {
-        let scaleX = extent.width / max(mask.extent.width, 1)
-        let scaleY = extent.height / max(mask.extent.height, 1)
-        let scaled = mask.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-        return scaled.transformed(by: CGAffineTransform(
-            translationX: extent.minX - scaled.extent.minX,
-            y: extent.minY - scaled.extent.minY
-        )).cropped(to: extent)
-    }
 }
 
 private final class CinematicBackgroundMaskReadback: @unchecked Sendable {
@@ -4202,7 +3796,7 @@ private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProvid
         if !preferredTransform.isIdentity {
             disparity = disparity.transformed(by: preferredTransform)
         }
-        return CinematicBackgroundLUTRenderer.depthBackgroundMask(
+        return CameraMaskCompositor.depthBackgroundMask(
             disparity,
             threshold: frame.focusDisparity,
             isDisparity: true,
@@ -4284,12 +3878,12 @@ actor CameraLUTVideoProcessor {
                     at: request.compositionTime,
                     extent: request.sourceImage.extent
                 )
-                guard let resolvedMask = CinematicBackgroundLUTRenderer.selectBackgroundMask(
+                guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
                     depthMask: depthMask,
                     portraitEffectsMatteMask: nil,
                     visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
                         for: request.sourceImage,
-                        quality: .fast,
+                        quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
                         usesCPUOnly: usesSoftwareRenderer,
                         maximumDimension: segmentationMaxDimension
                     )
@@ -4300,11 +3894,11 @@ actor CameraLUTVideoProcessor {
                         ciContext: renderContext
                     )
                 }
-                let personMask = CinematicBackgroundLUTRenderer.normalizedMask(
+                let personMask = CameraMaskCompositor.normalizedMask(
                     resolvedMask.mask,
                     to: request.sourceImage.extent
                 ).applyingFilter("CIColorInvert")
-                guard let blended = CinematicBackgroundLUTRenderer.regionalImage(
+                guard let blended = CameraRegionalLUTRenderer.render(
                     source: request.sourceImage,
                     snapshot: regionalLUT,
                     personMask: personMask,
@@ -4344,17 +3938,17 @@ actor CameraLUTVideoProcessor {
                 at: request.compositionTime,
                 extent: request.sourceImage.extent
             )
-            guard let resolvedMask = CinematicBackgroundLUTRenderer.selectBackgroundMask(
+            guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
                 depthMask: depthMask,
                 portraitEffectsMatteMask: nil,
                 visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
                     for: request.sourceImage,
-                    quality: .fast,
+                    quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
                     usesCPUOnly: usesSoftwareRenderer,
                     maximumDimension: segmentationMaxDimension
                 )
             ),
-                  let blended = CinematicBackgroundLUTRenderer.blendedImage(
+                  let blended = CameraMaskCompositor.blendedImage(
                     source: request.sourceImage,
                     filtered: filtered,
                     backgroundMask: resolvedMask.mask
@@ -4689,49 +4283,30 @@ enum CameraQualityPolicy {
         lowPowerMode: Bool,
         memoryPressure: Bool = false
     ) -> CameraQualityDecision {
-        let thermalName: String
-        let thermalLimit: CameraProcessingQuality
-
+        let (packageThermal, thermalNameOverride): (ThermalState, String?)
         switch thermalState {
-        case .nominal:
-            thermalName = "nominal"
-            thermalLimit = .maximum
-        case .fair:
-            thermalName = "fair"
-            thermalLimit = .enhanced
-        case .serious:
-            thermalName = "serious"
-            thermalLimit = .balanced
-        case .critical:
-            thermalName = "critical"
-            thermalLimit = .economy
-        @unknown default:
-            thermalName = "unknown"
-            thermalLimit = .balanced
+        case .nominal: (packageThermal, thermalNameOverride) = (.nominal, nil)
+        case .fair: (packageThermal, thermalNameOverride) = (.fair, nil)
+        case .serious: (packageThermal, thermalNameOverride) = (.serious, nil)
+        case .critical: (packageThermal, thermalNameOverride) = (.critical, nil)
+        @unknown default: (packageThermal, thermalNameOverride) = (.serious, "unknown")
         }
-
-        let effective = minimumQuality(requested, thermalLimit)
-        let powerLimited = lowPowerMode && effective.rawValue != CameraProcessingQuality.economy.rawValue
-        let finalQuality = powerLimited ? minimumQuality(effective, .balanced) : effective
-        let requiresNativeFallback = memoryPressure || thermalState == .critical
-
+        let packageDecision = CameraProcessingQualityPolicy().decision(
+            requested: CameraProcessingQualityLevel(rawValue: requested.rawValue) ?? .balanced,
+            thermalState: packageThermal,
+            lowPowerMode: lowPowerMode,
+            memoryPressure: memoryPressure
+        )
         return CameraQualityDecision(
             requested: requested,
-            effective: finalQuality,
-            thermalState: thermalName,
-            lowPowerMode: lowPowerMode,
-            memoryPressure: memoryPressure,
-            requiresNativeFallback: requiresNativeFallback
+            effective: CameraProcessingQuality(rawValue: packageDecision.effective.rawValue) ?? .balanced,
+            thermalState: thermalNameOverride ?? packageDecision.thermalState,
+            lowPowerMode: packageDecision.lowPowerMode,
+            memoryPressure: packageDecision.memoryPressure,
+            requiresNativeFallback: thermalNameOverride == nil
+                ? packageDecision.requiresNativeFallback
+                : memoryPressure
         )
-    }
-
-    private static func minimumQuality(
-        _ lhs: CameraProcessingQuality,
-        _ rhs: CameraProcessingQuality
-    ) -> CameraProcessingQuality {
-        let order: [CameraProcessingQuality] = [.economy, .balanced, .enhanced, .maximum]
-        let index = min(order.firstIndex(of: lhs) ?? 1, order.firstIndex(of: rhs) ?? 1)
-        return order[index]
     }
 }
 
@@ -5006,152 +4581,6 @@ struct CameraBurstMergeResult {
     let image: CIImage
     let alignment: CameraBurstAlignmentMetadata
     let decision: CameraBurstMergeDecision
-}
-
-struct FocusStackMergeResult {
-    let data: Data
-    let referenceFrameIndex: Int
-    let alignedFrameCount: Int
-    let rejectedFrameIndices: [Int]
-}
-
-/// Aligns close-focus stills with Vision and combines the locally sharpest
-/// regions with Core Image. Callers keep the native reference frame and use
-/// this encoded image only when at least two frames pass registration gates.
-final class FocusStackMerger {
-    private let context: CIContext
-    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
-        ?? CGColorSpaceCreateDeviceRGB()
-
-    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
-        self.context = context
-    }
-
-    func merge(
-        imageData: [Data],
-        codec: CapturePhotoCodec
-    ) async throws -> FocusStackMergeResult? {
-        guard imageData.count >= 2 else { return nil }
-        let images = imageData.compactMap {
-            CIImage(data: $0, options: [.applyOrientationProperty: true])
-        }
-        guard images.count == imageData.count else {
-            throw CaptureError.captureFailed("초점 합성 프레임을 읽을 수 없습니다.")
-        }
-
-        let referenceIndex = images.count / 2
-        let reference = images[referenceIndex]
-        let maximumTranslation = max(reference.extent.width, reference.extent.height) * 0.06
-        var accepted: [(index: Int, image: CIImage)] = [(referenceIndex, reference)]
-        var rejected: [Int] = []
-
-        for (index, image) in images.enumerated() where index != referenceIndex {
-            do {
-                let handler = TargetedImageRequestHandler(source: reference, target: image)
-                let observation = try await handler.perform(TrackTranslationalImageRegistrationRequest())
-                let transform = observation.alignmentTransform
-                guard observation.confidence >= 0.28,
-                      hypot(transform.tx, transform.ty) <= maximumTranslation else {
-                    rejected.append(index)
-                    continue
-                }
-                let aligned = observation
-                    .applyTransform(to: image.clampedToExtent())
-                    .cropped(to: reference.extent)
-                accepted.append((index, aligned))
-            } catch {
-                rejected.append(index)
-            }
-        }
-
-        guard accepted.count >= 2 else { return nil }
-        accepted.sort { $0.index < $1.index }
-        var composite = accepted[0].image
-        var accumulatedSharpness = sharpnessMap(composite)
-        for candidate in accepted.dropFirst() {
-            let candidateSharpness = sharpnessMap(candidate.image)
-            let preference = candidateSharpness
-                .applyingFilter(
-                    "CISubtractBlendMode",
-                    parameters: [kCIInputBackgroundImageKey: accumulatedSharpness]
-                )
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: 12, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: 12, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: 12, w: 0)
-                ])
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
-                .cropped(to: reference.extent)
-            composite = candidate.image
-                .applyingFilter("CIBlendWithMask", parameters: [
-                    kCIInputBackgroundImageKey: composite,
-                    kCIInputMaskImageKey: preference
-                ])
-                .cropped(to: reference.extent)
-            accumulatedSharpness = candidateSharpness
-                .applyingFilter(
-                    "CIMaximumCompositing",
-                    parameters: [kCIInputBackgroundImageKey: accumulatedSharpness]
-                )
-                .cropped(to: reference.extent)
-        }
-
-        let output: Data
-        switch codec {
-        case .jpeg:
-            guard let encoded = context.jpegRepresentation(
-                of: composite,
-                colorSpace: colorSpace,
-                options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
-                ]
-            ) else { throw CaptureError.captureFailed("초점 합성 JPEG를 인코딩할 수 없습니다.") }
-            output = encoded
-        case .heif:
-            guard let encoded = context.heifRepresentation(
-                of: composite,
-                format: .RGBA8,
-                colorSpace: colorSpace,
-                options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
-                ]
-            ) else { throw CaptureError.captureFailed("초점 합성 HEIF를 인코딩할 수 없습니다.") }
-            output = encoded
-        case .raw:
-            guard let encoded = context.heifRepresentation(
-                of: composite,
-                format: .RGBA8,
-                colorSpace: colorSpace,
-                options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
-                ]
-            ) else { throw CaptureError.captureFailed("RAW burst 합성 HEIF를 인코딩할 수 없습니다.") }
-            output = encoded
-        }
-        return FocusStackMergeResult(
-            data: output,
-            referenceFrameIndex: referenceIndex,
-            alignedFrameCount: accepted.count,
-            rejectedFrameIndices: rejected.sorted()
-        )
-    }
-
-    private func sharpnessMap(_ image: CIImage) -> CIImage {
-        let blurred = image
-            .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.8])
-            .cropped(to: image.extent)
-        return image
-            .applyingFilter(
-                "CIDifferenceBlendMode",
-                parameters: [kCIInputBackgroundImageKey: blurred]
-            )
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputSaturationKey: 0,
-                kCIInputContrastKey: 3.5
-            ])
-            .cropped(to: image.extent)
-    }
 }
 
 /// Internal quality-lab merger. Vision performs public-API frame registration,

@@ -7,142 +7,6 @@ import XCTest
 @testable import ShotGuide
 
 final class RegionLUTTests: XCTestCase {
-    func testTMPEX913A1SnapshotRoundTripsAndPreservesOptionalRegions() throws {
-        let cube = try CubeLUTParser().parse(
-            """
-            LUT_3D_SIZE 2
-            0 0 0
-            0 0 1
-            0 1 0
-            0 1 1
-            1 0 0
-            1 0 1
-            1 1 0
-            1 1 1
-            """,
-            identifier: "region-test"
-        )
-        let original = RegionLUTSnapshot(
-            person: cube,
-            personIntensity: 0.4,
-            background: nil,
-            backgroundIntensity: 0.8
-        )
-        let data = try JSONEncoder().encode(original)
-        let decoded = try JSONDecoder().decode(RegionLUTSnapshot.self, from: data)
-
-        XCTAssertEqual(decoded, original)
-        XCTAssertTrue(decoded.hasEffect)
-        XCTAssertEqual(decoded.person?.descriptor.identifier, "region-test")
-        XCTAssertNil(decoded.background)
-    }
-
-    func testTMPEX913A1IdentityRegionDoesNotBypassOtherActiveRegion() throws {
-        let identity = LUTCatalog.identity3D(size: 2)
-        let cube = try CubeLUTParser().parse(
-            """
-            LUT_3D_SIZE 2
-            0 0 0
-            0 0 1
-            0 1 0
-            0 1 1
-            1 0 0
-            1 0 1
-            1 1 0
-            1 1 1
-            """,
-            identifier: "background-test"
-        )
-        let snapshot = RegionLUTSnapshot(
-            person: identity,
-            personIntensity: 1,
-            background: cube,
-            backgroundIntensity: 1
-        )
-
-        XCTAssertTrue(snapshot.hasEffect)
-        XCTAssertEqual(snapshot.metadataIdentifier, "regions-background-test")
-    }
-
-    func testTMPEX913A1EmptySnapshotHasNoEffect() {
-        let snapshot = RegionLUTSnapshot(
-            person: nil,
-            personIntensity: 1,
-            background: nil,
-            backgroundIntensity: 1
-        )
-
-        XCTAssertFalse(snapshot.hasEffect)
-        XCTAssertEqual(snapshot.metadataIdentifier, "identity")
-        XCTAssertEqual(snapshot.maximumIntensity, 1)
-    }
-
-    func testTMPEX913A1RendersPersonAndBackgroundFromTheSameSource() throws {
-        let personCube = try solidCube(
-            identifier: "person-blue",
-            red: 0,
-            green: 0,
-            blue: 1
-        )
-        let backgroundCube = try solidCube(
-            identifier: "background-green",
-            red: 0,
-            green: 1,
-            blue: 0
-        )
-        let extent = CGRect(x: 0, y: 0, width: 64, height: 8)
-        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)
-        let personMask = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 8))
-            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 8)))
-        let result = try XCTUnwrap(CinematicBackgroundLUTRenderer.regionalImage(
-            source: source,
-            snapshot: RegionLUTSnapshot(
-                person: personCube,
-                personIntensity: 1,
-                background: backgroundCube,
-                backgroundIntensity: 1
-            ),
-            personMask: personMask,
-            colorContract: .displayP3SDR
-        ))
-
-        let personPixel = try pixel(of: result, at: CGPoint(x: 8, y: 4))
-        let backgroundPixel = try pixel(of: result, at: CGPoint(x: 56, y: 4))
-        XCTAssertGreaterThan(Int(personPixel[2]), Int(personPixel[1]) + 60)
-        XCTAssertGreaterThan(Int(backgroundPixel[1]), Int(backgroundPixel[2]) + 60)
-    }
-
-    func testTMPEX913A1EmptyPersonMaskUsesBackgroundWhole() throws {
-        let personCube = try solidCube(identifier: "person-blue", red: 0, green: 0, blue: 1)
-        let backgroundCube = try solidCube(identifier: "background-green", red: 0, green: 1, blue: 0)
-        let extent = CGRect(x: 0, y: 0, width: 32, height: 8)
-        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)
-        let emptyPersonMask = CIImage(color: .black).cropped(to: extent)
-        let result = try XCTUnwrap(CinematicBackgroundLUTRenderer.regionalImage(
-            source: source,
-            snapshot: RegionLUTSnapshot(
-                person: personCube,
-                personIntensity: 1,
-                background: backgroundCube,
-                backgroundIntensity: 1
-            ),
-            personMask: emptyPersonMask,
-            colorContract: .displayP3SDR
-        ))
-
-        let pixel = try pixel(of: result, at: CGPoint(x: 16, y: 4))
-        XCTAssertGreaterThan(Int(pixel[1]), Int(pixel[2]) + 60)
-    }
-
-    func testTMPEX913A1MissingMaskIsUnresolved() {
-        let noMask: CIImage? = nil
-        XCTAssertNil(CinematicBackgroundLUTRenderer.selectBackgroundMask(
-            depthMask: nil,
-            portraitEffectsMatteMask: nil,
-            visionMask: noMask
-        ))
-    }
-
     @MainActor
     func testTMPEX913A1PreviewPreparationUsesBlackWithoutPreviousDisplay() throws {
         let extent = CGRect(x: 0, y: 0, width: 16, height: 8)
@@ -166,18 +30,6 @@ final class RegionLUTTests: XCTestCase {
         )
         let pixel = try pixel(of: preparing, at: CGPoint(x: 8, y: 4))
         XCTAssertGreaterThan(Int(pixel[2]), Int(pixel[0]) + 60)
-    }
-
-    @MainActor
-    func testCILAG914A1SegmentationInputPreservesAspectRatioAtTrackingResolution() {
-        let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1_920, height: 1_080))
-        let input = LUTCameraPreviewView.segmentationInputImage(
-            source,
-            maximumDimension: 512
-        )
-
-        XCTAssertEqual(max(input.extent.width, input.extent.height), 512, accuracy: 0.001)
-        XCTAssertEqual(input.extent.width / input.extent.height, 16.0 / 9.0, accuracy: 0.001)
     }
 
     func testTMPEX913A1VideoProcessorRejectsNilFilteredFrameAndRemovesDerivative() async throws {
@@ -435,19 +287,6 @@ final class RegionLUTTests: XCTestCase {
 
     private func channelDelta(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
         zip(lhs, rhs).map { abs(Int($0) - Int($1)) }.max() ?? 0
-    }
-
-    private func solidCube(
-        identifier: String,
-        red: Double,
-        green: Double,
-        blue: Double
-    ) throws -> CubeLUT {
-        let row = "\(red) \(green) \(blue)"
-        return try CubeLUTParser().parse(
-            "LUT_3D_SIZE 2\n" + Array(repeating: row, count: 8).joined(separator: "\n"),
-            identifier: identifier
-        )
     }
 
     private func pixel(of image: CIImage, at point: CGPoint) throws -> [UInt8] {

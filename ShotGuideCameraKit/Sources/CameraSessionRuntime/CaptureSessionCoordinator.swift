@@ -37,6 +37,7 @@ public enum CaptureSessionCommand: String, Codable, Equatable, Sendable {
     case started
     case reconfigured
     case published
+    case recordingStartRequested
     case recordingStarted
     case recordingFinished
     case stopped
@@ -86,15 +87,36 @@ public struct CaptureSessionSnapshot: Codable, Equatable, Sendable {
         self.recordingGeneration = recordingGeneration
         self.latestRequestID = latestRequestID
     }
+
+    public func confirmsCurrentReadyPublication(
+        _ publication: CaptureSessionSnapshot,
+        generation: CaptureGeneration,
+        mode: CameraMode
+    ) -> Bool {
+        guard phase == .ready,
+              publication.phase == .ready,
+              latestRequestID == publication.latestRequestID,
+              plan == publication.plan,
+              readiness == publication.readiness,
+              let plan,
+              let readiness else { return false }
+        return plan.generation == generation
+            && plan.settings.mode == mode
+            && readiness.generation == generation
+            && readiness.mode == mode
+            && readiness.isReady
+    }
 }
 
 public enum CaptureSessionCoordinatorError: Error, Equatable, Sendable {
     case superseded(CaptureGeneration)
     case graphNotPrepared
     case generationMismatch(expected: CaptureGeneration, actual: CaptureGeneration)
+    case graphFamilyMismatch(expected: CaptureGraphFamily, actual: CaptureGraphFamily)
     case incompatibleReconfiguration(CaptureGraphFamily, CaptureGraphFamily)
     case readinessMismatch(CaptureGeneration)
     case graphNotReady(CaptureGeneration)
+    case recordingStartNotReserved(CaptureGeneration)
     case recordingInProgress(CaptureGeneration)
 }
 
@@ -114,8 +136,16 @@ public protocol CaptureSessionCoordinating: Actor {
         operation: @escaping @Sendable (CaptureOperationLease) async throws -> Result
     ) async throws -> Result
 
-    func publish(_ readiness: CaptureReadiness) async throws
+    func performGraphOperation<Result: Sendable>(
+        expectedFamily: CaptureGraphFamily,
+        generation: CaptureGeneration,
+        operation: @escaping @MainActor @Sendable (CaptureOperationLease) async throws -> Result
+    ) async throws -> Result
+
+    @discardableResult
+    func publish(_ readiness: CaptureReadiness) async throws -> CaptureSessionSnapshot
     func stop(force: Bool) async throws
+    func reserveRecordingStart(generation: CaptureGeneration) async throws
     func markRecordingStarted(generation: CaptureGeneration) throws
     func markRecordingFinished(generation: CaptureGeneration)
     func snapshot() -> CaptureSessionSnapshot
@@ -132,6 +162,7 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
     private var phase: CaptureSessionPhase = .idle
     private var graph: OwnedGraph?
     private var readiness: CaptureReadiness?
+    private var recordingStartReservation: CaptureGeneration?
     private var recordingGeneration: CaptureGeneration?
     private var latestRequestID: UInt64 = 0
     private var traceSequence: UInt64 = 0
@@ -274,15 +305,58 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         return result
     }
 
-    public func publish(_ readiness: CaptureReadiness) async throws {
+    public func performGraphOperation<Result: Sendable>(
+        expectedFamily: CaptureGraphFamily,
+        generation: CaptureGeneration,
+        operation: @escaping @MainActor @Sendable (CaptureOperationLease) async throws -> Result
+    ) async throws -> Result {
+        try Task.checkCancellation()
+        await acquireOperation()
+        defer { releaseOperation() }
+        guard let current = graph,
+              phase == .starting || phase == .ready else {
+            throw CaptureSessionCoordinatorError.graphNotReady(generation)
+        }
+        guard current.plan.signature.family == expectedFamily else {
+            throw CaptureSessionCoordinatorError.graphFamilyMismatch(
+                expected: expectedFamily,
+                actual: current.plan.signature.family
+            )
+        }
+        guard current.plan.generation == generation else {
+            throw CaptureSessionCoordinatorError.generationMismatch(
+                expected: current.plan.generation,
+                actual: generation
+            )
+        }
+        try ensureCurrent(current.requestID, generation: generation)
+        try ensureRecordingAllowsMutation()
+        let lease = makeLease(requestID: current.requestID, generation: generation)
+        try await lease.checkpoint()
+        return try await operation(lease)
+    }
+
+    @discardableResult
+    public func publish(_ readiness: CaptureReadiness) async throws -> CaptureSessionSnapshot {
         await acquireOperation()
         defer { releaseOperation() }
         guard let current = graph, phase == .starting else {
             throw CaptureSessionCoordinatorError.graphNotReady(readiness.generation)
         }
-        guard current.plan.generation == readiness.generation,
-              current.plan.settings.mode == readiness.mode else {
-            appendTrace(.failed, plan: current.plan, detail: "readiness_mismatch")
+        guard current.plan.generation == readiness.generation else {
+            appendTrace(
+                .discarded,
+                plan: current.plan,
+                detail: "readiness_generation_mismatch request_id=\(current.requestID) expected=\(current.plan.generation.rawValue) actual=\(readiness.generation.rawValue) expected_mode=\(current.plan.settings.mode.rawValue) actual_mode=\(readiness.mode.rawValue)"
+            )
+            throw CaptureSessionCoordinatorError.superseded(readiness.generation)
+        }
+        guard current.plan.settings.mode == readiness.mode else {
+            appendTrace(
+                .failed,
+                plan: current.plan,
+                detail: "readiness_mode_mismatch request_id=\(current.requestID) expected=\(current.plan.settings.mode.rawValue) actual=\(readiness.mode.rawValue) generation=\(readiness.generation.rawValue)"
+            )
             await stopOwnedGraph(command: .stopped, detail: "readiness_mismatch")
             throw CaptureSessionCoordinatorError.readinessMismatch(readiness.generation)
         }
@@ -295,6 +369,7 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         self.readiness = readiness
         phase = .ready
         appendTrace(.published, plan: current.plan, detail: "ready")
+        return snapshot()
     }
 
     public func stop(force: Bool = false) async throws {
@@ -304,23 +379,59 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
         defer { releaseOperation() }
         if !force { try ensureRecordingAllowsMutation() }
         await stopOwnedGraph(command: .stopped, detail: force ? "forced" : "requested")
+        recordingStartReservation = nil
         recordingGeneration = nil
     }
 
-    public func markRecordingStarted(generation: CaptureGeneration) throws {
+    public func reserveRecordingStart(generation: CaptureGeneration) async throws {
+        try Task.checkCancellation()
         guard let current = graph,
               phase == .ready,
               current.plan.generation == generation else {
             throw CaptureSessionCoordinatorError.graphNotReady(generation)
         }
+        try ensureRecordingAllowsMutation()
+        let requestID = current.requestID
+        try ensureCurrent(requestID, generation: generation)
+        appendTrace(.recordingStartRequested, plan: current.plan, detail: "awaiting_graph_operations")
+
+        await acquireOperation()
+        defer { releaseOperation() }
+        try Task.checkCancellation()
+        guard let current = graph,
+              phase == .ready,
+              current.plan.generation == generation,
+              current.requestID == requestID else {
+            throw CaptureSessionCoordinatorError.graphNotReady(generation)
+        }
+        try ensureRecordingAllowsMutation()
+        try ensureCurrent(requestID, generation: generation)
+        recordingStartReservation = generation
+    }
+
+    public func markRecordingStarted(generation: CaptureGeneration) throws {
+        try Task.checkCancellation()
+        guard recordingStartReservation == generation else {
+            throw CaptureSessionCoordinatorError.recordingStartNotReserved(generation)
+        }
+        guard let current = graph,
+              phase == .ready,
+              current.plan.generation == generation else {
+            throw CaptureSessionCoordinatorError.graphNotReady(generation)
+        }
+        recordingStartReservation = nil
         recordingGeneration = generation
         appendTrace(.recordingStarted, plan: current.plan, detail: "recording")
     }
 
     public func markRecordingFinished(generation: CaptureGeneration) {
-        guard recordingGeneration == generation else { return }
+        guard recordingGeneration == generation || recordingStartReservation == generation else { return }
+        let wasRecording = recordingGeneration == generation
+        recordingStartReservation = nil
         recordingGeneration = nil
-        appendTrace(.recordingFinished, plan: graph?.plan, detail: "recording")
+        if wasRecording {
+            appendTrace(.recordingFinished, plan: graph?.plan, detail: "recording")
+        }
     }
 
     public func snapshot() -> CaptureSessionSnapshot {
@@ -369,8 +480,8 @@ public actor CaptureSessionCoordinator: CaptureSessionCoordinating {
     }
 
     private func ensureRecordingAllowsMutation() throws {
-        if let recordingGeneration {
-            throw CaptureSessionCoordinatorError.recordingInProgress(recordingGeneration)
+        if let generation = recordingGeneration ?? recordingStartReservation {
+            throw CaptureSessionCoordinatorError.recordingInProgress(generation)
         }
     }
 

@@ -8,7 +8,8 @@ import CoreVideo
 import CameraQualityCore
 import ImageIO
 import LUTKit
-import PanoramaOpenCVBridge
+import MultiCameraRuntime
+import MultiCameraModeRuntime
 import QuartzCore
 import SensorEngine
 import UniformTypeIdentifiers
@@ -16,6 +17,80 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testPreviewCopyCadenceThrottlesOnlyUnownedPreviewBuffers() {
+        let serious = CameraPreviewProcessingCadence.resolve(
+            thermalState: .serious,
+            lowPowerMode: false
+        )
+        var activeCadence: CameraPreviewProcessingCadence?
+        var nextEligibleUptime: TimeInterval?
+        var delivered = 0
+        var skipped = 0
+
+        for index in 0..<300 {
+            let accepted = CameraPreviewFrameCopyPolicy.thermalLimitedPreview.shouldCopyBuffer(
+                isAppOwnedBuffer: false,
+                cadence: serious,
+                at: Double(index) / 30,
+                activeCadence: &activeCadence,
+                nextEligibleUptime: &nextEligibleUptime
+            )
+            if accepted {
+                delivered += 1
+            } else {
+                skipped += 1
+            }
+        }
+
+        XCTAssertEqual(delivered, 240)
+        XCTAssertEqual(300, delivered + skipped)
+
+        var ownedNextEligibleUptime: TimeInterval?
+        for index in 0..<300 {
+            XCTAssertTrue(CameraPreviewFrameCopyPolicy.thermalLimitedPreview.shouldCopyBuffer(
+                isAppOwnedBuffer: true,
+                cadence: serious,
+                at: Double(index) / 30,
+                activeCadence: &activeCadence,
+                nextEligibleUptime: &ownedNextEligibleUptime
+            ))
+        }
+        XCTAssertNil(ownedNextEligibleUptime)
+
+        var fullRateNextEligibleUptime: TimeInterval?
+        for index in 0..<300 {
+            XCTAssertTrue(CameraPreviewFrameCopyPolicy.fullRate.shouldCopyBuffer(
+                isAppOwnedBuffer: false,
+                cadence: serious,
+                at: Double(index) / 30,
+                activeCadence: &activeCadence,
+                nextEligibleUptime: &fullRateNextEligibleUptime
+            ))
+        }
+        XCTAssertNil(fullRateNextEligibleUptime)
+
+        let critical = CameraPreviewProcessingCadence.resolve(
+            thermalState: .critical,
+            lowPowerMode: false
+        )
+        var transitionedCadence: CameraPreviewProcessingCadence? = serious
+        var transitionedDeadline: TimeInterval? = 20.2
+        XCTAssertTrue(CameraPreviewFrameCopyPolicy.thermalLimitedPreview.shouldCopyBuffer(
+            isAppOwnedBuffer: false,
+            cadence: critical,
+            at: 20,
+            activeCadence: &transitionedCadence,
+            nextEligibleUptime: &transitionedDeadline
+        ))
+        XCTAssertFalse(CameraPreviewFrameCopyPolicy.thermalLimitedPreview.shouldCopyBuffer(
+            isAppOwnedBuffer: false,
+            cadence: critical,
+            at: 20 + 1.0 / 30,
+            activeCadence: &transitionedCadence,
+            nextEligibleUptime: &transitionedDeadline
+        ))
+    }
+
     @MainActor
     func testAPPREF0908AnalysisRejectsQueuedFrameFromPreviousDriver() throws {
         let driverA = CameraSensorDriver()
@@ -246,7 +321,7 @@ final class CameraProcessingTests: XCTestCase {
         let source = CIImage(color: CIColor(red: 0.6, green: 0.3, blue: 0.2))
             .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
         let depth = try makePortraitDepthBuffer(width: 64, height: 32)
-        let background = try XCTUnwrap(CinematicBackgroundLUTRenderer.depthBackgroundMask(
+        let background = try XCTUnwrap(CameraMaskCompositor.depthBackgroundMask(
             CIImage(cvPixelBuffer: depth), threshold: 0.5, isDisparity: false, to: source.extent))
         for effect in PortraitLightingEffect.allCases {
             let saved = PortraitLightingRenderer.render(image: source, effect: effect, intensity: 0.7, depthPixelBuffer: depth)
@@ -279,46 +354,6 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(raw.status.unavailableReason, .unsupportedCodec)
     }
 
-    func testMultiCamStopRejectsLateFrames() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("VALALL9061-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let coordinator = DualCaptureRecordingCoordinator(
-            frontURL: directory.appendingPathComponent("front.mov"),
-            backURL: directory.appendingPathComponent("back.mov"),
-            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil,
-            stemURLs: [:], videoCodec: .h264, hdrEnabled: false,
-            frontFrameRate: 30, backFrameRate: 30, videoRotationAngle: 0
-        )
-        let pixels = try makePixelBuffer(width: 160, height: 120)
-        var description: CMVideoFormatDescription?
-        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixels,
-            formatDescriptionOut: &description
-        ), noErr)
-        let format = try XCTUnwrap(description)
-        for index in [0, 1, 30] {
-            if index == 30 { coordinator.stopAcceptingSamples() }
-            var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: 30),
-                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30),
-                decodeTimeStamp: .invalid
-            )
-            var sample: CMSampleBuffer?
-            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(
-                allocator: kCFAllocatorDefault, imageBuffer: pixels,
-                formatDescription: format, sampleTiming: &timing,
-                sampleBufferOut: &sample
-            ), noErr)
-            let buffer = try XCTUnwrap(sample)
-            coordinator.appendVideo(buffer, side: .front)
-            coordinator.appendVideo(buffer, side: .back)
-        }
-        let manifest = try await coordinator.finish()
-        XCTAssertEqual(manifest.frontFrameCount, 2)
-        XCTAssertEqual(manifest.backFrameCount, 2)
-    }
 
     @MainActor
     func testLUTPreviewResidualRotationKeepsAsymmetricCorners() async throws {
@@ -602,92 +637,6 @@ final class CameraProcessingTests: XCTestCase {
             metadata: ["appleProRAW": "true"]
         ))
     }
-    func testMultiCamSegmentMergePreservesCompatibleVideoAndHandlesFormatChanges() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MCSAV90501-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let coordinator = DualCaptureRecordingCoordinator(
-            frontURL: directory.appendingPathComponent("front.mov"),
-            backURL: directory.appendingPathComponent("back.mov"),
-            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil,
-            stemURLs: [:], videoCodec: .h264, hdrEnabled: false,
-            frontFrameRate: 30, backFrameRate: 30, videoRotationAngle: 0
-        )
-        let rotation = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
-        let audioURL = directory.appendingPathComponent("tone.wav")
-        try makeWAV(at: audioURL, duration: 0.1)
-        let audioAsset = AVURLAsset(url: audioURL)
-        defer { withExtendedLifetime(audioAsset) {} }
-        let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
-        let sourceAudio = try XCTUnwrap(audioTracks.first)
-        for mixedSize in [false, true] {
-            let first = directory.appendingPathComponent("first-\(mixedSize).mov")
-            let second = directory.appendingPathComponent("second-\(mixedSize).mov")
-            let output = directory.appendingPathComponent("merged-\(mixedSize).mov")
-            try makeVideo(at: first, width: 160, height: 120, transform: rotation)
-            try makeVideo(at: second, width: mixedSize ? 80 : 160, height: 120, transform: rotation)
-            for segment in [first, second] {
-                let raw = segment.appendingPathExtension("raw.mov")
-                try FileManager.default.moveItem(at: segment, to: raw)
-                let rawAsset = AVURLAsset(url: raw)
-                let rawTracks = try await rawAsset.loadTracks(withMediaType: .video)
-                let rawVideo = try XCTUnwrap(rawTracks.first)
-                let rawDuration = try await rawAsset.load(.duration)
-                let composition = AVMutableComposition()
-                let video = try XCTUnwrap(composition.addMutableTrack(
-                    withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
-                ))
-                let audio = try XCTUnwrap(composition.addMutableTrack(
-                    withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
-                ))
-                let range = CMTimeRange(start: .zero, duration: rawDuration)
-                try video.insertTimeRange(range, of: rawVideo, at: .zero)
-                video.preferredTransform = rotation
-                try audio.insertTimeRange(range, of: sourceAudio, at: .zero)
-                let exporter = try XCTUnwrap(AVAssetExportSession(
-                    asset: composition, presetName: AVAssetExportPresetPassthrough
-                ))
-                try await exporter.export(to: segment, as: .mov)
-            }
-            let source = AVURLAsset(url: first)
-            let firstDuration = try await source.load(.duration)
-            let secondDuration = try await AVURLAsset(url: second).load(.duration)
-            try await coordinator.mergeVideoSegments([first, second], to: output, side: "front")
-            let merged = AVURLAsset(url: output)
-            let tracks = try await merged.loadTracks(withMediaType: .video)
-            let track = try XCTUnwrap(tracks.first)
-            let duration = try await merged.load(.duration)
-            let mergedAudioTracks = try await merged.loadTracks(withMediaType: .audio)
-            XCTAssertEqual(mergedAudioTracks.count, 1)
-            let mergedAudio = try XCTUnwrap(mergedAudioTracks.first)
-            let audioRange = try await mergedAudio.load(.timeRange)
-            XCTAssertEqual(audioRange.duration.seconds, duration.seconds, accuracy: 1.0 / 30)
-            let transform = try await track.load(.preferredTransform)
-            let size = try await track.load(.naturalSize)
-            XCTAssertEqual(tracks.count, 1)
-            XCTAssertEqual(duration.seconds, (firstDuration + secondDuration).seconds, accuracy: 1.0 / 30)
-            let displaySize = CGRect(origin: .zero, size: size).applying(transform).standardized.size
-            XCTAssertEqual(displaySize.width, 120, accuracy: 1)
-            XCTAssertEqual(displaySize.height, 160, accuracy: 1)
-            if !mixedSize { XCTAssertEqual(transform, rotation) }
-            let reader = try AVAssetReader(asset: merged)
-            let decoded = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-            ])
-            reader.add(decoded)
-            XCTAssertTrue(reader.startReading())
-            var frameCount = 0
-            while let sample = decoded.copyNextSampleBuffer() {
-                XCTAssertNotNil(CMSampleBufferGetImageBuffer(sample))
-                frameCount += 1
-            }
-            XCTAssertEqual(reader.status, .completed)
-            XCTAssertEqual(frameCount, 6)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
-        }
-    }
 
     func testDualCapturePiPProcessorExportsSnapshotLayout() async throws {
         let directory = FileManager.default.temporaryDirectory
@@ -766,163 +715,7 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(destinationData, sourceData)
     }
 
-    func testResourceHealthReflectsThermalAndCapturePressure() {
-        let nominal = RuntimeResourceSnapshot(
-            machineIdentifier: "test",
-            processorCount: 6,
-            activeProcessorCount: 6,
-            physicalMemoryBytes: 8_000_000_000,
-            availableMemoryBytes: 4_000_000_000,
-            residentMemoryBytes: 100_000_000,
-            availableStorageBytes: 10_000_000_000,
-            thermalState: "nominal",
-            memoryPressure: "normal"
-        )
-        let nominalPlan = CameraDeviceHealthAdapter.allocationPlan(
-            snapshot: nominal,
-            profile: .unknown
-        )
-        XCTAssertEqual(
-            CameraResourceHealth.evaluate(snapshot: nominal, plan: nominalPlan).level,
-            .stable
-        )
-
-        let dropping = nominal.withCaptureMetrics(
-            cameraHardwareCost: nil,
-            cameraSystemPressureCost: nil,
-            droppedFrameCount: 1,
-            writerBackPressureCount: 0
-        )
-        XCTAssertEqual(
-            CameraResourceHealth.evaluate(
-                snapshot: dropping,
-                plan: CameraDeviceHealthAdapter.allocationPlan(
-                    snapshot: dropping,
-                    profile: .unknown
-                )
-            ).level,
-            .highLoad
-        )
-
-        let critical = RuntimeResourceSnapshot(
-            machineIdentifier: "test",
-            processorCount: 6,
-            activeProcessorCount: 6,
-            physicalMemoryBytes: 8_000_000_000,
-            availableMemoryBytes: 4_000_000_000,
-            residentMemoryBytes: 100_000_000,
-            availableStorageBytes: 10_000_000_000,
-            thermalState: "critical",
-            memoryPressure: "normal"
-        )
-        XCTAssertEqual(
-            CameraResourceHealth.evaluate(
-                snapshot: critical,
-                plan: CameraDeviceHealthAdapter.allocationPlan(
-                    snapshot: critical,
-                    profile: .unknown
-                )
-            ).level,
-            .critical
-        )
-
-        let balancedPressure = nominal.withCaptureMetrics(
-            cameraHardwareCost: 0.85,
-            cameraSystemPressureCost: nil,
-            droppedFrameCount: 0,
-            writerBackPressureCount: 0
-        )
-        XCTAssertEqual(
-            CameraResourceHealth.evaluate(
-                snapshot: balancedPressure,
-                plan: CameraDeviceHealthAdapter.allocationPlan(
-                    snapshot: balancedPressure,
-                    profile: .unknown
-                )
-            ).level,
-            .stable
-        )
-
-        let nearThermalLimit = nominal.withCaptureMetrics(
-            cameraHardwareCost: 0.90,
-            cameraSystemPressureCost: nil,
-            droppedFrameCount: 0,
-            writerBackPressureCount: 0
-        )
-        XCTAssertEqual(
-            CameraResourceHealth.evaluate(
-                snapshot: nearThermalLimit,
-                plan: CameraDeviceHealthAdapter.allocationPlan(
-                    snapshot: nearThermalLimit,
-                    profile: .unknown
-                )
-            ).level,
-            .attention
-        )
-
-        let fair = CameraResourceHealth.evaluate(
-            snapshot: nominal,
-            plan: nominalPlan,
-            thermalStateOverride: "fair"
-        )
-        XCTAssertEqual(fair.level, .attention)
-        XCTAssertFalse(fair.shouldPresentWarning)
-        XCTAssertEqual(fair.statusSymbolName, "gauge.with.dots.needle.33percent")
-
-        let serious = CameraResourceHealth.evaluate(
-            snapshot: nominal,
-            plan: nominalPlan,
-            thermalStateOverride: "serious"
-        )
-        XCTAssertEqual(serious.level, .limiting)
-        XCTAssertFalse(serious.shouldPresentWarning)
-        XCTAssertEqual(serious.statusTitle, "Limited")
-        XCTAssertEqual(serious.statusSymbolName, "arrow.down.right.circle.fill")
-
-        let criticalHealth = CameraResourceHealth.evaluate(
-            snapshot: nominal,
-            plan: nominalPlan,
-            thermalStateOverride: "critical"
-        )
-        XCTAssertTrue(criticalHealth.shouldPresentWarning)
-        XCTAssertEqual(criticalHealth.statusTitle, "Critical")
-        XCTAssertEqual(criticalHealth.statusSymbolName, "exclamationmark.triangle.fill")
-
-        let criticalMemory = RuntimeResourceSnapshot(
-            machineIdentifier: "test",
-            processorCount: 6,
-            activeProcessorCount: 6,
-            physicalMemoryBytes: 8_000_000_000,
-            availableMemoryBytes: 100_000_000,
-            residentMemoryBytes: 7_000_000_000,
-            availableStorageBytes: 10_000_000_000,
-            thermalState: "nominal",
-            memoryPressure: "critical"
-        )
-        XCTAssertTrue(
-            CameraResourceHealth.evaluate(
-                snapshot: criticalMemory,
-                plan: CameraDeviceHealthAdapter.allocationPlan(
-                    snapshot: criticalMemory,
-                    profile: .unknown
-                )
-            ).shouldPresentWarning
-        )
-
-        let unknownThermalCriticalMemory = CameraResourceHealth.evaluate(
-            snapshot: criticalMemory,
-            plan: CameraDeviceHealthAdapter.allocationPlan(
-                snapshot: criticalMemory,
-                profile: .unknown
-            ),
-            thermalStateOverride: "unknown"
-        )
-        XCTAssertEqual(unknownThermalCriticalMemory.statusTitle, "Critical")
-        XCTAssertEqual(
-            unknownThermalCriticalMemory.statusSymbolName,
-            "exclamationmark.triangle.fill"
-        )
-
+    func testResourcePressureTokenMatchesGeneration() {
         let pressureToken = CameraResourcePressureToken(
             lifecycleGeneration: 7,
             recordingEpoch: 11
@@ -1063,40 +856,6 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(result.alignment.alignedFrameCount, 2)
         XCTAssertTrue(result.alignment.isReliable)
         XCTAssertEqual(result.image.extent, CGRect(x: 0, y: 0, width: 128, height: 96))
-    }
-
-    func testFocusStackMergerAlignsStableEncodedFrames() async throws {
-        let first = try makePatternedPixelBuffer(width: 128, height: 96)
-        let second = try makePatternedPixelBuffer(width: 128, height: 96)
-        let context = CIContext(options: [.cacheIntermediates: false])
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let firstData = try XCTUnwrap(context.jpegRepresentation(
-            of: CIImage(cvPixelBuffer: first),
-            colorSpace: colorSpace,
-            options: [:]
-        ))
-        let secondData = try XCTUnwrap(context.jpegRepresentation(
-            of: CIImage(cvPixelBuffer: second),
-            colorSpace: colorSpace,
-            options: [:]
-        ))
-
-        let merged = try await FocusStackMerger().merge(
-            imageData: [firstData, secondData],
-            codec: .jpeg
-        )
-        let result = try XCTUnwrap(merged)
-        XCTAssertEqual(result.alignedFrameCount, 2)
-        XCTAssertTrue(result.rejectedFrameIndices.isEmpty)
-        XCTAssertGreaterThan(result.data.count, 100)
-
-        let rawDerivative = try await FocusStackMerger().merge(
-            imageData: [firstData, secondData],
-            codec: .raw
-        )
-        let rawResult = try XCTUnwrap(rawDerivative)
-        XCTAssertEqual(rawResult.alignedFrameCount, 2)
-        XCTAssertNotNil(CIImage(data: rawResult.data))
     }
 
     func testProcessingOptionsDecodesLegacyPayloadWithQualityDefaults() throws {
@@ -1473,45 +1232,6 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertFalse(result.data.isEmpty)
     }
 
-    func testDepthBackgroundMaskKeepsNearSubjectAndColorsFarBackground() throws {
-        let extent = CGRect(x: 0, y: 0, width: 64, height: 8)
-        let source = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: extent)
-        let filtered = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: extent)
-
-        for isDisparity in [false, true] {
-            let nearValue: CGFloat = isDisparity ? 0.75 : 0.25
-            let farValue: CGFloat = isDisparity ? 0.25 : 0.75
-            let nearDepth = CIImage(color: CIColor(
-                red: nearValue,
-                green: nearValue,
-                blue: nearValue
-            )).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 8))
-            let farDepth = CIImage(color: CIColor(
-                red: farValue,
-                green: farValue,
-                blue: farValue
-            )).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 8))
-            let depth = nearDepth.composited(over: farDepth)
-            let mask = try XCTUnwrap(CinematicBackgroundLUTRenderer.depthBackgroundMask(
-                depth,
-                threshold: 0.5,
-                isDisparity: isDisparity,
-                to: extent
-            ))
-            let result = try XCTUnwrap(CinematicBackgroundLUTRenderer.blendedImage(
-                source: source,
-                filtered: filtered,
-                backgroundMask: mask
-            ))
-            let nearPixel = try pixel(from: result, at: CGPoint(x: 8, y: 4))
-            let farPixel = try pixel(from: result, at: CGPoint(x: 56, y: 4))
-            XCTAssertGreaterThan(Int(nearPixel[0]), Int(nearPixel[2]) + 50)
-            XCTAssertGreaterThan(Int(farPixel[2]), Int(farPixel[0]) + 50)
-            XCTAssertGreaterThan(Int(nearPixel[0]), Int(farPixel[0]) + 50)
-            XCTAssertGreaterThan(Int(farPixel[2]), Int(nearPixel[2]) + 50)
-        }
-    }
-
     func testPhotoDepthNormalizerPreservesMetricNearFarOrdering() throws {
         var buffer: CVPixelBuffer?
         XCTAssertEqual(
@@ -1648,7 +1368,7 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(hdr.sdrPreviewColorContract.working, .displayP3SDR8Full)
         XCTAssertEqual(hdr.sdrPreviewColorContract.output, .displayP3SDR8Full)
         XCTAssertEqual(
-            MultiCamCaptureService.preferredVideoPixelFormats(forHDR: false),
+            MultiCameraVideoFormatPolicy.preferredPixelFormatTypes(hdrApplied: false),
             [
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                 kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
@@ -1656,7 +1376,7 @@ final class CameraProcessingTests: XCTestCase {
             ]
         )
         XCTAssertEqual(
-            MultiCamCaptureService.preferredVideoPixelFormats(forHDR: true),
+            MultiCameraVideoFormatPolicy.preferredPixelFormatTypes(hdrApplied: true),
             [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
         )
         XCTAssertEqual(
@@ -2908,194 +2628,6 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.path))
     }
 
-    func testPanoramaBuilderRequiresMovementAndProducesJPEG() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        await engine.start(generation: 1, yaw: 0)
-        _ = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0,
-            timestamp: 1
-        )
-        _ = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0.10,
-            timestamp: 1.2
-        )
-        let output = try await engine.finish(generation: 1)
-        let data = try XCTUnwrap(output?.data)
-        XCTAssertGreaterThan(data.count, 100)
-        XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8])
-        XCTAssertEqual(output?.pipeline, "core_image_strip_fallback")
-    }
-
-    func testPanoramaProgressDetectsDirectionSpeedAndLevel() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        await engine.start(generation: 1, yaw: 0, level: 0, direction: -1)
-        _ = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0,
-            level: 0,
-            timestamp: 1
-        )
-        let wrong = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0.03,
-            level: 0.2,
-            timestamp: 1.01
-        )
-        let progress = try XCTUnwrap(wrong?.progress)
-        XCTAssertTrue(progress.isMovingWrongDirection)
-        XCTAssertTrue(progress.isMovingTooFast)
-        XCTAssertTrue(progress.isOffLevel)
-        XCTAssertLessThan(progress.alignmentConfidence, 1)
-        await engine.cancel(generation: 2)
-    }
-
-    func testPanoramaFirstFrameDoesNotEnterFastSweepRecovery() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        await engine.start(generation: 1, yaw: 0)
-
-        let first = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0.12,
-            timestamp: 10
-        )
-        let second = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0.22,
-            timestamp: 10.2
-        )
-
-        XCTAssertFalse(first?.progress.isMovingTooFast == true)
-        XCTAssertFalse(second?.progress.isMovingTooFast == true)
-        XCTAssertEqual(second?.progress.acceptedFrameCount, 2)
-        await engine.cancel(generation: 2)
-    }
-
-    func testPanoramaRejectedFastSweepDoesNotAdvanceOrBecomeFinishable() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        await engine.start(generation: 1, yaw: 0)
-        _ = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0,
-            timestamp: 1
-        )
-
-        let fast = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: .pi / 2,
-            timestamp: 1.01
-        )
-        let stoppedAfterGap = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: .pi / 2,
-            timestamp: 2
-        )
-
-        XCTAssertTrue(fast?.progress.isMovingTooFast == true)
-        XCTAssertTrue(stoppedAfterGap?.progress.isMovingTooFast == true)
-        XCTAssertEqual(stoppedAfterGap?.progress.fraction, 0)
-        XCTAssertEqual(stoppedAfterGap?.progress.acceptedFrameCount, 1)
-        do {
-            _ = try await engine.finish(generation: 1)
-            XCTFail("Expected insufficient frames after a rejected fast sweep")
-        } catch PanoramaCaptureError.insufficientFrames {
-            // Expected.
-        }
-    }
-
-    func testPanoramaSafeFrameGapDoesNotEnterPermanentRecovery() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        await engine.start(generation: 1, yaw: 0)
-        _ = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0,
-            timestamp: 1
-        )
-
-        let afterSafeGap = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: .pi / 6,
-            timestamp: 2
-        )
-
-        let progress = try XCTUnwrap(afterSafeGap?.progress)
-        XCTAssertFalse(progress.isMovingTooFast)
-        XCTAssertEqual(progress.acceptedFrameCount, 2)
-        XCTAssertEqual(progress.fraction, 1.0 / 3.0, accuracy: 0.0001)
-        await engine.cancel(generation: 2)
-    }
-
-    func testPanoramaBuilderRejectsStaleGenerationAfterCancel() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 64, height: 32)
-        let firstStart = await engine.start(generation: 1, yaw: 0)
-        XCTAssertTrue(firstStart)
-        _ = await engine.append(generation: 1, pixelBuffer: buffer, yaw: 0)
-
-        await engine.cancel(generation: 2)
-
-        let staleAppend = await engine.append(
-            generation: 1,
-            pixelBuffer: buffer,
-            yaw: 0.04
-        )
-        let staleFinish = try await engine.finish(generation: 1)
-        let staleStart = await engine.start(generation: 1, yaw: 0)
-        XCTAssertNil(staleAppend)
-        XCTAssertNil(staleFinish)
-        XCTAssertFalse(staleStart)
-
-        let currentStart = await engine.start(generation: 3, yaw: 0)
-        XCTAssertTrue(currentStart)
-        let currentAppend = await engine.append(
-            generation: 3,
-            pixelBuffer: buffer,
-            yaw: 0
-        )
-        XCTAssertEqual(currentAppend?.progress.acceptedFrameCount, 1)
-    }
-
-    func testPanoramaBuilderUsesNativeFrameLimitAcrossNinetyDegrees() async throws {
-        let engine = PanoramaCaptureEngine()
-        let buffer = try makePixelBuffer(width: 16, height: 8)
-        let maximumFrameCount = Int(sgPanoramaMaximumFrameCount())
-        XCTAssertEqual(maximumFrameCount, 18)
-        await engine.start(generation: 1, yaw: 0)
-
-        var update: PanoramaCaptureUpdate?
-        for index in 0..<maximumFrameCount {
-            let fraction = Double(index) / Double(maximumFrameCount - 1)
-            update = await engine.append(
-                generation: 1,
-                pixelBuffer: buffer,
-                yaw: (.pi / 2) * fraction,
-                timestamp: 1 + Double(index) * 0.2
-            )
-        }
-
-        let progress = try XCTUnwrap(update?.progress)
-        XCTAssertEqual(progress.fraction, 1, accuracy: 0.0001)
-        XCTAssertEqual(progress.acceptedFrameCount, maximumFrameCount)
-        await engine.cancel(generation: 2)
-    }
-
     private func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -3337,7 +2869,7 @@ final class CameraProcessingTests: XCTestCase {
             coordinator.appendVideo(sampleBuffer, side: .front)
             coordinator.appendVideo(sampleBuffer, side: .back)
         }
-        return try await coordinator.finish()
+        return try await coordinator.finish().syncManifest
     }
 
     private func makeAsymmetricNativeFixture() throws -> CVPixelBuffer {
@@ -3812,80 +3344,4 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
-    // MARK: - CAPMAX0908 explicit frame rate is a hard requirement
-
-    /// The format score carries no frame-rate term, so a 4K30 HDR format used
-    /// to win against a 4K60 format and record 30 FPS while the sensor menu
-    /// still displayed "60 FPS". Formats that can deliver the rate are now the
-    /// only ones considered whenever any exist.
-    func testCAPMAX0908FrameRateEligibleFormatsDropsFormatsThatCannotReachTheRate() {
-        let formats = [
-            (name: "4k30-hdr", fps: 30.0),
-            (name: "4k60", fps: 60.0),
-            (name: "1080p60", fps: 60.0)
-        ]
-        let eligible = CameraCaptureService.frameRateEligibleFormats(
-            formats,
-            requestedFrameRate: 60,
-            frameRateOf: { $0.fps }
-        )
-        XCTAssertEqual(eligible.map(\.name), ["4k60", "1080p60"])
-    }
-
-    /// A device that genuinely cannot reach the requested rate must still yield
-    /// a usable format rather than nothing.
-    func testCAPMAX0908FrameRateEligibleFormatsKeepsAllWhenNothingReachesTheRate() {
-        let formats = [
-            (name: "4k30", fps: 30.0),
-            (name: "1080p30", fps: 30.0)
-        ]
-        let eligible = CameraCaptureService.frameRateEligibleFormats(
-            formats,
-            requestedFrameRate: 60,
-            frameRateOf: { $0.fps }
-        )
-        XCTAssertEqual(eligible.map(\.name), ["4k30", "1080p30"])
-    }
-
-    func testCAPMAX0908FrameRateEligibleFormatsTreatsZeroRequestAsThirty() {
-        let formats = [
-            (name: "4k24", fps: 24.0),
-            (name: "4k30", fps: 30.0)
-        ]
-        let eligible = CameraCaptureService.frameRateEligibleFormats(
-            formats,
-            requestedFrameRate: 0,
-            frameRateOf: { $0.fps }
-        )
-        XCTAssertEqual(eligible.map(\.name), ["4k30"])
-    }
-
-    /// A format that supports more than the requested rate is still eligible.
-    func testCAPMAX0908FrameRateEligibleFormatsAcceptsExactAndAbove() {
-        let formats = [
-            (name: "4k30", fps: 30.0),
-            (name: "4k60", fps: 60.0),
-            (name: "4k120", fps: 120.0)
-        ]
-        let eligible = CameraCaptureService.frameRateEligibleFormats(
-            formats,
-            requestedFrameRate: 60,
-            frameRateOf: { $0.fps }
-        )
-        XCTAssertEqual(eligible.map(\.name), ["4k60", "4k120"])
-    }
-
-    /// A format whose rate is unknown cannot be trusted to deliver the request.
-    func testCAPMAX0908FrameRateEligibleFormatsRejectsUnknownRates() {
-        let formats = [
-            (name: "unknown", fps: Double?.none),
-            (name: "4k60", fps: Double?.some(60))
-        ]
-        let eligible = CameraCaptureService.frameRateEligibleFormats(
-            formats,
-            requestedFrameRate: 60,
-            frameRateOf: { $0.fps }
-        )
-        XCTAssertEqual(eligible.map(\.name), ["4k60"])
-    }
 }

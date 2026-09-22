@@ -126,4 +126,70 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         )
         XCTAssertEqual(plan.signature.family, .multiPhoto)
     }
+
+    func testSingleCameraGraphDescriptorPreservesBaselineOutputsForEveryMode() {
+        for mode in CameraMode.allCases {
+            let descriptor = SingleCameraGraphPolicy.descriptor(
+                for: CaptureSettings(mode: mode, includeAudio: true),
+                livePhotoEnabled: true,
+                enhancedMicrophoneEnabled: false,
+                horizonLockEnabled: false
+            )
+
+            XCTAssertEqual(descriptor.mode, mode)
+            XCTAssertEqual(descriptor.photoOutput, mode != .cinematic, "\(mode)")
+            XCTAssertEqual(
+                descriptor.movieOutput,
+                mode.requiresVideoRecording && mode != .timeLapse,
+                "\(mode)"
+            )
+            XCTAssertFalse(descriptor.videoDataOutput, "\(mode)")
+            XCTAssertEqual(descriptor.metadataOutput, mode == .cinematic, "\(mode)")
+            XCTAssertEqual(
+                descriptor.audioInput,
+                mode.requiresVideoRecording ? mode != .timeLapse : true,
+                "\(mode)"
+            )
+        }
+    }
+
+    func testSingleCameraGraphDescriptorAccountsForHorizonLockEnhancedAudioAndLivePhoto() {
+        let enhanced = SingleCameraGraphPolicy.descriptor(
+            for: CaptureSettings(mode: .video),
+            livePhotoEnabled: false,
+            enhancedMicrophoneEnabled: true,
+            horizonLockEnabled: false
+        )
+        XCTAssertFalse(enhanced.movieOutput)
+        XCTAssertTrue(enhanced.videoDataOutput)
+        XCTAssertTrue(enhanced.audioInput)
+
+        let horizonVideo = SingleCameraGraphPolicy.descriptor(
+            for: CaptureSettings(mode: .video),
+            livePhotoEnabled: false,
+            enhancedMicrophoneEnabled: false,
+            horizonLockEnabled: true
+        )
+        XCTAssertFalse(horizonVideo.movieOutput)
+        XCTAssertTrue(horizonVideo.videoDataOutput)
+
+        let horizonPhoto = SingleCameraGraphPolicy.descriptor(
+            for: CaptureSettings(mode: .photo),
+            livePhotoEnabled: false,
+            enhancedMicrophoneEnabled: false,
+            horizonLockEnabled: true
+        )
+        XCTAssertTrue(horizonPhoto.photoOutput)
+        XCTAssertFalse(horizonPhoto.movieOutput)
+        XCTAssertTrue(horizonPhoto.videoDataOutput)
+        XCTAssertFalse(horizonPhoto.audioInput)
+
+        let livePhoto = SingleCameraGraphPolicy.descriptor(
+            for: CaptureSettings(mode: .photo),
+            livePhotoEnabled: true,
+            enhancedMicrophoneEnabled: false,
+            horizonLockEnabled: false
+        )
+        XCTAssertTrue(livePhoto.audioInput)
+    }
 }

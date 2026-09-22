@@ -6,7 +6,7 @@ import CameraMediaProcessing
 import CameraQualityRender
 import CoreLocation
 import CoreImage
-import struct DualCameraEngine.MultiPhotoStagedResult
+import struct MultiPhotoModeRuntime.MultiPhotoStagedResult
 import enum CameraCore.CaptureOutputStoragePolicy
 import Foundation
 import ImageIO

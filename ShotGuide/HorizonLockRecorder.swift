@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
+import CameraCore
 
 enum HorizonLockRecorderError: LocalizedError {
     case alreadyFinished

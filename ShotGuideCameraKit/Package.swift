@@ -15,12 +15,20 @@ let package = Package(
         .library(name: "CameraLUTKit", targets: ["CameraLUTKit"]),
         .library(name: "CameraImageKit", targets: ["CameraImageKit"]),
         .library(name: "CameraModesKit", targets: ["CameraModesKit"]),
+        .library(name: "VideoModes", targets: ["VideoModes", "VideoModeRuntime"]),
+        .library(name: "StillModes", targets: ["StillModes"]),
+        .library(name: "MultiCameraModes", targets: ["MultiCameraModes"]),
+        .library(name: "MultiCameraRuntime", targets: ["MultiCameraRuntime"]),
+        .library(name: "MultiCameraModeRuntime", targets: ["MultiCameraModeRuntime"]),
+        .library(name: "DualAspectModeRuntime", targets: ["DualAspectModeRuntime"]),
+        .library(name: "MultiPhotoModeKit", targets: ["MultiPhotoModeKit", "MultiPhotoModeRuntime"]),
+        .library(name: "PanoramaModeKit", targets: ["PanoramaModeKit"]),
         .library(name: "CameraInteractionKit", targets: ["CameraInteractionKit"]),
         .library(name: "CameraUI", targets: ["CameraUI"]),
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "CameraHardwareKit", targets: ["CameraHardwareKit"]),
         .library(name: "DeviceHealthKit", targets: ["DeviceHealthKit"]),
-        .library(name: "CameraRuntimeKit", targets: ["CameraSessionRuntime"]),
+        .library(name: "CameraRuntimeKit", targets: ["CameraSessionRuntime", "SingleCameraModeRuntime"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
         .library(name: "ImagePipeline", targets: ["ImagePipeline"]),
@@ -76,7 +84,90 @@ let package = Package(
         ),
         .target(
             name: "CameraModesKit",
+            dependencies: [
+                .product(name: "CameraContracts", package: "CameraContracts"),
+                "VideoModes",
+                "StillModes",
+                "MultiCameraModes",
+                "MultiPhotoModeKit",
+                "PanoramaModeKit"
+            ]
+        ),
+        .target(
+            name: "VideoModes",
+            dependencies: [
+                "CameraHardwareKit",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .target(
+            name: "VideoModeRuntime",
+            dependencies: ["VideoModes"]
+        ),
+        .target(
+            name: "StillModes",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
+            name: "MultiCameraModes",
+            dependencies: [
+                "MultiCameraRecordingPolicy",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .target(
+            name: "MultiCameraRecordingPolicy"
+        ),
+        .target(
+            name: "MultiCameraRuntime",
+            dependencies: [
+                "CameraCore",
+                "MultiCameraRecordingPolicy",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .target(
+            name: "MultiCameraModeRuntime",
+            dependencies: [
+                "CameraCore",
+                "CameraHardwareKit",
+                "DeviceHealthKit",
+                "MultiCameraModes",
+                "MultiCameraRuntime",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .target(
+            name: "DualAspectModeRuntime",
+            dependencies: [
+                "CameraCore",
+                "CameraHardwareKit",
+                "CameraPreviewKit",
+                "MultiCameraModes",
+                "MultiCameraRuntime",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .target(
+            name: "MultiPhotoModeKit",
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+        ),
+        .target(
+            name: "MultiPhotoModeRuntime",
+            dependencies: [
+                "CameraCore",
+                "CameraHardwareKit",
+                "ImagePipeline",
+                "LUTKit",
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
+            ]
+        ),
+        .target(
+            name: "PanoramaModeKit",
+            dependencies: [
+                "PanoramaOpenCVBridge",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
         ),
         .target(
             name: "CameraInteractionKit",
@@ -109,13 +200,16 @@ let package = Package(
             name: "CameraSessionRuntime",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
+        .target(name: "SingleCameraModeRuntime"),
         .target(
             name: "DualCameraEngine",
             dependencies: [
                 "CameraCore",
+                .product(name: "CameraContracts", package: "CameraContracts"),
                 "DeviceHealthKit",
                 "ImagePipeline",
                 "LUTKit",
+                "MultiCameraModes",
                 .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
             ]
         ),
@@ -148,7 +242,9 @@ let package = Package(
                 .headerSearchPath("include")
             ],
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("CoreVideo"),
+                .linkedFramework("OpenCL", .when(platforms: [.macOS])),
                 .linkedFramework("Foundation")
             ]
         ),
@@ -157,6 +253,66 @@ let package = Package(
             name: "CameraModesKitTests",
             dependencies: [
                 "CameraModesKit",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "VideoModesTests",
+            dependencies: [
+                "CameraCore",
+                "CameraHardwareKit",
+                "VideoModes",
+                "VideoModeRuntime",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "StillModesTests",
+            dependencies: [
+                "StillModes",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "MultiCameraModesTests",
+            dependencies: [
+                "MultiCameraModes",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "MultiCameraRuntimeTests",
+            dependencies: [
+                "MultiCameraRuntime",
+                "MultiCameraRecordingPolicy",
+                "CameraCore",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "MultiCameraModeRuntimeTests",
+            dependencies: [
+                "MultiCameraModeRuntime",
+                "MultiCameraModes",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "MultiPhotoModeKitTests",
+            dependencies: [
+                "MultiPhotoModeKit",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ]
+        ),
+        .testTarget(
+            name: "MultiPhotoModeRuntimeTests",
+            dependencies: ["MultiPhotoModeRuntime", "CameraCore"]
+        ),
+        .testTarget(
+            name: "PanoramaModeKitTests",
+            dependencies: [
+                "PanoramaModeKit",
+                "PanoramaOpenCVBridge",
                 .product(name: "CameraContracts", package: "CameraContracts")
             ]
         ),
@@ -177,6 +333,14 @@ let package = Package(
         .testTarget(
             name: "CameraSessionRuntimeTests",
             dependencies: ["CameraSessionRuntime"]
+        ),
+        .testTarget(
+            name: "SingleCameraModeRuntimeTests",
+            dependencies: ["SingleCameraModeRuntime"]
+        ),
+        .testTarget(
+            name: "DualAspectModeRuntimeTests",
+            dependencies: ["DualAspectModeRuntime", "CameraCore", "MultiCameraModes"]
         ),
         .testTarget(name: "DualCameraEngineTests", dependencies: ["DualCameraEngine"]),
         .testTarget(name: "CameraOverlayKitTests", dependencies: ["CameraOverlayKit", "CameraCore"]),

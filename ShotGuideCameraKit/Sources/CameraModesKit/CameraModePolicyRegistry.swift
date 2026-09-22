@@ -1,4 +1,9 @@
 import CameraContracts
+import MultiCameraModes
+import MultiPhotoModeKit
+import PanoramaModeKit
+import StillModes
+import VideoModes
 
 public enum CameraModePolicyGroup: String, Codable, CaseIterable, Sendable {
     case still
@@ -39,6 +44,60 @@ public struct CameraModePolicyDescriptor: Codable, Equatable, Hashable, Sendable
 
 public enum CameraModePolicyRegistryError: Error, Equatable, Sendable {
     case duplicateMode(CameraMode)
+}
+
+/// Output topology selected for the app's single-camera capture session.
+public struct SingleCameraGraphDescriptor: Equatable, Sendable {
+    public let mode: CameraMode
+    public let photoOutput: Bool
+    public let movieOutput: Bool
+    public let videoDataOutput: Bool
+    public let metadataOutput: Bool
+    public let audioInput: Bool
+
+    init(
+        mode: CameraMode,
+        photoOutput: Bool,
+        movieOutput: Bool,
+        videoDataOutput: Bool,
+        metadataOutput: Bool,
+        audioInput: Bool
+    ) {
+        self.mode = mode
+        self.photoOutput = photoOutput
+        self.movieOutput = movieOutput
+        self.videoDataOutput = videoDataOutput
+        self.metadataOutput = metadataOutput
+        self.audioInput = audioInput
+    }
+}
+
+public enum SingleCameraGraphPolicy {
+    public static func descriptor(
+        for settings: CaptureSettings,
+        livePhotoEnabled: Bool,
+        enhancedMicrophoneEnabled: Bool,
+        horizonLockEnabled: Bool
+    ) -> SingleCameraGraphDescriptor {
+        let mode = settings.mode
+        let recordsVideo = mode.requiresVideoRecording
+        let usesDirectTimeLapseWriter = mode == .timeLapse
+        let usesEnhancedAudioWriter = mode == .video
+            && (enhancedMicrophoneEnabled || horizonLockEnabled)
+        // Photo Horizon Lock preview needs live frames for the rotatable renderer.
+        let photoHorizonPreview = mode.isPhotoMode && horizonLockEnabled
+
+        return SingleCameraGraphDescriptor(
+            mode: mode,
+            photoOutput: mode != .cinematic,
+            movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter,
+            videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview,
+            metadataOutput: mode == .cinematic,
+            audioInput: recordsVideo && !usesDirectTimeLapseWriter
+                ? settings.includeAudio
+                : mode.isPhotoMode && livePhotoEnabled
+        )
+    }
 }
 
 public struct CameraModePolicyRegistry: Sendable {
@@ -94,30 +153,18 @@ public struct CameraModePolicyRegistry: Sendable {
         settings.mode = mode
 
         switch mode {
-        case .slowMotion:
-            settings.width = 1_920
-            settings.height = 1_080
-            settings.frameRate = max(settings.frameRate, 120)
-        case .spatialVideo:
-            settings.width = 1_920
-            settings.height = 1_080
-            settings.frameRate = 30
-            settings.stabilizationEnabled = true
-        case .cinematic:
-            settings.frameRate = 30
-            settings.stabilizationEnabled = true
-        case .timeLapse:
-            settings.videoCodec = .hevc
-            settings.frameRate = 30
-        case .video, .dualCapture, .dualAspect, .creator:
-            if settings.frameRate > 60 { settings.frameRate = 30 }
+        case .slowMotion, .spatialVideo, .cinematic, .timeLapse, .video:
+            VideoModeSelectionPolicy.applySelectionDefaults(for: mode, to: &settings)
+        case .dualCapture, .dualAspect, .creator:
+            MultiCameraModeSelectionPolicy.applySelectionDefaults(for: mode, to: &settings)
         case .portrait:
-            settings.aspectRatio = .fourByThree
-        case .pano, .multiPhoto:
-            settings.position = .back
-            settings.aspectRatio = .fourByThree
+            StillModeSelectionPolicy.applySelectionDefaults(for: mode, to: &settings)
+        case .pano:
+            PanoramaModeSelectionPolicy.applySelectionDefaults(to: &settings)
+        case .multiPhoto:
+            MultiPhotoModeSelectionPolicy.applySelectionDefaults(to: &settings)
         case .photo, .spatialPhoto:
-            break
+            StillModeSelectionPolicy.applySelectionDefaults(for: mode, to: &settings)
         }
 
         if mode == .timeLapse {
@@ -133,9 +180,10 @@ public struct CameraModePolicyRegistry: Sendable {
         dualAspectUsesIndependentLenses: Bool
     ) -> CaptureGraphFamily {
         if mode == .multiPhoto { return .multiPhoto }
-        if mode == .dualAspect, dualAspectUsesIndependentLenses { return .dualAspect }
-        if mode.usesMultiCamSession { return .multiCam }
-        return .single
+        return MultiCameraModeSelectionPolicy.graphFamily(
+            for: mode,
+            dualAspectUsesIndependentLenses: dualAspectUsesIndependentLenses
+        )
     }
 
     public func graphPlan(

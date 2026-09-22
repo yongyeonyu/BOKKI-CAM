@@ -1,7 +1,48 @@
+import CoreGraphics
+import ImageIO
 import XCTest
 @testable import CameraCore
 
 final class CameraCoreTests: XCTestCase {
+    func testHorizonLevelingPreservesExifOrientation() throws {
+        let source = try makeJPEG(orientation: 6)
+        let leveled = try XCTUnwrap(HorizonLeveling.level(
+            source,
+            rollRadians: 12 * .pi / 180,
+            outputFormat: .jpeg
+        ))
+
+        XCTAssertEqual(imageProperties(source)?[kCGImagePropertyOrientation] as? Int, 6)
+        XCTAssertEqual(imageProperties(leveled)?[kCGImagePropertyOrientation] as? Int, 6)
+    }
+
+    func testHorizonLevelingCropsOnlyRollBeyondGreenBand() throws {
+        let source = try makeJPEG(orientation: 1)
+        let withinBand = try XCTUnwrap(HorizonLeveling.level(
+            source,
+            rollRadians: 1 * .pi / 180,
+            outputFormat: .jpeg
+        ))
+        let beyondBand = try XCTUnwrap(HorizonLeveling.level(
+            source,
+            rollRadians: 12 * .pi / 180,
+            outputFormat: .jpeg
+        ))
+        let originalSize = try imageSize(source)
+        let withinBandSize = try imageSize(withinBand)
+        let beyondBandSize = try imageSize(beyondBand)
+
+        XCTAssertEqual(withinBandSize.width, originalSize.width)
+        XCTAssertEqual(withinBandSize.height, originalSize.height)
+        XCTAssertLessThan(beyondBandSize.width, originalSize.width)
+        XCTAssertLessThan(beyondBandSize.height, originalSize.height)
+    }
+
+    func testHorizonLevelingRejectsInvalidInput() {
+        XCTAssertNil(HorizonLeveling.level(Data(), rollRadians: 0, outputFormat: .jpeg))
+        XCTAssertNil(HorizonLeveling.level(Data(), rollRadians: .infinity, outputFormat: .jpeg))
+    }
+
     func testCapabilityModeOrderAndGates() {
         var capability = CaptureCapability(hasBackCamera: true, supportsCinematic: true, supportsDualCapture: true, supportsDualAspect: true, supportsCreator: true)
         XCTAssertEqual(capability.availableModes, [.timeLapse, .cinematic, .video, .dualCapture, .dualAspect, .creator, .photo])
@@ -682,5 +723,39 @@ final class CameraCoreTests: XCTestCase {
         )
 
         XCTAssertFalse(plan.isAvailable)
+    }
+
+    private func makeJPEG(orientation: Int) throws -> Data {
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 160,
+            height: 120,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output,
+            "public.jpeg" as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private func imageSize(_ data: Data) throws -> CGSize {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return CGSize(width: image.width, height: image.height)
+    }
+
+    private func imageProperties(_ data: Data) -> [CFString: Any]? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     }
 }

@@ -6,26 +6,32 @@
 
 ## Package boundary
 
-`Scripts/audit_camera_package_boundaries.sh` is the Stage 0 protection gate. It requires every camera Swift package manifest and the complete `ShotGuideCameraKit` local dependency graph to resolve. It also rejects these ownership violations:
+The following records the audit script and package boundary as captured on 2026-08-30; it is historical baseline evidence, not a description of the current script.
+
+At capture time, `Scripts/audit_camera_package_boundaries.sh` required every camera Swift package manifest and the complete `ShotGuideCameraKit` local dependency graph to resolve. It rejected these ownership violations:
 
 - platform frameworks in `CameraContracts`;
 - AVFoundation or UI frameworks and capture-session ownership in mode policy targets;
 - AVFoundation, concrete capture services, or capture sessions in future `CameraUI` targets;
 - session mutation in future `DeviceHealthKit` targets.
 
-The script is intentionally valid before the new Stage 1–6 targets exist. Newly added target directories become covered automatically when their agreed names appear.
+At that time, the script was intentionally valid before the new Stage 1–6 targets existed. Coverage used explicit source-root discovery and rule lists: adding a target directory alone did not add its ownership checks. Each new target required updating the discovery patterns and applicable rules.
+
+## Retained package-boundary audit — 2026-09-20
+
+The audit script has since gained source-root discovery and ownership/import checks for the current mode-policy, runtime, interaction, UI, hardware, and health targets, plus production app product-import checks. It still does not make the target dependency direction a complete architectural proof; review the manifest graph separately. The retained `PKGMOD2601` run resolved eight manifests (seven repository-owned package manifests plus `ShotGuideCameraKit/.build/checkouts/JustTheBinary/Package.swift`) and reported zero dependency cycles and zero prohibited ownership/import violations. This count depends on resolved worktree checkouts; it is not an eight-project-package count. See [`development-validation.md`](development-validation.md) and the ignored local evidence under `build/validation/PKGMOD2601/` for the current result. The baseline graph and test counts below remain unchanged historical measurements.
 
 The entry graph contains 20 package manifests, 67 targets, and 42 products with no SwiftPM dependency cycle. Existing mode policy sources have no AVFoundation/session ownership violation, and `Packages/CameraContracts` imports Foundation only.
 
 ### Recorded migration debt
 
-Stage 0 does not disguise app-owned production code as an already separated `CameraUI` package. The current app UI still imports AVFoundation in `ShotGuideCameraView.swift`, `CameraPreview.swift`, `MultiPhotoPreview.swift`, and `Editor/GuideEditorView.swift`; `CameraPreview.swift` also receives concrete `AVCaptureSession` instances. `ShotGuideCameraKit/CameraCore/SensorOrientation.swift` is a platform adapter that imports AVFoundation, CoreMedia, and QuartzCore, so it is not part of the platform-light `CameraContracts` boundary. These are Stage 3/6 migration inputs, not Stage 0 regressions. Once code enters a `CameraUI` target, the audit makes those dependencies a hard failure.
+At the 2026-08-30 baseline, the app UI still imported AVFoundation in `ShotGuideCameraView.swift`, `CameraPreview.swift`, `MultiPhotoPreview.swift`, and `Editor/GuideEditorView.swift`; `CameraPreview.swift` also received concrete `AVCaptureSession` instances. `ShotGuideCameraKit/Sources/CameraCore/SensorOrientation.swift` was a platform adapter importing AVFoundation, CoreMedia, and QuartzCore, outside the platform-light `CameraContracts` boundary. These were Stage 3/6 migration inputs, not Stage 0 regressions. Current UI/package ownership is documented in [`camera-package-architecture.md`](camera-package-architecture.md).
 
 ## Temporary iPhone 14 Pro performance baseline
 
 The baseline is derived from privacy-safe JSONL diagnostics already captured on `iPhone15,2`. Raw logs remain execution evidence outside the repository; only aggregate values and their hashes are recorded here.
 
-### Current multi-mode source
+### Baseline multi-mode source (2026-08-30 snapshot)
 
 - Source: historical raw log removed during `CLN904X001` cleanup; aggregate values and hash are retained below, but the raw file is not retained.
 - SHA-256: `eeed87e2f8abb43e7a40899bc1035c0251ce6de0a7f034885ea74407e08829ca`

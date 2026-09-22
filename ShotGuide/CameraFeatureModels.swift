@@ -2,6 +2,7 @@ import AVFoundation
 import CameraCore
 import CameraHardwareKit
 import CameraInteractionKit
+import CameraMediaProcessing
 import CameraModesKit
 import CameraUI
 import CoreGraphics
@@ -9,6 +10,8 @@ import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
+import StillModes
+import VideoModes
 
 enum LUTEditingTarget: String, CaseIterable, Identifiable {
     case all, person, background
@@ -102,40 +105,16 @@ enum CaptureLifecycle: String, Sendable {
     case failed
 }
 
-/// Describes the outputs that must be present for a capture mode.  A movie
-/// output is intentionally absent from still-photo graphs: AVFoundation
-/// disables Live Photo support when AVCaptureMovieFileOutput is attached.
-/// Video-data delivery is demand-driven by the active frame consumer, so it is
-/// not an unconditional part of any single-camera graph.
-struct CaptureGraphDescriptor: Equatable, Sendable {
-    let mode: CameraMode
-    let photoOutput: Bool
-    let movieOutput: Bool
-    let videoDataOutput: Bool
-    let metadataOutput: Bool
-    let audioInput: Bool
+typealias CaptureGraphDescriptor = CameraModesKit.SingleCameraGraphDescriptor
 
+extension SingleCameraGraphDescriptor {
     static func forSettings(_ settings: ShotGuideCaptureSettings) -> CaptureGraphDescriptor {
-        let settings = settings.enforcingAudioPolicy()
-        let recordsVideo = settings.mode.requiresVideoRecording
-        let usesDirectTimeLapseWriter = settings.mode == .timeLapse
-        let usesEnhancedAudioWriter = settings.mode == .video
-            && (settings.enhancedMicrophoneEnabled || settings.horizonLockMode.isEnabled)
-        // PHZLOCK919E preview: a photo mode with Horizon Lock on needs live
-        // frames flowing to the sensor driver so the MTKView preview can be
-        // levelled in real time (the hardware AVCaptureVideoPreviewLayer cannot
-        // be rotated). Photo capture still uses photoOutput; this only adds the
-        // video-data tap that feeds the preview.
-        let photoHorizonPreview = settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled
-        return CaptureGraphDescriptor(
-            mode: settings.mode,
-            photoOutput: settings.mode != .cinematic,
-            movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter,
-            videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview,
-            metadataOutput: settings.mode == .cinematic,
-            audioInput: recordsVideo && !usesDirectTimeLapseWriter
-                ? settings.includeAudio
-                : settings.mode.isPhotoMode && settings.livePhotoEnabled
+        let normalized = settings.enforcingAudioPolicy()
+        return SingleCameraGraphPolicy.descriptor(
+            for: normalized.contractSettings,
+            livePhotoEnabled: normalized.livePhotoEnabled,
+            enhancedMicrophoneEnabled: normalized.enhancedMicrophoneEnabled,
+            horizonLockEnabled: normalized.horizonLockMode.isEnabled
         )
     }
 }
@@ -379,12 +358,7 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
     var id: String { String(format: "%.3f", factor) }
 }
 
-enum CameraZoomSource: String, Equatable, Sendable {
-    case physical
-    case digital
-    case clamped
-    case unavailable
-}
+typealias CameraZoomSource = VideoZoomReadbackSource
 
 struct CameraZoomReadback: Equatable, Sendable {
     var requestedDisplayFactor = 1.0
@@ -402,21 +376,6 @@ struct CameraZoomReadback: Equatable, Sendable {
     var cinematicMaximumDisplayFactor: Double?
 
     static let unavailable = CameraZoomReadback()
-
-    static func source(
-        requestedDisplayFactor: Double,
-        appliedDisplayFactor: Double,
-        activeLensNativeFactor: Double?
-    ) -> CameraZoomSource {
-        let tolerance = max(0.06, abs(requestedDisplayFactor) * 0.03)
-        if abs(requestedDisplayFactor - appliedDisplayFactor) > tolerance {
-            return .clamped
-        }
-        guard let activeLensNativeFactor else { return .unavailable }
-        return abs(appliedDisplayFactor - activeLensNativeFactor) <= tolerance
-            ? .physical
-            : .digital
-    }
 }
 
 struct CaptureCapability: Equatable, Sendable {
@@ -797,56 +756,13 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
-/// Select a supported rate when a format exposes disjoint frame-rate ranges.
-/// Prefer the highest supported rate at or below the request, then the lowest
-/// available rate when the request is below every range.
-func nearestSupportedVideoFrameRate(
-    requested: Double,
-    ranges: [(minimum: Double, maximum: Double)]
-) -> Double? {
-    guard requested.isFinite, requested > 0 else { return nil }
-    let validRanges = ranges.filter {
-        $0.minimum.isFinite && $0.maximum.isFinite
-            && $0.minimum >= 0
-            && $0.maximum >= $0.minimum
-            && $0.maximum > 0
-    }
-    guard !validRanges.isEmpty else { return nil }
-    if validRanges.contains(where: {
-        $0.minimum <= requested && requested <= $0.maximum
-    }) {
-        return requested
-    }
-    let lowerRates = validRanges
-        .filter { $0.minimum <= requested }
-        .map { min(requested, $0.maximum) }
-    return lowerRates.max() ?? validRanges.map(\.minimum).min()
-}
-
-enum CaptureStabilization: String, CaseIterable, Hashable, Sendable {
-    case off
-    case standard
-    case cinematic
-    case auto
-}
-
 enum CaptureCinematicFocusBehavior: String, CaseIterable, Hashable, Sendable {
     case automatic
     case tracking
     case fixed
 }
 
-/// Portrait Lighting is an app-owned approximation backed by public depth,
-/// portrait-matte, or Vision person-segmentation data. It does not claim to
-/// reproduce Apple's private Portrait Lighting renderer.
-enum PortraitLightingEffect: String, Codable, CaseIterable, Hashable, Sendable {
-    case natural
-    case studio
-    case contour
-    case stage
-    case stageMono
-    case highKeyMono
-
+extension PortraitLightingEffect {
     var title: String {
         switch self {
         case .natural: "Natural"
@@ -856,59 +772,6 @@ enum PortraitLightingEffect: String, Codable, CaseIterable, Hashable, Sendable {
         case .stageMono: "Stage Mono"
         case .highKeyMono: "High-Key Mono"
         }
-    }
-}
-
-enum PortraitLightingMaskSource: String, Codable, Hashable, Sendable {
-    case depth = "avdepthdata"
-    case portraitEffectsMatte = "portrait_effects_matte"
-    case personSegmentation = "vision_person_segmentation"
-    case unavailable
-}
-
-enum PortraitLightingUnavailableReason: String, Codable, Hashable, Sendable {
-    case depthUnavailable = "depth_unavailable"
-    case personMaskUnavailable = "person_mask_unavailable"
-    case invalidSource = "invalid_source"
-    case renderFailed = "render_failed"
-    case unsupportedCodec = "unsupported_codec"
-}
-
-/// Readback shared by preview and saved-photo processing. `fallbackReason`
-/// records why the preferred depth source was bypassed even when a Vision or
-/// portrait-matte fallback made the effect usable.
-struct PortraitLightingStatus: Codable, Equatable, Sendable {
-    let effect: PortraitLightingEffect
-    let intensity: Double
-    let maskSource: PortraitLightingMaskSource
-    let applied: Bool
-    let fallbackReason: PortraitLightingUnavailableReason?
-    let unavailableReason: PortraitLightingUnavailableReason?
-
-    static func unavailable(
-        effect: PortraitLightingEffect,
-        intensity: Double,
-        reason: PortraitLightingUnavailableReason
-    ) -> Self {
-        Self(
-            effect: effect,
-            intensity: min(max(intensity, 0), 1),
-            maskSource: .unavailable,
-            applied: false,
-            fallbackReason: nil,
-            unavailableReason: reason
-        )
-    }
-
-    var readbackValue: String {
-        [
-            "effect=\(effect.rawValue)",
-            "intensity=\(String(format: "%.3f", intensity))",
-            "mask=\(maskSource.rawValue)",
-            "applied=\(applied)",
-            "fallback=\(fallbackReason?.rawValue ?? "none")",
-            "unavailable=\(unavailableReason?.rawValue ?? "none")"
-        ].joined(separator: ";")
     }
 }
 
@@ -1690,14 +1553,11 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var includeAudio: Bool
     var enhancedMicrophoneEnabled: Bool
     var horizonLockMode: HorizonLockMode = .off
-    /// Independent from `horizonLockMode` (roll levelling): drives the
-    /// translation (up/down/left/right) shake stabilizer. The strength also
-    /// selects how much the frame is cropped in (5% / 10% / 15%) to create the
-    /// shift headroom the correction needs. Either feature enabling turns on the
-    /// Horizon Lock frame pipeline; each applies its own correction.
+    /// Independent from `horizonLockMode` (roll levelling). Selects the
+    /// AVFoundation hardware-stabilization mode; Horizon Lock takes precedence
+    /// and disables connection stabilization while the roll renderer runs.
     var shakeStabilizationStrength: ShakeStabilizationStrength = .off
-    /// Compatibility accessor: true whenever any stabilization strength is
-    /// selected. Existing call sites (pipeline gate, capture service) read this.
+    /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {
         get { shakeStabilizationStrength != .off }
         set { shakeStabilizationStrength = newValue ? .medium : .off }
@@ -1820,11 +1680,7 @@ extension ShotGuideCaptureSettings {
     }
 
     mutating func enforceAudioPolicy() {
-        if mode == .timeLapse {
-            includeAudio = false
-        } else if mode.requiresVideoRecording {
-            includeAudio = true
-        }
+        includeAudio = mode.resolvedAudioInclusion(requested: includeAudio)
     }
 
     func enforcingAudioPolicy() -> ShotGuideCaptureSettings {
@@ -1840,11 +1696,9 @@ extension ShotGuideCaptureSettings {
     }
 
 
-    /// Whether the Horizon Lock frame pipeline must run. Runs when EITHER
-    /// feature is on — roll levelling (horizonLockMode) OR shake stabilization
-    /// (shakeStabilizationEnabled) — because both share the per-frame crop/
-    /// render path. The two are independent toggles: roll-only, shake-only,
-    /// both, or neither. When both are off, no correction runs at all.
+    /// Whether video stabilization is selected. Roll uses the per-frame
+    /// renderer; shake uses AVFoundation connection stabilization. The flag
+    /// also controls video capture cadence and the responsiveness setting menu.
     var horizonPipelineEnabled: Bool {
         horizonLockMode.isEnabled || shakeStabilizationEnabled
     }
@@ -1969,14 +1823,10 @@ struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
         // Video-format fields only apply to video-recording modes.
         guard updated.mode.requiresVideoRecording else { return updated }
         updated.videoResolution = resolution
-        switch settings.mode {
-        case .slowMotion:
-            updated.frameRate = max(frameRate, 120)
-        case .spatialVideo, .timeLapse:
-            updated.frameRate = 30
-        default:
-            updated.frameRate = frameRate
-        }
+        updated.frameRate = VideoModeSelectionPolicy.resolvedFrameRate(
+            for: settings.mode,
+            requestedFrameRate: frameRate
+        )
         if settings.mode.usesMultiCamSession {
             updated.dualFrontVideoResolution = dualFrontResolution
             updated.dualFrontFrameRate = dualFrontFrameRate
@@ -2072,80 +1922,6 @@ struct PhotoCapturePayload: Codable, Equatable, Sendable {
         self.lensPosition = lensPosition
         self.focusStackPlan = focusStackPlan
         self.nativeOriginalPreserved = nativeOriginalPreserved
-    }
-}
-
-/// Adaptive focus-stack decision. A single native frame is selected whenever
-/// the scene is not sufficiently stable or the system is thermally limited.
-struct FocusStackPlan: Codable, Equatable, Sendable {
-    let frameCount: Int
-    let focusOffsets: [Float]
-    let maximumDuration: TimeInterval
-    let requiresStableScene: Bool
-    let usesNativeSingleFrame: Bool
-
-    static let nativeSingleFrame = FocusStackPlan(
-        frameCount: 1,
-        focusOffsets: [0],
-        maximumDuration: 0,
-        requiresStableScene: false,
-        usesNativeSingleFrame: true
-    )
-
-    init(
-        frameCount: Int,
-        focusOffsets: [Float],
-        maximumDuration: TimeInterval,
-        requiresStableScene: Bool,
-        usesNativeSingleFrame: Bool = false
-    ) {
-        let allowedCount: Int
-        switch frameCount {
-        case 3, 5, 7: allowedCount = frameCount
-        default: allowedCount = 1
-        }
-        self.frameCount = allowedCount
-        self.focusOffsets = allowedCount == 1 ? [0] : Array(focusOffsets.prefix(allowedCount))
-        self.maximumDuration = max(0, maximumDuration)
-        self.requiresStableScene = requiresStableScene
-        self.usesNativeSingleFrame = usesNativeSingleFrame || allowedCount == 1
-    }
-}
-
-/// Chooses a bounded stack size using only public scene/device observations.
-/// The planner never forces a multi-frame capture when motion or thermal
-/// pressure makes a native single frame safer.
-enum AdaptiveFocusStackPlanner {
-    static func plan(
-        nearSubject: Bool,
-        lowLight: Bool = false,
-        motionScore: Double = 0,
-        focusConfidence: Double = 1,
-        thermalState: ProcessInfo.ThermalState = .nominal
-    ) -> FocusStackPlan {
-        let motion = min(max(motionScore, 0), 1)
-        let confidence = min(max(focusConfidence, 0), 1)
-        guard nearSubject, motion < 0.35, thermalState != .serious, thermalState != .critical else {
-            return .nativeSingleFrame
-        }
-
-        let count: Int
-        if lowLight && confidence < 0.35 {
-            count = 7
-        } else if confidence < 0.65 {
-            count = 5
-        } else {
-            count = 3
-        }
-        let span: Float = count == 7 ? 0.12 : count == 5 ? 0.10 : 0.08
-        let step = span / Float(max(count - 1, 1))
-        let offsets = (0..<count).map { Float($0) * step - span / 2 }
-        return FocusStackPlan(
-            frameCount: count,
-            focusOffsets: offsets,
-            maximumDuration: count == 7 ? 0.35 : count == 5 ? 0.29 : 0.24,
-            requiresStableScene: true
-        )
     }
 }
 

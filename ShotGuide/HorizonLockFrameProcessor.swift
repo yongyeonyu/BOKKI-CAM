@@ -4,6 +4,8 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import Metal
+import CameraCore
+import SensorEngine
 
 enum HorizonLockProcessingError: LocalizedError {
     case motionUnavailable
@@ -120,6 +122,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var previousOrientation: HorizonLockFrameOrientation?
     private var latestSensorCardinalDegrees: Double?
     private var latestMotionSample: HorizonLockMotionSample?
+    private var latestMotionSampleDeliveryUptime: Double?
     /// The image-plane roll actually fed to the angle filter for the most recent
     /// rendered frame, in degrees. Recorded next to the filter's accumulated
     /// turn so a divergence between the two is visible in the diagnostics.
@@ -133,6 +136,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var propagatedAttachments: [String: Any]?
     private var propagatedAttachmentsSignature: String?
     private static let maximumMotionExtrapolationSeconds = 0.25
+    private static let maximumMotionSampleSilenceSeconds = 0.25
     private static let motionInterruptionGraceSeconds = 0.5
     private static let renderTimingRingCapacity = 256
     private static let levelRotationToleranceDegrees = 0.05
@@ -237,23 +241,24 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         mirrored: Bool,
         effectiveHostTimestamp: Double? = nil
     ) {
-        // A full-turn correction is orientation agnostic. The base rotation is
-        // still recorded because the capture connection re-orients the
-        // delivered buffer at the same moment and the mapping has to cancel it,
-        // but nothing else may depend on the cardinal direction: no motion
-        // rebase, no history trim, no frame gate, and above all no restart of
-        // the angle accumulator.
         let usesReference = mode.usesOrientationReference
-        // 360 lock pins the stored base to 0 (portrait-correct, verified on
-        // device). NOTE: a LANDSCAPE-started lock still needs its own handling
-        // — with base 0 the correction is referenced to portrait, so a level
-        // landscape hold reads ~90° of roll and over-runs the crop. That is a
-        // separate open item (see temp.md HZLAND919A); do NOT "fix" it by
-        // switching this to the real base — that regresses the portrait lock
-        // (preview rotates 90°), which is the common case and must stay correct.
-        let effectiveBaseDegrees = usesReference ? baseRotationDegrees : 0
-        let rebased = usesReference
-            ? motionSource.setFallbackRollRadians(baseRotationDegrees * .pi / 180)
+        // lock360 establishes one physical reference when it starts. A
+        // landscape activation therefore keeps its +/-90-degree base instead
+        // of being interpreted as portrait. Once running, it stays on that
+        // reference so later cardinal changes remain one continuous roll and
+        // cannot jump the preview or restart the angle accumulator.
+        let reference = lock.withLock { () -> (degrees: Double, canRebase: Bool) in
+            let degrees = HorizonLockFrameOrientation.latchedBaseRotationDegrees(
+                requested: baseRotationDegrees,
+                current: orientation.baseRotationDegrees,
+                isRunning: started,
+                usesOrientationReference: usesReference
+            )
+            return (degrees, usesReference || !started)
+        }
+        let effectiveBaseDegrees = reference.degrees
+        let rebased = reference.canRebase
+            ? motionSource.setFallbackRollRadians(effectiveBaseDegrees * .pi / 180)
             : false
         let updated = HorizonLockFrameOrientation(
             baseRotationDegrees: effectiveBaseDegrees,
@@ -293,6 +298,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             "base_delta_degrees": String(change.delta),
             "mirrored": String(updated.isMirrored),
             "uses_orientation_reference": String(usesReference),
+            "activation_reference_latched": String(!usesReference),
             "filter_restarted": "false",
             "motion_rebased": String(rebased),
             "effective_host_timestamp": effectiveHostTimestamp.map { String($0) } ?? "none"
@@ -317,6 +323,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             lastTransform = nil
             latestSensorCardinalDegrees = nil
             latestMotionSample = nil
+            latestMotionSampleDeliveryUptime = nil
             lastMeasuredRollDegrees = nil
             motionReferenceEffectiveHostTimestamp = nil
             staleMotionStartHostTimestamp = nil
@@ -371,6 +378,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             if let boundary = motionReferenceEffectiveHostTimestamp,
                sample.hostTimestamp < boundary { return false }
             latestMotionSample = sample
+            latestMotionSampleDeliveryUptime = ProcessInfo.processInfo.systemUptime
             if let cardinal = sample.sensorCardinalDegrees {
                 latestSensorCardinalDegrees = cardinal
             }
@@ -458,11 +466,28 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // be a few ms ahead of its exact capture instant, which is invisible at
         // 120 Hz and far preferable to a laggy live preview.
         let latest = timeline.latestUnwrappedRoll
+        let latestSampleIsFresh = lock.withLock {
+            latestMotionSampleDeliveryUptime.map {
+                ProcessInfo.processInfo.systemUptime - $0
+                    <= Self.maximumMotionSampleSilenceSeconds
+            } ?? false
+        }
         let interpolated = timeline.rollRadians(
             at: frameHostTimestamp,
             maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
         )
-        let measuredRoll: Double? = latest?.roll ?? interpolated
+        // The newest sample keeps preview correction responsive, but it must
+        // not make a stopped Core Motion stream look live forever. Callback
+        // delivery uptime is independent of the camera PTS/Core Motion clock
+        // offset, so it is the freshness source for this fast path.
+        let measuredRoll: Double?
+        if latestSampleIsFresh {
+            measuredRoll = latest?.roll
+        } else if latest == nil {
+            measuredRoll = interpolated
+        } else {
+            measuredRoll = nil
+        }
         // A motion gap shorter than the interruption grace holds the last
         // correction instead of dropping the frame. Dropping used to freeze the
         // preview and then jump, and it also withheld frames from the writer.
