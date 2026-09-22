@@ -1683,8 +1683,8 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoProcessingTask?.cancel()
         multiPhotoCompositionPreviewTask?.cancel()
         simulatedApertureTask?.cancel()
-        multiPhotoCaptureService.previewCompositionFrameHandler = nil
         multiPhotoCaptureService.setCompositionPreviewEnabled(false)
+        multiPhotoCaptureService.clearHandlers()
         exposureTask?.cancel()
         zoomTask?.cancel()
         cinematicSubjectTask?.cancel()

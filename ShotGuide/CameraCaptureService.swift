@@ -11,6 +11,7 @@ import ImageIO
 import Photos
 import SensorEngine
 import CameraModesKit
+import CameraPreviewKit
 import CameraSessionRuntime
 import VideoModeRuntime
 import VideoModes
@@ -267,29 +268,6 @@ actor CameraCaptureService {
         mode == .portrait
     }
 
-    nonisolated static func videoFrameBindingIsCurrent(
-        isConfigured: Bool,
-        consumerRequired: Bool,
-        outputAttached: Bool,
-        delegateMatches: Bool,
-        callbackQueueMatches: Bool
-    ) -> Bool {
-        !isConfigured || (
-            outputAttached == consumerRequired
-                && delegateMatches
-                && callbackQueueMatches
-        )
-    }
-
-    nonisolated static func previewDepthBindingNeedsRefresh(
-        wantsDepth: Bool,
-        outputAttached: Bool,
-        delegatePresent: Bool,
-        callbackQueuePresent: Bool
-    ) -> Bool {
-        wantsDepth || outputAttached || delegatePresent || callbackQueuePresent
-    }
-
     init() {
         let stream = AsyncStream<[CinematicSubject]>.makeStream(
             bufferingPolicy: .bufferingNewest(1)
@@ -333,7 +311,33 @@ actor CameraCaptureService {
         timeLapseRecorder?.cancel()
         horizonLockRecorder?.cancel()
         horizonLockProcessor?.stop()
+        enhancedRecorder?.cancel()
+        enhancedRecorder = nil
+        for delegate in enhancedAudioDelegates {
+            delegate.setRecorder(nil)
+            delegate.setHorizonLockSink(nil)
+            delegate.setExternal(false, enabled: false)
+        }
+        for output in enhancedAudioOutputs {
+            output.setSampleBufferDelegate(nil, queue: nil)
+        }
+        enhancedAudioOutputs.removeAll()
+        enhancedAudioDelegates.removeAll()
+        audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioWaveformDelegate = nil
+        horizonLockAudioDelegate = nil
+        movieDelegate = nil
+        photoDelegate = nil
+        enhancedMicrophoneObserver = nil
+        horizonLockTransformObserver = nil
+        horizonLockFailureObserver = nil
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: nil, transformObserver: nil)
+        videoDataMultiplexer.detachAll()
+        videoDataMultiplexer.setSink(nil)
+        videoDataMultiplexer.setVideoClock(nil)
+        videoFrameSink = nil
+        videoFrameQueue = nil
+        videoFrameSinkGeneration = nil
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         depthDataOutput.setDelegate(nil, callbackQueue: nil)
         metadataOutput.setMetadataObjectsDelegate(nil, queue: nil)
@@ -3721,7 +3725,7 @@ actor CameraCaptureService {
             delegateMatches = videoDataOutput.sampleBufferDelegate == nil
             callbackQueueMatches = videoDataOutput.sampleBufferCallbackQueue == nil
         }
-        return Self.videoFrameBindingIsCurrent(
+        return VideoFrameBindingPolicy.isCurrent(
             isConfigured: isConfigured,
             consumerRequired: consumerRequired,
             outputAttached: outputAttached,
@@ -3735,7 +3739,7 @@ actor CameraCaptureService {
             && currentVideoInput != nil
             && Self.requestsDepthData(for: currentSettings.mode)
             && videoFrameSink is CameraSensorDriver
-        return Self.previewDepthBindingNeedsRefresh(
+        return VideoFrameBindingPolicy.needsDepthRefresh(
             wantsDepth: wantsDepth,
             outputAttached: session.outputs.contains(where: { $0 === depthDataOutput }),
             delegatePresent: depthDataOutput.delegate != nil,

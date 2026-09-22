@@ -401,6 +401,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Releases every app-owned callback when the owning controller is torn
+    /// down. Normal stop/start cycles keep these handlers so preview can resume.
+    public func clearHandlers() {
+        eventLock.withLock {
+            storedEventHandler = nil
+            storedPreviewFrameHandler = nil
+            storedPreviewCompositionFrameHandler = nil
+            storedPreviewPixelFrameHandler = nil
+            storedPreviewPlanHandler = nil
+            storedFocusStateHandler = nil
+        }
+    }
+
     public init(maxInMemoryBytes: Int = 128 * 1024 * 1024) {
         session = AVCaptureMultiCamSession()
         self.maxInMemoryBytes = max(1, maxInMemoryBytes)

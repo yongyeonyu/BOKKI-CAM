@@ -100,4 +100,92 @@ final class SensorEngineTests: XCTestCase {
         XCTAssertEqual(bounded.lastGravityGate, .tooFlat)
         XCTAssertEqual(unbounded.rollRadians, 1.0, accuracy: 0.000_001)
     }
+
+    func testHorizonLockMotionTimelineRejectsStaleExtrapolation() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 6))
+
+        XCTAssertEqual(
+            timeline.rollRadians(at: 1.25, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 6,
+            accuracy: 0.000_001
+        )
+        XCTAssertNil(timeline.rollRadians(at: 1.251, maximumExtrapolationSeconds: 0.25))
+        XCTAssertEqual(
+            timeline.rollRadians(at: 0.75, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 6,
+            accuracy: 0.000_001
+        )
+        XCTAssertNil(timeline.rollRadians(at: 0.749, maximumExtrapolationSeconds: 0.25))
+    }
+
+    func testHorizonLockMotionTimelineUnwrapsBranchCut() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(
+            hostTimestamp: 1,
+            rollRadians: 179 * .pi / 180
+        ))
+        timeline.append(HorizonLockMotionSample(
+            hostTimestamp: 2,
+            rollRadians: -179 * .pi / 180
+        ))
+
+        XCTAssertEqual(
+            timeline.rollRadians(at: 2) ?? 0,
+            181 * .pi / 180,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testHorizonLockMotionTimelineInterpolatesBetweenSamples() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 3, rollRadians: .pi / 2))
+
+        XCTAssertEqual(
+            timeline.rollRadians(at: 2) ?? 0,
+            .pi / 4,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testHorizonLockMotionTimelineTrimKeepsLaterSamples() {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: .pi / 6))
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: .pi / 3))
+        timeline.trim(before: 1.5)
+
+        XCTAssertNil(timeline.rollRadians(at: 1.25, maximumExtrapolationSeconds: 0.25))
+        XCTAssertEqual(
+            timeline.rollRadians(at: 2, maximumExtrapolationSeconds: 0.25) ?? 0,
+            .pi / 3,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testHorizonLockMotionTimelineCapsHistoryAndResets() {
+        let timeline = HorizonLockMotionTimeline()
+        for index in 0..<300 {
+            timeline.append(HorizonLockMotionSample(
+                hostTimestamp: Double(index),
+                rollRadians: Double(index) / 100
+            ))
+        }
+
+        XCTAssertNil(timeline.rollRadians(at: 43, maximumExtrapolationSeconds: 0.25))
+        XCTAssertEqual(
+            timeline.latestUnwrappedRoll?.timestamp ?? 0,
+            299,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            timeline.latestUnwrappedRoll?.roll ?? 0,
+            2.99,
+            accuracy: 0.000_001
+        )
+
+        timeline.reset()
+        XCTAssertNil(timeline.latestUnwrappedRoll)
+        XCTAssertNil(timeline.rollRadians(at: 299))
+    }
 }

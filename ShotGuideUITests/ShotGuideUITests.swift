@@ -4539,13 +4539,40 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testVideoRecordingRecoversAfterBackgroundInterruption() throws {
+        try assertRecordingRecoversAfterBackgroundInterruption(
+            initialMode: "video",
+            additionalLaunchArguments: [],
+            modeName: "백그라운드 복구 비디오",
+            minimumWaveformCount: 1
+        )
+    }
+
+    func testMultiCamRecordingRecoversAfterBackgroundInterruption() throws {
+        try assertRecordingRecoversAfterBackgroundInterruption(
+            initialMode: "dualCapture",
+            additionalLaunchArguments: [
+                "-camera.video.multiCamProcessingMode",
+                "hardwareOnly",
+                "-ShotGuideUITestNoPreferencePersistence"
+            ],
+            modeName: "백그라운드 복구 듀얼",
+            minimumWaveformCount: 3
+        )
+    }
+
+    private func assertRecordingRecoversAfterBackgroundInterruption(
+        initialMode: String,
+        additionalLaunchArguments: [String],
+        modeName: String,
+        minimumWaveformCount: Int
+    ) throws {
         try XCTSkipIf(isSimulator, "실제 카메라 lifecycle 복구는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = [
             "-ShotGuideInitialMode",
-            "video",
+            initialMode,
             "-ShotGuideUITestSkipPhotoSave"
-        ]
+        ] + additionalLaunchArguments
         launchAndAssertSurface()
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
@@ -4563,7 +4590,7 @@ final class ShotGuideUITests: XCTestCase {
             "백그라운드 종료 처리 뒤 카메라가 idle 상태로 복구되지 않았습니다."
         )
 
-        assertShortRecording(modeName: "백그라운드 복구 비디오", minimumWaveformCount: 1)
+        assertShortRecording(modeName: modeName, minimumWaveformCount: minimumWaveformCount)
     }
 
     func testDualAspectRecordingKeepsSharedWaveformLiveThroughFileFinalization() throws {
@@ -5792,6 +5819,9 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = [
             "-ShotGuideInitialMode",
             "dualCapture",
+            "-camera.video.multiCamProcessingMode",
+            "hardwareOnly",
+            "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestSoak",
             "-ShotGuideUITestSoakDuration",
             String(Int(requestedDuration)),

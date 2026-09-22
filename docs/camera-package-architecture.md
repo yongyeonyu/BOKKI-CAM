@@ -2,9 +2,19 @@
 
 Reviewed: 2026-09-21 (`DVCHK920B1`, `DEVCHK2601`, `PKGMOD2601`, `DEVCHK2602`, `FMTINV2601`, `DISCOV2601`, `DISCOV2602`, `HLGEOM2601`, `VIDSEL9201`, `VIDSEL9202`, `CINSEL9201`, `OPTINV9201`, `DOCCHK2601`, `SINGCAM001`, `SCTEAR2601`, `SCOUTP2601`, `DEVREV2601`, `DVCHK920C2`, `SCDEVY2601`, `DOCREV2601`, `CAPRDY2601`, `DOCUDT2601`, `PKGSHR2601`, `DOCCHK9201`, `STILLFP921`, `DOCREV92B1`, `DOCCHK9202`, `VIDBUF9201`, `ZOOMPL9201`, `FSTACK2601`, `SHSCAN9201`, `PRCAD92101`, `SCPFR92101`, `FMTRD9210A`, `HZCORE9210`, `SLOWRD9210`, `COLPOL9210`, `VMFRP9210A`, `SMFMT92101`, `RECST92101`, `HZFMT92101`, `HZPRE92201`, `ENHPF92201`, `EXVID92101`, `VCPOL92101`, `BITPOL9210`, `FSCAP9210A`, `MODEG9210A`, `VDFMT9210A`, `DADISC921A`, `DACONF921A`, `DASOPT921A`, `DASRES921A`, `MPROLE921A`, `AUDPOL921A`, `DASTART921`; replaces the 2026-08-29 snapshot)
 
-Current addendum: 2026-09-22 (`HWRORI9210`, `VIDCON9210`, `MOTENG9221`, `MCCOST9221`, `PVROUTE921`, `PVGEN0922A`, `STQPLN9221`, `SPSET9221A`, `DFPKG9221A`, `PVRTRY922A`, `PVCOPY922A`, `PRVSNK922A`, `SCREC922A1`, `MEDGEO922A`, `PVSEQ922A1`, `SCGEN922A1`, `RDMODE922A`).
+Current addendum: 2026-09-23 (`HWRORI9210`, `VIDCON9210`, `MOTENG9221`, `MCCOST9221`, `PVROUTE921`, `PVGEN0922A`, `STQPLN9221`, `SPSET9221A`, `DFPKG9221A`, `PVRTRY922A`, `PVCOPY922A`, `PRVSNK922A`, `SCREC922A1`, `MEDGEO922A`, `PVSEQ922A1`, `SCGEN922A1`, `RDMODE922A`, `RFPKG9221A`).
 
 ## Production dependency graph
+
+### RFPKG9221A — final preview, mode-policy, and shutdown boundaries
+
+`CameraPreviewCore.VideoFrameBindingPolicy` owns the value-only decision for reusing or repairing the single-camera video/depth output binding. The app remains the AVFoundation adapter and supplies live output attachment, delegate, callback queue, generation, sink, and queue readback. `CameraPreviewCore` also owns the Dual Aspect recording orientation timeline, presentation rotation, and aspect-fit placement used by both recording output and tests.
+
+`SensorEngine.HorizonLockMotionTimeline` owns the thread-safe, branch-cut-aware motion history used by the app frame processor. Both the Dual Aspect orientation timeline and Horizon Lock motion timeline use binary search for per-frame timestamp lookup. Native session mutation, pixel rendering, recording, and UI stay in their existing runtime adapters.
+
+Final controller teardown clears every MultiPhoto callback through `MultiPhotoCaptureService.clearHandlers()`. `CameraCaptureService.deinit` synchronously cancels the enhanced microphone writer, detaches video/audio/depth/metadata delegates and multiplexed sinks, and clears app-owned capture callbacks as a last-resort fallback. Normal background and view-disappear shutdown still use the asynchronous coordinator reset, which stops and resets every graph family before publishing settlement.
+
+The package suites and signed iPhone build passed. A current iPhone 18 Pro Max hardware-only MultiCam run established live front/back preview and three audio routes, then a CoreDevice-driven background transition established MultiCam stop/reset, all-graph reset, settlement, and no post-settlement media telemetry. Saved MOV validation remains gated by the device's protected UI Automation approval.
 
 ### PVROUTE921 — single-camera preview route diagnostics
 
@@ -36,7 +46,7 @@ The one-shot native preview-layer diagnostic now runs for generation 0 as well a
 
 ### PRVSNK922A — preview sink and delivery no-op guard
 
-`CameraCaptureController` compares generation, session state, mode/FPS, sensor delivery policies, resolutions, and buffer limit before reapplying the same preview policy. `CameraCaptureService` still refreshes the current orientation target on every valid sink request, but skips multiplexer delegate and depth-output updates when generation, sink identity, and queue identity are unchanged. Reset invalidates the controller signature, and failed buffer-pool preparation is not cached. Focused Zoom and Horizon Lock tests passed 5/5 and the generic iOS arm64 build passed. Current signed iPad14,6 runs rendered native preview, passed all three staged preview readbacks, classified identical nil and non-nil sink requests as no-ops, completed a 48.53-second Horizon Lock recording with zero recording drops and valid A/V track readback, and reset every capture graph on background. Static review found that the no-op predicate must also verify the actual AVFoundation output attachment, delegate, and callback queue so a failed prior attachment can be repaired. Non-identity LUT repetition, depth-active behavior, and a controlled matched thermal comparison remain open.
+`CameraCaptureController` compares generation, session state, mode/FPS, sensor delivery policies, resolutions, and buffer limit before reapplying the same preview policy. `CameraCaptureService` still refreshes the current orientation target on every valid sink request, but skips multiplexer delegate and depth-output updates only when generation, sink identity, queue identity, actual output attachment, delegate, and callback queue all match. A mismatched native binding is repaired. `CameraPreviewCore.VideoFrameBindingPolicy` owns the value-only predicate while the app retains native readback and mutation. Reset invalidates the controller signature, and failed buffer-pool preparation is not cached. Current signed iPad14,6 runs rendered native preview, passed all three staged preview readbacks, classified identical nil and non-nil sink requests as no-ops, completed a 48.53-second Horizon Lock recording with zero recording drops and valid A/V track readback, and reset every capture graph on background. Non-identity LUT repetition, depth-active behavior, and a controlled matched thermal comparison remain open.
 
 ### MCCOST9221 — MultiCam session resource-cost snapshot
 
@@ -44,7 +54,7 @@ The one-shot native preview-layer diagnostic now runs for generation 0 as well a
 
 ### MOTENG9221 — Horizon Lock motion runtime
 
-`SensorEngine` owns Horizon Lock motion sample/readiness contracts, gravity-to-roll conversion, cardinal orientation hysteresis, and the timestamped gyroscope/gravity roll estimator. Its `CoreMotionHorizonLockSource` adapter is compiled for iOS and owns the 120 Hz Core Motion stream, prefetch/consume/cancel, readiness, and stop lifecycle; pure estimator code remains buildable and testable on the macOS host. The app retains frame-sample timelines, preview processing, recording, and UI. Focused host tests passed 4/4, the generic iOS Debug build and package-boundary audit passed. Physical sensor start/background-stop/restart remains a device gate.
+`SensorEngine` owns Horizon Lock motion sample/readiness contracts, gravity-to-roll conversion, cardinal orientation hysteresis, the timestamped gyroscope/gravity roll estimator, and the thread-safe frame-sample timeline. Its `CoreMotionHorizonLockSource` adapter is compiled for iOS and owns the 120 Hz Core Motion stream, prefetch/consume/cancel, readiness, and stop lifecycle; pure estimator and timeline code remain buildable and testable on the macOS host. The app retains preview processing, recording, and UI. Physical sensor start/background-stop/restart remains a device gate.
 
 ### HWRORI9210 — shared sensor-orientation registry
 

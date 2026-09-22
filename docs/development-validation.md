@@ -1,5 +1,14 @@
 # ShotGuide development validation
 
+## RFPKG9221A — refactor, package boundaries, cost, and current iPhone stability (2026-09-23)
+
+- Moved the preview video/depth binding predicate and Dual Aspect recording rotation timeline/placement into `CameraPreviewCore`, and moved the Horizon Lock frame-sample timeline into `SensorEngine`. The two per-frame timeline lookups now use binary search. App code retains AVFoundation reads/writes, rendering, recording, diagnostics, and UI adaptation.
+- Hardened last-resort teardown: `CameraCaptureService.deinit` cancels the enhanced recorder and detaches video, audio, depth, metadata, multiplexer, clock, and app callback state. `MultiPhotoCaptureService.clearHandlers()` clears all six controller callbacks. MultiCam background recovery and the hardware-only soak now have explicit physical UI-test coverage.
+- `CameraPreviewKit` passed 20/20, focused `SensorEngine` passed 11/11, the MultiPhoto runtime host target passed 7/7, the full `ShotGuideCameraKit` host matrix passed 394/394, and the package audit passed with 8 manifests, 0 cycles, and 0 violations. The signed iPhone build-for-testing succeeded.
+- On iPhone 18 Pro Max/iOS 27.2 beta, the current signed build started hardware-only MultiCam with front/back 3840x2160@30 HEVC, live front/back/unused audio routes, two previewing native layers, hardware cost 0.5, and system-pressure cost 0.46121824. A direct screenshot confirms the rear preview, front PiP, and three waveform lanes.
+- Launching Settings through CoreDevice backgrounded the current MultiCam graph. Diagnostics recorded suspend, MultiCam stop/reset, all-graph resource reset, and suspension settlement in order, with no media telemetry after settlement. SIGTERM cleanup then left no ShotGuide process.
+- Saved-video acceptance remains open. XCTest stopped before every test body at the protected `Enable UI Automation` passcode sheet, and Device Hub cannot share/control the screen while this camera/microphone graph is active. No current-build MOV or independent A/V readback is claimed. Evidence: `build/validation/RFPKG9221A/validation-summary.md` and its build logs, JSONL diagnostics, screenshots, xcresult, and final process inventory.
+
 ## I14VAL922A — current iPhone retry and iPad fallback (2026-09-22)
 
 - The current signed 1.0.0 (90920) build installed and launched on iPhone 14 Pro/iOS 27.2, but ShotGuide received `camera_authorization=restricted` and displayed the explicit MDM policy screen. The system Camera app working does not grant this managed app camera access, so no iPhone graph/capture result is claimed.
