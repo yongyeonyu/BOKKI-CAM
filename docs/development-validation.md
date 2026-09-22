@@ -548,3 +548,10 @@ TMPRUN0908 delivery: source 411d424 pushed; signed Debug 1.0.0 (90809) installed
 - `CameraModesKit.SingleCameraPreviewReadbackPolicy` owns the 250ms, 1s, and 3s readback schedule plus a platform-free state classifier. `CameraPreviewView` supplies AVFoundation values and records diagnostics only for the same session and connection generation.
 - Focused policy tests passed 4/4. The boundary audit passed with 8 manifests, 0 cycles, and 0 prohibited ownership/import violations. The Xcode 27/iOS 27 generic arm64 Debug build passed and produced unsigned `com.taption.shotguide` 1.0.0 (90920).
 - Physical confirmation remains open. The affected iPhone must show the 250ms-to-3s state sequence and the actual preview before `IOS27CAM01` can be closed. Evidence: `build/validation/PVRTRY922A/`.
+
+## HZHDR92301 — Horizon Lock HDR compatibility
+
+- `VideoModes.HorizonLockHDRPolicy` resolves Video + Horizon Lock + HDR to HDR off before capability preflight. The controller applies the normalized settings once, reports the automatic change, and retains the original HDR value when Horizon Lock fails for another hardware reason.
+- `swift test --package-path ShotGuideCameraKit --filter HorizonLockHDRPolicyTests --jobs 2` passed 3/3. Three focused app model tests passed 3/3, and the signed iPhone arm64 build succeeded for ShotGuide 1.0.0 (90920).
+- The focused physical UI test passed 1/1 on iPhone 18 Pro Max/iOS 27.2 beta. Starting from Video, HDR on, and Horizon Lock off, one Horizon Lock tap produced the automatic-HDR-off status and an `on` Horizon Lock accessibility value. Diagnostics independently read back `hdr_auto_disabled=true`, followed by `hdr_requested=false` and `hdr_active=false` on the applied Video color space.
+- After the test, background suspension reached graph `none`; final process readback contained no ShotGuide process. Saved recording and Photos validation are tracked separately. Evidence: `build/validation/HZHDR92301/validation-summary.md`.

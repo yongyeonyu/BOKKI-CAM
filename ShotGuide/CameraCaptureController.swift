@@ -1484,8 +1484,11 @@ final class CameraCaptureController: ObservableObject {
             ])
         }
         settings.enforcePortraitColorAdaptation()
+        settings = Self.settingsByEnforcingHorizonLockHDRCompatibility(settings)
         if launchRecovery.pendingSettings != nil {
-            Self.saveSettings(launchRecovery.settings)
+            Self.saveSettings(Self.settingsByEnforcingHorizonLockHDRCompatibility(
+                launchRecovery.settings
+            ))
         }
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
         for pane in MultiCamPreviewPane.allCases {
@@ -2613,6 +2616,9 @@ final class CameraCaptureController: ObservableObject {
         if !updated.autoMacroEnabled, capability.supportsAutoMacro {
             updated.autoMacroEnabled = true
         }
+        let requestedSettings = updated
+        updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
+        let didAutoDisableHorizonLockHDR = requestedSettings.hdrEnabled && !updated.hdrEnabled
         invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
@@ -2646,9 +2652,17 @@ final class CameraCaptureController: ObservableObject {
                     resolved.frameRate = support.frameRate
                     CameraDiagnostics.shared.record("horizon_lock_preflight_supported", fields: [
                         "generation": String(generation),
-                        "frame_rate": String(support.frameRate)
+                        "frame_rate": String(support.frameRate),
+                        "hdr_auto_disabled": String(didAutoDisableHorizonLockHDR)
                     ])
                     applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
+                    if didAutoDisableHorizonLockHDR {
+                        CameraDiagnostics.shared.record("horizon_lock_hdr_auto_disabled", fields: [
+                            "generation": String(generation),
+                            "mode": resolved.mode.rawValue
+                        ])
+                        publishDiagnosticsStatus("HDR was turned off automatically for Horizon Lock.")
+                    }
                 } else {
                     let storedRate = UserDefaults.standard.object(
                         forKey: "camera.video.horizonUnlockedFrameRate"
@@ -2656,7 +2670,7 @@ final class CameraCaptureController: ObservableObject {
                     let restoredRate = storedRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
                         ?? (updated.frameRate.isFinite && updated.frameRate > 0 ? updated.frameRate : nil)
                     let resolved = Self.settingsAfterHorizonLockFailure(
-                        updated,
+                        requestedSettings,
                         unlockedFrameRate: restoredRate
                     )
                     let reason = support.reason ?? "Horizon Lock unavailable"
@@ -2680,6 +2694,19 @@ final class CameraCaptureController: ObservableObject {
             }
             applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
+    }
+
+    nonisolated static func settingsByEnforcingHorizonLockHDRCompatibility(
+        _ settings: ShotGuideCaptureSettings
+    ) -> ShotGuideCaptureSettings {
+        let resolution = HorizonLockHDRPolicy.resolve(
+            mode: settings.mode,
+            horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            hdrEnabled: settings.hdrEnabled
+        )
+        var resolved = settings
+        resolved.hdrEnabled = resolution.hdrEnabled
+        return resolved
     }
 
     nonisolated static func settingsAfterHorizonLockFailure(
@@ -11454,7 +11481,7 @@ final class CameraCaptureController: ObservableObject {
         settings.enforceAudioPolicy()
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
-        return settings
+        return settingsByEnforcingHorizonLockHDRCompatibility(settings)
     }
 
     static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {

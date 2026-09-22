@@ -2369,6 +2369,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
                 .accessibilityLabel(status)
+                .accessibilityValue(status)
+                .accessibilityIdentifier("shotguide.camera.diagnosticsStatus")
         }
     }
 

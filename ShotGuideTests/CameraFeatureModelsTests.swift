@@ -101,6 +101,50 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.horizonLockMode, .lock360)
     }
 
+    func testHZHDR92301VideoHorizonLockCompatibilityTurnsHDROff() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .lock360
+        settings.hdrEnabled = true
+
+        let resolved = CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(
+            settings
+        )
+
+        XCTAssertFalse(resolved.hdrEnabled)
+        XCTAssertEqual(resolved.horizonLockMode, .lock360)
+    }
+
+    func testHZHDR92301PhotoHorizonLockCompatibilityKeepsHDR() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        settings.horizonLockMode = .lock360
+        settings.hdrEnabled = true
+
+        let resolved = CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(
+            settings
+        )
+
+        XCTAssertTrue(resolved.hdrEnabled)
+        XCTAssertEqual(resolved.horizonLockMode, .lock360)
+    }
+
+    @MainActor
+    func testHZHDR92301PersistedVideoHorizonLockLoadsWithHDROff() throws {
+        let name = "HZHDR92301.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(CameraMode.video.rawValue, forKey: "camera.mode")
+        defaults.set("360_lock", forKey: "camera.video.horizonLockMode")
+        defaults.set(true, forKey: "camera.hdr")
+
+        let resolved = CameraCaptureController.loadSettings(defaults: defaults)
+
+        XCTAssertEqual(resolved.mode, .video)
+        XCTAssertEqual(resolved.horizonLockMode, .lock360)
+        XCTAssertFalse(resolved.hdrEnabled)
+    }
+
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
         var preference = RegionalLUTPreference()
         preference.personIdentifier = "cool"

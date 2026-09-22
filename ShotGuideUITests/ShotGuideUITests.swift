@@ -491,6 +491,35 @@ final class ShotGuideUITests: XCTestCase {
         app = nil
     }
 
+    func testHZHDR92301HorizonLockAutoDisablesHDROnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "HDR 자동 해제는 실제 iPhone 또는 iPad에서 검증합니다.")
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off",
+            "-camera.hdr", "YES",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        let diagnosticsStatus = app.staticTexts["shotguide.camera.diagnosticsStatus"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        XCTAssertTrue(horizon.isEnabled && horizon.isHittable)
+        XCTAssertEqual(horizon.value as? String, "off")
+
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue(
+            "HDR was turned off automatically for Horizon Lock.",
+            in: diagnosticsStatus,
+            timeout: 30
+        ))
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        keepScreenshot("HZHDR92301 HDR auto disabled")
+    }
+
     func testHZICN9221ALandscapeHorizonLockRecordsOnRealDevice() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_HORIZON_LANDSCAPE"] == "1",
@@ -505,6 +534,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestOrientation",
             "-camera.video.horizonLockMode", "off",
+            "-camera.hdr", "YES",
             "-camera.audio.enhancedMicrophoneEnabled", "NO"
         ]
         launchAndAssertSurface()
@@ -515,6 +545,7 @@ final class ShotGuideUITests: XCTestCase {
         let captureReadback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.capture.reliabilityReadback")
             .firstMatch
+        let diagnosticsStatus = app.staticTexts["shotguide.camera.diagnosticsStatus"]
         XCTAssertTrue(orientation.waitForExistence(timeout: 10))
         XCTAssertNotNil(waitForAccessibilityValuePrefix(
             "landscapeLeft|90|", in: orientation, timeout: 60
@@ -524,6 +555,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(horizon.value as? String, "off")
 
         horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue(
+            "HDR was turned off automatically for Horizon Lock.",
+            in: diagnosticsStatus,
+            timeout: 30
+        ))
         XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
         keepScreenshot("HZICN9221A landscape-left lock enabled")
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
