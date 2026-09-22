@@ -4,6 +4,14 @@ Completed verification logs were cleared on 2026-09-19. Record NEW on-device
 test evidence here (build number, device, what was checked, pass/fail). Current
 implementation state and the pending on-device checklist live in `temp.md`.
 
+## GIT18D922A — main push and iPhone 18 install (2026-09-22)
+
+- Preserved and committed the existing 193-file integration as `c80079f26d5344d7334c0154e3b30d9f9c311301`, fast-forwarded local `main`, merged the concurrent remote `main` commit without changing the integrated tree, and pushed merge commit `dcde4fca61c148118be8440944f41dc2cab3770c`.
+- Under the shared build lock, the signed arm64 Debug build exited 0 with exact `** BUILD SUCCEEDED **`; `codesign --verify --deep --strict` passed and bundle metadata reads `com.taption.shotguide`, version 1.0.0 (90920). Command: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -configuration Debug -derivedDataPath /private/tmp/GIT18D922A-device-derived COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=-Xfrontend -disable-sandbox' -jobs 2 build`.
+- The first install correctly failed because the existing team provisioning profile did not contain the iPhone 18 UDID. A device-targeted automatic-signing rebuild with `-allowProvisioningUpdates -allowProvisioningDeviceRegistration` created profile `472ec829-3a38-4b0e-9fbd-7f99545e5cb3`; readback confirms four provisioned devices and inclusion of `00008160-000E195A1140000A`.
+- Installed ShotGuide on the physical iPhone 18 Pro Max (`iPhone19,7`), iOS 27.2 (`24B5084k`). CoreDevice app readback returned exactly one `com.taption.shotguide` app at 1.0.0 (90920), `builtByDeveloper=true`, with an accessible data container.
+- This gate proves current-main signed build, installation, and device inventory readback only. The app was not launched and camera, preview, recording, sensor teardown, or saved-media behavior is not claimed. Evidence: `build/validation/GIT18D922A/build-status.txt`, `ios-device-signed-build.log`, `ios-device-provisioning-build.log`, `profile-before.plist`, `profile-after.plist`, `install-r2.json`, and `apps-after-install.json`.
+
 ## HAR0922A01 — Codex harness and context efficiency (2026-09-22)
 
 - Reconfigured the global harness to `gpt-6-astra` at `max` reasoning with `fast_mode=false`; Luna subagents also use `max`. The bundled model catalog confirms both values are supported.
