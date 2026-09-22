@@ -1285,12 +1285,15 @@ final class CameraCaptureController: ObservableObject {
             .split(separator: ";").count ?? 0
         let photoLibraryFailureCount = result.metadata["photoLibraryArtifactFailures"]?
             .split(separator: ";").count ?? 0
+        let processingFailed = result.metadata["processingState"] == "failed"
         captureReliabilityReadbackValue = [
-            "state=completed",
+            "state=\(processingFailed ? "failed" : "completed")",
             "kind=video",
             "mode=\(result.mode.rawValue)",
             "savedToPhotos=\(result.savedToPhotos)",
             "processingState=\(metadata("processingState"))",
+            "processingErrorDomain=\(metadata("processingErrorDomain"))",
+            "processingErrorCode=\(metadata("processingErrorCode"))",
             "originalSavedToPhotos=\(metadata("originalSavedToPhotos"))",
             "mov=\(metadata("recordingFileExtension") == "mov")",
             "trackReadback=\(metadata("recordingTrackReadback"))",
@@ -1317,7 +1320,7 @@ final class CameraCaptureController: ObservableObject {
             "photoLibraryVideoCount=\(photoLibraryVideoCount)",
             "photoLibraryFailureCount=\(photoLibraryFailureCount)",
             "previewRestored=\(previewRestored)",
-            "errorCount=0"
+            "errorCount=\(processingFailed ? 1 : 0)"
         ].joined(separator: ";")
     }
 
@@ -4766,9 +4769,29 @@ final class CameraCaptureController: ObservableObject {
                 if current.mode == .creator { creatorCaptureSet = result }
                 updateCaptureReliabilityReadback(for: result)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 CameraDiagnostics.shared.record(error: error, event: "priority_video_processing_failed")
-                self?.publishError(error)
+                if let current = recentResult,
+                   current.metadata["processingJobID"] == jobID.uuidString {
+                    let nsError = error as NSError
+                    let result = CaptureResult(
+                        kind: .video,
+                        fileURL: current.fileURL,
+                        pairedVideoURL: current.pairedVideoURL,
+                        mode: current.mode,
+                        capturedAt: current.capturedAt,
+                        metadata: current.metadata.merging([
+                            "processingState": "failed",
+                            "processingErrorDomain": nsError.domain,
+                            "processingErrorCode": String(nsError.code)
+                        ]) { _, new in new },
+                        savedToPhotos: current.savedToPhotos
+                    )
+                    recentResult = result
+                    if current.mode == .creator { creatorCaptureSet = result }
+                    updateCaptureReliabilityReadback(for: result)
+                }
+                publishError(error)
             }
         }
     }
@@ -11353,7 +11376,9 @@ final class CameraCaptureController: ObservableObject {
         settings.overlayGridSlot = gridSelection.overlaySlot
         settings.nByNGridDimension = gridSelection.nByNDimension
         settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
-        settings.hdrEnabled = defaults.object(forKey: "camera.hdr") as? Bool ?? settings.hdrEnabled
+        if defaults.object(forKey: "camera.hdr") != nil {
+            settings.hdrEnabled = defaults.bool(forKey: "camera.hdr")
+        }
         settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
         settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
         settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
@@ -11465,9 +11490,11 @@ final class CameraCaptureController: ObservableObject {
         settings.savePerRouteWAV = defaults.object(
             forKey: "camera.audio.savePerRouteWAV"
         ) as? Bool ?? false
-        settings.enhancedMicrophoneEnabled = defaults.object(
-            forKey: "camera.audio.enhancedMicrophoneEnabled"
-        ) as? Bool ?? false
+        if defaults.object(forKey: "camera.audio.enhancedMicrophoneEnabled") != nil {
+            settings.enhancedMicrophoneEnabled = defaults.bool(
+                forKey: "camera.audio.enhancedMicrophoneEnabled"
+            )
+        }
         settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
             .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
         settings.aspectRatio = .fourByThree

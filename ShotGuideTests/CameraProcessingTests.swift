@@ -693,6 +693,49 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(duration.seconds, 0)
     }
 
+    func testDenoisedVideoProcessorRetriesOnlyMediaServicesResetWithinBound() {
+        let reset = NSError(
+            domain: AVFoundationErrorDomain,
+            code: AVError.mediaServicesWereReset.rawValue
+        )
+        XCTAssertEqual(
+            CameraDenoisedVideoProcessor.mediaServicesRetryDelayMilliseconds(
+                after: reset,
+                failedAttempt: 1
+            ),
+            750
+        )
+        XCTAssertEqual(
+            CameraDenoisedVideoProcessor.mediaServicesRetryDelayMilliseconds(
+                after: reset,
+                failedAttempt: 2
+            ),
+            1_500
+        )
+        XCTAssertEqual(
+            CameraDenoisedVideoProcessor.mediaServicesRetryDelayMilliseconds(
+                after: reset,
+                failedAttempt: 3
+            ),
+            3_000
+        )
+        XCTAssertNil(
+            CameraDenoisedVideoProcessor.mediaServicesRetryDelayMilliseconds(
+                after: reset,
+                failedAttempt: 4
+            )
+        )
+        XCTAssertNil(
+            CameraDenoisedVideoProcessor.mediaServicesRetryDelayMilliseconds(
+                after: NSError(
+                    domain: AVFoundationErrorDomain,
+                    code: AVError.exportFailed.rawValue
+                ),
+                failedAttempt: 1
+            )
+        )
+    }
+
     func testPreviewFrameCopyDoesNotRetainCameraOwnedBuffer() throws {
         let source = try makePatternedPixelBuffer(width: 16, height: 12)
         let destination = try makePixelBuffer(width: 16, height: 12)

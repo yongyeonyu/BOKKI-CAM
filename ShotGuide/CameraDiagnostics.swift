@@ -469,8 +469,11 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     func record(error: Error, event: String, fields: [String: String] = [:]) {
         var details = fields
+        let nsError = error as NSError
         details["error_type"] = String(reflecting: type(of: error))
         details["error_description"] = error.localizedDescription
+        details["error_domain"] = nsError.domain
+        details["error_code"] = String(nsError.code)
         record(event, fields: details)
     }
 

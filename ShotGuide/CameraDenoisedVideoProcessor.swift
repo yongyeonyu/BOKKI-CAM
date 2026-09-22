@@ -6,6 +6,8 @@ import CoreImage
 import Foundation
 
 actor CameraDenoisedVideoProcessor {
+    nonisolated static let maximumRenderAttemptCount = 4
+
     private let renderer = CameraQualityRenderer()
     private let audioProcessor = AudioCompanionMovieProcessor()
     private let context: CIContext
@@ -39,9 +41,8 @@ actor CameraDenoisedVideoProcessor {
             try? FileManager.default.removeItem(at: audioURL)
         }
         let renderStartedAt = Date()
-        let renderedFrameCount = try await renderVideo(
-            asset: asset,
-            track: sourceTrack,
+        let renderedFrameCount = try await renderVideoWithRecovery(
+            sourceURL: sourceURL,
             width: width,
             height: height,
             outputURL: silentURL
@@ -53,7 +54,8 @@ actor CameraDenoisedVideoProcessor {
             "height": String(height)
         ])
 
-        let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
+        let hasAudio = try await !AVURLAsset(url: sourceURL)
+            .loadTracks(withMediaType: .audio).isEmpty
         if hasAudio {
             let audioStartedAt = Date()
             _ = try await audioProcessor.processFinalMix(
@@ -82,6 +84,70 @@ actor CameraDenoisedVideoProcessor {
             "frame_count": String(renderedFrameCount)
         ])
         return outputURL
+    }
+
+    nonisolated static func mediaServicesRetryDelayMilliseconds(
+        after error: Error,
+        failedAttempt: Int
+    ) -> Int? {
+        guard failedAttempt > 0,
+              failedAttempt < maximumRenderAttemptCount else { return nil }
+        let nsError = error as NSError
+        guard nsError.domain == AVFoundationErrorDomain,
+              nsError.code == AVError.mediaServicesWereReset.rawValue else { return nil }
+        return switch failedAttempt {
+        case 1: 750
+        case 2: 1_500
+        case 3: 3_000
+        default: nil
+        }
+    }
+
+    private func renderVideoWithRecovery(
+        sourceURL: URL,
+        width: Int,
+        height: Int,
+        outputURL: URL
+    ) async throws -> Int {
+        var attempt = 1
+        while true {
+            do {
+                let asset = AVURLAsset(url: sourceURL)
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                    throw CaptureError.captureFailed("노이즈 제거 원본 영상 트랙을 찾을 수 없습니다.")
+                }
+                return try await renderVideo(
+                    asset: asset,
+                    track: track,
+                    width: width,
+                    height: height,
+                    outputURL: outputURL
+                )
+            } catch {
+                guard !Task.isCancelled,
+                      let delayMilliseconds = Self.mediaServicesRetryDelayMilliseconds(
+                        after: error,
+                        failedAttempt: attempt
+                      ) else {
+                    CameraDiagnostics.shared.record(
+                        error: error,
+                        event: "video_denoise_render_failed",
+                        fields: ["attempt": String(attempt)]
+                    )
+                    throw error
+                }
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "video_denoise_media_services_retry",
+                    fields: [
+                        "failed_attempt": String(attempt),
+                        "retry_delay_ms": String(delayMilliseconds)
+                    ]
+                )
+                try await Task.sleep(for: .milliseconds(delayMilliseconds))
+                attempt += 1
+            }
+        }
     }
 
     private func renderVideo(

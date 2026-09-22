@@ -145,6 +145,24 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(resolved.hdrEnabled)
     }
 
+    @MainActor
+    func testUITestStringBooleanOverridesLoadDeterministically() throws {
+        let name = "VDRTRY9231.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(CameraMode.video.rawValue, forKey: "camera.mode")
+        defaults.set("off", forKey: "camera.video.horizonLockMode")
+        defaults.set("NO", forKey: "camera.hdr")
+        defaults.set("YES", forKey: "camera.audio.enhancedMicrophoneEnabled")
+
+        let resolved = CameraCaptureController.loadSettings(defaults: defaults)
+
+        XCTAssertEqual(resolved.mode, .video)
+        XCTAssertEqual(resolved.horizonLockMode, .off)
+        XCTAssertFalse(resolved.hdrEnabled)
+        XCTAssertTrue(resolved.enhancedMicrophoneEnabled)
+    }
+
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
         var preference = RegionalLUTPreference()
         preference.personIdentifier = "cool"
@@ -3640,6 +3658,13 @@ final class CameraFeatureModelsTests: XCTestCase {
             sessionIdentifier: "TEST-SESSION"
         )
         diagnostics.record("multicam_test_event", fields: ["front_type": "ultra_wide"])
+        diagnostics.record(
+            error: NSError(
+                domain: AVFoundationErrorDomain,
+                code: AVError.mediaServicesWereReset.rawValue
+            ),
+            event: "media_services_reset"
+        )
         let legacyEntry = CameraDiagnosticEntry(
             timestamp: "1970-01-01T00:00:00Z",
             sessionID: "LEGACY",
@@ -3668,6 +3693,11 @@ final class CameraFeatureModelsTests: XCTestCase {
                 && entry.fields["front_type"] == "ultra_wide"
                 && entry.fields["app_version"] != nil
                 && entry.fields["build_number"] != nil
+        })
+        XCTAssertTrue(entries.contains { entry in
+            entry.event == "media_services_reset"
+                && entry.fields["error_domain"] == AVFoundationErrorDomain
+                && entry.fields["error_code"] == String(AVError.mediaServicesWereReset.rawValue)
         })
         let exportedLegacy = try XCTUnwrap(entries.first(where: { $0.event == "legacy_event" }))
         XCTAssertEqual(exportedLegacy.fields["manifest"], CameraPrivacySanitizer.redacted)

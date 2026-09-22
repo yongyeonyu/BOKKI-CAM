@@ -4396,6 +4396,12 @@ final class ShotGuideUITests: XCTestCase {
             "video",
             "-ShotGuideUITestCaptureReliability",
             "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode",
+            "off",
+            "-camera.hdr",
+            "NO",
+            "-camera.lut.identifier",
+            "identity",
             "-camera.audio.enhancedMicrophoneEnabled",
             enhancedMicrophoneEnabled ? "YES" : "NO"
         ]
@@ -4433,15 +4439,18 @@ final class ShotGuideUITests: XCTestCase {
         )
         allowPhotoLibraryPromptIfNeeded()
 
-        let saved = NSPredicate { element, _ in
+        let terminal = NSPredicate { element, _ in
             guard let value = (element as? XCUIElement)?.value as? String else { return false }
-            return value.hasPrefix("state=completed;kind=video")
-                && value.contains(";savedToPhotos=true;")
+            return (value.hasPrefix("state=completed;kind=video")
+                    && value.contains(";savedToPhotos=true;"))
+                || value.hasPrefix("state=failed;kind=video")
         }
         guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: saved, object: readback
+            predicate: terminal, object: readback
         )], timeout: 60) == .completed,
-              let value = readback.value as? String else {
+              let value = readback.value as? String,
+              value.hasPrefix("state=completed;kind=video"),
+              value.contains(";savedToPhotos=true;") else {
             XCTFail("비디오 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
             return
         }
