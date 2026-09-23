@@ -11,3 +11,4 @@
 - 사용자가 제공한 회전 녹화: `/Users/u_mo_c/Downloads/ScreenRecording_09-23-2026 12-37-26_1.MP4`
 - iPhone 18 Pro Max CoreDevice UDID: `00008160-000E195A1140000A`
 - ASC 앱: `6804921457`; `ShotGuide Internal` 그룹: `6a07ae25-4122-4f8d-b215-16874a39683b`
+- 90921 업로드/처리/API 그룹 연결은 완료됐습니다. Chrome ASC 로그인 후 그룹의 빌드 탭과 테스터 화면에서 90921 노출을 직접 확인하는 `TFREL92301` 게이트가 남아 있습니다. `build/validation/TFREL92301/asc-readback.txt`와 `test.md`를 먼저 확인하세요.
