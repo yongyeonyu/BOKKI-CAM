@@ -866,9 +866,6 @@ final class CameraCaptureController: ObservableObject {
             "mode": settings.mode.rawValue,
             "horizon_lock_enabled": String(settings.horizonLockMode.isEnabled)
         ])
-        if settings.mode == .video, settings.horizonLockMode.isEnabled {
-            handleHorizonLockRuntimeFailure("Horizon Lock preview renderer unavailable")
-        }
     }
     @Published var selectedLUTIdentifier: String = "identity" {
         didSet {
