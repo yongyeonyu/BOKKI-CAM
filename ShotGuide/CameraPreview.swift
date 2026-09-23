@@ -2085,7 +2085,16 @@ final class CameraPreviewView: UIView {
             || self.connectionGeneration != connectionGeneration
         if needsSessionRebind {
             invalidateRotationCoordinator()
-            previewLayer.session = nil
+            // Assigning previewLayer.session synchronously commits the capture
+            // graph on the main thread. The extra `= nil` teardown forced a full
+            // graph rebuild that raced the spatial movie output's own
+            // setSpatialVideoCaptureEnabled commit on the capture queue, and the
+            // two deadlocked on the session lock (watchdog 0x8BADF00D on spatial
+            // video). Only clear first when rebinding the SAME session for a new
+            // generation; a different session rebinds with a single assignment.
+            if previewLayer.session === session {
+                previewLayer.session = nil
+            }
             previewLayer.session = session
             self.connectionGeneration = connectionGeneration
             var bindFields = diagnosticVisibilityFields()

@@ -22,8 +22,13 @@ public enum VideoMovieOutputRuntime {
             stabilization: stabilization,
             to: connection
         )
-        output.isSpatialVideoCaptureEnabled =
-            spatialVideoRequested && output.isSpatialVideoCaptureSupported
+        // Setting isSpatialVideoCaptureEnabled fires a synchronous KVO-driven
+        // graph commit; skip a no-op write so it cannot re-enter commit while
+        // the enclosing session configuration is still open.
+        let desiredSpatial = spatialVideoRequested && output.isSpatialVideoCaptureSupported
+        if output.isSpatialVideoCaptureEnabled != desiredSpatial {
+            output.isSpatialVideoCaptureEnabled = desiredSpatial
+        }
         return readback
     }
 }
