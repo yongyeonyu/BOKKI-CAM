@@ -3527,11 +3527,15 @@ actor CameraCaptureService {
             enabled: graph.movieOutput && !enhanced && !horizon,
             name: "동영상 출력"
         )
-        if currentAudioInput?.multichannelAudioMode == .firstOrderAmbisonics {
-            // AVFoundation rejects an FOA input connected to an audio data
-            // output without an explicit stereo or FOA channel layout.
-            audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-        }
+        // The output channel layout must match the input's multichannel mode
+        // before commit. Per AVCaptureAudioDataOutput: with a non-FOA input the
+        // session accepts only kAudioChannelLayoutTag_Unknown, and an FOA input
+        // requires FOA or Stereo. A stale Stereo tag left over from a prior FOA
+        // mode makes -[AVCaptureSession _validateAudioConfiguration:] throw on
+        // video entry (input is forced to .none there).
+        audioDataOutput.spatialAudioChannelLayoutTag = currentAudioInput?.multichannelAudioMode == .firstOrderAmbisonics
+            ? kAudioChannelLayoutTag_HOA_ACN_SN3D | 4
+            : kAudioChannelLayoutTag_Unknown
         try configureOutput(
             audioDataOutput,
             enabled: needsAudio && currentAudioInput != nil && !enhanced,
@@ -5516,9 +5520,11 @@ actor CameraCaptureService {
         if currentSettings.mode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics
         }
-        if input.multichannelAudioMode == .firstOrderAmbisonics {
-            audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-        }
+        // Match the output layout to the input mode (see reconfigure above):
+        // non-FOA inputs accept only kAudioChannelLayoutTag_Unknown.
+        audioDataOutput.spatialAudioChannelLayoutTag = input.multichannelAudioMode == .firstOrderAmbisonics
+            ? kAudioChannelLayoutTag_HOA_ACN_SN3D | 4
+            : kAudioChannelLayoutTag_Unknown
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
         if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),
            session.canAddOutput(audioDataOutput) {
