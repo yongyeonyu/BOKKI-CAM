@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AudioToolbox
 import CameraContracts
 import CameraCore
 import CameraHardwareKit
@@ -221,6 +222,7 @@ actor CameraCaptureService {
     private var hardwareSupportsLivePhoto = false
     private var isConfigured = false
     private var videoFrameSink: AVCaptureVideoDataOutputSampleBufferDelegate?
+    private weak var previewOrientationDriver: CameraSensorDriver?
     private var videoFrameQueue: DispatchQueue?
     private var videoFrameSinkGeneration: CaptureGeneration?
     private var videoFrameSinkRebindRequestedCount: UInt64 = 0
@@ -268,7 +270,8 @@ actor CameraCaptureService {
         mode == .portrait
     }
 
-    init() {
+    init(previewOrientationDriver: CameraSensorDriver? = nil) {
+        self.previewOrientationDriver = previewOrientationDriver
         let stream = AsyncStream<[CinematicSubject]>.makeStream(
             bufferingPolicy: .bufferingNewest(1)
         )
@@ -3463,7 +3466,13 @@ actor CameraCaptureService {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         clearEnhancedAudioRoutes()
-        if settings.mode == .video { currentAudioInput?.multichannelAudioMode = .none }
+        if let currentAudioInput {
+            if settings.mode == .video {
+                currentAudioInput.multichannelAudioMode = .none
+            } else if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+                currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
+            }
+        }
         if enhanced || horizon {
             // Set the native-size policy while detached; never encode a preview proxy as 4K.
             if session.outputs.contains(where: { $0 === videoDataOutput }) { session.removeOutput(videoDataOutput) }
@@ -3518,6 +3527,11 @@ actor CameraCaptureService {
             enabled: graph.movieOutput && !enhanced && !horizon,
             name: "동영상 출력"
         )
+        if currentAudioInput?.multichannelAudioMode == .firstOrderAmbisonics {
+            // AVFoundation rejects an FOA input connected to an audio data
+            // output without an explicit stereo or FOA channel layout.
+            audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+        }
         try configureOutput(
             audioDataOutput,
             enabled: needsAudio && currentAudioInput != nil && !enhanced,
@@ -4180,7 +4194,16 @@ actor CameraCaptureService {
     /// always falling back to sRGB.
     private func applyColorSpace(to device: AVCaptureDevice, settings: ShotGuideCaptureSettings) {
         let supported = device.activeFormat.supportedColorSpaces
-        guard !supported.isEmpty else { return }
+        guard !supported.isEmpty else {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            CameraDiagnostics.shared.record("camera_color_space_unavailable", fields: [
+                "mode": settings.mode.rawValue,
+                "hdr_requested": String(settings.hdrEnabled),
+                "active_color_space": String(describing: device.activeColorSpace),
+                "format": "\(dimensions.width)x\(dimensions.height)"
+            ])
+            return
+        }
         let wantsHDR = settings.hdrEnabled
             && settings.mode != .portrait
             && device.activeFormat.isVideoHDRSupported
@@ -5083,7 +5106,7 @@ actor CameraCaptureService {
             if isVideoDataOutput {
                 rotationAngle = CGFloat(
                     currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled
-                        ? Double(videoRotationAngle)
+                        ? sensorOrientationSnapshot?.captureAngle ?? Double(videoRotationAngle)
                         : sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
                             ?? Double(videoRotationAngle)
                 )
@@ -5137,8 +5160,12 @@ actor CameraCaptureService {
     }
 
     private func publishSensorOrientationResolution(_ sensor: SensorUprightSnapshot) {
-        guard let driver = videoFrameSink as? CameraSensorDriver else { return }
-        driver.setPreviewOrientationTarget(orientationResolution(for: sensor))
+        let resolution = orientationResolution(for: sensor)
+        previewOrientationDriver?.setPreviewOrientationTarget(resolution)
+        if let driver = videoFrameSink as? CameraSensorDriver,
+           driver !== previewOrientationDriver {
+            driver.setPreviewOrientationTarget(resolution)
+        }
     }
 
     func orientationResolution(
@@ -5151,7 +5178,6 @@ actor CameraCaptureService {
             mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             physicalOrientation: physicalOrientation,
             previewRotationDegrees: override ?? (usesHorizonLevelRotation
-                && CameraOrientationLock.automatic.usesHorizonLevelPreviewRotation(for: currentSettings.mode)
                 ? sensor.captureAngle
                 : Double(videoRotationAngle)),
             captureRotationDegrees: override ?? (usesHorizonLevelRotation
@@ -5273,9 +5299,11 @@ actor CameraCaptureService {
         }
         let mirrorFrontCamera = currentSettings.position == .front
             && currentSettings.mirrorFrontCamera
-        // This is the one physical sensor-to-output rotation. It is not the
-        // cardinal reference used by HorizonLockFrameOrientation.
-        let baseAngle = CGFloat(videoRotationAngle)
+        // The front and rear sensors need different physical output rotations
+        // for the same upright portrait image. Keep the Horizon Lock cardinal
+        // reference separate: it follows device roll, not sensor mounting.
+        let baseAngle = CGFloat(sensorOrientationSnapshot?.captureAngle
+            ?? Double(videoRotationAngle))
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
         var didAttach = false
@@ -5487,6 +5515,9 @@ actor CameraCaptureService {
         session.addInput(input)
         if currentSettings.mode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics
+        }
+        if input.multichannelAudioMode == .firstOrderAmbisonics {
+            audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Stereo
         }
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
         if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),

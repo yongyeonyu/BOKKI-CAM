@@ -1,8 +1,30 @@
 # ShotGuide — physical-device verification evidence
 
-Completed verification logs were cleared on 2026-09-19. Record NEW on-device
-test evidence here (build number, device, what was checked, pass/fail). Current
-implementation state and the pending on-device checklist live in `temp.md`.
+This is the retained verification ledger. Each dated section describes the
+source/build available at that time; earlier results do not validate later
+changes. Current open acceptance gates live in the local `temp.md`.
+
+## TFREL92301 — code review and release candidate 90921 (2026-09-23, partial)
+
+- Read-only review found two direction mismatches: a portrait-only SwiftUI viewport selected a landscape ratio from the sensor angle, and MultiCam PiP aspect could differ from its connection angle. The single-camera viewport now keeps a portrait UI ratio; MultiCam uses one resolved preview rotation for the connection and aspect. `git diff --check` passed.
+- `CURRENT_PROJECT_VERSION` was raised from 90920 to 90921 across all eight project configurations. Under the shared build lock, a signed iPhone 18 Pro Max Debug `build-for-testing` succeeded. Command: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -configuration Debug -derivedDataPath /private/tmp/TFREL92301-device-derived -parallel-testing-enabled NO build-for-testing`. Evidence: `build/validation/TFREL92301/iphone18-build-for-testing.log`.
+- On booted iOS 26.5 Simulator `09E0872A-C2A8-4E42-B4A0-89F73E1BBA98`, focused `CameraFeatureModelsTests/testCameraOrientationLockHasStablePersistedValues` and `CameraProcessingTests/testMultiCamPiPOutputAspectUsesRotatedDimensionsAndPreservesCircle` passed 2/2. Command: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS Simulator,id=09E0872A-C2A8-4E42-B4A0-89F73E1BBA98' -derivedDataPath /private/tmp/TFREL92301-sim-derived -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testCameraOrientationLockHasStablePersistedValues -only-testing:ShotGuideTests/CameraProcessingTests/testMultiCamPiPOutputAspectUsesRotatedDimensionsAndPreservesCircle test`. Evidence: `build/validation/TFREL92301/orientation-focused-tests.log`.
+- `Scripts/audit_camera_package_boundaries.sh` passed with eight manifests, zero cycles, and zero prohibited ownership/import violations; all local Markdown links in the four development documents resolved. Evidence: `build/validation/TFREL92301/package-boundary-audit.log`.
+- This build proves compilation/signing only. The new viewport/PiP change, full iPhone rotation sequence, saved media, and TestFlight processing are not yet accepted.
+
+## HZBLK92301 / ORIMAP9231 — iPad preview and orientation readback (2026-09-23, partial)
+
+- Signed `xcodebuild ... build-for-testing` succeeded on physical iPad14,6 (iPadOS 27.0), and the current app was installed and launched. `swiftc -frontend -parse` for the changed Swift files and `git diff --check` passed. Build log: `build/validation/HZBLK92301/ipad-build-for-testing-final.log`.
+- Creator mode automatic front/back preview connections applied 90° in portrait, 0° in landscape left, and 180° in landscape right. A rectangular PiP measured 192×256 in portrait and 256×192 in both landscape directions; screenshots and JSONL readbacks are under `build/validation/HZBLK92301/`. Normal Video applied capture rotation 90° to three outputs in portrait and 0° in landscape left.
+- Horizon Lock processed preview showed a first frame on the iPad with 1920×1080 at applied 30 and 60 fps. The last 30/60 fps heartbeats showed 569/633 completed preview frames, respectively, with no renderer fallback. The 60 fps source uses a 30 fps preview processing cap. The iPhone 18 Pro Max was unavailable during this specific iPad run; its 4224×3024 failure and native fallback were not reproduced then.
+- `test-without-building` could not enter the UI test body because iPadOS requested its passcode to enable XCTest automation. No recording or saved MOV was verified. Exact commands, artifact names, and open limits: `build/validation/HZBLK92301/validation-summary.md`. Both tickets remain open in `temp.md`.
+
+## HZHOLD9231 / ORTRAN9231 — iPhone 18 Pro Max 방향·수평고정 진단 (2026-09-23, partial)
+
+- 사용자 화면 녹화 `ScreenRecording_09-23-2026 11-57-45_1.MP4`와 같은 시간대의 iPhone 진단에서 수평고정 전면 센서 각도 0°에 공통 출력 각도 90°가 적용돼 가로 버퍼 `2188×1230`이 세로 화면에 표시됐다. 후면 일반 미리보기에서는 센서 목표 90°와 별도 preview coordinator 0°가 달랐고, 가로 회전 후 센서 목표 0°로 바뀌어도 preview 연결 90°가 유지됐다. 증거: `build/validation/ORIMAP9231/iphone18-horizon-screen-recording.jsonl`, `iphone18-native-back-r10.jsonl`.
+- 수평고정 출력 연결을 센서별 각도로 수정한 iPhone 설치 빌드에서 전면·후면 세로 수평고정의 입력/표시 목표와 버퍼가 각각 0°/0°/`1972×2630`, 90°/90°/`1972×2630`으로 일치하고 약 30fps 처리됐으며 nil render 실패 0건을 확인했다. 증거: `iphone18-horizon-r6-all.jsonl`, `iphone18-horizon-front-r6.png`, `iphone18-horizon-back-r6.png`.
+- 마지막 코드의 signed iPhone `build-for-testing`은 `iphone18-orientation-build-r11.log`에서 `TEST BUILD SUCCEEDED`이며 실제 기기에 설치하고 Photo로 실행했다. `iphone18-photo-preview-r11.png`에서 처리 미리보기가 표시됐다. 원격 화면 녹화 API는 해당 실기기에서 미지원이었고, 회전 검증 시도 때 앱 외 화면만 보여 앱 전환 장면을 포착하지 못했다. 앱 외 화면 캡처는 즉시 삭제했다. 세로↔가로 전환, 수평 유지, 저장 파일 재열기, Creator/MultiCam 출력은 통과 처리하지 않는다.
+- In the preceding iPad run, the temporary rectangular PiP probe was removed, the source rebuilt and reinstalled, and the original circular PiP preference was restored in screenshot and preference readback. The iPad was returned to its original landscape-left orientation and the test app stopped. This does not validate the later iPhone code changes.
 
 ## GLDRAT922A — Golden Ratio composition guide (2026-09-22)
 

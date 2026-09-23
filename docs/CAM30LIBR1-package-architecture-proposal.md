@@ -1,5 +1,7 @@
 # CAM30LIBR1 — ShotGuide 카메라 라이브러리·패키지 재편 제안
 
+> 2026-08-30 설계 제안의 이력 문서입니다. 현재 구현 소유권과 실기기 검증 상태는 [camera-package-architecture.md](camera-package-architecture.md), [development-validation.md](development-validation.md), `test.md`를 기준으로 확인합니다.
+
 - 작성일: 2026-08-30
 - 상태: 구조 감사와 목표 설계 완료; `PKGMOD2601`로 점진적 production 이전 시작 (2026-09-20 갱신)
 - 원칙: 기존 기능·dirty 변경·실기기 gate를 보존하는 단계적 이전

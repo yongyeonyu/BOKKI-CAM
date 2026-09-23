@@ -1,5 +1,11 @@
 # ShotGuide development validation
 
+## Current release candidate — 1.0.0 (90921), 2026-09-23
+
+- The code review aligned MultiCam PiP aspect calculation with the actual native preview connection angle and kept the single-camera viewport portrait-shaped in the app's portrait-only UI coordinates. A signed iPhone 18 Pro Max Debug `build-for-testing` succeeded under the shared build lock: `build/validation/TFREL92301/iphone18-build-for-testing.log`.
+- The iPhone 18 Pro Max has since been available. Its earlier 11:57 screen recording and diagnostics exposed a 0° front-sensor versus 90° Horizon Lock output mismatch; the later 12:34 screenshots/logs exposed a rear native preview connection that retained 90° after the target changed to 0°. The sensor-angle patch had portrait front/rear Horizon Lock buffer readback and about 30 fps processed frames, but a complete physical turn, PiP, saved-media, and 4224×3024/60 fps failure/fallback sequence has not passed. `test.md` and local `temp.md` distinguish those partial results.
+- Build success and earlier device sessions do not establish current 90921 feature acceptance. Archive/upload, ASC processing, Internal-group exposure, and TestFlight-client installation must be recorded independently below or in `test.md`.
+
 ## RFPKG9221A — refactor, package boundaries, cost, and current iPhone stability (2026-09-23)
 
 - Moved the preview video/depth binding predicate and Dual Aspect recording rotation timeline/placement into `CameraPreviewCore`, and moved the Horizon Lock frame-sample timeline into `SensorEngine`. The two per-frame timeline lookups now use binary search. App code retains AVFoundation reads/writes, rendering, recording, diagnostics, and UI adaptation.
@@ -10,6 +16,13 @@
 - Hardened Video post-processing for `AVError.mediaServicesWereReset`: only that error receives up to three delayed retries, each using a fresh asset/track; terminal failures now expose error domain/code in diagnostics and capture readback. HDR and Enhanced Microphone launch-argument Booleans now load deterministically from `UserDefaults` string values.
 - The focused physical-device tests passed 3/3 and the general Video save UI test passed 1/1 on iPhone 18 Pro Max. The accepted 3.566667-second 4032x3024 MOV had 107 video samples, 8 audio samples, one audio track, successful decode, zero PTS regression, 0 ms A/V start skew, completed 107-frame denoise, Photos save, restored preview, and zero errors.
 - A separate current-build Video teardown run passed native-preview readback at 250 ms, 1 s, and 3 s, then recorded single-session reset, all-graph reset, and background settlement. There were zero media/sensor events after settlement and zero ShotGuide processes after termination. The successful capture completed on its first processing attempt; the current four-attempt reset policy is covered by the focused test, while the earlier r3 run records real-device reset and terminal-failure telemetry from the preceding attempt limit. Evidence: `build/validation/RFPKG9221A/validation-summary.md`, `iphone18-video-retry-r4-capture-summary.json`, and `iphone18-video-retry-r4-shutdown/shutdown-assertions.json`.
+
+## HZBLK92301 / HZHOLD9231 / ORTRAN9231 / ORIMAP9231 — preview recovery and sensor orientation (2026-09-23)
+
+- `CameraCaptureService` now publishes per-sensor orientation targets directly to each `CameraSensorDriver`; native preview views observe target changes and reapply connection rotation/layout. Automatic preview and Horizon Lock video-data input use sensor-specific orientation, while explicit rotation retains priority. MultiCam PiP aspect uses the same resolved sensor angle. An unavailable processed-preview renderer now enters the existing Horizon Lock recovery path, subject to the recording shutdown policy.
+- Signed iPad14,6/iPadOS 27.0 `build-for-testing` and install succeeded. The iPad Creator path applied 90° portrait, 0° landscape-left, and 180° landscape-right, with corresponding PiP aspect readback. Normal Video output connections applied 90° portrait and 0° landscape-left. Horizon Lock visibly rendered 1920×1080 input at 30 and 60 fps, with 569 and 633 completed preview frames; 60 fps input remains capped to a 30 fps processed preview.
+- `swiftc -frontend -parse` on the changed Swift files and `git diff --check` passed. These checks establish source/build health, not saved-media behavior. The temporary rectangular PiP used for aspect readback was removed; the original circular preference was restored before the final source rebuild/install.
+- The original iPhone 18 Pro Max renderer failure at 4224×3024/60 fps was not reproduced because that device was unavailable. The iPad renderer never triggered automatic native-preview recovery. The final iPhone build showed a Photo preview, but the full portrait/landscape and camera-switch sequence was not captured. Device XCTest stopped before its test body when iPadOS required a passcode to enable UI Automation. No recording or saved MOV was verified. Open physical checks: reproduce the exact iPhone renderer failure and fallback, complete the iPhone orientation sequence for Photo/Video/Creator/MultiCam, then reopen saved outputs and check direction, framing, black frames, and audio. Details: `build/validation/HZBLK92301/validation-summary.md`, `test.md` (`HZBLK92301` / `HZHOLD9231` / `ORTRAN9231`).
 
 ## I14VAL922A — current iPhone retry and iPad fallback (2026-09-22)
 
@@ -404,7 +417,29 @@ xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
 
 # Resolve the current CoreDevice identifier live; do not reuse a historical ID.
 xcrun devicectl list devices
+
+# Build the physical UI-test runner. Use this only after resolving the device ID
+# above; device build-for-testing does not mean a UI test body ran.
+device_id='<live-CoreDevice-identifier>'
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
+  -destination "platform=iOS,id=$device_id" \
+  -derivedDataPath "$task_derived" -parallel-testing-enabled NO \
+  -allowProvisioningUpdates -skipPackagePluginValidation \
+  -skipMacroValidation build-for-testing
+
+# Execute a generated runner only after the device permits XCTest automation.
+# Keep the runner path from this task's DerivedData and use a fresh result path.
+mkdir -p "build/validation/${request_id}"
+xctestrun_path='<generated .xctestrun path under Build/Products>'
+xcodebuild test-without-building \
+  -xctestrun "$xctestrun_path" \
+  -destination "platform=iOS,id=$device_id" \
+  -parallel-testing-enabled NO -allowProvisioningUpdates \
+  '-only-testing:ShotGuideUITests/<UITestClass>/<testMethod>' \
+  -resultBundlePath "build/validation/${request_id}/device-ui.xcresult"
 ```
+
+If device preparation stops at the passcode or UI Automation authorization screen, record it as a pre-test runner block (zero test-body results), not as a test pass. Physical orientation acceptance also requires reopening the captured file; preview connection angles alone are not saved-media evidence.
 
 ## Remaining engineering gates
 

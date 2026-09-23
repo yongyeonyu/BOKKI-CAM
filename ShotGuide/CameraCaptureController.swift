@@ -862,7 +862,13 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func reportLUTPreviewFailure() {
-        CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer")
+        CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer", fields: [
+            "mode": settings.mode.rawValue,
+            "horizon_lock_enabled": String(settings.horizonLockMode.isEnabled)
+        ])
+        if settings.mode == .video, settings.horizonLockMode.isEnabled {
+            handleHorizonLockRuntimeFailure("Horizon Lock preview renderer unavailable")
+        }
     }
     @Published var selectedLUTIdentifier: String = "identity" {
         didSet {
@@ -989,7 +995,9 @@ final class CameraCaptureController: ObservableObject {
         return microphoneReadiness.overallReadiness == .ready ? .routePrepared : .preparing
     }
 
-    private let captureService = CameraCaptureService()
+    private lazy var captureService = CameraCaptureService(
+        previewOrientationDriver: sensorDriver
+    )
     private let multiCamService = MultiCamCaptureService()
     private let dualAspectLensService = DualAspectLensCaptureService()
     let captureSessionCoordinator = CaptureSessionCoordinator()

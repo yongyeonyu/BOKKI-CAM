@@ -602,6 +602,23 @@ final class CameraProcessingTests: XCTestCase {
             9.0 / 16.0,
             accuracy: 0.0001
         )
+        let portraitStoredFormat = CGSize(width: 1_080, height: 1_920)
+        XCTAssertEqual(
+            MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
+                sourceSize: portraitStoredFormat,
+                rotationAngle: 90
+            )!,
+            9.0 / 16.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
+                sourceSize: portraitStoredFormat,
+                rotationAngle: 0
+            )!,
+            16.0 / 9.0,
+            accuracy: 0.0001
+        )
 
         let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
         let normalized = MultiCamPreviewNormalizedRect(

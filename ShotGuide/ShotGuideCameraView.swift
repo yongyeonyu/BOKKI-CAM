@@ -1016,6 +1016,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 } else {
                     CameraPreview(
                         session: camera.previewSession,
+                        sensorDriver: camera.sensorDriver,
                         connectionGeneration: camera.singlePreviewGeneration,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
@@ -1833,9 +1834,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var activeSinglePreviewAspectRatio: CGFloat? {
-        let landscape = camera.activeCaptureGraph == .single
-            ? Int(singleSensorPreviewRotation.rounded()) % 180 == 0
-            : camera.cameraOrientationState.interfaceOrientation.isLandscape
         let sourceRatio: CGFloat
         if camera.settings.mode.isPhotoMode {
             sourceRatio = switch camera.settings.aspectRatio {
@@ -1851,7 +1849,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 / CGFloat(camera.settings.videoResolution.height)
         }
         guard sourceRatio > 0 else { return nil }
-        return landscape ? max(sourceRatio, 1 / sourceRatio) : min(sourceRatio, 1 / sourceRatio)
+        // The camera UI is portrait-only. A landscape sensor frame still needs
+        // a portrait viewport in these view coordinates when the phone turns.
+        return min(sourceRatio, 1 / sourceRatio)
     }
 
     private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot) {

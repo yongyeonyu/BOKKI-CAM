@@ -11,7 +11,9 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
     }
 
     private static let retiredSessionGenerations = 3
-    private let state = OSAllocatedUnfairLock(initialState: State(active: AVCaptureSession()))
+    private let state = OSAllocatedUnfairLock(initialState: State(
+        active: SingleCameraSessionRuntime.makeSession(multiCam: false)
+    ))
     private let lifecycleLock = OSAllocatedUnfairLock(initialState: ())
 
     public init() {}
@@ -53,7 +55,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         multiCam: Bool
     ) -> AVCaptureSession {
         Self.teardown(oldSession)
-        let replacement: AVCaptureSession = multiCam ? AVCaptureMultiCamSession() : AVCaptureSession()
+        let replacement = Self.makeSession(multiCam: multiCam)
         state.withLock { state in
             state.active = replacement
             state.retired.append(oldSession)
@@ -62,6 +64,14 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             }
         }
         return replacement
+    }
+
+    private static func makeSession(multiCam: Bool) -> AVCaptureSession {
+        let session: AVCaptureSession = multiCam ? AVCaptureMultiCamSession() : AVCaptureSession()
+        // The capture service selects the device color space for each format.
+        // Keep AVFoundation from replacing that choice during graph changes.
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
+        return session
     }
 
     public func startRunning() {

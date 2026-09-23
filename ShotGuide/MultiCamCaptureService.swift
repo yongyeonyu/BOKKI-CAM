@@ -2037,6 +2037,14 @@ actor MultiCamCaptureService {
                         : Double(recordingRotationAngle)),
                 orientationEpoch: orientationEpoch
             ))
+            CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
+                "role": role.rawValue,
+                "position": "front",
+                "coordinator_capture_angle": String(sensor.captureAngle),
+                "coordinator_preview_angle": String(sensor.previewAngle),
+                "target_capture_angle": String(frontSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1),
+                "physical_orientation": physicalOrientation.rawValue
+            ])
         }
         if let device = backInput?.device {
             let role = sensorRole(for: device)
@@ -2065,6 +2073,14 @@ actor MultiCamCaptureService {
                         : Double(recordingRotationAngle)),
                 orientationEpoch: orientationEpoch
             ))
+            CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
+                "role": role.rawValue,
+                "position": "back",
+                "coordinator_capture_angle": String(sensor.captureAngle),
+                "coordinator_preview_angle": String(sensor.previewAngle),
+                "target_capture_angle": String(backSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1),
+                "physical_orientation": physicalOrientation.rawValue
+            ])
         }
     }
 
