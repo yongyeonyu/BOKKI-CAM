@@ -210,8 +210,10 @@ public struct CameraModePolicyRegistry: Sendable {
     }
 
     private static let standardDescriptors: [CameraModePolicyDescriptor] = [
-        .init(mode: .timeLapse, group: .video, requirement: .camera),
-        .init(mode: .slowMotion, group: .video, requirement: .slowMotion),
+        // timeLapse and slowMotion are no longer standalone modes: interval
+        // capture is a video floating-menu item (VIDTLAP924) and 240fps is a
+        // video frame-rate option (VIDSLOW924). The enum cases and their
+        // capture pipelines remain for reuse from within video mode.
         .init(mode: .cinematic, group: .video, requirement: .cinematic),
         .init(mode: .video, group: .video, requirement: .camera),
         .init(mode: .dualCapture, group: .multiCamera, requirement: .dualCapture),

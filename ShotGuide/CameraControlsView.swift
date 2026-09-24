@@ -1347,7 +1347,7 @@ struct CameraControlsView: View {
         let raw = capability.formats
             .filter { lensID == nil || $0.deviceID == lensID }
             .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
-            .filter(\.atLeastHD1080)
+            .filter(\.atLeastHD720)
         return CaptureVideoResolution.sortedUnique(raw).reversed()
     }
 
@@ -1501,41 +1501,19 @@ struct CameraControlsView: View {
                         .disabled(mode.usesMultiCamSession && codec == .proRes422)
                     }
                 }
-                if mode == .timeLapse {
-                    settingMenu(title: "Interval", value: timeLapseManualInterval ? "Manual · \(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))" : timeLapseIntervalTitle(settings.timeLapseIntervalSeconds)) {
-                        ForEach([0.5, 1, 2, 5, 10], id: \.self) { interval in
+                if mode == .video || mode == .timeLapse {
+                    settingMenu(title: "Interval", value: settings.timeLapseIntervalSeconds <= 0 ? "Auto" : "\(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))") {
+                        Button("Auto") {
+                            timeLapseManualInterval = false
+                            settings.timeLapseIntervalSeconds = 0
+                            notifySettingsChanged()
+                        }
+                        ForEach([1.0, 2, 5, 10, 30], id: \.self) { interval in
                             Button(timeLapseIntervalTitle(interval)) {
                                 timeLapseManualInterval = false
                                 settings.timeLapseIntervalSeconds = interval
                                 notifySettingsChanged()
                             }
-                        }
-                        Button("Manual") {
-                            timeLapseManualInterval = true
-                            notifySettingsChanged()
-                        }
-                    }
-                    if timeLapseManualInterval {
-                        // Manual interval: 0.1s granularity, up to 10 minutes.
-                        adjustmentTile(
-                            title: "Interval",
-                            value: timeLapseIntervalTitle(settings.timeLapseIntervalSeconds),
-                            symbol: "timer",
-                            action: { settings.timeLapseIntervalSeconds = 1; notifySettingsChanged() }
-                        ) {
-                            Slider(
-                                value: Binding(
-                                    get: { settings.timeLapseIntervalSeconds },
-                                    set: {
-                                        settings.timeLapseIntervalSeconds = (($0 * 10).rounded() / 10)
-                                        notifySettingsChanged()
-                                    }
-                                ),
-                                in: 0.1...600,
-                                step: 0.1
-                            )
-                            .tint(.white)
-                            .accessibilityLabel("Manual time-lapse interval seconds")
                         }
                     }
                 }

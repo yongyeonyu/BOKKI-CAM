@@ -2326,7 +2326,8 @@ actor CameraCaptureService {
             lifecycle = .recording
             return
         }
-        if requested.mode == .timeLapse {
+        if requested.mode == .timeLapse
+            || (requested.mode == .video && requested.timeLapseIntervalSeconds > 0) {
             try prepareTimeLapseVideoDataOutput()
             let recorder = TimeLapseRecordingCoordinator(
                 outputURL: url,

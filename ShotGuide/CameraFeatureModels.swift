@@ -689,6 +689,12 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         return max(width, height) >= 1_920 && min(width, height) >= 1_080
     }
 
+    /// 720p-inclusive gate for the video resolution picker (4K·1080p·720p).
+    var atLeastHD720: Bool {
+        guard !isAutomatic else { return true }
+        return max(width, height) >= 1_280 && min(width, height) >= 720
+    }
+
     var dimensions: CMVideoDimensions? {
         guard !isAutomatic else { return nil }
         return CMVideoDimensions(width: Int32(width), height: Int32(height))
