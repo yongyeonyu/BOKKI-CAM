@@ -2756,7 +2756,13 @@ struct CameraVideoColorProfile: Equatable, Sendable {
             return try? SharedCameraLUTRenderer.shared.colorSpace(for: profile.colorContract.input)
         }
 
+        // Untagged preview buffers (the plain videoDataOutput path) must not be
+        // interpreted as Rec.709: the capture device is pinned to P3_D65, so a
+        // 709 default rotates the wide-gamut chroma into a narrower space and
+        // renders washed-out / grey (COLGRY9231). Fall back to Display P3 when
+        // the buffer exposes no color space of its own.
         return CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+            ?? CGColorSpace(name: CGColorSpace.displayP3)
             ?? (try? SharedCameraLUTRenderer.shared.colorSpace(for: profile.colorContract.input))
     }
 

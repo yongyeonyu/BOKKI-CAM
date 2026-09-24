@@ -25,6 +25,19 @@ public struct SingleCameraPreviewRouteDecision: Equatable, Sendable {
         self.horizonLockEnabled = horizonLockEnabled
         self.portraitLightingEnabled = portraitLightingEnabled
     }
+
+    /// Returns a copy with a different render route, preserving the resolved
+    /// flags. Used to fall back to the native preview when the processed
+    /// renderer fails (HZBLK92301).
+    public func overriding(route: SingleCameraPreviewRoute) -> SingleCameraPreviewRouteDecision {
+        SingleCameraPreviewRouteDecision(
+            route: route,
+            hasPreviewLUT: hasPreviewLUT,
+            hasRegionalLUT: hasRegionalLUT,
+            horizonLockEnabled: horizonLockEnabled,
+            portraitLightingEnabled: portraitLightingEnabled
+        )
+    }
 }
 
 public enum SingleCameraPreviewRoutePolicy {

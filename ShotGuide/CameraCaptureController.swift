@@ -861,11 +861,26 @@ final class CameraCaptureController: ObservableObject {
         return snapshot.hasEffect ? snapshot : nil
     }
 
+    /// Set when the processed (LUT/Metal) preview renderer fails to produce
+    /// frames (e.g. full-resolution horizon buffers starving the GPU). The view
+    /// uses this to fall back to the native preview layer so the surface is not
+    /// a permanent black screen (HZBLK92301). Horizon Lock stays ON — only the
+    /// on-screen preview render path falls back; recording is unaffected.
+    @Published private(set) var lutPreviewRendererFailed = false
+
     func reportLUTPreviewFailure() {
         CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer", fields: [
             "mode": settings.mode.rawValue,
             "horizon_lock_enabled": String(settings.horizonLockMode.isEnabled)
         ])
+        if !lutPreviewRendererFailed { lutPreviewRendererFailed = true }
+    }
+
+    /// Clear the processed-preview failure latch when the preview pipeline is
+    /// reconfigured (mode change, horizon toggle, camera flip), so a transient
+    /// failure does not permanently pin the preview to the native path.
+    func clearLUTPreviewFailure() {
+        if lutPreviewRendererFailed { lutPreviewRendererFailed = false }
     }
     @Published var selectedLUTIdentifier: String = "identity" {
         didSet {
@@ -6419,6 +6434,7 @@ final class CameraCaptureController: ObservableObject {
         invalidateHorizonLockPreflight()
         let updated = updated.enforcingAudioPolicy()
         guard !(isBusy && requiresReconfiguration) else { return }
+        if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode
             || previousSettings.videoResolution != updated.videoResolution

@@ -2172,7 +2172,7 @@ final class CameraPreviewView: UIView {
             ? sensorAngle
                 ?? rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
                 ?? rotationAngle
-            : rotationAngle
+            : (sensorAngle ?? rotationAngle)
         if connection.isVideoRotationAngleSupported(resolvedAngle) {
             connection.videoRotationAngle = resolvedAngle
         }

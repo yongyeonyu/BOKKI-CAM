@@ -1080,7 +1080,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
-        SingleCameraPreviewRoutePolicy.resolve(
+    private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
+        let decision = SingleCameraPreviewRoutePolicy.resolve(
             mode: camera.settings.mode,
             hasPreviewLUT: camera.activePreviewLUT != nil,
             hasRegionalLUT: camera.activeRegionalLUT != nil,
@@ -1089,6 +1090,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 && camera.settings.portraitLightingEffect != .natural
                 && camera.settings.portraitLightingIntensity > 0
         )
+        // If the processed renderer has failed, fall back to the native preview
+        // layer so the surface is not a permanent black screen (HZBLK92301).
+        if camera.lutPreviewRendererFailed, decision.route == .processedFrames {
+            return decision.overriding(route: .nativePreview)
+        }
+        return decision
     }
 
     private func recordSingleCameraPreviewRoute(_ decision: SingleCameraPreviewRouteDecision) {
@@ -1098,7 +1105,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             "has_preview_lut": String(decision.hasPreviewLUT),
             "has_regional_lut": String(decision.hasRegionalLUT),
             "horizon_lock_enabled": String(decision.horizonLockEnabled),
-            "portrait_lighting_enabled": String(decision.portraitLightingEnabled)
+            "portrait_lighting_enabled": String(decision.portraitLightingEnabled),
+            "renderer_failed": String(camera.lutPreviewRendererFailed)
         ])
     }
 
