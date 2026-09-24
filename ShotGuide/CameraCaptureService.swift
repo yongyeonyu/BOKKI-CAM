@@ -5058,7 +5058,16 @@ actor CameraCaptureService {
             to: movieOutput,
             codec: settings.videoCodec.avCodec,
             stabilization: preference,
-            spatialVideoRequested: settings.mode == .spatialVideo
+            spatialVideoRequested: settings.mode == .spatialVideo,
+            spatialReadback: { [settings] spatial in
+                guard settings.mode == .spatialVideo else { return }
+                CameraDiagnostics.shared.record("spatial_video_capture_readback", fields: [
+                    "requested": String(spatial.requested),
+                    "supported": String(spatial.supported),
+                    "enabled": String(spatial.enabled),
+                    "stabilization": preference.rawValue
+                ])
+            }
         ),
            settings.mode == .video,
            !settings.horizonLockMode.isEnabled,
