@@ -1923,7 +1923,7 @@ struct CameraControlsView: View {
             title: modeDisplayTitle(candidate),
             selectionProgress: selectionProgress,
             selectedUsesLightText: candidate.usesVideoShutter,
-            contentRotationDegrees: 0
+            contentRotationDegrees: contentRotationDegrees
         )
     }
 
