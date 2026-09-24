@@ -2084,6 +2084,8 @@ final class CameraPreviewView: UIView {
         let needsSessionRebind = previewLayer.session !== session
             || self.connectionGeneration != connectionGeneration
         if needsSessionRebind {
+            let sessionChanged = previewLayer.session !== session
+            let previousGeneration = self.connectionGeneration
             invalidateRotationCoordinator()
             // Assigning previewLayer.session synchronously commits the capture
             // graph on the main thread. The extra `= nil` teardown forced a full
@@ -2099,6 +2101,11 @@ final class CameraPreviewView: UIView {
             self.connectionGeneration = connectionGeneration
             var bindFields = diagnosticVisibilityFields()
             bindFields["generation"] = String(connectionGeneration)
+            bindFields["previous_generation"] = String(previousGeneration)
+            // rebind_reason distinguishes a real camera/session swap from a
+            // generation-only bump on the same session; a burst of the latter
+            // for one logical flip is the PTFLSH9231 duplicate-rebind flicker.
+            bindFields["rebind_reason"] = sessionChanged ? "session_changed" : "generation_only"
             bindFields["session_bound"] = String(previewLayer.session === session)
             bindFields["session_running"] = String(session.isRunning)
             bindFields["session_interrupted"] = String(session.isInterrupted)
