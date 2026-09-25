@@ -175,6 +175,10 @@ actor CameraCaptureService {
     /// thread. It is a read-only escape hatch: every configuration, teardown
     /// and swap runs on the actor. Nothing obtained here may be mutated.
     nonisolated var session: AVCaptureSession { sessionRuntime.session }
+    /// SESRACE925 verification readback: number of retired sessions held for the
+    /// process lifetime on iOS 27 (the eviction path that previously crashed on
+    /// synchronous release). Read-only; used only by the opt-in session-churn UI test.
+    nonisolated var retiredQuarantineCount: Int { sessionRuntime.processLifetimeQuarantineCount }
     nonisolated let cinematicSubjects: AsyncStream<[CinematicSubject]>
 
     private let photoOutput = AVCapturePhotoOutput()

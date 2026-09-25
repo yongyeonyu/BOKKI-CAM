@@ -1004,6 +1004,11 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var reliabilitySoakWaveformValue = "pending"
     @Published private(set) var captureReliabilityReadbackValue = "state=idle"
 
+    /// SESRACE925 session-churn stress readback (opt-in device UI test only).
+    /// Format: state=<running|done>;iterations=<n>;modeSwitches=<n>;flips=<n>;quarantine=<n>;alive=<true>
+    @Published private(set) var sessionChurnReadbackValue = "state=idle;iterations=0;modeSwitches=0;flips=0;quarantine=0;alive=true"
+    private var sessionChurnTask: Task<Void, Never>?
+
     var audioWaveformInputReadiness: AudioWaveformInputReadiness {
         if !audioWaveforms.isEmpty { return .live }
         return microphoneReadiness.overallReadiness == .ready ? .routePrepared : .preparing
@@ -3073,6 +3078,68 @@ final class CameraCaptureController: ObservableObject {
         updated.lensID = nil
         updated.zoomFactor = 1
         applySettings(updated, requiresReconfiguration: true)
+    }
+
+    /// SESRACE925 verification: rapidly churns session identity through the real
+    /// public mode/flip APIs so the retired-session eviction path (which used to
+    /// crash on synchronous release) runs many times. Opt-in, device-only; started
+    /// from the camera surface when `-ShotGuideUITestSessionChurn` is present.
+    /// It changes no production behaviour — it only exercises existing entry points.
+    func startSessionChurnStressIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-ShotGuideUITestSessionChurn") else { return }
+        guard sessionChurnTask == nil else { return }
+
+        let iterations: Int = {
+            guard let idx = arguments.firstIndex(of: "-ShotGuideUITestSessionChurnIterations"),
+                  arguments.indices.contains(idx + 1),
+                  let value = Int(arguments[idx + 1]) else { return 40 }
+            return min(max(value, 1), 400)
+        }()
+
+        // Family-changing sequence: single ↔ multiCam swaps grow the retired[]
+        // ring past its 3-generation cap, forcing the overflow eviction that
+        // previously deallocated a session on the lifecycle path (the crash).
+        let churnModes: [CameraMode] = [.video, .dualCapture, .cinematic, .dualAspect, .slowMotion, .photo]
+
+        sessionChurnTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var modeSwitches = 0
+            var flips = 0
+            self.sessionChurnReadbackValue =
+                "state=running;iterations=0;modeSwitches=0;flips=0;quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+            CameraDiagnostics.shared.record("session_churn_stress_started", fields: [
+                "planned_iterations": String(iterations)
+            ])
+
+            for iteration in 1...iterations {
+                let mode = churnModes[iteration % churnModes.count]
+                self.setMode(mode)
+                modeSwitches += 1
+                // Let the reconfiguration/session-replace settle so eviction runs.
+                try? await Task.sleep(nanoseconds: 220_000_000)
+
+                if iteration % 3 == 0 {
+                    self.flipCamera()
+                    flips += 1
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                }
+
+                self.sessionChurnReadbackValue =
+                    "state=running;iterations=\(iteration);modeSwitches=\(modeSwitches);flips=\(flips);quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+            }
+
+            let quarantine = self.captureService.retiredQuarantineCount
+            self.sessionChurnReadbackValue =
+                "state=done;iterations=\(iterations);modeSwitches=\(modeSwitches);flips=\(flips);quarantine=\(quarantine);alive=true"
+            CameraDiagnostics.shared.record("session_churn_stress_finished", fields: [
+                "iterations": String(iterations),
+                "mode_switches": String(modeSwitches),
+                "flips": String(flips),
+                "retired_quarantine_count": String(quarantine)
+            ])
+            self.sessionChurnTask = nil
+        }
     }
 
     func setMultiCameraLayout(_ layout: MultiCameraLayout) {

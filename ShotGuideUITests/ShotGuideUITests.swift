@@ -520,6 +520,79 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("HZHDR92301 HDR auto disabled")
     }
 
+    func testSESRACE925SessionChurnDoesNotCrashOnRealDevice() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_SESSION_CHURN"] == "1",
+            "세션 교체 다발 스트레스는 실기기 전용 실행에서만 수행합니다."
+        )
+        try XCTSkipIf(isSimulator, "SESRACE925 세션 교체 경합은 실제 iPhone에서 검증합니다.")
+
+        let requestedIterations = ProcessInfo.processInfo
+            .environment["SHOTGUIDE_SESSION_CHURN_ITERATIONS"] ?? "60"
+
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestSessionChurn",
+            "-ShotGuideUITestSessionChurnIterations", requestedIterations
+        ]
+        launchAndAssertSurface()
+
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.sessionChurn.readback")
+            .firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 20))
+
+        // Churn drives repeated session-family swaps + flips through the real
+        // public APIs. A SESRACE925 regression aborts the process mid-loop, so
+        // reaching state=done at all is the primary crash-free assertion. The
+        // long timeout covers up to 400 iterations at ~0.4s each plus reconfig.
+        guard let done = waitForAccessibilityValuePrefix(
+            "state=done",
+            in: readback,
+            timeout: 300
+        ) else {
+            let last = readback.value as? String ?? "none"
+            XCTAssertEqual(
+                app.state, .runningForeground,
+                "SESRACE925: 세션 교체 스트레스 도중 앱이 전면 실행 상태를 잃었습니다(크래시 의심). 마지막 readback: \(last)"
+            )
+            XCTFail("SESRACE925: 세션 교체 스트레스가 완료(state=done)되지 않았습니다. 마지막 readback: \(last)")
+            return
+        }
+
+        keepScreenshot("SESRACE925 session churn completed")
+
+        XCTAssertEqual(
+            app.state, .runningForeground,
+            "SESRACE925: 스트레스 완료 후 앱이 전면 실행 상태가 아닙니다: \(done)"
+        )
+        XCTAssertEqual(
+            captureField("alive", in: done), "true",
+            "SESRACE925: 스트레스 완료 readback의 alive 플래그가 true가 아닙니다: \(done)"
+        )
+
+        let modeSwitches = captureIntegerField("modeSwitches", in: done) ?? 0
+        XCTAssertGreaterThan(
+            modeSwitches, 0,
+            "SESRACE925: 모드 전환이 한 번도 실행되지 않아 세션 교체 경로를 밟지 못했습니다: \(done)"
+        )
+        let iterations = captureIntegerField("iterations", in: done) ?? 0
+        XCTAssertGreaterThanOrEqual(
+            iterations, Int(requestedIterations) ?? 60,
+            "SESRACE925: 요청한 반복 횟수를 채우지 못했습니다: \(done)"
+        )
+
+        let controls = app.otherElements["shotguide.camera.controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 10))
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(
+            capture.waitForExistence(timeout: 15),
+            "SESRACE925: 스트레스 후 셔터 버튼이 사라졌습니다(세션 복구 실패 의심): \(done)"
+        )
+    }
+
     func testHZICN9221ALandscapeHorizonLockRecordsOnRealDevice() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_HORIZON_LANDSCAPE"] == "1",

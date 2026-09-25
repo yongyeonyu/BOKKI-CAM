@@ -866,6 +866,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(false)
                 }
 
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSessionChurn") {
+                    VStack(spacing: 0) {
+                        Text("session churn readback")
+                            .accessibilityIdentifier("shotguide.sessionChurn.readback")
+                            .accessibilityValue(camera.sessionChurnReadbackValue)
+                    }
+                    .font(.system(size: 1))
+                    .foregroundStyle(.clear)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                }
+
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
                     VStack(spacing: 0) {
                         Text("multi-photo capability readback")
@@ -1685,6 +1697,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         refreshActiveOverlayPhoto()
         camera.start()
+        camera.startSessionChurnStressIfRequested()
     }
 
     private func handleCameraDisappear() {
