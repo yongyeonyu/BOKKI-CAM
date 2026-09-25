@@ -4492,6 +4492,35 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     // MARK: - Launch defaults
 
+    func testInitialVideoFormatUsesPhysicalOneTimesLensAndHighestResolutionRatePair() {
+        var capability = CaptureCapability()
+        capability.lenses = [
+            CameraLens(id: "virtual", position: .back, kind: .triple,
+                       localizedName: "Triple", nativeZoomFactor: 1, isVirtualDevice: true),
+            CameraLens(id: "wide", position: .back, kind: .wide,
+                       localizedName: "Wide", nativeZoomFactor: 1),
+            CameraLens(id: "tele", position: .back, kind: .telephoto,
+                       localizedName: "Telephoto", nativeZoomFactor: 2)
+        ]
+        capability.formats = [
+            CameraFormat(id: "fast", deviceID: "wide", position: .back,
+                         width: 1920, height: 1080, minimumFrameRate: 24,
+                         maximumFrameRate: 240, pixelFormatType: 0, supportsHDR: false,
+                         supportsMultiCam: false, supportsCinematicVideo: false,
+                         supportsSpatialVideo: false),
+            CameraFormat(id: "large", deviceID: "wide", position: .back,
+                         width: 4224, height: 3024, minimumFrameRate: 24,
+                         maximumFrameRate: 60, pixelFormatType: 0, supportsHDR: false,
+                         supportsMultiCam: false, supportsCinematicVideo: false,
+                         supportsSpatialVideo: false)
+        ]
+
+        let selected = CameraCaptureController.preferredDefaultVideoFormat(in: capability)
+        XCTAssertEqual(selected?.lensID, "wide")
+        XCTAssertEqual(selected?.resolution, CaptureVideoResolution(width: 4224, height: 3024))
+        XCTAssertEqual(selected?.frameRate, 60)
+    }
+
     func testLaunchDefaultsForceMultiVideoMode() {
         var settings = ShotGuideCaptureSettings.default
         XCTAssertEqual(settings.mode, .photo)

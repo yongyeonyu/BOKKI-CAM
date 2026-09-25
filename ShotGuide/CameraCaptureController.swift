@@ -985,6 +985,8 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
     private var modeVideoFormatMemory: [String: CameraModeVideoFormatMemory] = [:]
+    private var needsInitialVideoDefaults = true
+    private var horizonUnlockedVideoFormat: (resolution: CaptureVideoResolution, frameRate: Double)?
     @Published private(set) var sensorRegistryReadbackValue = "state=uninitialized"
     @Published private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
     @Published private(set) var microphoneReadiness = MicrophoneReadinessReport.unavailable
@@ -2599,12 +2601,25 @@ final class CameraCaptureController: ObservableObject {
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
-        if let remembered = modeVideoFormatMemory[Self.modeCameraMemoryKey(for: updated)] {
+        if resolvedMode == .video, needsInitialVideoDefaults,
+           let selection = Self.preferredDefaultVideoFormat(in: capability) {
+            updated.position = .back
+            updated.lensID = selection.lensID
+            updated.zoomFactor = 1
+            updated.videoResolution = selection.resolution
+            updated.frameRate = selection.frameRate
+            needsInitialVideoDefaults = false
+            CameraDiagnostics.shared.record("video_initial_format_selected", fields: [
+                "resolution": selection.resolution.rawValue,
+                "frame_rate": String(selection.frameRate),
+                "lens_kind": "wide",
+                "zoom": "1"
+            ])
+        } else if let remembered = modeVideoFormatMemory[Self.modeCameraMemoryKey(for: updated)] {
             updated = remembered.applying(to: updated)
         } else if updated.mode.requiresVideoRecording, !updated.mode.usesMultiCamSession {
-            // No saved value for this (mode, camera): default to the format with
-            // the HIGHEST FRAME RATE first, then highest resolution.
-            if let best = highestFrameRateFormat(for: updated.position, lensID: updated.lensID) {
+            // Use the largest raster and its highest supported rate together.
+            if let best = highestResolutionFormat(for: updated.position, lensID: updated.lensID) {
                 updated.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
                 updated.frameRate = VideoModeSelectionPolicy.resolvedFrameRate(
                     for: updated.mode,
@@ -2646,6 +2661,7 @@ final class CameraCaptureController: ObservableObject {
         invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
+            let wasHorizonActive = previous.mode == .video && previous.horizonLockMode.isEnabled
             let generation = horizonLockPreflightGeneration
             horizonLockPreflightTask = Task { [weak self] in
                 defer {
@@ -2654,13 +2670,37 @@ final class CameraCaptureController: ObservableObject {
                     }
                 }
                 guard let self else { return }
-                let support = await captureService.horizonLockSupport(for: updated)
+                var candidate = updated
+                var support = await captureService.horizonLockSupport(for: candidate)
+                if !support.isSupported, !wasHorizonActive,
+                   support.reason?.contains("unavailable at this video format") == true {
+                    var lowerFormat = candidate
+                    lowerFormat.videoResolution = .hd1080
+                    lowerFormat.frameRate = 30
+                    let lowerSupport = await captureService.horizonLockSupport(for: lowerFormat)
+                    if lowerSupport.isSupported {
+                        candidate = lowerFormat
+                        support = lowerSupport
+                        CameraDiagnostics.shared.record("horizon_lock_format_downgraded", fields: [
+                            "from_resolution": previous.videoResolution.rawValue,
+                            "from_frame_rate": String(previous.frameRate),
+                            "to_resolution": lowerFormat.videoResolution.rawValue,
+                            "to_frame_rate": String(lowerFormat.frameRate)
+                        ])
+                    }
+                }
                 guard !Task.isCancelled,
                       horizonLockPreflightGeneration == generation,
                       settings == previous,
                       !isRecording else { return }
                 if support.isSupported {
-                    if !previous.horizonLockMode.isEnabled
+                    if !wasHorizonActive {
+                        horizonUnlockedVideoFormat = (
+                            previous.mode == .video ? previous.videoResolution : updated.videoResolution,
+                            previous.mode == .video ? previous.frameRate : updated.frameRate
+                        )
+                    }
+                    if !wasHorizonActive
                         || UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") == nil {
                         let unlockedFrameRate = previous.mode.requiresVideoRecording
                             ? previous.frameRate
@@ -2672,7 +2712,7 @@ final class CameraCaptureController: ObservableObject {
                             )
                         }
                     }
-                    var resolved = updated
+                    var resolved = candidate
                     resolved.frameRate = support.frameRate
                     CameraDiagnostics.shared.record("horizon_lock_preflight_supported", fields: [
                         "generation": String(generation),
@@ -2712,9 +2752,16 @@ final class CameraCaptureController: ObservableObject {
             }
         } else {
             var resolved = updated
-            if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled,
-               let previousRate = UserDefaults.standard.object(forKey: "camera.video.horizonUnlockedFrameRate") as? Double {
-                resolved.frameRate = previousRate
+            if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
+                if let unlocked = horizonUnlockedVideoFormat {
+                    resolved.videoResolution = unlocked.resolution
+                    resolved.frameRate = unlocked.frameRate
+                } else if let previousRate = UserDefaults.standard.object(
+                    forKey: "camera.video.horizonUnlockedFrameRate"
+                ) as? Double {
+                    resolved.frameRate = previousRate
+                }
+                horizonUnlockedVideoFormat = nil
             }
             applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
@@ -5622,6 +5669,27 @@ final class CameraCaptureController: ObservableObject {
                     }
                     ensureDualAspectLensSelection(from: capability)
                 }
+                if settings.mode == .video, needsInitialVideoDefaults {
+                    if capability.formats.isEmpty {
+                        capability = try await discoverAuthorizedCapabilities()
+                        guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    }
+                    if let selection = Self.preferredDefaultVideoFormat(in: capability) {
+                        settings.position = .back
+                        settings.lensID = selection.lensID
+                        settings.zoomFactor = 1
+                        settings.videoResolution = selection.resolution
+                        settings.frameRate = selection.frameRate
+                        needsInitialVideoDefaults = false
+                        Self.saveSettings(settings)
+                        CameraDiagnostics.shared.record("video_initial_format_selected", fields: [
+                            "resolution": selection.resolution.rawValue,
+                            "frame_rate": String(selection.frameRate),
+                            "lens_kind": "wide",
+                            "zoom": "1"
+                        ])
+                    }
+                }
                 let requestedMode = settings.mode
                 let targetSignature = captureGraphSignature(for: settings)
                 preparingCaptureGraph = activeGraph(for: targetSignature)
@@ -6317,10 +6385,16 @@ final class CameraCaptureController: ObservableObject {
             let storedRate = UserDefaults.standard.object(
                 forKey: "camera.video.horizonUnlockedFrameRate"
             ) as? Double
-            settings = Self.settingsAfterHorizonLockFailure(
+            var recovered = Self.settingsAfterHorizonLockFailure(
                 settings,
                 unlockedFrameRate: storedRate
             )
+            if let unlocked = horizonUnlockedVideoFormat {
+                recovered.videoResolution = unlocked.resolution
+                recovered.frameRate = unlocked.frameRate
+                horizonUnlockedVideoFormat = nil
+            }
+            settings = recovered
             Self.saveSettings(settings)
             publishDiagnosticsStatus(
                 "Horizon Lock was disabled: " + error.localizedDescription + " Video is ready."
@@ -11688,11 +11762,26 @@ final class CameraCaptureController: ObservableObject {
         "\(mode.rawValue)|\(position.rawValue)|\(lensID ?? "auto")"
     }
 
-    /// The capability format with the highest frame rate (resolution as the
-    /// tiebreaker) for the given camera position/lens — the default when a
-    /// (mode, camera) has no saved value. Frame rate is prioritised over
-    /// resolution per product requirement.
-    private func highestFrameRateFormat(
+    nonisolated static func preferredDefaultVideoFormat(
+        in capability: CaptureCapability
+    ) -> (lensID: String, resolution: CaptureVideoResolution, frameRate: Double)? {
+        guard let lens = capability.lenses.first(where: {
+            $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                && abs($0.nativeZoomFactor - 1) < 0.01
+        }), let format = capability.formats.filter({
+            $0.deviceID == lens.id && $0.maximumFrameRate.isFinite && $0.maximumFrameRate > 0
+        }).max(by: {
+            let aPixels = Int64($0.width) * Int64($0.height)
+            let bPixels = Int64($1.width) * Int64($1.height)
+            return aPixels == bPixels
+                ? $0.maximumFrameRate < $1.maximumFrameRate
+                : aPixels < bPixels
+        }) else { return nil }
+        return (lens.id, CaptureVideoResolution(width: format.width, height: format.height),
+                format.maximumFrameRate)
+    }
+
+    private func highestResolutionFormat(
         for position: CameraLensPosition,
         lensID: String?
     ) -> CameraFormat? {
@@ -11702,10 +11791,11 @@ final class CameraCaptureController: ObservableObject {
                     && (lensID == nil || format.deviceID == lensID)
             }
             .max { a, b in
-                if a.maximumFrameRate != b.maximumFrameRate {
-                    return a.maximumFrameRate < b.maximumFrameRate
-                }
-                return a.width * a.height < b.width * b.height
+                let aPixels = Int64(a.width) * Int64(a.height)
+                let bPixels = Int64(b.width) * Int64(b.height)
+                return aPixels == bPixels
+                    ? a.maximumFrameRate < b.maximumFrameRate
+                    : aPixels < bPixels
             }
     }
 

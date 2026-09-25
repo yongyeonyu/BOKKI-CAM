@@ -1355,13 +1355,23 @@ struct CameraControlsView: View {
     // Frame-rate choices for the active lens (video modes), high→low.
     private var videoFrameRateChoices: [Double] {
         let lensID = capability.activeVideoDeviceID
-        let rates = capability.formats
-            .filter { lensID == nil || $0.deviceID == lensID }
+        let matchingFormats = capability.formats
+            .filter { format in
+                (lensID == nil || format.deviceID == lensID)
+                    && (settings.videoResolution.isAutomatic
+                        || sameVideoResolution(
+                            CaptureVideoResolution(width: format.width, height: format.height),
+                            settings.videoResolution
+                        ))
+            }
+        let rates = matchingFormats
             .flatMap { [$0.minimumFrameRate, $0.maximumFrameRate] }
             .filter { $0.isFinite && $0 > 0 }
         let common: Set<Double> = [24, 25, 30, 60, 120, 240]
         return Set(rates.map { $0.rounded() }).union(common.filter { rate in
-            rates.contains { $0 >= rate }
+            matchingFormats.contains {
+                $0.minimumFrameRate <= rate + 0.01 && $0.maximumFrameRate >= rate - 0.01
+            }
         }).sorted(by: >)
     }
 
@@ -1379,6 +1389,16 @@ struct CameraControlsView: View {
                         selected: sameVideoResolution(settings.videoResolution, resolution)
                     ) {
                         settings.videoResolution = resolution
+                        if let highest = capability.formats.filter({
+                            (capability.activeVideoDeviceID == nil
+                                || $0.deviceID == capability.activeVideoDeviceID)
+                                && sameVideoResolution(
+                                    CaptureVideoResolution(width: $0.width, height: $0.height),
+                                    resolution
+                                )
+                        }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max() {
+                            settings.frameRate = highest
+                        }
                         notifySettingsChanged()
                     }
                     .accessibilityIdentifier("shotguide.camera.videoResolution.\(resolution.rawValue)")
