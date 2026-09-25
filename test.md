@@ -795,3 +795,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testPortraitCanvasPreviewStaysFixedWhileCaptureTurns -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonGraphChangesRequireStoppedSession -only-testing:ShotGuideTests/CameraFeatureModelsTests/testVIDREC925AHorizonGraphErrorsRecoverToVideo test:3/3 통과. 이후 actual buffer 기반 base값 정리의 컴파일은 배포 archive에서 검증.
 - 근거: build/validation/HZROT938A1/{90937-relevant-events.json,tests.log,final-tests.log}.
 - 실기기 수평 유지/회전 점프 제거/오디오 오류 소멸은90938 사용자 검증 필요.
+
+### HZROT938A1 배포 검증
+- 소스 b7e9987 main push 성공. xcodebuild Release archive 성공: /private/tmp/TF90938A01/ShotGuide90938.xcarchive. Info.plist com.taption.shotguide/90938 readback.
+- xcodebuild -exportArchive -archivePath /private/tmp/TF90938A01/ShotGuide90938.xcarchive -exportOptionsPlist ci/ExportOptions-AppStore.plist -exportPath /private/tmp/TF90938A01/export -allowProvisioningUpdates (기존 ASC API 인증): Uploaded ShotGuide / EXPORT SUCCEEDED.
+- ASC build296609ef-d7ed-4caf-89c7-ad66ead6204a VALID, Internal attach204, 그룹111개에90938 포함; betaDetail IN_BETA_TESTING. 테스터1명 INSTALLED는 그룹 상태이며90938 실제 설치를 의미하지 않음.
+- 실행 명령/분석: build/validation/HZROT938A1/README.md; 배포 근거 build/validation/TF90938A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}.
+- 실제 테스터 화면은 ASC authResult=FAILED 로그인 상태로 미확인. 실기기 재현/성능/저장 영상 검증 대기.
