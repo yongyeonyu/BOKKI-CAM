@@ -7124,6 +7124,10 @@ final class CameraCaptureController: ObservableObject {
             "has_pending_start": String(recordingStartTask != nil),
             "lifecycle_active": String(isLifecycleActive)
         ])
+        guard hasActiveCaptureSession, activeCaptureGraph != .none else {
+            rejectCapture(for: (requestedSettings ?? settings).mode, reason: "camera_graph_not_ready")
+            return
+        }
         guard recordingStartTask == nil, !isModeTransitioning else {
             CameraDiagnostics.shared.record("recording_start_rejected", fields: [
                 "mode": (requestedSettings ?? settings).mode.rawValue,

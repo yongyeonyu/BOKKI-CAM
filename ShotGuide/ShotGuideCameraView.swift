@@ -1657,6 +1657,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
             recentResult: camera.recentResult,
             isCaptureDisabled: camera.accessState != .ready
+                || camera.activeCaptureGraph == .none
                 || camera.isBusy
                 || camera.isModeTransitioning
                 || (camera.settings.mode == .dualAspect

@@ -82,6 +82,22 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
+    func testVIDREC926AAutomaticHorizonUsesSupportedFormatAndFrameRate() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.videoResolution = .automatic
+        settings.frameRate = 0
+        let automatic = CameraCaptureService.horizonLockFormatRequest(settings)
+        XCTAssertEqual(automatic.videoResolution, .hd1080)
+        XCTAssertEqual(automatic.frameRate, 30)
+
+        settings.videoResolution = CaptureVideoResolution(width: 4_032, height: 3_024)
+        settings.frameRate = 60
+        let explicit = CameraCaptureService.horizonLockFormatRequest(settings)
+        XCTAssertEqual(explicit.videoResolution, settings.videoResolution)
+        XCTAssertEqual(explicit.frameRate, 60)
+    }
+
     func testVIDREC925AHorizonGraphErrorsRecoverToVideo() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

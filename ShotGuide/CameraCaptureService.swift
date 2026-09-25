@@ -1130,16 +1130,25 @@ actor CameraCaptureService {
         // e.g. 4:3 3024×4032) resolution to have an exact video format. If no
         // format matches, inspect the active format before deciding support.
         // The per-frame pipeline uses the dimensions the camera delivers.
+        let formatRequest = Self.horizonLockFormatRequest(requested)
         let formatSelection = resolvedDevice.videoFormatInventory.map { inventory in
             preferredVideoFormatSelection(
-                settings: requested,
+                settings: formatRequest,
                 nativeFormats: inventory.nativeFormats,
                 formatFacts: inventory.formatFacts
             )
-        } ?? preferredVideoFormatSelection(for: device, settings: requested)
+        } ?? preferredVideoFormatSelection(for: device, settings: formatRequest)
         let format = formatSelection.selectedFormat ?? device.activeFormat
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        let requestedFrameRate = requested.frameRate
+        let requestedFrameRate = formatRequest.frameRate
+        if requested.videoResolution.isAutomatic {
+            CameraDiagnostics.shared.record("horizon_lock_auto_format_selected", fields: [
+                "requested_frame_rate": String(requested.frameRate),
+                "selected_frame_rate": String(requestedFrameRate),
+                "selected_resolution": "\(dimensions.width)x\(dimensions.height)",
+                "selected_format_present": String(formatSelection.selectedFormat != nil)
+            ])
+        }
         guard requestedFrameRate.isFinite, requestedFrameRate > 0,
               format.videoSupportedFrameRateRanges.contains(where: {
                   requestedFrameRate >= $0.minFrameRate - 0.01
@@ -1199,6 +1208,21 @@ actor CameraCaptureService {
         let pixels = Double(width) * Double(height)
         return (frameRate > 60.01 && pixels >= 3_840.0 * 2_160.0)
             || pixels >= 4_032.0 * 3_024.0
+    }
+
+    nonisolated static func horizonLockFormatRequest(
+        _ requested: ShotGuideCaptureSettings
+    ) -> ShotGuideCaptureSettings {
+        guard requested.videoResolution.isAutomatic else { return requested }
+        // Auto normally prefers the largest sensor raster, including the
+        // full-sensor format that cannot run Horizon Lock on this device.
+        // Use 1080p for Auto + Horizon; Off restores normal Auto selection.
+        var result = requested
+        result.videoResolution = .hd1080
+        if !result.frameRate.isFinite || result.frameRate <= 0 {
+            result.frameRate = 30
+        }
+        return result
     }
 
     /// Main normally changes `ShotGuideCaptureSettings` and calls
