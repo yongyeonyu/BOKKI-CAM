@@ -2320,34 +2320,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
             .accessibilityElement(children: .combine)
         } else if camera.isRecording {
-            let isLandscape = sceneInterfaceOrientation == .landscapeLeft
-                || sceneInterfaceOrientation == .landscapeRight
             Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(.red.opacity(0.86), in: Capsule())
-                .rotationEffect(.degrees(isLandscape ? cameraContentRotationDegrees : 0))
-                .modifier(RecordingTimerPlacement(isLandscape: isLandscape))
-        }
-    }
-
-    /// Portrait: pinned top-center. Landscape: moved to the trailing edge,
-    /// vertically centered (matches the requested placement when the phone is
-    /// held sideways).
-    private struct RecordingTimerPlacement: ViewModifier {
-        let isLandscape: Bool
-        func body(content: Content) -> some View {
-            if isLandscape {
-                content
-                    .padding(.trailing, 24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            } else {
-                content
-                    .padding(.top, 70)
-                    .frame(maxHeight: .infinity, alignment: .top)
-            }
+                .padding(.top, 70)
+                .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 

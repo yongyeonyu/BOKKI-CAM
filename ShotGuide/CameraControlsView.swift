@@ -700,6 +700,7 @@ struct CameraControlsView: View {
             Image(systemName: resourceHealth.statusSymbolName)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(resourceStatusColor)
+                .rotationEffect(.degrees(contentRotationDegrees))
                 .frame(width: 38, height: 38)
                 .contentShape(Rectangle())
         }
