@@ -717,8 +717,10 @@ public struct CaptureCapability: Codable, Equatable, Sendable {
 
     public var availableModes: [CameraMode] {
         guard hasFrontCamera || hasBackCamera else { return [] }
-        var result: [CameraMode] = [.timeLapse]
-        if supportsSlowMotion { result.append(.slowMotion) }
+        // timeLapse/slowMotion are no longer selectable modes (VIDTLAP924/
+        // VIDSLOW924): interval capture and 240fps are folded into video mode.
+        // The enum cases and supports()/pipelines are retained for reuse.
+        var result: [CameraMode] = []
         if supportsCinematic { result.append(.cinematic) }
         result.append(.video)
         if supportsDualCapture { result.append(.dualCapture) }

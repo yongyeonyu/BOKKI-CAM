@@ -45,7 +45,7 @@ final class CameraCoreTests: XCTestCase {
 
     func testCapabilityModeOrderAndGates() {
         var capability = CaptureCapability(hasBackCamera: true, supportsCinematic: true, supportsDualCapture: true, supportsDualAspect: true, supportsCreator: true)
-        XCTAssertEqual(capability.availableModes, [.timeLapse, .cinematic, .video, .dualCapture, .dualAspect, .creator, .photo])
+        XCTAssertEqual(capability.availableModes, [.cinematic, .video, .dualCapture, .dualAspect, .creator, .photo])
         capability.supportsDualCapture = false
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))
         XCTAssertTrue(capability.supports(.creator))

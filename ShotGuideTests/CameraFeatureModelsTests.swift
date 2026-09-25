@@ -1436,7 +1436,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         capability.supportsMultiPhoto = true
         XCTAssertEqual(
             capability.availableModes,
-            [.timeLapse, .slowMotion, .cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
+            [.cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
         )
         XCTAssertFalse(capability.availableModes.contains(.pano))
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))

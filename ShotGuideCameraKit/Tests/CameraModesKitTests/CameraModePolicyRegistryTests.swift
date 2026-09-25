@@ -46,8 +46,6 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         XCTAssertEqual(
             CameraModePolicyRegistry.standard.availableModes(for: capability),
             [
-                .timeLapse,
-                .slowMotion,
                 .video,
                 .multiPhoto,
                 .dualAspect,
