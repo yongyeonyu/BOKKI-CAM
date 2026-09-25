@@ -64,6 +64,13 @@ final class CameraFeatureModelsTests: XCTestCase {
         ), 90)
     }
 
+    func testPVFIX934A1PortraitCanvasVideoConnectionFollowsPhysicalDirection() {
+        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .portrait), 90)
+        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .landscapeLeft), 0)
+        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .landscapeRight), 180)
+        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .portraitUpsideDown), 270)
+    }
+
     func testVIDREC925AHorizonBudgetRejectsObserved4K120ButKeepsVideoAlternatives() {
         XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
             width: 4_224, height: 2_240, frameRate: 120

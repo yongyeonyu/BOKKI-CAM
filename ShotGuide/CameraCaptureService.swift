@@ -5378,20 +5378,21 @@ actor CameraCaptureService {
     ) -> CameraOrientationResolution {
         let override = sensorRotationOverrides[sensorRole]
         // The iPhone viewport stays portrait while the displayed Video view
-        // follows the handset. Keep the preview connection at its portrait
-        // angle so the display view is the only physical rotation stage.
-        let portraitVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
+        // follows the handset. Keep the preview connection aligned with the
+        // physical device direction; holding it at portrait 90° caused the
+        // displayed image to turn too far in landscape on device.
+        let normalVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
             && currentSettings.mode == .video
             && !currentSettings.horizonLockMode.isEnabled
             && usesHorizonLevelRotation
-            ? 90
+            ? Self.deviceAlignedVideoPreviewAngle(for: physicalOrientation)
             : nil
         return CameraOrientationResolution(
             sensor: sensor,
             canvas: .followDevice,
             mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             physicalOrientation: physicalOrientation,
-            previewRotationDegrees: override ?? portraitVideoPreviewAngle ?? (usesHorizonLevelRotation
+            previewRotationDegrees: override ?? normalVideoPreviewAngle ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
                 : Double(videoRotationAngle)),
             captureRotationDegrees: override ?? (usesHorizonLevelRotation
@@ -5399,6 +5400,17 @@ actor CameraCaptureService {
                 : Double(videoRotationAngle)),
             orientationEpoch: orientationEpoch
         )
+    }
+
+    nonisolated static func deviceAlignedVideoPreviewAngle(
+        for orientation: CameraPhysicalOrientation
+    ) -> Double {
+        switch orientation {
+        case .portrait: 90
+        case .portraitUpsideDown: 270
+        case .landscapeLeft: 0
+        case .landscapeRight: 180
+        }
     }
 
     private var sensorRole: MultiCameraRole {
