@@ -56,15 +56,36 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
     ) -> AVCaptureSession {
         Self.teardown(oldSession)
         let replacement = Self.makeSession(multiCam: multiCam)
-        state.withLock { state in
+        let evicted: [AVCaptureSession] = state.withLock { state in
             state.active = replacement
             state.retired.append(oldSession)
-            if state.retired.count > Self.retiredSessionGenerations {
-                state.retired.removeFirst(state.retired.count - Self.retiredSessionGenerations)
-            }
+            guard state.retired.count > Self.retiredSessionGenerations else { return [] }
+            let overflow = state.retired.count - Self.retiredSessionGenerations
+            let removed = Array(state.retired.prefix(overflow))
+            state.retired.removeFirst(overflow)
+            return removed
+        }
+        // A stripped session's dealloc still runs -[AVCaptureSession
+        // _makeConfigurationLive:], which detaches outputs on the Fig sync queue.
+        // If AVFoundation's own capturesession.notifications queue is mid-detach
+        // on the same session, releasing it synchronously here makes the two
+        // detaches race and __assert_rtn aborts (SESRACE925). Hand the evicted
+        // sessions to a background queue so their final release lands after any
+        // in-flight teardown notification has drained, never on this path.
+        if !evicted.isEmpty {
+            // Release after the current runloop/notification cycle so the Fig
+            // detach the teardown commit just queued has drained; releasing on
+            // the same tick lets dealloc's _makeConfigurationLive race it.
+            Self.retirementDrainQueue.asyncAfter(deadline: .now() + 0.25) { _ = evicted }
         }
         return replacement
     }
+
+    /// Serialized queue that owns the final release of retired sessions, keeping
+    /// their dealloc off the lifecycle/notification path (see SESRACE925).
+    private static let retirementDrainQueue = DispatchQueue(
+        label: "com.taption.shotguide.session-retirement-drain"
+    )
 
     private static func makeSession(multiCam: Bool) -> AVCaptureSession {
         let session: AVCaptureSession = multiCam ? AVCaptureMultiCamSession() : AVCaptureSession()
