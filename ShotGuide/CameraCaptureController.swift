@@ -1008,7 +1008,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private lazy var captureService = CameraCaptureService(
-        previewOrientationDriver: sensorDriver
+        previewOrientationDriver: sensorDriver,
+        portraitLockedPreviewCanvas: UIDevice.current.userInterfaceIdiom == .phone
     )
     private let multiCamService = MultiCamCaptureService()
     private let dualAspectLensService = DualAspectLensCaptureService()
