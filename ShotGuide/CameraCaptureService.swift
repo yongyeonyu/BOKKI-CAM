@@ -2422,7 +2422,8 @@ actor CameraCaptureService {
                 configureAudioWaveformDelegate()
             }
             do {
-                let url = try await recorder.finish()
+                let rawURL = try await recorder.finish()
+                let url = await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio)
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
                     expectsAudio: settings.includeAudio
@@ -2464,7 +2465,8 @@ actor CameraCaptureService {
             recordingMetadataSnapshot = nil
             defer { restoreIdlePreviewConfiguration(for: settings) }
             do {
-                let url = try await recorder.finish()
+                let rawURL = try await recorder.finish()
+                let url = await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio)
                 var metadata = try await Self.validateRecordingTrackReadback(at: url, expectsAudio: true)
                 metadata["enhancedMicrophone"] = "realtime_voice_priority"
                 metadata["audioRouteCount"] = String(enhancedAudioDelegates.count)
@@ -2498,6 +2500,10 @@ actor CameraCaptureService {
             restoreIdlePreviewConfiguration(for: settings)
             do {
                 let summary = try await recorder.finish()
+                let croppedURL = await Self.applyVideoAspectCropIfNeeded(
+                    at: summary.outputURL,
+                    aspect: settings.aspectRatio
+                )
                 var metadata = summary.metadata
                 metadata.merge(deviceReadback) { _, latest in latest }
                 metadata["hdrEnabled"] = String(settings.hdrEnabled)
@@ -2506,14 +2512,14 @@ actor CameraCaptureService {
                 CameraDiagnostics.shared.record("timelapse_recording_finished", fields: metadata)
                 var result = CaptureResult(
                     kind: .video,
-                    fileURL: summary.outputURL,
+                    fileURL: croppedURL,
                     mode: .timeLapse,
                     capturedAt: metadataSnapshot?.capturedAt ?? Date(),
                     metadata: metadata
                 )
                 if shouldSave {
                     result.savedToPhotos = try await saveVideoToLibrary(
-                        summary.outputURL,
+                        croppedURL,
                         metadataSnapshot: metadataSnapshot
                     )
                 }
@@ -2591,6 +2597,25 @@ actor CameraCaptureService {
             }
         }
         do {
+            if let url = result.fileURL {
+                let cropped = await Self.applyVideoAspectCropIfNeeded(
+                    at: url,
+                    aspect: stoppedSettings.aspectRatio
+                )
+                if cropped != url {
+                    result = CaptureResult(
+                        kind: result.kind,
+                        data: result.data,
+                        fileURL: cropped,
+                        pairedVideoURL: result.pairedVideoURL,
+                        mode: result.mode,
+                        capturedAt: result.capturedAt,
+                        metadata: result.metadata,
+                        photoPayload: result.photoPayload,
+                        savedToPhotos: result.savedToPhotos
+                    )
+                }
+            }
             if result.mode == .slowMotion, !deferPostProcessing {
                 result = try await retimedVideoResult(result)
             }
@@ -2610,6 +2635,114 @@ actor CameraCaptureService {
             throw error
         }
     }
+    /// VIDASPCROP925: the video presets record 16:9 (the sensor's video raster),
+    /// so a 4:3 / 1:1 selection is a centre crop of the finished file. movieOutput
+    /// has no per-frame crop, so every recorder's output is cropped uniformly here
+    /// after the writer closes — a single re-export pass keyed off the selected
+    /// aspect. 16:9 (and any ratio that already matches the source) is a no-op.
+    private static func aspectCropRatio(for aspect: CameraAspectRatio) -> CGFloat? {
+        switch aspect {
+        case .fourByThree: return 4.0 / 3.0
+        case .oneByOne: return 1.0
+        case .sixteenByNine, .nineBySixteen: return nil // native/ default — no crop
+        }
+    }
+
+    private static func applyVideoAspectCropIfNeeded(
+        at url: URL,
+        aspect: CameraAspectRatio
+    ) async -> URL {
+        guard let targetLandscapeRatio = aspectCropRatio(for: aspect) else { return url }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return url }
+        guard let naturalSize = try? await track.load(.naturalSize),
+              let preferredTransform = try? await track.load(.preferredTransform),
+              naturalSize.width > 0, naturalSize.height > 0 else { return url }
+
+        // Displayed size after the track's transform (portrait vs landscape).
+        let displayed = naturalSize.applying(preferredTransform)
+        let displayW = abs(displayed.width)
+        let displayH = abs(displayed.height)
+        guard displayW > 0, displayH > 0 else { return url }
+        let isPortrait = displayH > displayW
+        // Orient the target ratio to the footage: a portrait take crops to the
+        // reciprocal so 4:3 stays 3:4 tall, 1:1 stays square.
+        let targetRatio = isPortrait ? 1.0 / targetLandscapeRatio : targetLandscapeRatio
+
+        let sourceRatio = displayW / displayH
+        // Already at (or wider-than-needed matching) the target — skip re-encode.
+        if abs(sourceRatio - targetRatio) < 0.01 { return url }
+
+        let cropSize: CGSize
+        if sourceRatio > targetRatio {
+            cropSize = CGSize(width: (displayH * targetRatio).rounded(), height: displayH.rounded())
+        } else {
+            cropSize = CGSize(width: displayW.rounded(), height: (displayW / targetRatio).rounded())
+        }
+        // AVVideoComposition renderSize must be even for the encoders.
+        func evenDown(_ v: CGFloat) -> CGFloat {
+            let n = Int(v.rounded(.down))
+            return CGFloat(max(2, n - (n % 2)))
+        }
+        let renderSize = CGSize(width: evenDown(cropSize.width), height: evenDown(cropSize.height))
+
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = renderSize
+        let frameRate = (try? await track.load(.nominalFrameRate)) ?? 30
+        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, frameRate.rounded())))
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        let duration = (try? await asset.load(.duration)) ?? .positiveInfinity
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        // Keep the track's own orientation transform, then translate so the
+        // centred crop window sits at the origin of the smaller render frame.
+        let tx = -((displayW - renderSize.width) / 2)
+        let ty = -((displayH - renderSize.height) / 2)
+        let transform = preferredTransform.concatenating(
+            CGAffineTransform(translationX: tx, y: ty)
+        )
+        layer.setTransform(transform, at: .zero)
+        instruction.layerInstructions = [layer]
+        composition.instructions = [instruction]
+
+        let outURL = url.deletingLastPathComponent()
+            .appendingPathComponent("cropped-\(aspect.rawValue.replacingOccurrences(of: ":", with: "x"))-\(url.lastPathComponent)")
+        try? FileManager.default.removeItem(at: outURL)
+        guard let export = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else { return url }
+        export.videoComposition = composition
+        export.outputURL = outURL
+        export.outputFileType = .mov
+
+        await export.export()
+        guard export.status == .completed,
+              FileManager.default.fileExists(atPath: outURL.path) else {
+            CameraDiagnostics.shared.record("video_aspect_crop_failed", fields: [
+                "aspect": aspect.rawValue,
+                "status": String(export.status.rawValue),
+                "error": export.error?.localizedDescription ?? "none"
+            ])
+            try? FileManager.default.removeItem(at: outURL)
+            return url
+        }
+        // Replace the original with the cropped file, keeping the original name.
+        try? FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.moveItem(at: outURL, to: url)
+        } catch {
+            return outURL
+        }
+        CameraDiagnostics.shared.record("video_aspect_crop_applied", fields: [
+            "aspect": aspect.rawValue,
+            "render_w": String(Int(renderSize.width)),
+            "render_h": String(Int(renderSize.height))
+        ])
+        return url
+    }
+
 
     private static func removeFailedRecording(at url: URL, stage: String) {
         let existed = FileManager.default.fileExists(atPath: url.path)
