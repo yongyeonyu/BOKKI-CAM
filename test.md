@@ -780,3 +780,11 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 검증: xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO (CameraFeatureModelsTests의 testDetailedDiagnosticsSamplingAndColorAttachments, testCameraDiagnosticsWritesJSONLAndBuildsExportPackage, testCameraDiagnosticsRedactsPathsFilenamesAndCaptureDeviceIdentifiers만 선택). 최종3/3 통과. git diff --check 통과.
 - 명령 전문/필드 설명: build/validation/CAMLOG937A/README.md; 최종 결과: build/validation/CAMLOG937A/final-tests.log.
 - 제한: 실기기 성능/색감/수평 고정/iCloud 실제 전달은 미검증. 절대 방위는 측정하지 않으며 기기 좌표 운동만 기록. 이번 로그 수정의 TestFlight 업로드는 수행하지 않음.
+
+## TF90937A01 — 상세 진단 TestFlight 업로드 (2026-09-25)
+- main source commit34d03d6 push 성공. 버전90937(8개 설정) 아카이브 readback com.taption.shotguide/1.0.0/90937 확인.
+- 명령: xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/TF90923A01/DerivedData -archivePath /private/tmp/TF90937A01/ShotGuide90937.xcarchive -allowProvisioningUpdates archive. ARCHIVE SUCCEEDED.
+- xcodebuild -exportArchive -archivePath /private/tmp/TF90937A01/ShotGuide90937.xcarchive -exportOptionsPlist ci/ExportOptions-AppStore.plist -exportPath /private/tmp/TF90937A01/export -allowProvisioningUpdates (기존 ASC API 인증): Uploaded ShotGuide / EXPORT SUCCEEDED.
+- ASC asc_release.py read/attach: build9cef353b-f398-4a26-b2aa-a34730bb5f5a VALID, ShotGuide Internal attach204, 그룹110개 빌드에90937 포함, 테스터1명 INSTALLED. buildBetaDetail internalBuildState=IN_BETA_TESTING 확인.
+- 근거: build/validation/TF90937A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}.
+- 제한: Chrome ASC 로그인 authResult=FAILED이므로 실제 테스터 화면 노출은 미확인. API의 INSTALLED는90937 설치 확인이 아님. 실기기 로그/성능 검증 대기.
