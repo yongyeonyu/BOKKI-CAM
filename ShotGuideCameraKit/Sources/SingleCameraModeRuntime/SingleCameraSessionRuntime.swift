@@ -26,6 +26,10 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         state.withLock { $0.retired.count }
     }
 
+    public var processLifetimeQuarantineCount: Int {
+        Self.processLifetimeQuarantine.withLock { $0.count }
+    }
+
     @discardableResult
     public func replaceSessionIfNeeded(multiCam: Bool) -> Bool {
         lifecycleLock.withLock { _ in
@@ -65,21 +69,22 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             state.retired.removeFirst(overflow)
             return removed
         }
-        // A stripped session's dealloc still runs -[AVCaptureSession
-        // _makeConfigurationLive:], which detaches outputs on the Fig sync queue.
-        // If AVFoundation's own capturesession.notifications queue is mid-detach
-        // on the same session, releasing it synchronously here makes the two
-        // detaches race and __assert_rtn aborts (SESRACE925). Hand the evicted
-        // sessions to a background queue so their final release lands after any
-        // in-flight teardown notification has drained, never on this path.
+        // iOS 27.2 can assert inside AVCaptureOutput.detachFromFigCaptureSession
+        // when a stripped session is deallocated even after a delayed release.
+        // Keep evicted sessions alive for this process on iOS 27 so AVFoundation
+        // never performs that second detach while capture continues. Their
+        // inputs, outputs, controls, and connections were removed by teardown.
         if !evicted.isEmpty {
-            // Release after the current runloop/notification cycle so the Fig
-            // detach the teardown commit just queued has drained; releasing on
-            // the same tick lets dealloc's _makeConfigurationLive race it.
-            Self.retirementDrainQueue.asyncAfter(deadline: .now() + 0.25) { _ = evicted }
+            if #available(iOS 27, *) {
+                Self.processLifetimeQuarantine.withLock { $0.append(contentsOf: evicted) }
+            } else {
+                Self.retirementDrainQueue.asyncAfter(deadline: .now() + 0.25) { _ = evicted }
+            }
         }
         return replacement
     }
+
+    private static let processLifetimeQuarantine = OSAllocatedUnfairLock(initialState: [AVCaptureSession]())
 
     /// Serialized queue that owns the final release of retired sessions, keeping
     /// their dealloc off the lifecycle/notification path (see SESRACE925).

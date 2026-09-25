@@ -821,7 +821,8 @@ actor CameraCaptureService {
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         let replacement = sessionRuntime.recreateSessionPreservingFamily()
         CameraDiagnostics.shared.record("single_session_recreated_after_reset", fields: [
-            "family": replacement is AVCaptureMultiCamSession ? "multi" : "single"
+            "family": replacement is AVCaptureMultiCamSession ? "multi" : "single",
+            "retired_quarantine_count": String(sessionRuntime.processLifetimeQuarantineCount)
         ])
 
         currentVideoInput = nil
@@ -1152,10 +1153,9 @@ actor CameraCaptureService {
                 videoFormatSelection: formatSelection
             )
         }
-        // On the iPhone 18 Pro Max the 4224×2240/120 graph starts normally,
-        // but adding the full-resolution Horizon Lock frame output produces
-        // AVErrorSessionHardwareCostOverage (-11872). Reject that combination
-        // before mutating the live graph so Video remains recordable at 120 fps.
+        // The iPhone 18 Pro Max has failed when Horizon Lock adds a video-data
+        // output to 4224×2240/120 (-11872) and 4032×3024/30 (-11800 with
+        // underlying -10868). Keep those observed formats out of the live graph.
         if Self.exceedsObservedHorizonLockHardwareBudget(
             width: Int(dimensions.width),
             height: Int(dimensions.height),
@@ -1164,7 +1164,7 @@ actor CameraCaptureService {
             return HorizonLockSupportResolution(
                 support: .unsupported(
                     mode,
-                    reason: "Horizon Lock at 4K above 60 fps exceeds this camera's capture budget. Select 60 fps or turn Horizon Lock off."
+                    reason: "Horizon Lock is unavailable at this video format. Select a lower resolution or turn Horizon Lock off."
                 ),
                 videoFormatSelection: formatSelection
             )
@@ -1196,7 +1196,9 @@ actor CameraCaptureService {
         height: Int,
         frameRate: Double
     ) -> Bool {
-        frameRate > 60.01 && Double(width) * Double(height) >= 3_840.0 * 2_160.0
+        let pixels = Double(width) * Double(height)
+        return (frameRate > 60.01 && pixels >= 3_840.0 * 2_160.0)
+            || pixels >= 4_032.0 * 3_024.0
     }
 
     /// Main normally changes `ShotGuideCaptureSettings` and calls

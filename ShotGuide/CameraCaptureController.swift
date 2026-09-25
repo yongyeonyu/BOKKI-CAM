@@ -6143,8 +6143,10 @@ final class CameraCaptureController: ObservableObject {
         preparingCaptureGraph = nil
         hasCompletedInitialCameraCheck = true
         runtimeRecoveryAttempts = 0
+        let completedGraphRecovery = isGraphRecoveryInProgress
         isGraphRecoveryInProgress = false
         isModeTransitioning = false
+        if completedGraphRecovery { isBusy = false }
         accessState = .ready
         lastError = nil
         levelMonitor.start()
@@ -6154,6 +6156,7 @@ final class CameraCaptureController: ObservableObject {
             "generation": String(generation),
             "mode": expectedMode.rawValue,
             "current_mode": settings.mode.rawValue,
+            "busy": String(isBusy),
             "selected_lut": selectedLUTIdentifier,
             "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings)),
             "microphone_readiness": microphoneReadiness.readbackValue

@@ -74,6 +74,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
             width: 1_920, height: 1_080, frameRate: 120
         ))
+        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 4_032, height: 3_024, frameRate: 30
+        ))
+        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 3_840, height: 2_160, frameRate: 30
+        ))
     }
 
     func testVIDREC925AHorizonGraphErrorsRecoverToVideo() {
