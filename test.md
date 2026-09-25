@@ -823,3 +823,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 -ASC build31a2fe52-bfba-41e1-b8c7-ae5b32182df2 VALID, Internal attach204, 그룹112개 빌드에90939 포함, betaDetail IN_BETA_TESTING. 그룹테스터1명 INSTALLED(90939 설치 확인은 아님).
 -근거: build/validation/TF90939A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}; 명령/설명 build/validation/HZAUD939A1/README.md.
 -실제 테스터 화면 노출은 ASC로그인 authResult=FAILED로 미확인. 실기기 오디오/수평고정 동작 검증 대기.
+
+## WBCR940A01 —90939 진단 WB 변환 크래시 /90940
+-사용자 incident5A85C80C-F4FE-4114-B291-42D8B0189BC4,20:42:48 KST. dSYM UUID616C0E6C-75FF-37F2-B768-8F0E2010DDD2 일치.
+-xcrun atos -arch arm64 -o /private/tmp/TF90939A01/ShotGuide90939.xcarchive/dSYMs/ShotGuide.app.dSYM/Contents/Resources/DWARF/ShotGuide -l 0x100714000 0x100bf0e50 0x1008efc2c 0x100721570: CameraDiagnostics.deviceFields(_:), CameraDiagnostics.swift487; CameraPreviewView.scheduleReadbacks closure. 온도/틴트 변환의 ObjC 예외가 SIGABRT 유발. 실제 당시 gain 값/exception reason은 크래시 자료에 없음.
+-수정: 진단에서 temperatureAndTintValues API 호출 완전 제거. raw RGB gain/최대gain/유효성 기록만 유지, Kelvin/tint는not_computed. 비영상장치는 video 속성 읽기 전 반환.
+-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testWhiteBalanceDiagnosticsPreserveInvalidGainsWithoutConversion -only-testing:ShotGuideTests/CameraFeatureModelsTests/testDetailedDiagnosticsSamplingAndColorAttachments -only-testing:ShotGuideTests/CameraFeatureModelsTests/testCameraDiagnosticsWritesJSONLAndBuildsExportPackage test:3/3 통과.0/음수/NaN/무한대/범위밖 gain export 검증.
+-근거 build/validation/WBCR940A01/{symbolication.txt,tests.log}. 이번 크래시는 진단 코드 원인으로 확인;90939 오디오 변경의 성공 여부는 크래시 로그로 판단 불가. 실기기 재검증 필요.

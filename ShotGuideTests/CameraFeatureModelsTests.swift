@@ -3772,6 +3772,32 @@ final class CameraFeatureModelsTests: XCTestCase {
         wait(for: [publication], timeout: 0.1)
     }
 
+    func testWhiteBalanceDiagnosticsPreserveInvalidGainsWithoutConversion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let diagnostics = CameraDiagnostics(baseDirectoryURL: root)
+        for value: Float in [0, -1, .nan, .infinity, 9] {
+            let fields = CameraDiagnostics.whiteBalanceDiagnosticFields(
+                .init(redGain: value, greenGain: 1, blueGain: 1), maximumGain: 8)
+            XCTAssertEqual(fields["sensor_wb_gains_valid"], "false")
+            XCTAssertEqual(fields["sensor_wb_kelvin"], "not_computed")
+            XCTAssertEqual(fields["sensor_wb_gains_rgb"], "\(value),1.0,1.0")
+            diagnostics.record("invalid_wb_test", fields: fields)
+        }
+        let valid = CameraDiagnostics.whiteBalanceDiagnosticFields(
+            .init(redGain: 1, greenGain: 2, blueGain: 8), maximumGain: 8)
+        XCTAssertEqual(valid["sensor_wb_gains_valid"], "true")
+        XCTAssertEqual(valid["sensor_wb_tint"], "not_computed")
+        let unavailable = CameraDiagnostics.whiteBalanceDiagnosticFields(
+            .init(redGain: 1, greenGain: 1, blueGain: 1), maximumGain: 0)
+        XCTAssertEqual(unavailable["sensor_wb_gains_valid"], "false")
+        let data = try String(contentsOf: diagnostics.makePackage(), encoding: .utf8)
+        let entries = try data.split(separator: "\n").map {
+            try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0.utf8))
+        }
+        XCTAssertEqual(entries.filter { $0.event == "invalid_wb_test" }.count, 5)
+    }
+
     func testDetailedDiagnosticsSamplingAndColorAttachments() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

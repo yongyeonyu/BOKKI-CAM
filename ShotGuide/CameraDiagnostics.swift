@@ -481,11 +481,16 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     static func deviceFields(_ device: AVCaptureDevice) -> [String: String] {
+        guard device.hasMediaType(.video) else {
+            return ["sensor_type": device.deviceType.rawValue, "sensor_readback": "not_video"]
+        }
         let format = device.activeFormat
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
         let gains = device.deviceWhiteBalanceGains
-        let temperature = device.temperatureAndTintValues(for: gains)
-        return [
+        // Diagnostics must not call AVFoundation conversion APIs: a device
+        // transitioning between capture graphs can expose invalid WB gains and
+        // temperatureAndTintValues raises an Objective-C exception (90939).
+        var fields = [
             "sensor_type": device.deviceType.rawValue,
             "sensor_position": String(device.position.rawValue),
             "sensor_virtual": String(device.isVirtualDevice),
@@ -505,11 +510,28 @@ final class CameraDiagnostics: @unchecked Sendable {
             "sensor_exposure_adjusting": String(device.isAdjustingExposure),
             "sensor_wb_mode": String(device.whiteBalanceMode.rawValue),
             "sensor_wb_adjusting": String(device.isAdjustingWhiteBalance),
-            "sensor_wb_gains_rgb": "\(gains.redGain),\(gains.greenGain),\(gains.blueGain)",
-            "sensor_wb_kelvin": String(temperature.temperature),
-            "sensor_wb_tint": String(temperature.tint),
+            "sensor_connected": String(device.isConnected),
             "sensor_focus_position": String(device.lensPosition),
             "sensor_fov_degrees": String(format.videoFieldOfView)
+        ]
+        fields.merge(whiteBalanceDiagnosticFields(gains, maximumGain: device.maxWhiteBalanceGain)) { _, new in new }
+        return fields
+    }
+
+    static func whiteBalanceDiagnosticFields(
+        _ gains: AVCaptureDevice.WhiteBalanceGains, maximumGain: Float
+    ) -> [String: String] {
+        let valid = maximumGain.isFinite && maximumGain >= 1
+            && [gains.redGain, gains.greenGain, gains.blueGain].allSatisfy {
+                $0.isFinite && $0 >= 1 && $0 <= maximumGain
+            }
+        return [
+            "sensor_wb_gains_rgb": "\(gains.redGain),\(gains.greenGain),\(gains.blueGain)",
+            "sensor_wb_max_gain": String(maximumGain),
+            "sensor_wb_gains_valid": String(valid),
+            "sensor_wb_kelvin": "not_computed",
+            "sensor_wb_tint": "not_computed",
+            "sensor_wb_conversion": "disabled_diagnostic_exception_risk"
         ]
     }
 
