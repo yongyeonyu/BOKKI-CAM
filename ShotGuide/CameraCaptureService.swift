@@ -215,6 +215,7 @@ actor CameraCaptureService {
     private var preparedAudioInput: AVCaptureDeviceInput?
     private var microphoneReadinessReport = MicrophoneReadinessReport.unavailable
     private var currentSettings = ShotGuideCaptureSettings.default
+    private var ownsHorizonAudioSession = false
     private var lastConfiguredSettings: ShotGuideCaptureSettings?
     private var capability = CaptureCapability.unavailable
     private var lifecycle: CaptureLifecycle = .idle
@@ -794,6 +795,7 @@ actor CameraCaptureService {
     func stop() {
         zoomOperationGeneration &+= 1
         sessionRuntime.stopRunning()
+        releaseHorizonAudioSession()
         horizonLockProcessor?.stop()
     }
 
@@ -819,6 +821,7 @@ actor CameraCaptureService {
             completeMovieStart(.failure(CaptureError.cancelled))
         }
         sessionRuntime.stopRunning()
+        releaseHorizonAudioSession()
         CoreMotionHorizonLockSource.cancelPrefetch()
         timeLapseRecorder?.cancel()
         timeLapseRecorder = nil
@@ -1267,6 +1270,66 @@ actor CameraCaptureService {
         )
     }
 
+    nonisolated static func horizonPipelineReady(
+        renderedFrames: Int, audioRequired: Bool, inputChannels: Int,
+        sampleRate: Double, recordingAudioMode: Bool
+    ) -> Bool {
+        renderedFrames >= 3 && (!audioRequired
+            || (inputChannels > 0 && sampleRate.isFinite && sampleRate > 0 && recordingAudioMode))
+    }
+
+    private func configureHorizonAudioSession(for settings: ShotGuideCaptureSettings) throws {
+        let required = settings.mode == .video && settings.horizonLockMode.isEnabled
+            && settings.includeAudio
+            && CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized
+        guard required else {
+            releaseHorizonAudioSession()
+            return
+        }
+        // The data-output graph has no movie output to maintain AVFoundation's
+        // automatic recording mode. One owner configures/activates shared audio.
+        session.usesApplicationAudioSession = true
+        session.automaticallyConfiguresApplicationAudioSession = false
+        let audio = AVAudioSession.sharedInstance()
+        if ownsHorizonAudioSession, audio.category == .playAndRecord,
+           audio.mode == .videoRecording, audio.inputNumberOfChannels > 0 { return }
+        do {
+            try audio.setCategory(.playAndRecord, mode: .videoRecording,
+                                  options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try audio.setActive(true)
+            ownsHorizonAudioSession = true
+            CameraDiagnostics.shared.record("horizon_audio_session_activated", fields: [
+                "category": audio.category.rawValue,
+                "mode": audio.mode.rawValue,
+                "input_channels": String(audio.inputNumberOfChannels),
+                "sample_rate": String(audio.sampleRate),
+                "automatic_capture_audio": String(session.automaticallyConfiguresApplicationAudioSession)
+            ])
+        } catch {
+            // setCategory can succeed before activation fails; return ownership
+            // to capture even on this partial setup path.
+            try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            session.automaticallyConfiguresApplicationAudioSession = true
+            ownsHorizonAudioSession = false
+            CameraDiagnostics.shared.record(error: error, event: "horizon_audio_session_activation_failed")
+            throw error
+        }
+    }
+
+    private func releaseHorizonAudioSession() {
+        guard ownsHorizonAudioSession else { return }
+        defer {
+            ownsHorizonAudioSession = false
+            session.automaticallyConfiguresApplicationAudioSession = true
+        }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            CameraDiagnostics.shared.record("horizon_audio_session_released")
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "horizon_audio_session_release_failed")
+        }
+    }
+
     private func waitForHorizonLockReadiness() async throws {
         guard currentSettings.mode == .video, currentSettings.horizonLockMode.isEnabled,
               let processor = horizonLockProcessor else { return }
@@ -1277,10 +1340,23 @@ actor CameraCaptureService {
             }
             switch processor.readiness {
             case .ready:
-                CameraDiagnostics.shared.record("horizon_lock_motion_ready", fields: [
-                    "mode": currentSettings.horizonLockMode.rawValue
-                ])
-                return
+                let audio = AVAudioSession.sharedInstance()
+                if Self.horizonPipelineReady(
+                    renderedFrames: processor.renderedFrameCount,
+                    audioRequired: currentSettings.includeAudio && currentAudioInput != nil,
+                    inputChannels: audio.inputNumberOfChannels,
+                    sampleRate: audio.sampleRate,
+                    recordingAudioMode: audio.mode == .videoRecording
+                ) {
+                    CameraDiagnostics.shared.record("horizon_lock_pipeline_ready", fields: [
+                        "mode": currentSettings.horizonLockMode.rawValue,
+                        "rendered_frames": String(processor.renderedFrameCount),
+                        "audio_channels": String(audio.inputNumberOfChannels),
+                        "audio_sample_rate": String(audio.sampleRate),
+                        "audio_owned": String(ownsHorizonAudioSession)
+                    ])
+                    return
+                }
             case .failed: throw HorizonLockProcessingError.motionStartFailed
             case .unavailable: throw HorizonLockProcessingError.motionUnavailable
             case .stopped: throw CaptureError.cancelled
@@ -1288,7 +1364,14 @@ actor CameraCaptureService {
             }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw HorizonLockProcessingError.motionNotReady
+        let audio = AVAudioSession.sharedInstance()
+        CameraDiagnostics.shared.record("horizon_lock_pipeline_not_ready", fields: [
+            "motion": String(describing: processor.readiness),
+            "rendered_frames": String(processor.renderedFrameCount),
+            "audio_channels": String(audio.inputNumberOfChannels),
+            "audio_mode": audio.mode.rawValue
+        ])
+        throw CaptureError.captureFailed("Horizon Lock video/audio pipeline did not become ready.")
     }
 
     func setHorizonLockTransformObserver(
@@ -3681,6 +3764,7 @@ actor CameraCaptureService {
         guard horizonSupport.isSupported else {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
+        try configureHorizonAudioSession(for: settings)
         let graph = CaptureGraphDescriptor.forSettings(settings)
         let enhanced = settings.mode == .video && settings.enhancedMicrophoneEnabled
         let horizon = settings.mode == .video && settings.horizonLockMode.isEnabled

@@ -205,6 +205,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// frame processed so the translation stabilizer can shift it.
     private var pipelineActive: Bool { mode != .off || translationEnabled }
 
+    private var renderedFramesSinceStart = 0
+    var renderedFrameCount: Int { lock.withLock { renderedFramesSinceStart } }
+
     var isRunning: Bool {
         lock.withLock { started }
     }
@@ -334,6 +337,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             propagatedAttachments = nil
             propagatedAttachmentsSignature = nil
             pipeline = PipelineWindow()
+            renderedFramesSinceStart = 0
             pipelineWindowStart = nil
             started = true
         }
@@ -646,6 +650,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             let previous = lastTransform?.rotationDegrees
             lastTransform = transform
             pipeline.rendered += 1
+            renderedFramesSinceStart += 1
             return previous
         }
         recordProcessingMetrics(

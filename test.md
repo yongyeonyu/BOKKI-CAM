@@ -802,3 +802,17 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - ASC build296609ef-d7ed-4caf-89c7-ad66ead6204a VALID, Internal attach204, 그룹111개에90938 포함; betaDetail IN_BETA_TESTING. 테스터1명 INSTALLED는 그룹 상태이며90938 실제 설치를 의미하지 않음.
 - 실행 명령/분석: build/validation/HZROT938A1/README.md; 배포 근거 build/validation/TF90938A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}.
 - 실제 테스터 화면은 ASC authResult=FAILED 로그인 상태로 미확인. 실기기 재현/성능/저장 영상 검증 대기.
+
+## LOG938CHK1 — 90938 실기기 로그 분석
+-입력 ShotGuideLogs-20260925-202404.jsonl, Python JSONL fields.build_number=90938 필터314개. 증거 build/validation/LOG938CHK1/90938-events.json.
+-preview view angle0, native requested/actual90, renderer residual0 관측. 회전 코드 이중적용은 해당 readback에서 관측되지 않음; 시각적 정상은 별도.
+-Horizon activation2회 모두 motion_ready 뒤 runtime_error-11800/underlying-10868(seq126/244), 일반Video복구(seq127/245), horizon frame_metrics0.90938 수평고정 해결 실패 확인.
+-오류 전 오디오 입력1→0채널, VideoRecording→Default 전환(seq120–124,234–243); 일반Video복구 후 입력1/VideoRecording 회복. 이전 stop/deferred/중복request 수정만으로 미해결. 정확한 오디오 내부 실패 원인은 미확정.
+
+## HZAUD939A1 — Horizon 오디오 수동관리 및 준비검증 /90939
+-90938 로그314개에서 Horizon2회 activation 뒤 오디오1→0채널, VideoRecording→Default, runtime-10868 반복. 자동 설정과 movie output 제거 간 내부 원인은 아직 실기기 입증 필요.
+-수정: Horizon+audio 권한이 있는 경로만 capture auto audio=false, AVAudioSession playAndRecord/videoRecording 활성화. stop/reset/normal모드 복귀 시 deactivate 및 auto관리 반환, activation 실패 정리. 기본 샘플레이트/채널 수는 강제하지 않음.
+-준비완료는 motion.ready뿐 아니라 성공 보정프레임>=3, 요청된 audio 입력채널>0/유효sampleRate/videoRecording 확인 후 보고. 실패 시 상태 로그 및 pipeline timeout.
+-API 계약 근거: https://developer.apple.com/documentation/avfoundation/avcapturesession/automaticallyconfiguresapplicationaudiosession (false일 때 앱이 오디오설정 책임).
+-명령: xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonReadyRequiresRenderedFramesAndLiveRecordingAudio -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonGraphChangesRequireStoppedSession -only-testing:ShotGuideTests/CameraFeatureModelsTests/testPortraitCanvasPreviewStaysFixedWhileCaptureTurns test.3/3 통과, 실제 오디오IO/수평 보정은 미검증.
+-증거 build/validation/HZAUD939A1/tests.log. 이후 중복activation/실패해제 정리 및90939버전의 컴파일은 Release archive에서 검증.

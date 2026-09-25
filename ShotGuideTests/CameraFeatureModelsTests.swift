@@ -78,6 +78,21 @@ final class CameraFeatureModelsTests: XCTestCase {
         }
     }
 
+    func testHorizonReadyRequiresRenderedFramesAndLiveRecordingAudio() {
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 0,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: true))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 0, sampleRate: 48000, recordingAudioMode: false))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: .nan, recordingAudioMode: true))
+        XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: true))
+        XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: false, inputChannels: 0, sampleRate: 0, recordingAudioMode: false))
+    }
+
     func testHorizonGraphChangesRequireStoppedSession() {
         var video = ShotGuideCaptureSettings.default
         video.mode = .video
