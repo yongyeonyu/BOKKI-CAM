@@ -1080,7 +1080,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
-    private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
         let decision = SingleCameraPreviewRoutePolicy.resolve(
             mode: camera.settings.mode,
             hasPreviewLUT: camera.activePreviewLUT != nil,
