@@ -331,9 +331,26 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
     let supportsMultiCam: Bool
     let supportsCinematicVideo: Bool
     let supportsSpatialVideo: Bool
+    var supportedColorSpaceRawValues: [Int] = [AVCaptureColorSpace.sRGB.rawValue]
+
+    func supportsStandardVideoColor(hdrEnabled: Bool) -> Bool {
+        CameraCaptureColorSpacePolicy.preferred(
+            supported: supportedColorSpaceRawValues.compactMap(AVCaptureColorSpace.init(rawValue:)),
+            hdrEnabled: hdrEnabled && supportsHDR
+        ) != nil
+    }
 
     var dimensions: CGSize {
         CGSize(width: width, height: height)
+    }
+}
+
+enum CameraCaptureColorSpacePolicy {
+    static func preferred(supported: [AVCaptureColorSpace], hdrEnabled: Bool) -> AVCaptureColorSpace? {
+        let preference: [AVCaptureColorSpace] = hdrEnabled
+            ? [.HLG_BT2020, .P3_D65, .sRGB]
+            : [.P3_D65, .sRGB]
+        return preference.first(where: supported.contains)
     }
 }
 

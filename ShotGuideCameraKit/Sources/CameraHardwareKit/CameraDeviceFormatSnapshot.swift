@@ -43,6 +43,7 @@ public struct CameraDeviceFormatFacts: Equatable, Sendable {
     public let minimumCinematicZoomFactor: Double
     public let maximumCinematicZoomFactor: Double
     public let cinematicFrameRateRange: CameraDeviceFrameRateRange?
+    public let supportedColorSpaceRawValues: [Int]
 
     init(
         deviceOrder: Int,
@@ -62,7 +63,8 @@ public struct CameraDeviceFormatFacts: Equatable, Sendable {
         defaultSimulatedAperture: Float,
         minimumCinematicZoomFactor: Double,
         maximumCinematicZoomFactor: Double,
-        cinematicFrameRateRange: CameraDeviceFrameRateRange?
+        cinematicFrameRateRange: CameraDeviceFrameRateRange?,
+        supportedColorSpaceRawValues: [Int] = [0]
     ) {
         self.deviceOrder = deviceOrder
         self.width = width
@@ -82,6 +84,7 @@ public struct CameraDeviceFormatFacts: Equatable, Sendable {
         self.minimumCinematicZoomFactor = minimumCinematicZoomFactor
         self.maximumCinematicZoomFactor = maximumCinematicZoomFactor
         self.cinematicFrameRateRange = cinematicFrameRateRange
+        self.supportedColorSpaceRawValues = supportedColorSpaceRawValues
     }
 }
 
@@ -322,7 +325,8 @@ public extension CameraHardwareDiscovery {
                 defaultSimulatedAperture: defaultSimulatedAperture,
                 minimumCinematicZoomFactor: minimumCinematicZoomFactor,
                 maximumCinematicZoomFactor: maximumCinematicZoomFactor,
-                cinematicFrameRateRange: cinematicFrameRateRange
+                cinematicFrameRateRange: cinematicFrameRateRange,
+                supportedColorSpaceRawValues: format.supportedColorSpaces.map(\.rawValue)
             ))
         }
         return builder.build()

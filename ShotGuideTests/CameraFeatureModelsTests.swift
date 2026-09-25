@@ -4492,6 +4492,38 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     // MARK: - Launch defaults
 
+    func testStandardVideoColorPolicyDoesNotTreatLogAsDisplayColor() {
+        let logOnly: [AVCaptureColorSpace] = [.appleLog, .appleLog2]
+        XCTAssertNil(CameraCaptureColorSpacePolicy.preferred(supported: logOnly, hdrEnabled: false))
+        XCTAssertNil(CameraCaptureColorSpacePolicy.preferred(supported: logOnly, hdrEnabled: true))
+        let mixed: [AVCaptureColorSpace] = [.appleLog2, .HLG_BT2020, .sRGB]
+        XCTAssertEqual(CameraCaptureColorSpacePolicy.preferred(supported: mixed, hdrEnabled: false), .sRGB)
+        XCTAssertEqual(CameraCaptureColorSpacePolicy.preferred(supported: mixed, hdrEnabled: true), .HLG_BT2020)
+    }
+
+    func testInitialVideoFormatExcludesLargerLogOnlyRaster() {
+        var capability = CaptureCapability()
+        capability.lenses = [CameraLens(id: "wide", position: .back, kind: .wide,
+                                       localizedName: "Wide", nativeZoomFactor: 1)]
+        capability.formats = [
+            CameraFormat(id: "log-only", deviceID: "wide", position: .back,
+                         width: 4224, height: 3024, minimumFrameRate: 24,
+                         maximumFrameRate: 60, pixelFormatType: 0, supportsHDR: false,
+                         supportsMultiCam: false, supportsCinematicVideo: false,
+                         supportsSpatialVideo: false,
+                         supportedColorSpaceRawValues: [AVCaptureColorSpace.appleLog2.rawValue]),
+            CameraFormat(id: "sdr", deviceID: "wide", position: .back,
+                         width: 4032, height: 3024, minimumFrameRate: 24,
+                         maximumFrameRate: 30, pixelFormatType: 0, supportsHDR: false,
+                         supportsMultiCam: false, supportsCinematicVideo: false,
+                         supportsSpatialVideo: false)
+        ]
+        let selected = CameraCaptureController.preferredDefaultVideoFormat(in: capability)
+        XCTAssertEqual(selected?.lensID, "wide")
+        XCTAssertEqual(selected?.resolution, CaptureVideoResolution(width: 4032, height: 3024))
+        XCTAssertEqual(selected?.frameRate, 30)
+    }
+
     func testInitialVideoFormatUsesPhysicalOneTimesLensAndHighestResolutionRatePair() {
         var capability = CaptureCapability()
         capability.lenses = [

@@ -2602,7 +2602,7 @@ final class CameraCaptureController: ObservableObject {
         )
         updated.applyModeSelection(selection)
         if resolvedMode == .video, needsInitialVideoDefaults,
-           let selection = Self.preferredDefaultVideoFormat(in: capability) {
+           let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: updated.hdrEnabled) {
             updated.position = .back
             updated.lensID = selection.lensID
             updated.zoomFactor = 1
@@ -5674,7 +5674,7 @@ final class CameraCaptureController: ObservableObject {
                         capability = try await discoverAuthorizedCapabilities()
                         guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     }
-                    if let selection = Self.preferredDefaultVideoFormat(in: capability) {
+                    if let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: settings.hdrEnabled) {
                         settings.position = .back
                         settings.lensID = selection.lensID
                         settings.zoomFactor = 1
@@ -11763,13 +11763,15 @@ final class CameraCaptureController: ObservableObject {
     }
 
     nonisolated static func preferredDefaultVideoFormat(
-        in capability: CaptureCapability
+        in capability: CaptureCapability,
+        hdrEnabled: Bool = false
     ) -> (lensID: String, resolution: CaptureVideoResolution, frameRate: Double)? {
         guard let lens = capability.lenses.first(where: {
             $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
                 && abs($0.nativeZoomFactor - 1) < 0.01
         }), let format = capability.formats.filter({
             $0.deviceID == lens.id && $0.maximumFrameRate.isFinite && $0.maximumFrameRate > 0
+                && $0.supportsStandardVideoColor(hdrEnabled: hdrEnabled)
         }).max(by: {
             let aPixels = Int64($0.width) * Int64($0.height)
             let bPixels = Int64($1.width) * Int64($1.height)
@@ -11789,6 +11791,7 @@ final class CameraCaptureController: ObservableObject {
             .filter { format in
                 format.position.rawValue == position.rawValue
                     && (lensID == nil || format.deviceID == lensID)
+                    && format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled)
             }
             .max { a, b in
                 let aPixels = Int64(a.width) * Int64(a.height)

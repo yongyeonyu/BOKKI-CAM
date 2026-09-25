@@ -470,7 +470,8 @@ actor CameraCaptureService {
                           minimumFrameRate >= 0,
                           maximumFrameRate >= minimumFrameRate,
                           maximumFrameRate > 0 else { continue }
-                    let id = "\(device.uniqueID)-\(format.width)x\(format.height)-\(minimumFrameRate)-\(maximumFrameRate)"
+                    let colorKey = format.supportedColorSpaceRawValues.map(String.init).joined(separator: ",")
+                    let id = "\(device.uniqueID)-\(format.width)x\(format.height)-\(minimumFrameRate)-\(maximumFrameRate)-\(colorKey)"
                     guard formatIDs.insert(id).inserted else { continue }
                     result.formats.append(
                         CameraFormat(
@@ -485,7 +486,8 @@ actor CameraCaptureService {
                             supportsHDR: format.supportsHDR,
                             supportsMultiCam: format.supportsMultiCam,
                             supportsCinematicVideo: format.supportsCinematicVideo,
-                            supportsSpatialVideo: format.supportsSpatialVideo
+                            supportsSpatialVideo: format.supportsSpatialVideo,
+                            supportedColorSpaceRawValues: format.supportedColorSpaceRawValues
                         )
                     )
                 }
@@ -4404,10 +4406,20 @@ actor CameraCaptureService {
             && settings.mode != .portrait
             && device.activeFormat.isVideoHDRSupported
             && device.isVideoHDREnabled
-        let preference: [AVCaptureColorSpace] = wantsHDR
-            ? [.HLG_BT2020, .P3_D65, .sRGB]
-            : [.P3_D65, .sRGB]
-        guard let target = preference.first(where: { supported.contains($0) }) else { return }
+        guard let target = CameraCaptureColorSpacePolicy.preferred(
+            supported: supported, hdrEnabled: wantsHDR
+        ) else {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            CameraDiagnostics.shared.record("camera_color_space_incompatible", fields: [
+                "mode": settings.mode.rawValue,
+                "hdr_requested": String(settings.hdrEnabled),
+                "active_color_space": String(device.activeColorSpace.rawValue),
+                "supported_color_spaces": supported.map { String($0.rawValue) }.joined(separator: ","),
+                "format": "\(dimensions.width)x\(dimensions.height)",
+                "pixel_format": String(CMFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription))
+            ])
+            return
+        }
         if device.activeColorSpace != target {
             device.activeColorSpace = target
         }
@@ -4416,6 +4428,7 @@ actor CameraCaptureService {
             "hdr_requested": String(settings.hdrEnabled),
             "hdr_active": String(wantsHDR),
             "color_space": String(describing: target),
+            "active_color_space": String(device.activeColorSpace.rawValue),
             "supported": supported.map { String(describing: $0) }.joined(separator: ",")
         ])
     }
@@ -4599,7 +4612,7 @@ actor CameraCaptureService {
             throw CaptureError.unsupported(settings.mode.rawValue)
         }
 
-        if settings.mode == .cinematic || settings.mode == .spatialVideo || settings.mode == .slowMotion,
+        if settings.mode == .video || settings.mode == .cinematic || settings.mode == .spatialVideo || settings.mode == .slowMotion,
            preferredFormat == nil {
             throw CaptureError.unsupported(settings.mode.rawValue)
         }
@@ -4669,6 +4682,10 @@ actor CameraCaptureService {
                     "requested_resolution": settings.videoResolution.rawValue,
                     "applied_resolution": appliedResolution.rawValue,
                     "requested_frame_rate": String(settings.frameRate),
+                    "supported_color_spaces": preferredFormat.supportedColorSpaces
+                        .map { String($0.rawValue) }.joined(separator: ","),
+                    "active_color_space_before_configuration": String(device.activeColorSpace.rawValue),
+                    "pixel_format": String(CMFormatDescriptionGetMediaSubType(preferredFormat.formatDescription)),
                     "fallback_reason": appliedResolution == settings.videoResolution
                         || settings.videoResolution.isAutomatic
                         ? "none"
@@ -4876,9 +4893,38 @@ actor CameraCaptureService {
                 enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled
             )
         )
-        guard let selection = VideoFormatSelectionPolicy.select(from: formatFacts, request: request),
+        // Resolution/FPS alone can select a Log-only format. Native preview and
+        // the ordinary movie path do not apply a Log-to-display conversion.
+        let compatibleFacts = formatFacts.filter { facts in
+            guard nativeFormats.indices.contains(facts.deviceOrder) else { return false }
+            return CameraCaptureColorSpacePolicy.preferred(
+                supported: nativeFormats[facts.deviceOrder].supportedColorSpaces,
+                hdrEnabled: settings.hdrEnabled && facts.supportsHDR
+            ) != nil
+        }
+        let selection = VideoFormatSelectionPolicy.select(from: compatibleFacts, request: request)
+            ?? VideoFormatSelectionPolicy.select(from: compatibleFacts, request: VideoFormatSelectionRequest(
+                targetWidth: request.targetWidth,
+                targetHeight: request.targetHeight,
+                requestedFrameRate: request.requestedFrameRate,
+                wantsHDR: request.wantsHDR,
+                requiresMultiCam: request.requiresMultiCam,
+                requiresExactDimensions: false
+            ))
+        guard let selection,
               nativeFormats.indices.contains(selection.deviceOrder) else {
             return NativeVideoFormatSelection(selectedFormat: nil, formatFacts: formatFacts)
+        }
+        if compatibleFacts.count != formatFacts.count {
+            let selectedDimensions = CMVideoFormatDescriptionGetDimensions(
+                nativeFormats[selection.deviceOrder].formatDescription
+            )
+            CameraDiagnostics.shared.record("video_color_compatible_format_selected", fields: [
+                "requested_resolution": settings.videoResolution.rawValue,
+                "selected_resolution": "\(selectedDimensions.width)x\(selectedDimensions.height)",
+                "excluded_format_count": String(formatFacts.count - compatibleFacts.count),
+                "hdr_requested": String(settings.hdrEnabled)
+            ])
         }
         if selection.bestAvailableFrameRate < settings.frameRate - 0.01 {
             // Nothing on this device can reach the requested rate. Record the

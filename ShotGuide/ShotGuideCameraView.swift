@@ -1261,6 +1261,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         return Array(Set(camera.capability.formats.filter {
             $0.position == settings.position && (automaticVideo || $0.deviceID == deviceID)
+                && $0.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled)
                 && (settings.mode != .cinematic || $0.supportsCinematicVideo)
                 && (settings.mode != .spatialVideo || $0.supportsSpatialVideo)
         }.flatMap { format in

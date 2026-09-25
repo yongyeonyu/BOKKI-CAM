@@ -1343,9 +1343,13 @@ struct CameraControlsView: View {
 
     // Unique selectable video resolutions for the top-left chip popover,
     // derived from the active-lens formats, ≥1080 only, largest first.
+    private var standardVideoFormats: [CameraFormat] {
+        capability.formats.filter { $0.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled) }
+    }
+
     private var videoResolutionChoices: [CaptureVideoResolution] {
         let lensID = capability.activeVideoDeviceID
-        let raw = capability.formats
+        let raw = standardVideoFormats
             .filter { lensID == nil || $0.deviceID == lensID }
             .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
             .filter(\.atLeastHD720)
@@ -1355,7 +1359,7 @@ struct CameraControlsView: View {
     // Frame-rate choices for the active lens (video modes), high→low.
     private var videoFrameRateChoices: [Double] {
         let lensID = capability.activeVideoDeviceID
-        let matchingFormats = capability.formats
+        let matchingFormats = standardVideoFormats
             .filter { format in
                 (lensID == nil || format.deviceID == lensID)
                     && (settings.videoResolution.isAutomatic
@@ -1389,7 +1393,7 @@ struct CameraControlsView: View {
                         selected: sameVideoResolution(settings.videoResolution, resolution)
                     ) {
                         settings.videoResolution = resolution
-                        if let highest = capability.formats.filter({
+                        if let highest = standardVideoFormats.filter({
                             (capability.activeVideoDeviceID == nil
                                 || $0.deviceID == capability.activeVideoDeviceID)
                                 && sameVideoResolution(
