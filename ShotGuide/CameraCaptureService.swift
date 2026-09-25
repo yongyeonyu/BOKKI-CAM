@@ -3474,6 +3474,24 @@ actor CameraCaptureService {
             mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         )
+        for (outputIndex, output) in session.outputs.enumerated() {
+            for (connectionIndex, connection) in output.connections.enumerated() {
+                CameraDiagnostics.shared.record("capture_connection_orientation_readback", fields: [
+                    "orientation_epoch": String(orientationEpoch),
+                    "output_index": String(outputIndex),
+                    "output_type": String(describing: type(of: output)),
+                    "connection_index": String(connectionIndex),
+                    "media_types": connection.inputPorts.map { $0.mediaType.rawValue }.joined(separator: ","),
+                    "requested_rotation": String(describing: angle),
+                    "actual_rotation": String(describing: connection.videoRotationAngle),
+                    "mirrored": String(connection.isVideoMirrored),
+                    "enabled": String(connection.isEnabled),
+                    "active": String(connection.isActive),
+                    "stabilization_requested": String(connection.preferredVideoStabilizationMode.rawValue),
+                    "stabilization_actual": String(connection.activeVideoStabilizationMode.rawValue)
+                ])
+            }
+        }
         CameraDiagnostics.shared.record("capture_rotation_applied", fields: [
             "angle": String(describing: angle),
             "output_count": String(session.outputs.count),
@@ -4383,6 +4401,7 @@ actor CameraCaptureService {
             }
         }
         applyColorSpace(to: device, settings: settings)
+        CameraDiagnostics.shared.record("camera_device_configuration_readback", fields: CameraDiagnostics.deviceFields(device))
     }
 
     /// Pin the capture color space so HDR is not just a bit flag: enabling HDR

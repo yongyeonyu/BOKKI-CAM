@@ -1507,6 +1507,17 @@ final class CameraSensorDriver: NSObject,
         let sourceHeight = CVPixelBufferGetHeight(sourceBuffer)
         let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
         let sourceSignature = "\(sourceWidth)x\(sourceHeight):\(sourcePixelFormat)"
+        if CameraDiagnostics.shared.shouldSample("frame_color_" + diagnosticLabel, interval: 1) {
+            var fields = CameraDiagnostics.frameColorFields(sourceBuffer)
+            fields["driver"] = diagnosticLabel
+            fields["connection_rotation"] = String(appliedRotation)
+            fields["connection_mirrored"] = String(connection.isVideoMirrored)
+            fields["stabilization_active"] = String(connection.activeVideoStabilizationMode.rawValue)
+            fields["delivery_generation"] = String(deliveryGeneration)
+            fields["target_preview_angle"] = target.map { String($0.previewRotationDegrees) } ?? "none"
+            CameraDiagnostics.shared.record("preview_frame_color_readback", fields: fields)
+        }
+
         lock.lock()
         let shouldReportDimensions = lastReportedFrameSignature != sourceSignature
         if shouldReportDimensions { lastReportedFrameSignature = sourceSignature }
@@ -2182,6 +2193,20 @@ final class CameraPreviewView: UIView {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = isMirrored
         }
+        if CameraDiagnostics.shared.shouldSample("native_preview_connection", interval: 0.1) {
+            var fields = diagnosticVisibilityFields()
+            fields["requested_rotation"] = String(describing: resolvedAngle)
+            fields["actual_rotation"] = String(describing: connection.videoRotationAngle)
+            fields["rotation_supported"] = String(connection.isVideoRotationAngleSupported(resolvedAngle))
+            fields["actual_mirror"] = String(connection.isVideoMirrored)
+            fields["uses_horizon_level_rotation"] = String(usesHorizonLevelRotation)
+            if CameraDiagnostics.shared.shouldSample("native_device_state", interval: 1),
+               let device = previewLayer.session?.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first?.device {
+                fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
+            }
+            CameraDiagnostics.shared.record("native_preview_connection_readback", fields: fields)
+        }
+
     }
 
     private func diagnosticVisibilityFields() -> [String: String] {
@@ -2277,6 +2302,9 @@ final class CameraPreviewView: UIView {
                 fields["sensor_target_angle"] = self.sensorDriver?.previewOrientationTargetSnapshot.map {
                     String(describing: $0.previewRotationDegrees)
                 } ?? "none"
+                if let device = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first?.device {
+                    fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
+                }
                 fields["state"] = state.rawValue
                 CameraDiagnostics.shared.record("single_preview_layer_readback", fields: fields)
             }

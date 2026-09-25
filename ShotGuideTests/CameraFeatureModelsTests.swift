@@ -3738,6 +3738,34 @@ final class CameraFeatureModelsTests: XCTestCase {
         wait(for: [publication], timeout: 0.1)
     }
 
+    func testDetailedDiagnosticsSamplingAndColorAttachments() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let diagnostics = CameraDiagnostics(baseDirectoryURL: root)
+        XCTAssertTrue(diagnostics.shouldSample("motion", interval: 0.1, now: 1))
+        XCTAssertFalse(diagnostics.shouldSample("motion", interval: 0.1, now: 1.05))
+        XCTAssertTrue(diagnostics.shouldSample("motion", interval: 0.1, now: 1.11))
+        XCTAssertTrue(diagnostics.shouldSample("color", interval: 1, now: 1.05))
+        XCTAssertFalse(diagnostics.shouldSample("invalid", interval: 0, now: 1))
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
+        let image = try XCTUnwrap(buffer)
+        CVBufferSetAttachment(image, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        let fields = CameraDiagnostics.frameColorFields(image)
+        XCTAssertEqual(fields["frame_width"], "16")
+        XCTAssertEqual(fields["frame_primaries"], kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
+        XCTAssertEqual(fields["frame_transfer"], "absent")
+        diagnostics.record("color_trace_test", fields: fields)
+        let package = try diagnostics.makePackage()
+        let entries = try String(contentsOf: package, encoding: .utf8).split(separator: "\n").map {
+            try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0.utf8))
+        }
+        let entry = try XCTUnwrap(entries.first { $0.event == "color_trace_test" })
+        XCTAssertEqual(entry.fields["diagnostic_schema"], "2")
+        XCTAssertNotNil(Double(entry.fields["log_host_seconds"] ?? ""))
+        XCTAssertEqual(entry.fields["frame_primaries"], fields["frame_primaries"])
+    }
+
     func testCameraDiagnosticsWritesJSONLAndBuildsExportPackage() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideDiagnosticsTests-\(UUID().uuidString)", isDirectory: true)

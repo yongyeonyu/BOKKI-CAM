@@ -388,6 +388,20 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // Keep history in device coordinates. Mapping on insertion mixes two
         // coordinate frames when the preview changes portrait/landscape.
         guard accepted else { return }
+        if CameraDiagnostics.shared.shouldSample("horizon_motion", interval: 0.1) {
+            CameraDiagnostics.shared.record("horizon_lock_motion_trace", fields: [
+                "motion_host_seconds": String(sample.hostTimestamp),
+                "roll_radians": String(sample.rollRadians),
+                "quaternion_xyzw": sample.quaternion.map { String(describing: $0.vector) } ?? "unavailable",
+                "gravity_device_xyz": sample.gravity.map { String(describing: $0) } ?? "unavailable",
+                "rotation_rate_radians_xyz": sample.rotationRate.map { String(describing: $0) } ?? "unavailable",
+                "acceleration_g_xyz": sample.userAcceleration.map { String(describing: $0) } ?? "unavailable",
+                "sensor_cardinal_degrees": sample.sensorCardinalDegrees.map { String($0) } ?? "unresolved",
+                "axes": "device coordinates; absolute compass heading unavailable",
+                "sample_interval_seconds": "0.1"
+            ])
+        }
+
         lock.withLock { staleMotionStartHostTimestamp = nil }
         let shouldPublishReady = lock.withLock {
             started && motionReadiness == .starting

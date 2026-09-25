@@ -346,6 +346,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
     private var sequence = 0
+    private var sampleDeadlines: [String: Double] = [:]
     private var runtimeResourceProfile: DeviceResourceProfile?
     private let reliabilityHeartbeatQueue = DispatchQueue(
         label: "com.taption.shotguide.reliability-heartbeat",
@@ -354,8 +355,8 @@ final class CameraDiagnostics: @unchecked Sendable {
     private var reliabilityHeartbeatTimer: DispatchSourceTimer?
     private var reliabilitySoakStartedUptime: TimeInterval?
 
-    private static let maximumLogBytes = 8 * 1_024 * 1_024
-    private static let retainedTailBytes = 4 * 1_024 * 1_024
+    private static let maximumLogBytes = 32 * 1_024 * 1_024
+    private static let retainedTailBytes = 16 * 1_024 * 1_024
     private static let retainedPackageCount = 6
     private static let cinematicFocusBreadcrumbKey = "camera.cinematic.pendingFocusAttempt"
 
@@ -440,7 +441,9 @@ final class CameraDiagnostics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         sequence += 1
-        var versionedFields = ["app_version": appVersion, "build_number": buildNumber]
+        var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
+            "diagnostic_schema": "2",
+            "log_host_seconds": String(CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))]
         versionedFields.merge(fields) { _, supplied in supplied }
         let sanitizedFields = CameraPrivacySanitizer.sanitizedFields(versionedFields)
         let entry = CameraDiagnosticEntry(
@@ -467,6 +470,65 @@ final class CameraDiagnostics: @unchecked Sendable {
         }
     }
 
+    /// Gate before constructing expensive diagnostics; state changes still use record directly.
+    func shouldSample(_ key: String, interval: Double, now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard now.isFinite, interval.isFinite, interval > 0 else { return false }
+        if let deadline = sampleDeadlines[key], now < deadline { return false }
+        sampleDeadlines[key] = now + interval
+        return true
+    }
+
+    static func deviceFields(_ device: AVCaptureDevice) -> [String: String] {
+        let format = device.activeFormat
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let gains = device.deviceWhiteBalanceGains
+        let temperature = device.temperatureAndTintValues(for: gains)
+        return [
+            "sensor_type": device.deviceType.rawValue,
+            "sensor_position": String(device.position.rawValue),
+            "sensor_virtual": String(device.isVirtualDevice),
+            "sensor_zoom": String(describing: device.videoZoomFactor),
+            "sensor_format": "\(dimensions.width)x\(dimensions.height)",
+            "sensor_pixel_format": String(CMFormatDescriptionGetMediaSubType(format.formatDescription)),
+            "sensor_color_space": String(device.activeColorSpace.rawValue),
+            "sensor_supported_color_spaces": format.supportedColorSpaces.map { String($0.rawValue) }.joined(separator: ","),
+            "sensor_hdr": String(device.isVideoHDREnabled),
+            "sensor_auto_hdr": String(device.automaticallyAdjustsVideoHDREnabled),
+            "sensor_min_frame_duration": String(CMTimeGetSeconds(device.activeVideoMinFrameDuration)),
+            "sensor_max_frame_duration": String(CMTimeGetSeconds(device.activeVideoMaxFrameDuration)),
+            "sensor_iso": String(device.iso),
+            "sensor_exposure_seconds": String(CMTimeGetSeconds(device.exposureDuration)),
+            "sensor_exposure_bias": String(device.exposureTargetBias),
+            "sensor_exposure_offset": String(device.exposureTargetOffset),
+            "sensor_exposure_adjusting": String(device.isAdjustingExposure),
+            "sensor_wb_mode": String(device.whiteBalanceMode.rawValue),
+            "sensor_wb_adjusting": String(device.isAdjustingWhiteBalance),
+            "sensor_wb_gains_rgb": "\(gains.redGain),\(gains.greenGain),\(gains.blueGain)",
+            "sensor_wb_kelvin": String(temperature.temperature),
+            "sensor_wb_tint": String(temperature.tint),
+            "sensor_focus_position": String(device.lensPosition),
+            "sensor_fov_degrees": String(format.videoFieldOfView)
+        ]
+    }
+
+    static func frameColorFields(_ buffer: CVPixelBuffer) -> [String: String] {
+        var fields = [
+            "frame_width": String(CVPixelBufferGetWidth(buffer)),
+            "frame_height": String(CVPixelBufferGetHeight(buffer)),
+            "frame_pixel_format": String(CVPixelBufferGetPixelFormatType(buffer)),
+            "frame_plane_count": String(CVPixelBufferGetPlaneCount(buffer))
+        ]
+        for (name, key) in [("primaries", kCVImageBufferColorPrimariesKey),
+                            ("transfer", kCVImageBufferTransferFunctionKey),
+                            ("matrix", kCVImageBufferYCbCrMatrixKey),
+                            ("cg_color_space", kCVImageBufferCGColorSpaceKey)] {
+            fields["frame_" + name] = CVBufferCopyAttachment(buffer, key, nil).map { String(describing: $0) } ?? "absent"
+        }
+        return fields
+    }
+
     func record(error: Error, event: String, fields: [String: String] = [:]) {
         var details = fields
         let nsError = error as NSError
@@ -474,6 +536,15 @@ final class CameraDiagnostics: @unchecked Sendable {
         details["error_description"] = error.localizedDescription
         details["error_domain"] = nsError.domain
         details["error_code"] = String(nsError.code)
+        var underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        for depth in 0..<8 {
+            guard let error = underlying else { break }
+            details["underlying_\(depth)_domain"] = error.domain
+            details["underlying_\(depth)_code"] = String(error.code)
+            details["underlying_\(depth)_description"] = error.localizedDescription
+            underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+
         record(event, fields: details)
     }
 
