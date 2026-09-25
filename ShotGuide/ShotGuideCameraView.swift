@@ -263,10 +263,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var cameraSurface: some View {
         GeometryReader { proxy in
             let portraitLayout = proxy.size.height >= proxy.size.width
-            let controlsCanvasSize = CGSize(
-                width: min(proxy.size.width, proxy.size.height),
-                height: max(proxy.size.width, proxy.size.height)
-            )
+            let controlsCanvasSize = proxy.size
             let safeTop = proxy.safeAreaInsets.top
             let safeLeading = proxy.safeAreaInsets.leading
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
@@ -1702,7 +1699,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var cameraContentRotationDegrees: Double {
-        CameraInterfaceOrientation.portrait.contentRotationDegrees(
+        sceneInterfaceOrientation.contentRotationDegrees(
             for: camera.physicalDeviceOrientation
         )
     }
@@ -1856,9 +1853,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 / CGFloat(camera.settings.videoResolution.height)
         }
         guard sourceRatio > 0 else { return nil }
-        // The camera UI is portrait-only. A landscape sensor frame still needs
-        // a portrait viewport in these view coordinates when the phone turns.
-        return min(sourceRatio, 1 / sourceRatio)
+        return sceneInterfaceOrientation.isLandscape
+            ? max(sourceRatio, 1 / sourceRatio)
+            : min(sourceRatio, 1 / sourceRatio)
     }
 
     private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot) {

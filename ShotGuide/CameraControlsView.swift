@@ -1502,8 +1502,8 @@ struct CameraControlsView: View {
                     }
                 }
                 if mode == .video || mode == .timeLapse {
-                    settingMenu(title: "Interval", value: settings.timeLapseIntervalSeconds <= 0 ? "Auto" : "\(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))") {
-                        Button("Auto") {
+                    settingMenu(title: "Interval", value: settings.timeLapseIntervalSeconds <= 0 ? (mode == .video ? "Off" : "Auto") : "\(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))") {
+                        Button(mode == .video ? "Off" : "Auto") {
                             timeLapseManualInterval = false
                             settings.timeLapseIntervalSeconds = 0
                             notifySettingsChanged()

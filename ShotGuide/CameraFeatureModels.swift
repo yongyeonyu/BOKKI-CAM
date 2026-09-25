@@ -1632,7 +1632,7 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
         levelEnabled: true,
         videoResolution: .hd1080,
         frameRate: 30,
-        timeLapseIntervalSeconds: 0.5,
+        timeLapseIntervalSeconds: 0,
         dualFrontVideoResolution: .automatic,
         dualFrontFrameRate: 0,
         dualBackVideoResolution: .automatic,

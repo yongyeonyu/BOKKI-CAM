@@ -1127,10 +1127,8 @@ actor CameraCaptureService {
         let device = resolvedDevice.device
         // Horizon Lock does not require the requested (possibly photo-derived,
         // e.g. 4:3 3024×4032) resolution to have an exact video format. If no
-        // format matches, fall back to the device's active format so Horizon
-        // Lock stays ENABLED instead of being disabled with a scary message —
-        // the per-frame pipeline works at whatever video dimensions the camera
-        // actually delivers.
+        // format matches, inspect the active format before deciding support.
+        // The per-frame pipeline uses the dimensions the camera delivers.
         let formatSelection = resolvedDevice.videoFormatInventory.map { inventory in
             preferredVideoFormatSelection(
                 settings: requested,
@@ -1140,15 +1138,33 @@ actor CameraCaptureService {
         } ?? preferredVideoFormatSelection(for: device, settings: requested)
         let format = formatSelection.selectedFormat ?? device.activeFormat
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        let requestedFrameRate = formatSelection.formatFacts.lazy.filter {
-            $0.width == Int(dimensions.width) && $0.height == Int(dimensions.height)
-        }.flatMap(\.frameRateRanges).map(\.maximumFrameRate).max()
-            ?? (requested.frameRate > 0 ? requested.frameRate : 30)
-        guard requestedFrameRate.isFinite, requestedFrameRate > 0 else {
+        let requestedFrameRate = requested.frameRate
+        guard requestedFrameRate.isFinite, requestedFrameRate > 0,
+              format.videoSupportedFrameRateRanges.contains(where: {
+                  requestedFrameRate >= $0.minFrameRate - 0.01
+                      && requestedFrameRate <= $0.maxFrameRate + 0.01
+              }) else {
             return HorizonLockSupportResolution(
                 support: .unsupported(
                     mode,
                     reason: "The selected frame rate is unsupported by the selected video format."
+                ),
+                videoFormatSelection: formatSelection
+            )
+        }
+        // On the iPhone 18 Pro Max the 4224×2240/120 graph starts normally,
+        // but adding the full-resolution Horizon Lock frame output produces
+        // AVErrorSessionHardwareCostOverage (-11872). Reject that combination
+        // before mutating the live graph so Video remains recordable at 120 fps.
+        if Self.exceedsObservedHorizonLockHardwareBudget(
+            width: Int(dimensions.width),
+            height: Int(dimensions.height),
+            frameRate: requestedFrameRate
+        ) {
+            return HorizonLockSupportResolution(
+                support: .unsupported(
+                    mode,
+                    reason: "Horizon Lock at 4K above 60 fps exceeds this camera's capture budget. Select 60 fps or turn Horizon Lock off."
                 ),
                 videoFormatSelection: formatSelection
             )
@@ -1173,6 +1189,14 @@ actor CameraCaptureService {
             resolvedDevice: resolvedDevice,
             videoFormatSelection: formatSelection
         )
+    }
+
+    nonisolated static func exceedsObservedHorizonLockHardwareBudget(
+        width: Int,
+        height: Int,
+        frameRate: Double
+    ) -> Bool {
+        frameRate > 60.01 && Double(width) * Double(height) >= 3_840.0 * 2_160.0
     }
 
     /// Main normally changes `ShotGuideCaptureSettings` and calls
@@ -2228,7 +2252,10 @@ actor CameraCaptureService {
                 let enhanced = try HorizonLockEnhancedRecorder(
                     outputURL: url,
                     videoSettings: videoSettings,
-                    metadata: metadataSnapshot.quickTimeMetadataItems
+                    metadata: metadataSnapshot.quickTimeMetadataItems,
+                    trackTransform: CGAffineTransform(
+                        rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
+                    )
                 )
                 recorder = enhanced
                 horizonLockRecorder = enhanced
@@ -5466,9 +5493,15 @@ actor CameraCaptureService {
             if didAttach { session.removeOutput(videoDataOutput) }
             throw CaptureError.captureFailed("Horizon Lock video connection is unavailable.")
         }
-        guard connection.isVideoRotationAngleSupported(baseAngle) else {
+        do {
+            try useSensorNativeRotationIfNeeded(
+                on: connection,
+                requestedAngle: baseAngle,
+                path: "horizon_lock"
+            )
+        } catch {
             if didAttach { session.removeOutput(videoDataOutput) }
-            throw CaptureError.unsupported("Horizon Lock video rotation \(baseAngle)°")
+            throw error
         }
         if mirrorFrontCamera && !connection.isVideoMirroringSupported {
             if didAttach { session.removeOutput(videoDataOutput) }
@@ -5510,9 +5543,15 @@ actor CameraCaptureService {
             if didAttach { session.removeOutput(videoDataOutput) }
             throw CaptureError.captureFailed("타임랩스 센서 프레임 연결을 확인할 수 없습니다.")
         }
-        guard connection.isVideoRotationAngleSupported(previewAngle) else {
+        do {
+            try useSensorNativeRotationIfNeeded(
+                on: connection,
+                requestedAngle: previewAngle,
+                path: "time_lapse"
+            )
+        } catch {
             if didAttach { session.removeOutput(videoDataOutput) }
-            throw CaptureError.unsupported("타임랩스 센서 회전 \(previewAngle)°")
+            throw error
         }
         if mirrorFrontCamera && !connection.isVideoMirroringSupported {
             if didAttach { session.removeOutput(videoDataOutput) }
@@ -5523,6 +5562,26 @@ actor CameraCaptureService {
             stabilization: currentSettings.stabilization
         )
         configureVideoDataOutputBufferPolicy(for: device, previewSized: false)
+    }
+
+    private func useSensorNativeRotationIfNeeded(
+        on connection: AVCaptureConnection,
+        requestedAngle: CGFloat,
+        path: String
+    ) throws {
+        guard !connection.isVideoRotationAngleSupported(requestedAngle) else { return }
+        guard connection.isVideoRotationAngleSupported(0) else {
+            throw CaptureError.unsupported("\(path) video rotation \(requestedAngle)°")
+        }
+        // The writer already applies effectiveCaptureRotationAngle() as a
+        // track transform. Leave the sensor buffer unrotated when this output
+        // cannot perform a cardinal rotation at the selected video format.
+        connection.videoRotationAngle = 0
+        CameraDiagnostics.shared.record("video_data_rotation_software_fallback", fields: [
+            "path": path,
+            "requested_angle": String(Double(requestedAngle)),
+            "connection_angle": String(Double(connection.videoRotationAngle))
+        ])
     }
 
     private func effectiveCaptureRotationAngle() -> CGFloat {

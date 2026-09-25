@@ -42,6 +42,69 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testVIDREC925AVideoIntervalDefaultsOffAndLoadsLegacyValueSafely() throws {
+        XCTAssertEqual(ShotGuideCaptureSettings.default.timeLapseIntervalSeconds, 0)
+        let name = "VIDREC925A.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(CameraMode.video.rawValue, forKey: "camera.mode")
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).timeLapseIntervalSeconds, 0)
+        defaults.set(0.5, forKey: "camera.timeLapse.interval")
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).timeLapseIntervalSeconds, 0)
+        defaults.set(2, forKey: "camera.timeLapse.interval")
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).timeLapseIntervalSeconds, 2)
+        defaults.set(0, forKey: "camera.timeLapse.interval")
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).timeLapseIntervalSeconds, 0)
+    }
+
+    func testVIDREC925ANativeVideoBufferRetainsPortraitWriterRotation() {
+        XCTAssertEqual(TimeLapseRotationPolicy.residualRotationDegrees(
+            capture: 90, applied: 0, mirrored: false
+        ), 90)
+    }
+
+    func testVIDREC925AHorizonBudgetRejectsObserved4K120ButKeepsVideoAlternatives() {
+        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 4_224, height: 2_240, frameRate: 120
+        ))
+        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 4_224, height: 2_240, frameRate: 60
+        ))
+        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 1_920, height: 1_080, frameRate: 120
+        ))
+    }
+
+    func testVIDREC925AHorizonGraphErrorsRecoverToVideo() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .lock360
+        let hardwareOverage = NSError(
+            domain: AVFoundationErrorDomain,
+            code: AVError.sessionHardwareCostOverage.rawValue
+        )
+        XCTAssertTrue(CameraCaptureController.shouldRecoverVideoAfterHorizonGraphError(
+            error: hardwareOverage,
+            settings: settings
+        ))
+        let unknownGraphError = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)
+        XCTAssertTrue(CameraCaptureController.shouldRecoverVideoAfterHorizonGraphError(
+            error: unknownGraphError,
+            settings: settings
+        ))
+        settings.horizonLockMode = .off
+        XCTAssertFalse(CameraCaptureController.shouldRecoverVideoAfterHorizonGraphError(
+            error: hardwareOverage,
+            settings: settings
+        ))
+        settings.horizonLockMode = .lock360
+        XCTAssertFalse(CameraCaptureController.shouldRecoverVideoAfterHorizonGraphError(
+            error: NSError(domain: AVFoundationErrorDomain, code: AVError.mediaServicesWereReset.rawValue),
+            settings: settings
+        ))
+    }
+
     func testVIDHZ913A1HorizonLockUsesFrameWriterOnlyInVideo() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

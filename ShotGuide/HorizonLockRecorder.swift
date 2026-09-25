@@ -459,13 +459,14 @@ final class HorizonLockEnhancedRecorder: HorizonLockMediaSink, @unchecked Sendab
     init(
         outputURL: URL,
         videoSettings: [String: Any],
-        metadata: [AVMetadataItem]
+        metadata: [AVMetadataItem],
+        trackTransform: CGAffineTransform = .identity
     ) throws {
         recorder = try EnhancedMicrophoneRecorder(
             outputURL: outputURL,
             videoSettings: videoSettings,
             metadata: metadata,
-            transform: .identity
+            transform: trackTransform
         )
     }
 

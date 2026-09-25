@@ -3356,7 +3356,7 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         publishError(error)
-        recoverCameraGraphToPhoto(after: error, source: "multi_photo_preview")
+        recoverCameraGraph(after: error, source: "multi_photo_preview")
     }
 
     private func handleMultiPhotoServiceFailure(
@@ -3368,7 +3368,7 @@ final class CameraCaptureController: ObservableObject {
             fields["error"] ?? "멀티 카메라 미리보기 순환에 실패했습니다."
         )
         publishError(error)
-        recoverCameraGraphToPhoto(after: error, source: "multi_photo_service_\(event)")
+        recoverCameraGraph(after: error, source: "multi_photo_service_\(event)")
     }
 
     func updateDualAspectPreviewConfiguration(_ configuration: DualAspectPreviewConfiguration) {
@@ -10398,6 +10398,11 @@ final class CameraCaptureController: ObservableObject {
                         fields["error"] = error.localizedDescription
                         fields["error_domain"] = (error as NSError).domain
                         fields["error_code"] = String((error as NSError).code)
+                        if let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError {
+                            fields["underlying_domain"] = underlying.domain
+                            fields["underlying_code"] = String(underlying.code)
+                            fields["underlying_error"] = underlying.localizedDescription
+                        }
                     }
                     CameraDiagnostics.shared.record(
                         isCurrent ? "capture_session_runtime_error" : "capture_session_stale_runtime_error",
@@ -10432,11 +10437,18 @@ final class CameraCaptureController: ObservableObject {
                         )
                         return
                     }
-                    if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error {
-                        self.publishError(error)
+                    let runtimeError = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
+                    let isHorizonGraphError = runtimeError.map { error in
+                        Self.shouldRecoverVideoAfterHorizonGraphError(
+                            error: error as NSError,
+                            settings: self.settings
+                        )
+                    } ?? false
+                    if !isHorizonGraphError, let runtimeError {
+                        self.publishError(runtimeError)
                     }
                     Task { await self.captureService.invalidateSensorRegistry(reason: "runtime_error") }
-                    self.recoverFromRuntimeError()
+                    self.recoverFromRuntimeError(horizonGraphError: isHorizonGraphError)
                 }
             },
             notifications.addObserver(
@@ -10487,14 +10499,46 @@ final class CameraCaptureController: ObservableObject {
         ]
     }
 
-    private func recoverFromRuntimeError() {
-        recoverCameraGraphToPhoto(
-            after: CaptureError.cameraUnavailable,
-            source: "runtime_error"
-        )
+    nonisolated static func shouldRecoverVideoAfterHorizonGraphError(
+        error: NSError,
+        settings: ShotGuideCaptureSettings
+    ) -> Bool {
+        error.domain == AVFoundationErrorDomain
+            && (error.code == AVError.sessionHardwareCostOverage.rawValue
+                || error.code == AVError.unknown.rawValue)
+            && settings.mode == .video
+            && settings.horizonLockMode.isEnabled
     }
 
-    private func recoverCameraGraphToPhoto(after error: Error, source: String) {
+    private func recoverFromRuntimeError(horizonGraphError: Bool) {
+        if horizonGraphError {
+            let fallback = Self.settingsAfterHorizonLockFailure(
+                settings,
+                unlockedFrameRate: settings.frameRate
+            )
+            CameraDiagnostics.shared.record("horizon_lock_graph_error_recovery", fields: [
+                "resolution": settings.videoResolution.rawValue,
+                "frame_rate": String(settings.frameRate),
+                "fallback_mode": fallback.mode.rawValue
+            ])
+            publishDiagnosticsStatus(
+                "Horizon Lock was disabled after a camera error. Restoring Video."
+            )
+            recoverCameraGraph(
+                after: CaptureError.cameraUnavailable,
+                source: "runtime_error_horizon_graph",
+                fallbackSettings: fallback
+            )
+            return
+        }
+        recoverCameraGraph(after: CaptureError.cameraUnavailable, source: "runtime_error")
+    }
+
+    private func recoverCameraGraph(
+        after error: Error,
+        source: String,
+        fallbackSettings: ShotGuideCaptureSettings? = nil
+    ) {
         // A pending Horizon Lock probe may have captured the same photo settings
         // used by recovery. Invalidate it before any recovery guard so it cannot
         // re-apply Video after the graph has fallen back to Photo.
@@ -10532,11 +10576,13 @@ final class CameraCaptureController: ObservableObject {
         startupTask?.cancel()
         startupTask = nil
         let previousShutdown = shutdownTask
-        var fallback = settings
-        fallback.mode = .photo
-        fallback.position = .back
-        fallback.lensID = nil
-        fallback.livePhotoEnabled = false
+        var fallback = fallbackSettings ?? settings
+        if fallbackSettings == nil {
+            fallback.mode = .photo
+            fallback.position = .back
+            fallback.lensID = nil
+            fallback.livePhotoEnabled = false
+        }
         settings = fallback
         Self.saveSettings(fallback)
         updateSystemCameraContext()
@@ -11485,8 +11531,11 @@ final class CameraCaptureController: ObservableObject {
         settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
         if let storedInterval = (defaults.object(forKey: "camera.timeLapse.interval") as? NSNumber)?.doubleValue,
-           [0.5, 1, 2, 5, 10].contains(storedInterval) {
-            settings.timeLapseIntervalSeconds = storedInterval
+           [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
+            // 0.5 was the old Time Lapse default, before interval capture was
+            // folded into Video. It was never an explicit Video menu choice.
+            settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse
+                ? 0 : storedInterval
         }
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
