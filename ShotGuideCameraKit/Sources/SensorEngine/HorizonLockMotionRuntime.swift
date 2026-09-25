@@ -378,6 +378,7 @@ public struct HorizonLockRollEstimator: Sendable {
         )
 
         if let gravityRoll {
+            let hadGravityReference = hasGravityReference
             hasGravityReference = true
             lastGravityRollDegrees = gravityRoll * 180 / .pi
             lastGravityGate = .accepted
@@ -420,7 +421,22 @@ public struct HorizonLockRollEstimator: Sendable {
                 // real roll change cannot exceed this bound between samples
                 // (25 degrees per sample at 120 Hz is 3000 degrees per second).
                 let disagreement = Self.shortestAngle(gravityRoll - rollRadians)
-                if abs(disagreement) <= Self.gravityAgreementDegrees * .pi / 180 {
+                if !hadGravityReference {
+                    // First trustworthy gravity reading: the estimate has never
+                    // been anchored to gravity, so its current value (the
+                    // fallback, or 0) is not a horizon to disagree with — it is
+                    // an uninitialized guess. Acquire the reading directly.
+                    // Gating it against that guess is exactly the landscape
+                    // bug: a phone held steadily tilted past
+                    // `gravityAgreementDegrees` gave a correct 49.87 degree
+                    // reading that disagreed with the 0 fallback by more than
+                    // the gate, was refused, and — with no gyro delta to nudge
+                    // it — the estimate stayed pinned at 0 for the session, so
+                    // the correction was always zero. Tracking (rejecting a
+                    // reading that disagrees with an ESTABLISHED horizon) only
+                    // begins once a reference exists.
+                    rollRadians = gravityRoll
+                } else if abs(disagreement) <= Self.gravityAgreementDegrees * .pi / 180 {
                     rollRadians += disagreement
                 } else {
                     lastGravityGate = .disagreed

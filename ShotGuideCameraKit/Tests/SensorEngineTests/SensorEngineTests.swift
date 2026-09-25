@@ -163,6 +163,119 @@ final class SensorEngineTests: XCTestCase {
         )
     }
 
+    // MARK: - HZLAND925A1 landscape roll acquisition
+
+    /// The reported landscape failure: a phone held steadily at ~49.9 degrees.
+    /// The first gravity reading must be ACQUIRED (not gated against the
+    /// uninitialised 0 estimate), so the estimate becomes the real roll and the
+    /// gate agrees. Pre-fix this reading was `.disagreed` and the estimate
+    /// stayed at 0, producing zero correction in landscape.
+    func testHZLAND925A1LandscapeHeldTiltAcquiresRealRollInsteadOfGatingToZero() throws {
+        var estimator = HorizonLockRollEstimator()
+        estimator.setFallbackRollRadians(.pi / 2)   // landscape +/-90 cardinal
+
+        let tilt = 49.9
+        var timestamp = 0.0
+        let held = Self.gravity(rollDegrees: tilt)
+
+        var estimate: HorizonLockRollEstimate?
+        for _ in 0..<12 {
+            timestamp += 1.0 / 120.0
+            estimate = estimator.update(
+                timestamp: timestamp,
+                quaternion: nil,
+                gravity: held,
+                rotationRate: nil          // held steady: rate_available false
+            )
+        }
+
+        let resolved = try XCTUnwrap(estimate)
+        XCTAssertEqual(
+            estimator.lastGravityGate, .accepted,
+            "a steadily-held landscape tilt must be accepted, not gated off as disagreed"
+        )
+        XCTAssertEqual(
+            resolved.rollRadians * 180 / .pi, tilt, accuracy: 0.5,
+            "the estimate must track the real gravity roll, not stay pinned at 0"
+        )
+        XCTAssertGreaterThan(
+            abs(resolved.rollRadians) * 180 / .pi, 25,
+            "a >25 degree held tilt must produce a non-zero roll (the bug produced 0)"
+        )
+
+        let landscapeLeft = HorizonLockFrameOrientation(baseRotationDegrees: 90)
+        XCTAssertEqual(
+            landscapeLeft.opticalRollRadians(from: resolved.rollRadians) * 180 / .pi,
+            tilt - 90, accuracy: 0.5,
+            "landscape optical roll is measured from the +90 cardinal reference"
+        )
+    }
+
+    /// Portrait must still acquire its first reading (no regression): a
+    /// near-upright phone resolves to its real small tilt and the gate agrees.
+    func testHZLAND925A1PortraitFirstReadingStillAcquiresAndAgrees() throws {
+        var estimator = HorizonLockRollEstimator()
+        estimator.setFallbackRollRadians(0)
+
+        let tilt = 8.0
+        var timestamp = 0.0
+        let held = Self.gravity(rollDegrees: tilt)
+        var estimate: HorizonLockRollEstimate?
+        for _ in 0..<12 {
+            timestamp += 1.0 / 120.0
+            estimate = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: held, rotationRate: nil
+            )
+        }
+
+        let resolved = try XCTUnwrap(estimate)
+        XCTAssertEqual(estimator.lastGravityGate, .accepted)
+        XCTAssertEqual(resolved.rollRadians * 180 / .pi, tilt, accuracy: 0.5)
+        XCTAssertEqual(
+            HorizonLockFrameOrientation(baseRotationDegrees: 0)
+                .opticalRollRadians(from: resolved.rollRadians) * 180 / .pi,
+            tilt, accuracy: 0.5
+        )
+    }
+
+    /// A reading disagreeing with an ALREADY-ESTABLISHED horizon is still
+    /// refused: acquisition applies only to the first reading, so the
+    /// flat-laydown fix is not regressed.
+    func testHZLAND925A1EstablishedHorizonStillRefusesADisagreeingReading() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+        let level = Self.gravity(rollDegrees: 0)
+        for _ in 0..<120 {
+            timestamp += 1.0 / 120.0
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: level, rotationRate: nil
+            )
+        }
+        XCTAssertEqual(estimator.lastGravityGate, .accepted)
+        let settled = estimator.rollRadians
+
+        timestamp += 1.0 / 120.0
+        _ = estimator.update(
+            timestamp: timestamp,
+            quaternion: nil,
+            gravity: SIMD3<Double>(-0.90, -0.29, -0.33),   // usable projection, 72° out of nowhere
+            rotationRate: nil
+        )
+        XCTAssertEqual(estimator.lastGravityGate, .disagreed)
+        XCTAssertEqual(
+            estimator.rollRadians, settled, accuracy: 0.000_001,
+            "a refused reading must not move an established estimate"
+        )
+    }
+
+    /// Gravity vector whose image-plane projection encodes `degrees` of roll,
+    /// with a strong (0.9) projection well past the near-flat gate.
+    private static func gravity(rollDegrees degrees: Double, projection: Double = 0.9) -> SIMD3<Double> {
+        let radians = degrees * .pi / 180
+        let z = -sqrt(max(0, 1 - projection * projection))
+        return SIMD3(-sin(radians) * projection, -cos(radians) * projection, z)
+    }
+
     func testHorizonLockMotionTimelineCapsHistoryAndResets() {
         let timeline = HorizonLockMotionTimeline()
         for index in 0..<300 {
