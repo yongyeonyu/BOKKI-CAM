@@ -816,3 +816,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 -API 계약 근거: https://developer.apple.com/documentation/avfoundation/avcapturesession/automaticallyconfiguresapplicationaudiosession (false일 때 앱이 오디오설정 책임).
 -명령: xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonReadyRequiresRenderedFramesAndLiveRecordingAudio -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonGraphChangesRequireStoppedSession -only-testing:ShotGuideTests/CameraFeatureModelsTests/testPortraitCanvasPreviewStaysFixedWhileCaptureTurns test.3/3 통과, 실제 오디오IO/수평 보정은 미검증.
 -증거 build/validation/HZAUD939A1/tests.log. 이후 중복activation/실패해제 정리 및90939버전의 컴파일은 Release archive에서 검증.
+
+### HZAUD939A1 /90939 배포 검증
+-소스 f2c7ef8 main push. Release archive 성공: /private/tmp/TF90939A01/ShotGuide90939.xcarchive, plist readback com.taption.shotguide/90939.
+-xcodebuild -exportArchive -archivePath /private/tmp/TF90939A01/ShotGuide90939.xcarchive -exportOptionsPlist ci/ExportOptions-AppStore.plist -exportPath /private/tmp/TF90939A01/export -allowProvisioningUpdates (기존 ASC API 인증): Uploaded ShotGuide / EXPORT SUCCEEDED.
+-ASC build31a2fe52-bfba-41e1-b8c7-ae5b32182df2 VALID, Internal attach204, 그룹112개 빌드에90939 포함, betaDetail IN_BETA_TESTING. 그룹테스터1명 INSTALLED(90939 설치 확인은 아님).
+-근거: build/validation/TF90939A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}; 명령/설명 build/validation/HZAUD939A1/README.md.
+-실제 테스터 화면 노출은 ASC로그인 authResult=FAILED로 미확인. 실기기 오디오/수평고정 동작 검증 대기.
