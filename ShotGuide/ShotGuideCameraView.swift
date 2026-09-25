@@ -3,6 +3,7 @@ import AVKit
 import enum CameraCore.HorizonLeveling
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
+import struct CameraCore.CameraSourceToDisplayTransform
 import enum CameraCore.MultiCameraRole
 import enum CameraCore.HorizonLockMode
 import struct CameraCore.OverlayNormalizedPoint
@@ -990,6 +991,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
             let routeDecision = singleCameraPreviewRouteDecision
+            let displayRotation = normalVideoPreviewDisplayRotation
+            let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
+            let sourceSize = isQuarterTurn
+                ? CGSize(width: viewport.height, height: viewport.width)
+                : viewport.size
             ZStack {
                 if routeDecision.route == .processedFrames {
                     LUTCameraPreview(
@@ -1038,25 +1044,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     viewport: viewport
                 )
             )
+            .frame(width: sourceSize.width, height: sourceSize.height)
+            .rotationEffect(.degrees(displayRotation))
             .frame(width: viewport.width, height: viewport.height)
             .onAppear {
                 recordSingleCameraPreviewRoute(routeDecision)
+                recordSinglePreviewDisplayRotation(displayRotation, sourceSize: sourceSize, viewport: viewport)
             }
             .onChange(of: routeDecision) { _, decision in
                 recordSingleCameraPreviewRoute(decision)
             }
+            .onChange(of: displayRotation) { _, angle in
+                recordSinglePreviewDisplayRotation(angle, sourceSize: sourceSize, viewport: viewport)
+            }
             .clipped()
             .contentShape(Rectangle())
-            .onTapGesture { location in
-                guard let devicePoint = camera.previewCoordinateConverter
-                    .captureDevicePoint(fromLayerPoint: location) else { return }
-                focusPoint = location
-                camera.focusAndExpose(atDevicePoint: devicePoint)
-                Task {
-                    try? await Task.sleep(for: .seconds(1))
-                    await MainActor.run { focusPoint = nil }
-                }
-            }
             .overlay {
                 ZStack {
                     Color.clear
@@ -1069,6 +1071,23 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         FocusReticle()
                             .position(focusPoint)
                             .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    let sourcePoint = singlePreviewSourcePoint(
+                        from: location,
+                        viewport: viewport,
+                        sourceSize: sourceSize,
+                        rotation: displayRotation
+                    )
+                    guard let devicePoint = camera.previewCoordinateConverter
+                        .captureDevicePoint(fromLayerPoint: sourcePoint) else { return }
+                    focusPoint = location
+                    camera.focusAndExpose(atDevicePoint: devicePoint)
+                    Task {
+                        try? await Task.sleep(for: .seconds(1))
+                        await MainActor.run { focusPoint = nil }
                     }
                 }
             }
@@ -1092,6 +1111,47 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return decision.overriding(route: .nativePreview)
         }
         return decision
+    }
+
+    private var normalVideoPreviewDisplayRotation: Double {
+        guard camera.settings.mode == .video,
+              !camera.settings.horizonLockMode.isEnabled,
+              camera.orientationLock == .automatic,
+              camera.sensorRotation(for: singleSensorRole) == .automatic else { return 0 }
+        return cameraContentRotationDegrees
+    }
+
+    private func singlePreviewSourcePoint(
+        from displayPoint: CGPoint,
+        viewport: CGRect,
+        sourceSize: CGSize,
+        rotation: Double
+    ) -> CGPoint {
+        let normalizedDisplay = CGPoint(
+            x: displayPoint.x / max(viewport.width, 1),
+            y: displayPoint.y / max(viewport.height, 1)
+        )
+        let normalizedSource = CameraSourceToDisplayTransform(
+            rotationDegrees: rotation,
+            mirrorsHorizontally: false
+        ).sourcePoint(fromDisplayPoint: normalizedDisplay)
+        return CGPoint(
+            x: normalizedSource.x * sourceSize.width,
+            y: normalizedSource.y * sourceSize.height
+        )
+    }
+
+    private func recordSinglePreviewDisplayRotation(
+        _ angle: Double,
+        sourceSize: CGSize,
+        viewport: CGRect
+    ) {
+        CameraDiagnostics.shared.record("single_preview_display_rotation", fields: [
+            "angle": String(angle),
+            "source_size": "\(Int(sourceSize.width))x\(Int(sourceSize.height))",
+            "viewport_size": "\(Int(viewport.width))x\(Int(viewport.height))",
+            "physical_orientation": camera.physicalDeviceOrientation.rawValue
+        ])
     }
 
     private func recordSingleCameraPreviewRoute(_ decision: SingleCameraPreviewRouteDecision) {
