@@ -5372,12 +5372,22 @@ actor CameraCaptureService {
         for sensor: SensorUprightSnapshot
     ) -> CameraOrientationResolution {
         let override = sensorRotationOverrides[sensorRole]
+        // The iPhone camera UI deliberately stays portrait. A rotation
+        // coordinator without a preview layer can keep reporting the portrait
+        // capture angle after the handset turns, so normal Video preview must
+        // use the physical device direction. This changes only the preview
+        // target; capture rotation and Horizon Lock keep their own paths.
+        let normalVideoPreviewAngle: Double? = currentSettings.mode == .video
+            && !currentSettings.horizonLockMode.isEnabled
+            && usesHorizonLevelRotation
+            ? Self.deviceAlignedVideoPreviewAngle(for: physicalOrientation)
+            : nil
         return CameraOrientationResolution(
             sensor: sensor,
             canvas: .followDevice,
             mirror: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             physicalOrientation: physicalOrientation,
-            previewRotationDegrees: override ?? (usesHorizonLevelRotation
+            previewRotationDegrees: override ?? normalVideoPreviewAngle ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
                 : Double(videoRotationAngle)),
             captureRotationDegrees: override ?? (usesHorizonLevelRotation
@@ -5385,6 +5395,17 @@ actor CameraCaptureService {
                 : Double(videoRotationAngle)),
             orientationEpoch: orientationEpoch
         )
+    }
+
+    nonisolated static func deviceAlignedVideoPreviewAngle(
+        for orientation: CameraPhysicalOrientation
+    ) -> Double {
+        switch orientation {
+        case .portrait: 90
+        case .portraitUpsideDown: 270
+        case .landscapeLeft: 0
+        case .landscapeRight: 180
+        }
     }
 
     private var sensorRole: MultiCameraRole {
