@@ -991,7 +991,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
             let routeDecision = singleCameraPreviewRouteDecision
-            let displayRotation = normalVideoPreviewDisplayRotation
+            let displayRotation = videoPreviewDisplayRotation
             let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
             let sourceSize = isQuarterTurn
                 ? CGSize(width: viewport.height, height: viewport.width)
@@ -1113,9 +1113,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return decision
     }
 
-    private var normalVideoPreviewDisplayRotation: Double {
+    private var videoPreviewDisplayRotation: Double {
         guard camera.settings.mode == .video,
-              !camera.settings.horizonLockMode.isEnabled,
               camera.orientationLock == .automatic,
               camera.sensorRotation(for: singleSensorRole) == .automatic else { return 0 }
         return cameraContentRotationDegrees
