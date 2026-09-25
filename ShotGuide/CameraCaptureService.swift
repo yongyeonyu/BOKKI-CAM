@@ -759,6 +759,18 @@ actor CameraCaptureService {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
         try await checkpoint()
+        // The observed failure occurred while the old 4032x3024 graph was
+        // still delivering into the newly configured 1080p Horizon pipeline.
+        // Stop the graph before changing its outputs/format; restart only after
+        // the entire configuration and processor are ready.
+        if Self.requiresStoppedHorizonTransition(previous: lastConfiguredSettings, next: settings) {
+            sessionRuntime.stopRunning()
+            horizonLockProcessor?.stop()
+            CameraDiagnostics.shared.record("horizon_graph_reconfiguration_stopped", fields: [
+                "running_after_stop": String(session.isRunning),
+                "requested_mode": settings.horizonLockMode.rawValue
+            ])
+        }
         currentSettings = settings
         try configureSession(
             for: settings,
@@ -2255,7 +2267,7 @@ actor CameraCaptureService {
             refreshSensorOrientationSnapshot()
             try prepareHorizonLockVideoDataOutput()
             processor.setOrientation(
-                baseRotationDegrees: 90 - Double(videoRotationAngle),
+                baseRotationDegrees: horizonFrameBaseRotationDegrees,
                 mirrored: requested.position == .front && requested.mirrorFrontCamera,
                 effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
             )
@@ -3470,7 +3482,7 @@ actor CameraCaptureService {
                 : nil
         )
         horizonLockProcessor?.setOrientation(
-            baseRotationDegrees: 90 - Double(videoRotationAngle),
+            baseRotationDegrees: horizonFrameBaseRotationDegrees,
             mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
             effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         )
@@ -5375,10 +5387,8 @@ actor CameraCaptureService {
             let rotationAngle: CGFloat
             if isVideoDataOutput {
                 rotationAngle = CGFloat(
-                    currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled
-                        ? sensorOrientationSnapshot?.captureAngle ?? Double(videoRotationAngle)
-                        : sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
-                            ?? Double(videoRotationAngle)
+                    sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+                        ?? Double(videoRotationAngle)
                 )
             } else {
                 rotationAngle = CGFloat(
@@ -5442,15 +5452,11 @@ actor CameraCaptureService {
         for sensor: SensorUprightSnapshot
     ) -> CameraOrientationResolution {
         let override = sensorRotationOverrides[sensorRole]
-        // The iPhone viewport stays portrait while the displayed Video view
-        // follows the handset. Keep the preview connection aligned with the
-        // physical device direction; holding it at portrait 90° caused the
-        // displayed image to turn too far in landscape on device.
+        // Preview uses a fixed sensor-to-portrait transform. Capture orientation
+        // remains independent so movie metadata can still follow the handset.
         let normalVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
             && currentSettings.mode == .video
-            && !currentSettings.horizonLockMode.isEnabled
-            && usesHorizonLevelRotation
-            ? Self.deviceAlignedVideoPreviewAngle(for: physicalOrientation)
+            ? Self.portraitCanvasVideoPreviewAngle
             : nil
         return CameraOrientationResolution(
             sensor: sensor,
@@ -5467,15 +5473,13 @@ actor CameraCaptureService {
         )
     }
 
-    nonisolated static func deviceAlignedVideoPreviewAngle(
-        for orientation: CameraPhysicalOrientation
-    ) -> Double {
-        switch orientation {
-        case .portrait: 90
-        case .portraitUpsideDown: 270
-        case .landscapeLeft: 0
-        case .landscapeRight: 180
-        }
+    nonisolated static let portraitCanvasVideoPreviewAngle: Double = 90
+
+    nonisolated static func requiresStoppedHorizonTransition(
+        previous: ShotGuideCaptureSettings?, next: ShotGuideCaptureSettings
+    ) -> Bool {
+        (previous?.mode == .video && previous?.horizonLockMode.isEnabled == true)
+            || (next.mode == .video && next.horizonLockMode.isEnabled)
     }
 
     private var sensorRole: MultiCameraRole {
@@ -5488,10 +5492,18 @@ actor CameraCaptureService {
         }
     }
 
-    // Pixel buffers have no preview layer: use the sensor-to-capture angle, not layer compensation.
+    // Buffer and native preview share the same fixed canvas target.
     func previewRotationAngle(for sensor: SensorUprightSnapshot) -> Double {
-        sensorRotationOverrides[sensorRole]
-            ?? (usesHorizonLevelRotation ? sensor.captureAngle : Double(videoRotationAngle))
+        orientationResolution(for: sensor).previewRotationDegrees
+    }
+
+    private var horizonFrameBaseRotationDegrees: Double {
+        // Motion mapping follows the actual delivered pixels, including the
+        // unsupported hardware-rotation fallback, never the movie track angle.
+        let applied = videoDataOutput.connection(with: .video).map { Double($0.videoRotationAngle) }
+            ?? sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+            ?? Double(videoRotationAngle)
+        return 90 - applied
     }
 
     private func configureHorizonLockProcessor(
@@ -5528,7 +5540,7 @@ actor CameraCaptureService {
             processor = existing
             if !existing.isRunning {
                 existing.setOrientation(
-                    baseRotationDegrees: 90 - Double(videoRotationAngle),
+                    baseRotationDegrees: horizonFrameBaseRotationDegrees,
                     mirrored: settings.position == .front && settings.mirrorFrontCamera
                 )
                 try existing.start()
@@ -5544,7 +5556,7 @@ actor CameraCaptureService {
                 shakeCropScale: shakeCropScale
             )
             created.setOrientation(
-                baseRotationDegrees: 90 - Double(videoRotationAngle),
+                baseRotationDegrees: horizonFrameBaseRotationDegrees,
                 mirrored: settings.position == .front && settings.mirrorFrontCamera
             )
             try created.start()
@@ -5558,7 +5570,7 @@ actor CameraCaptureService {
             }
         }
         processor.setOrientation(
-            baseRotationDegrees: 90 - Double(videoRotationAngle),
+            baseRotationDegrees: horizonFrameBaseRotationDegrees,
             mirrored: settings.position == .front && settings.mirrorFrontCamera
         )
         videoDataMultiplexer.setHorizonLock(
@@ -5593,7 +5605,7 @@ actor CameraCaptureService {
         // The front and rear sensors need different physical output rotations
         // for the same upright portrait image. Keep the Horizon Lock cardinal
         // reference separate: it follows device roll, not sensor mounting.
-        let baseAngle = CGFloat(sensorOrientationSnapshot?.captureAngle
+        let baseAngle = CGFloat(sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
             ?? Double(videoRotationAngle))
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
@@ -5727,10 +5739,9 @@ actor CameraCaptureService {
             automaticDimensions: previewSized,
             disablePreviewSizedDelivery: horizonLocked
         )
-        guard previewSized else { return }
         let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         CameraDiagnostics.shared.record("camera_preview_buffer_policy", fields: [
-            "policy": "automatic_preview_sized",
+            "policy": horizonLocked ? "horizon_full_size" : (previewSized ? "automatic_preview_sized" : "full_size"),
             "source_dimensions": "\(dimensions.width)x\(dimensions.height)",
             "delivers_preview_sized": String(readback.previewSizedDelivery),
             "automatic_dimensions": String(readback.automaticDimensions)
@@ -6001,7 +6012,8 @@ actor CameraCaptureService {
                 if !enhanced || !(session is AVCaptureMultiCamSession) {
                     let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
                     if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
-                       builtIn.selectedDataSource?.dataSourceID != source.dataSourceID {
+                       builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
+                       builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
                         try builtIn.setPreferredDataSource(source)
                     }
                 }
@@ -6048,7 +6060,14 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
                 "enhanced": String(enhanced), "external": String(actualExternal),
                 "requested": currentSettings.position.rawValue,
-                "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system"
+                "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system",
+                "preferred_source": audioSession.preferredInput?.preferredDataSource?.dataSourceName ?? "system",
+                "sample_rate": String(audioSession.sampleRate),
+                "input_channels": String(audioSession.inputNumberOfChannels),
+                "audio_mode": audioSession.mode.rawValue,
+                "audio_category": audioSession.category.rawValue,
+                "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
+                "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
             ])
         } catch {
             enhancedMicrophoneObserver?("System microphone · Route fallback")
@@ -6452,7 +6471,10 @@ actor CameraCaptureService {
             hasVideoDataConsumer: hasVideoDataConsumer,
             manualDeferredStartSupported: session.isManualDeferredStartSupported
         )
-        session.automaticallyRunsDeferredStart = decision.automaticallyRunsDeferredStart
+        let horizonGraph = currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled
+        // The frame writer needs video and audio ready together. Do not lazily
+        // start the audio route after the Horizon graph begins delivering video.
+        session.automaticallyRunsDeferredStart = !horizonGraph && decision.automaticallyRunsDeferredStart
         let policies: [(DeferredStartOutputKind, AVCaptureOutput)] = [
             (.photo, photoOutput),
             (.movie, movieOutput),
@@ -6467,7 +6489,7 @@ actor CameraCaptureService {
                 readback.append("\(kind.rawValue)=unsupported")
                 continue
             }
-            let deferred = decision.defers(kind)
+            let deferred = !horizonGraph && decision.defers(kind)
             output.isDeferredStartEnabled = deferred
             readback.append("\(kind.rawValue)=\(deferred ? "deferred" : "immediate")")
         }

@@ -788,3 +788,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - ASC asc_release.py read/attach: build9cef353b-f398-4a26-b2aa-a34730bb5f5a VALID, ShotGuide Internal attach204, 그룹110개 빌드에90937 포함, 테스터1명 INSTALLED. buildBetaDetail internalBuildState=IN_BETA_TESTING 확인.
 - 근거: build/validation/TF90937A01/{archive.log,export-upload.log,asc-readback.txt,asc-attach.txt,beta-detail.txt}.
 - 제한: Chrome ASC 로그인 authResult=FAILED이므로 실제 테스터 화면 노출은 미확인. API의 INSTALLED는90937 설치 확인이 아님. 실기기 로그/성능 검증 대기.
+
+## HZROT938A1 — 90937 iCloud 회전/수평고정 분석 및90938 수정
+- 근거 로그: ShotGuideLogs-20260925-200306.jsonl, build90937 240개 이벤트. seq85/92와116/122에서 SwiftUI90도와 capture0도 갱신이 분리. seq153은 새1080구성 중 이전4032프레임; seq169 AVFoundation-11800/OSStatus-10868 뒤 seq170 일반Video복구. 보정 frame_metrics 없음, 운동센서는 응답. SDK AUComponent.h의-10868=kAudioUnitErr_FormatNotSupported 확인. 정확한 내부 오디오 실패 지점은 로그만으로 확정 불가.
+- 수정: Video portrait canvas preview90도 고정, 바깥 view 회전0, controller 초기값도 동일. 녹화 캡처각 독립 유지. Horizon 실제 프레임 연결각으로 motion mapping, 전환 stop/configure/start 및 오디오 포함 immediate 시작. 마이크 preferredDataSource 중복요청 방지. preview coordinator/진단은 영상 입력만 선택(기존 마이크 선택 오류).
+- xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=B1A268AF-0AE3-43A0-84F4-4B7F5DB5DA3B' -derivedDataPath /private/tmp/VIDMAX935A/DerivedData -parallel-testing-enabled NO -only-testing:ShotGuideTests/CameraFeatureModelsTests/testPortraitCanvasPreviewStaysFixedWhileCaptureTurns -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonGraphChangesRequireStoppedSession -only-testing:ShotGuideTests/CameraFeatureModelsTests/testVIDREC925AHorizonGraphErrorsRecoverToVideo test:3/3 통과. 이후 actual buffer 기반 base값 정리의 컴파일은 배포 archive에서 검증.
+- 근거: build/validation/HZROT938A1/{90937-relevant-events.json,tests.log,final-tests.log}.
+- 실기기 수평 유지/회전 점프 제거/오디오 오류 소멸은90938 사용자 검증 필요.

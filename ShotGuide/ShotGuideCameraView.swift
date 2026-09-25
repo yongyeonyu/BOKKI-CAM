@@ -1006,7 +1006,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         intensity: camera.previewLUTIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: !(camera.settings.mode == .video && camera.settings.horizonLockMode.isEnabled)
+                        usesHorizonLevelRotation: camera.settings.mode != .video
                             && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         mirrored: false,
@@ -1023,7 +1023,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         connectionGeneration: camera.singlePreviewGeneration,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
+                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         coordinateConverter: camera.previewCoordinateConverter
                     )
@@ -1113,12 +1113,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return decision
     }
 
-    private var videoPreviewDisplayRotation: Double {
-        guard camera.settings.mode == .video,
-              camera.orientationLock == .automatic,
-              camera.sensorRotation(for: singleSensorRole) == .automatic else { return 0 }
-        return cameraContentRotationDegrees
-    }
+    // The interface canvas is portrait. Rotating the phone must not rotate this
+    // view a second time; icons alone follow physical orientation.
+    private var videoPreviewDisplayRotation: Double { 0 }
 
     private func singlePreviewSourcePoint(
         from displayPoint: CGPoint,

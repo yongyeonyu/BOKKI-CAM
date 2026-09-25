@@ -2201,7 +2201,7 @@ final class CameraPreviewView: UIView {
             fields["actual_mirror"] = String(connection.isVideoMirrored)
             fields["uses_horizon_level_rotation"] = String(usesHorizonLevelRotation)
             if CameraDiagnostics.shared.shouldSample("native_device_state", interval: 1),
-               let device = previewLayer.session?.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first?.device {
+               let device = previewLayer.session?.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first(where: { $0.device.hasMediaType(.video) })?.device {
                 fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
             }
             CameraDiagnostics.shared.record("native_preview_connection_readback", fields: fields)
@@ -2302,7 +2302,7 @@ final class CameraPreviewView: UIView {
                 fields["sensor_target_angle"] = self.sensorDriver?.previewOrientationTargetSnapshot.map {
                     String(describing: $0.previewRotationDegrees)
                 } ?? "none"
-                if let device = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first?.device {
+                if let device = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first(where: { $0.device.hasMediaType(.video) })?.device {
                     fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
                 }
                 fields["state"] = state.rawValue
@@ -2314,7 +2314,7 @@ final class CameraPreviewView: UIView {
     private func configureRotationCoordinator(for session: AVCaptureSession) {
         guard let device = session.inputs
             .compactMap({ $0 as? AVCaptureDeviceInput })
-            .first?.device else { return }
+            .first(where: { $0.device.hasMediaType(.video) })?.device else { return }
         guard rotationDeviceID != device.uniqueID else {
             return
         }

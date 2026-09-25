@@ -11225,7 +11225,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
-        CGFloat(sensorRotation(for: role).videoRotationAngle ?? Double(videoRotationAngle))
+        let automaticAngle = settings.mode == .video
+            ? CameraCaptureService.portraitCanvasVideoPreviewAngle
+            : Double(videoRotationAngle)
+        return CGFloat(sensorRotation(for: role).videoRotationAngle ?? automaticAngle)
     }
 
     func setSensorRotation(_ rotation: CameraSensorRotation, for role: MultiCameraRole) {

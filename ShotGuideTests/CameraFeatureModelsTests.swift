@@ -64,11 +64,30 @@ final class CameraFeatureModelsTests: XCTestCase {
         ), 90)
     }
 
-    func testPVFIX934A1PortraitCanvasVideoConnectionFollowsPhysicalDirection() {
-        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .portrait), 90)
-        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .landscapeLeft), 0)
-        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .landscapeRight), 180)
-        XCTAssertEqual(CameraCaptureService.deviceAlignedVideoPreviewAngle(for: .portraitUpsideDown), 270)
+    func testPortraitCanvasPreviewStaysFixedWhileCaptureTurns() {
+        for captureAngle in [0.0, 90.0, 180.0, 270.0] {
+            let sensor = SensorUprightSnapshot(position: .back, deviceType: "wide",
+                previewAngle: captureAngle, captureAngle: captureAngle)
+            let resolution = CameraOrientationResolution(sensor: sensor, canvas: .followDevice,
+                mirror: false, previewRotationDegrees: CameraCaptureService.portraitCanvasVideoPreviewAngle,
+                captureRotationDegrees: captureAngle)
+            let delivered = CameraSensorDriver.resolvePreviewOrientation(resolution,
+                appliedRotation: 90, appliedMirroring: false)
+            XCTAssertEqual(delivered.previewRotationDegrees, 0)
+            XCTAssertEqual(resolution.captureRotationDegrees, captureAngle)
+        }
+    }
+
+    func testHorizonGraphChangesRequireStoppedSession() {
+        var video = ShotGuideCaptureSettings.default
+        video.mode = .video
+        video.horizonLockMode = .off
+        var locked = video
+        locked.horizonLockMode = .lock360
+        XCTAssertFalse(CameraCaptureService.requiresStoppedHorizonTransition(previous: video, next: video))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: video, next: locked))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: locked, next: video))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: locked, next: locked))
     }
 
     func testVIDREC925AHorizonBudgetRejectsObserved4K120ButKeepsVideoAlternatives() {
