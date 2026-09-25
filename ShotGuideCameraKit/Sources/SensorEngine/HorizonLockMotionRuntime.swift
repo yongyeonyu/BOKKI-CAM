@@ -258,6 +258,20 @@ public struct HorizonLockRollEstimator: Sendable {
     /// Largest disagreement between the propagated roll and a gravity reading
     /// that is still treated as drift rather than as an untrustworthy reading.
     public static let gravityAgreementDegrees = 25.0
+    /// How long a trustworthy gravity reading may keep DISAGREEING with the
+    /// established estimate while the gyroscope supplies NO delta before the
+    /// estimate converges to gravity anyway. Without this the gate has no
+    /// convergence path: once the estimate and gravity diverge past
+    /// `gravityAgreementDegrees` (e.g. a fast roll whose intervening samples
+    /// arrived with no quaternion and no rotation rate, so nothing integrated
+    /// the turn), every reading is refused as `.disagreed` and, with no gyro
+    /// delta to move it, the estimate stays wrong for the session — the same
+    /// deadlock as the landscape acquisition bug, one step later. A reading
+    /// that has ANY gyro delta resets this timer, so the flat-laydown case (a
+    /// single bad near-flat reading, which always carries quaternion/rate
+    /// history) is still refused. 0.35 s is longer than any real sample gap yet
+    /// short enough that a genuinely diverged estimate re-locks quickly.
+    public static let gravityDisagreementConvergeSeconds = 0.35
     /// How long the gyroscope may carry the roll when gravity cannot supply it,
     /// for the *level* modes. A level mode references a stable horizon, so an
     /// unbounded free-run would let gyro drift accumulate into a wrong tilt.
@@ -295,6 +309,10 @@ public struct HorizonLockRollEstimator: Sendable {
     private var gravityRejoinElapsed = 0.0
     private var isRejoiningGravity = false
     private var rejoinPredictedRollRadians = 0.0
+    /// Accumulated time a trustworthy gravity reading has been rejected as
+    /// `.disagreed` while the gyroscope supplied no delta. Drives the bounded
+    /// convergence in the tracking branch; any usable gyro delta resets it.
+    private var disagreementWithoutRateSeconds = 0.0
     /// How long gravity has been unable to supply the roll. Read by the
     /// diagnostics so a sustained outage is visible on device.
     public private(set) var gravityOutageSeconds = 0.0
@@ -320,6 +338,7 @@ public struct HorizonLockRollEstimator: Sendable {
         gravityRejoinElapsed = 0
         isRejoiningGravity = false
         rejoinPredictedRollRadians = rollRadians
+        disagreementWithoutRateSeconds = 0
         gravityOutageSeconds = 0
         cardinalEstimator.reset()
     }
@@ -345,6 +364,14 @@ public struct HorizonLockRollEstimator: Sendable {
     ) -> HorizonLockRollEstimate? {
         guard timestamp.isFinite else { return nil }
         if let previousTimestamp, timestamp <= previousTimestamp { return nil }
+        // Single explicit finite gate for the gravity vector. Downstream
+        // (`HorizonLockGravityRoll.rollRadians`, the cardinal estimator, the
+        // gyro delta) each already reject non-finite input on their own, so a
+        // NaN/Inf component never corrupted the estimate — but that safety was
+        // scattered and implicit. Concentrating it here makes it one obvious
+        // contract and matches the timestamp guard above. No behavior change on
+        // valid input.
+        guard gravity.x.isFinite, gravity.y.isFinite, gravity.z.isFinite else { return nil }
 
         let currentQuaternion = quaternion.flatMap(Self.normalizedQuaternion)
         let deltaTime = previousTimestamp.map {
@@ -436,10 +463,36 @@ public struct HorizonLockRollEstimator: Sendable {
                     // reading that disagrees with an ESTABLISHED horizon) only
                     // begins once a reference exists.
                     rollRadians = gravityRoll
+                    disagreementWithoutRateSeconds = 0
                 } else if abs(disagreement) <= Self.gravityAgreementDegrees * .pi / 180 {
                     rollRadians += disagreement
+                    disagreementWithoutRateSeconds = 0
+                } else if deltaRoll == nil,
+                          disagreementWithoutRateSeconds + deltaTime
+                            >= Self.gravityDisagreementConvergeSeconds {
+                    // The reading disagrees with the established horizon AND the
+                    // gyroscope has supplied no delta for long enough that the
+                    // estimate cannot be brought back by integration. Discarding
+                    // gravity now would deadlock the estimate exactly as the
+                    // acquisition bug did, one step later: a fast roll whose
+                    // intervening samples carried no quaternion and no rate
+                    // leaves the estimate stale, every subsequent reading is
+                    // refused, and nothing ever moves it. Converge to gravity.
+                    // A reading WITH any gyro delta never reaches here (it resets
+                    // the timer below), so a single bad near-flat reading — which
+                    // always carries quaternion/rate history — is still refused.
+                    rollRadians = gravityRoll
+                    disagreementWithoutRateSeconds = 0
                 } else {
                     lastGravityGate = .disagreed
+                    // Only a reading with no usable gyro delta accumulates toward
+                    // convergence; any delta means the gyroscope can still track
+                    // the turn, so the timer resets and the reading stays refused.
+                    if deltaRoll == nil {
+                        disagreementWithoutRateSeconds += deltaTime
+                    } else {
+                        disagreementWithoutRateSeconds = 0
+                    }
                 }
             }
             gravityWasUnavailable = false

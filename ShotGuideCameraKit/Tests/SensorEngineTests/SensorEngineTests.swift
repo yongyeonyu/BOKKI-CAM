@@ -276,6 +276,51 @@ final class SensorEngineTests: XCTestCase {
         return SIMD3(-sin(radians) * projection, -cos(radians) * projection, z)
     }
 
+    /// F1: after a horizon is ESTABLISHED, a sustained disagreement with no
+    /// gyro delta must CONVERGE to gravity rather than deadlock. This is the
+    /// general form of the landscape bug, one step past acquisition: a fast
+    /// roll whose intervening samples carried no quaternion and no rate leaves
+    /// the estimate stale, every subsequent reading is refused as `.disagreed`,
+    /// and with no gyro delta nothing ever moves it. Pre-fix the estimate stays
+    /// pinned; post-fix it re-locks to gravity after the converge window.
+    func testHZLAND925A1EstablishedHorizonWithNoRateConvergesInsteadOfDeadlock() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+        let step = 1.0 / 120.0
+
+        // Establish a level horizon (acquisition + tracking).
+        let level = Self.gravity(rollDegrees: 0)
+        for _ in 0..<120 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: level, rotationRate: nil
+            )
+        }
+        XCTAssertEqual(estimator.lastGravityGate, .accepted)
+
+        // The device is now steadily at 50 degrees, reported by gravity every
+        // frame, but NO gyroscope delta arrives (quaternion nil, rate nil) — so
+        // the tracking gate rejects each reading as disagreeing with the stale
+        // 0 estimate. This is the deadlock.
+        let tilted = Self.gravity(rollDegrees: 50)
+        // Just past the convergence window (0.35 s at 120 Hz ~= 42 samples).
+        for _ in 0..<60 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: tilted, rotationRate: nil
+            )
+        }
+
+        XCTAssertEqual(
+            estimator.lastGravityGate, .accepted,
+            "a sustained no-rate disagreement must converge, not stay refused forever"
+        )
+        XCTAssertEqual(
+            estimator.rollRadians * 180 / .pi, 50, accuracy: 0.5,
+            "the estimate must re-lock to gravity instead of staying pinned at 0"
+        )
+    }
+
     func testHorizonLockMotionTimelineCapsHistoryAndResets() {
         let timeline = HorizonLockMotionTimeline()
         for index in 0..<300 {

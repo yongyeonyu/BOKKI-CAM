@@ -168,11 +168,67 @@ final class HorizonLockLandscapeRollTests: XCTestCase {
             rotationRate: nil
         )
         XCTAssertEqual(estimator.lastGravityGate, .disagreed)
+    /// F1: after a horizon is ESTABLISHED, a sustained disagreement with no
+    /// gyro delta must CONVERGE to gravity rather than deadlock forever. This
+    /// is the general form of the landscape bug, one step past acquisition.
+    func testHZLAND925A1EstablishedHorizonWithNoRateConvergesInsteadOfDeadlock() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+
+        let level = gravity(rollDegrees: 0)
+        for _ in 0..<120 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: level, rotationRate: nil
+            )
+        }
+        XCTAssertEqual(estimator.lastGravityGate, .accepted)
+
+        // Steadily at 50°, reported every frame, but NO gyro delta arrives.
+        let tilted = gravity(rollDegrees: 50)
+        for _ in 0..<60 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: tilted, rotationRate: nil
+            )
+        }
+
         XCTAssertEqual(
-            estimator.rollRadians,
-            settled,
-            accuracy: 0.000_001,
-            "a refused reading must not move an established estimate"
+            estimator.lastGravityGate, .accepted,
+            "a sustained no-rate disagreement must converge, not stay refused forever"
+        )
+        XCTAssertEqual(
+            estimator.rollRadians * 180 / .pi, 50, accuracy: 0.5,
+            "the estimate must re-lock to gravity instead of staying pinned"
+        )
+    }
+
+    /// F1 bound: a SINGLE disagreeing reading must still be refused (it has not
+    /// been sustained long enough to converge), so the flat-laydown protection
+    /// — one bad near-flat reading must not move the estimate — is intact.
+    func testHZLAND925A1SingleDisagreeingReadingIsStillRefusedNotConverged() {
+        var estimator = HorizonLockRollEstimator()
+        var timestamp = 0.0
+        let level = gravity(rollDegrees: 0)
+        for _ in 0..<120 {
+            timestamp += step
+            _ = estimator.update(
+                timestamp: timestamp, quaternion: nil, gravity: level, rotationRate: nil
+            )
+        }
+        let settled = estimator.rollRadians
+
+        timestamp += step
+        _ = estimator.update(
+            timestamp: timestamp,
+            quaternion: nil,
+            gravity: gravity(rollDegrees: 72),
+            rotationRate: nil
+        )
+        XCTAssertEqual(estimator.lastGravityGate, .disagreed)
+        XCTAssertEqual(
+            estimator.rollRadians, settled, accuracy: 0.000_001,
+            "one disagreeing reading must not converge — only a sustained one does"
         )
     }
 }
