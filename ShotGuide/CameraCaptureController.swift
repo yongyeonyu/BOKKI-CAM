@@ -1008,6 +1008,8 @@ final class CameraCaptureController: ObservableObject {
     /// Format: state=<running|done>;iterations=<n>;modeSwitches=<n>;flips=<n>;quarantine=<n>;alive=<true>
     @Published private(set) var sessionChurnReadbackValue = "state=idle;iterations=0;modeSwitches=0;flips=0;quarantine=0;alive=true"
     private var sessionChurnTask: Task<Void, Never>?
+    @Published private(set) var performanceReadbackValue = "state=idle"
+    private var performanceTask: Task<Void, Never>?
 
     var audioWaveformInputReadiness: AudioWaveformInputReadiness {
         if !audioWaveforms.isEmpty { return .live }
@@ -2254,6 +2256,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func suspendForBackground() {
+        performanceTask?.cancel()
         let shutdownBackgroundGeneration = beginSensorShutdownBackgroundTask()
         endDeviceOrientationNotifications()
         CoreMotionHorizonLockSource.cancelPrefetch()
@@ -2333,6 +2336,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func stop() {
+        performanceTask?.cancel()
         let shutdownBackgroundGeneration = UIApplication.shared.applicationState == .active
             ? nil
             : beginSensorShutdownBackgroundTask()
@@ -10095,7 +10099,9 @@ final class CameraCaptureController: ObservableObject {
         readback.enumerateObjects { asset, _, _ in
             confirmedIdentifiers.insert(asset.localIdentifier)
         }
-        return identifiers.filter { confirmedIdentifiers.contains($0.value) }
+        let confirmed = identifiers.filter { confirmedIdentifiers.contains($0.value) }
+        CameraPerformanceProbe.shared.saved(Array(confirmed.values))
+        return confirmed
     }
 
     nonisolated static func photoLibraryOriginalFilename(for url: URL) -> String {
@@ -10171,6 +10177,7 @@ final class CameraCaptureController: ObservableObject {
         guard readback.count == identifiers.count else {
             throw CaptureError.saveFailed("동영상의 사진 보관함 저장 결과를 확인할 수 없습니다.")
         }
+        CameraPerformanceProbe.shared.saved(identifiers)
         return identifiers
     }
 
@@ -12667,5 +12674,168 @@ final class CameraLevelMonitor: ObservableObject {
         alignment = .off
         bubbleX = 0
         bubbleY = 0
+    }
+}
+
+// IP11OPT001: deterministic real-camera actions, opt-in only. No preferences persist.
+extension CameraCaptureController {
+    func startPerformanceProbeIfRequested() {
+        guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
+        performanceTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            defer { UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled }
+            let recordingOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
+            let probe = CameraPerformanceProbe.shared
+            let runID = UUID().uuidString
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("IP11OPT001/\(runID)", isDirectory: true)
+            var rows: [[String: String]] = []
+            @MainActor func save(_ status: String, error: String? = nil, phase: String? = nil) {
+                var environment = CameraPerformanceProbe.environment()
+                environment["battery_state"] = String(UIDevice.current.batteryState.rawValue)
+                environment["battery_level"] = String(UIDevice.current.batteryLevel)
+                environment["build_configuration"] = Bundle.main.object(forInfoDictionaryKey: "ShotGuideBuildConfiguration") as? String ?? "unavailable"
+                var report: [String: Any] = ["request_id": "IP11OPT001", "run_id": runID,
+                    "status": status, "measurements": rows, "environment": environment,
+                    "settings": String(describing: self.settings), "resource_plan": self.resourceAllocationPlanReadbackValue,
+                    "scenario": recordingOnly ? "video_diagnostic" : "full_or_launch",
+                    "phase": phase ?? rows.last?["metric"] ?? "starting",
+                    "capture_state": ["busy": self.isBusy, "recording": self.isRecording,
+                        "transitioning": self.isModeTransitioning, "active_session": self.hasActiveCaptureSession],
+                    "saved_asset_count": probe.savedCount, "capture_readback": self.captureReliabilityReadbackValue]
+                if let error { report["error"] = error }
+                if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
+                    self.performanceReadbackValue = "state=\(status);run=\(runID);report=" + String(data: data, encoding: .utf8)!
+                }
+            }
+            @MainActor func wait(_ label: String, timeout: Double = 40, until predicate: @MainActor () -> Bool) async throws {
+                let deadline = ProcessInfo.processInfo.systemUptime + timeout
+                var nextReadback = ProcessInfo.processInfo.systemUptime + 5
+                while !predicate() {
+                    try Task.checkCancellation()
+                    if ProcessInfo.processInfo.systemUptime >= nextReadback {
+                        save("running", phase: label)
+                        nextReadback = ProcessInfo.processInfo.systemUptime + 5
+                    }
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        throw NSError(domain: "IP11OPT001.timeout.\(label)", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "\(label): \(self.lastError ?? "no app error")"])
+                    }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            @MainActor func ready() -> Bool { self.accessState == .ready && !self.isBusy && !self.isModeTransitioning && self.hasActiveCaptureSession }
+            @MainActor func add(_ name: String, _ start: Double, fields: [String: String] = [:]) {
+                var row = fields
+                row["metric"] = name
+                row["milliseconds"] = String((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+                row["mode"] = self.settings.mode.rawValue
+                row["requested_format"] = String(describing: self.settings.videoResolution) + "@" + String(self.settings.frameRate)
+                row["format"] = self.capability.activeVideoResolution.map { String(describing: $0) } ?? "unavailable"
+                row["format"]! += "@" + (self.capability.activeVideoFrameRate.map { String($0) } ?? "unavailable")
+                row["horizon"] = String(self.settings.horizonLockMode.isEnabled)
+                row["thermal"] = String(ProcessInfo.processInfo.thermalState.rawValue)
+                rows.append(row)
+                save("running")
+            }
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                performanceReadbackValue = "state=running;run=\(runID)"
+                let began = probe.appStartUptime
+                try await wait("initial_preview", timeout: 60) { ready() && probe.nativePreviewing }
+                add("camera_start_to_native_preview", began)
+                try await wait("built_in_luts", timeout: 60) { self.availableLUTs.count >= 6 }
+                add("launch_to_lut_ready", began)
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly") {
+                    save("completed")
+                    return
+                }
+                if !recordingOnly {
+                    let modes = availableModes.filter { $0 != .pano && $0 != .photo }
+                    guard !modes.isEmpty else { throw NSError(domain: "IP11OPT001.noModes", code: 1) }
+                    for index in 0..<20 {
+                        let requested = index.isMultiple(of: 2) ? modes[(index / 2) % modes.count] : .photo
+                        let target = requested == .dualCapture ? multiCameraLayout.engineMode : requested
+                        let start = ProcessInfo.processInfo.systemUptime
+                        setMode(target)
+                        try await wait("mode_\(target.rawValue)") { ready() && self.settings.mode == target }
+                        add("mode_ready", start, fields: ["iteration": String(index), "target": target.rawValue])
+                    }
+                    let lenses = availableLenses.filter { !$0.isVirtualDevice }
+                    guard lenses.count >= 2 else { throw NSError(domain: "IP11OPT001.insufficientLenses", code: 1) }
+                    let initialLensIndex = lenses.firstIndex(where: { $0.id == settings.lensID }) ?? -1
+                    for index in 0..<20 {
+                        let lens = lenses[(initialLensIndex + index + 1) % lenses.count]
+                        var updated = settings
+                        updated.lensID = lens.id
+                        updated.zoomFactor = lens.nativeZoomFactor
+                        let start = ProcessInfo.processInfo.systemUptime
+                        applySettings(updated)
+                        try await wait("lens") { ready() && self.settings.lensID == lens.id }
+                        add("lens_ready", start, fields: ["iteration": String(index), "lens": lens.kind.rawValue])
+                    }
+                    for horizon in [false, true] {
+                        setMode(.video)
+                        try await wait("video") { ready() && self.settings.mode == .video }
+                        var updated = settings
+                        updated.horizonLockMode = horizon ? .lock360 : .off
+                        applySettings(updated)
+                        try await wait("horizon") { ready() && self.settings.horizonLockMode.isEnabled == horizon }
+                        let before = CameraPerformanceProbe.environment()
+                        let start = ProcessInfo.processInfo.systemUptime
+                        probe.beginFrames()
+                        try await Task.sleep(for: .seconds(60))
+                        var fields = probe.endFrames(expectedFPS: self.capability.activeVideoFrameRate)
+                        let after = CameraPerformanceProbe.environment()
+                        fields["cpu_seconds"] = String((Double(after["cpu_seconds"]!) ?? 0) - (Double(before["cpu_seconds"]!) ?? 0))
+                        fields["peak_rss_bytes"] = after["peak_rss_bytes"]
+                        fields["horizon"] = String(horizon)
+                        add("preview_60s", start, fields: fields)
+                    }
+                    setMode(.photo)
+                    try await wait("photo") { ready() && self.settings.mode == .photo }
+                    for index in 0..<10 {
+                        let oldCount = probe.savedCount
+                        let start = ProcessInfo.processInfo.systemUptime
+                        capture()
+                        try await wait("photo_saved", timeout: 180) { ready() && probe.savedCount > oldCount && self.captureReliabilityReadbackValue.contains("savedToPhotos=true") }
+                        add("photo_to_library", start, fields: ["iteration": String(index)])
+                    }
+                }
+                setMode(.video)
+                try await wait("video") { ready() && self.settings.mode == .video }
+                for index in 0..<(recordingOnly ? 1 : 5) {
+                    var updated = settings
+                    updated.horizonLockMode = index.isMultiple(of: 2) ? .off : .lock360
+                    applySettings(updated)
+                    try await wait("recording_ready") { ready() && self.settings.horizonLockMode == updated.horizonLockMode }
+                    let oldCount = probe.savedCount
+                    let start = ProcessInfo.processInfo.systemUptime
+                    capture()
+                    try await wait("recording_started") { self.isRecording }
+                    add("record_start", start, fields: ["iteration": String(index)])
+                    try await Task.sleep(for: .seconds(10))
+                    let stop = ProcessInfo.processInfo.systemUptime
+                    capture()
+                    try await wait("video_saved", timeout: 180) {
+                        guard !self.isRecording, ready(), probe.savedCount > oldCount else { return false }
+                        if let jobID = self.recentResult?.metadata["processingJobID"] {
+                            return probe.hasCompletedVideoJob(jobID)
+                        }
+                        return self.captureReliabilityReadbackValue.contains("savedToPhotos=true")
+                    }
+                    add("record_stop_to_library", stop, fields: ["iteration": String(index), "readback": captureReliabilityReadbackValue])
+                }
+                let assets = try await probe.exportSavedAssets(to: directory)
+                guard assets.count >= (recordingOnly ? 1 : 15) else { throw NSError(domain: "IP11OPT001.insufficientSavedAssets", code: 1) }
+                rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
+                save("completed")
+            } catch {
+                save("failed", error: String(describing: error))
+            }
+        }
     }
 }

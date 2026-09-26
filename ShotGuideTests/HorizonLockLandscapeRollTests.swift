@@ -168,6 +168,8 @@ final class HorizonLockLandscapeRollTests: XCTestCase {
             rotationRate: nil
         )
         XCTAssertEqual(estimator.lastGravityGate, .disagreed)
+    }
+
     /// F1: after a horizon is ESTABLISHED, a sustained disagreement with no
     /// gyro delta must CONVERGE to gravity rather than deadlock forever. This
     /// is the general form of the landscape bug, one step past acquisition.

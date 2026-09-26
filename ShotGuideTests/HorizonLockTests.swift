@@ -8,6 +8,39 @@ import SensorEngine
 @testable import ShotGuide
 
 final class HorizonLockTests: XCTestCase {
+    func testIP11OPT001NativePassthroughBecomesReadyWithoutClaimingRenderedFrames() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)
+        processor.setForcePassthrough(true)
+        let sample = try makePatternSample(width: 16, height: 16,
+            timestamp: CMTime(seconds: 1, preferredTimescale: 600))
+        XCTAssertNotNil(processor.process(sample))
+        XCTAssertEqual(processor.nativePassthroughFrameCount, 0)
+        try processor.start()
+        defer { processor.stop() }
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        for index in 0..<3 {
+            let input = try makePatternSample(width: 16, height: 16,
+                timestamp: CMTime(seconds: 1 + Double(index) / 30, preferredTimescale: 600))
+            let output = try XCTUnwrap(processor.process(input))
+            XCTAssertTrue(output.sampleBuffer === input, "Native fallback must preserve original pixels")
+        }
+        XCTAssertEqual(processor.nativePassthroughFrameCount, 3)
+        XCTAssertEqual(processor.renderedFrameCount, 0)
+        XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 0,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: true,
+            nativePassthroughFrames: processor.nativePassthroughFrameCount))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 0,
+            audioRequired: true, inputChannels: 0, sampleRate: 48000, recordingAudioMode: true,
+            nativePassthroughFrames: 3))
+        processor.stop()
+        XCTAssertEqual(processor.nativePassthroughFrameCount, 0)
+        try processor.start()
+        XCTAssertEqual(processor.nativePassthroughFrameCount, 0)
+        processor.setForcePassthrough(false)
+        XCTAssertEqual(processor.nativePassthroughFrameCount, 0)
+    }
+
     func testHZICN9221ALandscapeActivationUsesItsInitialCardinalReference() throws {
         for baseDegrees in [0.0, 90.0, -90.0] {
             let source = TestMotionSource()

@@ -59,6 +59,8 @@
          <TestPlanReference
             reference = "container:ShotGuideUITests/ShotGuideUITestsCameraCapability.xctestplan">
          </TestPlanReference>
+         <TestPlanReference reference = "container:ShotGuideUITests/ShotGuideUITestsPerformance.xctestplan">
+         </TestPlanReference>
       </TestPlans>
    </TestAction>
    <LaunchAction

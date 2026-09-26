@@ -1,0 +1,37 @@
+{
+  "configurations": [
+    {
+      "id": "A0000000-0000-0000-0000-000000000011",
+      "name": "IP11OPT001 Real Camera Performance",
+      "options": {
+        "environmentVariableEntries": [
+          {
+            "key": "SHOTGUIDE_RUN_PERFORMANCE",
+            "value": "1"
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions": {
+    "targetForVariableExpansion": {
+      "containerPath": "container:ShotGuide.xcodeproj",
+      "identifier": "E10000000000000000000001",
+      "name": "ShotGuide"
+    }
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:ShotGuide.xcodeproj",
+        "identifier": "E60000000000000000000001",
+        "name": "ShotGuideUITests"
+      },
+      "selectedTests": [
+        "ShotGuideUITests/testIP11OPT001LaunchPerformance",
+        "ShotGuideUITests/testIP11OPT001CameraPerformance"
+      ]
+    }
+  ],
+  "version": 1
+}

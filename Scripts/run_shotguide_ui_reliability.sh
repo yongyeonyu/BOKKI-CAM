@@ -3,7 +3,8 @@ set -euo pipefail
 
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 destination="${DESTINATION:-}"
-derived_data_path="${DERIVED_DATA_PATH:-/tmp/shotguide-ui-reliability}"
+derived_data_path="${DERIVED_DATA_PATH:-${project_dir}/build/dd-device}"
+run_performance="${SHOTGUIDE_RUN_PERFORMANCE:-0}"
 run_soak="${SHOTGUIDE_RUN_SOAK:-${SHOTGUIDE_RUN_20M_SOAK:-0}}"
 run_worst_case="${SHOTGUIDE_RUN_WORST_CASE:-0}"
 build_lock_dir="${TAPTION_BUILD_LOCK:-/tmp/.taption-build.lock}"
@@ -69,8 +70,8 @@ trap release_build_lock EXIT
 trap 'release_build_lock; exit 130' INT
 trap 'release_build_lock; exit 143' TERM
 
-if [[ "$run_soak" != "1" && "$run_worst_case" != "1" ]]; then
-  print -u2 'Set SHOTGUIDE_RUN_SOAK=1 and/or SHOTGUIDE_RUN_WORST_CASE=1.'
+if [[ "$run_soak" != "1" && "$run_worst_case" != "1" && "$run_performance" != "1" ]]; then
+  print -u2 'Set SHOTGUIDE_RUN_PERFORMANCE=1, SHOTGUIDE_RUN_SOAK=1 or SHOTGUIDE_RUN_WORST_CASE=1.'
   exit 2
 fi
 soak_duration="${SHOTGUIDE_SOAK_DURATION_SECONDS-600}"
@@ -137,15 +138,40 @@ if [[ "$destination" == *"iOS Simulator"* || "$destination" == *"platform=iOS Si
   print -u2 'The dual-camera soak requires a real iPhone/iPad; Simulator is not accepted.'
   exit 2
 fi
+if [[ "$run_performance" == "1" ]]; then
+  if [[ "$run_soak" == "1" || "$run_worst_case" == "1" ]]; then
+    print -u2 'Run performance separately from soak/worst-case to preserve measurement conditions.'
+    exit 2
+  fi
+  performance_result="${SHOTGUIDE_PERFORMANCE_RESULT_BUNDLE:?Set a unique result bundle path}"
+  if [[ "$destination" != platform=iOS,id=* ]]; then
+    print -u2 'Performance runs require DESTINATION=platform=iOS,id=<physical-device-UDID>.'
+    exit 2
+  fi
+  performance_device="${destination#*id=}"
+  performance_device="${performance_device%%,*}"
+  if [[ -e "$performance_result" ]]; then
+    print -u2 "Refusing to overwrite: $performance_result"
+    exit 2
+  fi
+fi
 acquire_build_lock
 wait_for_xcode_quiet_window
 
 cd "$project_dir"
+typeset -a performance_build_options
+performance_build_options=()
+if [[ "$run_performance" == "1" ]]; then
+  performance_build_options=(-testPlan ShotGuideUITestsPerformance)
+fi
 xcodebuild \
   -project ShotGuide.xcodeproj \
   -scheme ShotGuideUITests \
+  "${performance_build_options[@]}" \
   -destination "$destination" \
   -derivedDataPath "$derived_data_path" \
+  -skipPackagePluginValidation -parallel-testing-enabled NO \
+  COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox' \
   SHOTGUIDE_SOAK_DURATION_SECONDS="$soak_duration" \
   SHOTGUIDE_SOAK_PROFILE="${soak_profiles[1]:-fhd30}" \
   SHOTGUIDE_WORST_CASE_ITERATIONS="$worst_case_iterations" \
@@ -230,4 +256,51 @@ if [[ "$run_worst_case" == "1" ]]; then
     print -u2 "Worst-case result bundle did not report Passed: $worst_case_result_bundle"
     exit 2
   fi
+fi
+
+if [[ "$run_performance" == "1" ]]; then
+  mkdir -p "${performance_result:h}"
+  git rev-parse HEAD > "${performance_result}.revision.txt"
+  git status --short >> "${performance_result}.revision.txt"
+  git diff -- ShotGuide ShotGuideTests ShotGuideUITests ShotGuideCameraKit Packages/CameraLUTKit ShotGuide.xcodeproj Scripts > "${performance_result}.patch"
+  python3 - "${performance_result}.patch" <<'PYCODE'
+import subprocess,sys
+paths = subprocess.check_output(['git','ls-files','--others','--exclude-standard','-z','--',
+    'ShotGuide','ShotGuideTests','ShotGuideUITests','ShotGuideCameraKit','Packages/CameraLUTKit','ShotGuide.xcodeproj','Scripts']).split(b'\0')
+with open(sys.argv[1], 'ab') as output:
+    for path in filter(None, paths):
+        diff = subprocess.run(['git','diff','--no-index','--','/dev/null',path.decode()], stdout=output)
+        if diff.returncode not in (0, 1):
+            raise SystemExit(diff.returncode)
+PYCODE
+  print -r -- "scheme=ShotGuideUITests configuration=Debug destination=$destination derivedData=$derived_data_path parallel=NO swiftFlags=-Xfrontend,-disable-sandbox" >> "${performance_result}.revision.txt"
+  performance_status=0
+  xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
+    -testPlan ShotGuideUITestsPerformance -destination "$destination" \
+    -derivedDataPath "$derived_data_path" -resultBundlePath "$performance_result" \
+    -parallel-testing-enabled NO -maximum-concurrent-test-device-destinations 1 \
+    test-without-building || performance_status=$?
+  if [[ -d "$performance_result" ]]; then
+    xcrun xcresulttool get test-results summary --path "$performance_result" --format json > "${performance_result}.summary.json"
+    xcrun xcresulttool export attachments --path "$performance_result" --output-path "${performance_result}.attachments"
+    python3 - "$performance_result" "$performance_device" <<'PYCODE'
+import pathlib,re,subprocess,sys
+result,device=sys.argv[1:]
+run_ids=set()
+for path in pathlib.Path(result+'.attachments').iterdir():
+    if path.suffix.lower() in {'.txt','.json'}:
+        run_ids.update(re.findall(r'run=([A-Fa-f0-9-]{36})(?:;|$)',path.read_text(errors='replace')))
+root=pathlib.Path(result+'.reports');root.mkdir(exist_ok=True)
+for run_id in sorted(run_ids):
+    subprocess.run(['xcrun','devicectl','device','copy','from','--device',device,
+        '--domain-type','appDataContainer','--domain-identifier','com.taption.shotguide',
+        '--source','Documents/IP11OPT001/'+run_id,'--destination',str(root/run_id),'--timeout','60'],check=True)
+if not run_ids:
+    raise SystemExit('No performance attachments: device execution is not verified')
+PYCODE
+  fi
+  if (( performance_status != 0 )); then
+    exit "$performance_status"
+  fi
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["result"] == "Passed" and s["passedTests"] == 2 and s.get("skippedTests",0) == 0, s' "${performance_result}.summary.json"
 fi

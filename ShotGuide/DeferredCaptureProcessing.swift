@@ -636,6 +636,8 @@ actor DeferredCaptureProcessing {
             let targets = completedPriorityTargets(for: job)
             if targets.count == job.originalVideoURLs.count,
                targets.allSatisfy({ fileManager.fileExists(atPath: $0.url.path) }) {
+                CameraPerformanceProbe.shared.videoJobCompleted(job.id,
+                    identifiers: targets.compactMap { job.photoIdentifiers[$0.url.path] })
                 return PriorityRunResult(
                     job: job,
                     targets: targets,
@@ -684,6 +686,8 @@ actor DeferredCaptureProcessing {
         job.lastError = nil
         job.blockedReason = nil
         try writeJournal(job)
+        CameraPerformanceProbe.shared.videoJobCompleted(job.id,
+            identifiers: gradedResult.targets.compactMap { job.photoIdentifiers[$0.url.path] })
         return PriorityRunResult(
             job: job,
             targets: gradedResult.targets,

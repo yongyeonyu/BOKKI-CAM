@@ -40,8 +40,24 @@ import XCTest
 @testable import MultiCameraModes
 @testable import MultiPhotoModeRuntime
 @testable import ShotGuide
+@testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testIP11OPT001EvictedSessionSurvivesRetirementDrain() async throws {
+        guard #available(iOS 26.7, *) else { throw XCTSkip("26.7+ deallocation assertion workaround") }
+        let runtime = SingleCameraSessionRuntime()
+        let initialQuarantine = runtime.processLifetimeQuarantineCount
+        weak var firstRetiredSession = runtime.session
+        for _ in 0..<4 { runtime.recreateSessionPreservingFamily() }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertNotNil(firstRetiredSession, "Evicted sessions must not deallocate on the affected OS")
+        XCTAssertEqual(runtime.retiredSessionGenerationCount, 3)
+        XCTAssertEqual(runtime.processLifetimeQuarantineCount, initialQuarantine + 1)
+        XCTAssertTrue(firstRetiredSession?.inputs.isEmpty == true)
+        XCTAssertTrue(firstRetiredSession?.outputs.isEmpty == true)
+    }
+
     @MainActor
     func testVIDREC925AVideoIntervalDefaultsOffAndLoadsLegacyValueSafely() throws {
         XCTAssertEqual(ShotGuideCaptureSettings.default.timeLapseIntervalSeconds, 0)

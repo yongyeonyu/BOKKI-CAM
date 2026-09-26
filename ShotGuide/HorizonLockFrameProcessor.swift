@@ -211,6 +211,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var pipelineActive: Bool { mode != .off || translationEnabled }
 
     private var renderedFramesSinceStart = 0
+    private var nativeFramesSinceStart = 0
+    var nativePassthroughFrameCount: Int {
+        lock.withLock { started && forcePassthrough ? nativeFramesSinceStart : 0 }
+    }
     var renderedFrameCount: Int { lock.withLock { renderedFramesSinceStart } }
 
     var isRunning: Bool {
@@ -349,6 +353,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             propagatedAttachmentsSignature = nil
             pipeline = PipelineWindow()
             renderedFramesSinceStart = 0
+            nativeFramesSinceStart = 0
             pipelineWindowStart = nil
             started = true
         }
@@ -428,8 +433,24 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     func process(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame? {
         if lock.withLock({ forcePassthrough }) {
-            lock.withLock { pipeline.passthrough += 1 }
-            return Self.passthroughFrame(sampleBuffer)
+            guard CMSampleBufferDataIsReady(sampleBuffer),
+                  CMSampleBufferGetNumSamples(sampleBuffer) > 0,
+                  CMSampleBufferGetImageBuffer(sampleBuffer) != nil,
+                  CMSampleBufferGetPresentationTimeStamp(sampleBuffer).isNumeric else {
+                lock.withLock { pipeline.nilInvalidFrame += 1 }
+                return nil
+            }
+            let frame = Self.passthroughFrame(sampleBuffer)
+            let countForReadiness = lock.withLock {
+                pipeline.passthrough += 1
+                guard started, forcePassthrough else { return false }
+                nativeFramesSinceStart += 1
+                return true
+            }
+            if countForReadiness {
+                recordProcessingMetrics(frame.transform, renderSeconds: 0, correctionDeltaDegrees: 0)
+            }
+            return frame
         }
         guard pipelineActive else {
             let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))

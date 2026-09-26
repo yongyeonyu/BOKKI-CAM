@@ -8,6 +8,7 @@ struct ShotGuideApp: App {
     @State private var presentsCamera = false
 
     init() {
+        if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.markAppStart() }
         CaptureIdleScheduler.register()
     }
 

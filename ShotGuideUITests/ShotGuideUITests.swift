@@ -6108,6 +6108,51 @@ final class ShotGuideUITests: XCTestCase {
         if diagnostics.waitForExistence(timeout: 5) { diagnostics.tap() }
     }
 
+    func testIP11OPT001LaunchPerformance() throws {
+        try runIP11Performance(launchOnly: true)
+    }
+
+    func testIP11OPT001CameraPerformance() throws {
+        try runIP11Performance(launchOnly: false)
+    }
+
+    private func runIP11Performance(launchOnly: Bool) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_PERFORMANCE"] == "1", "Opt-in real-device performance plan")
+        try XCTSkipIf(isSimulator, "Actual camera and Photos assets required")
+        for iteration in 0..<(launchOnly ? 10 : 1) {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestPerformance",
+                "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability"]
+            if launchOnly { app.launchArguments.append("-ShotGuideUITestPerformanceLaunchOnly") }
+            let start = ProcessInfo.processInfo.systemUptime
+            if iteration == 0 {
+                launchAndAssertSurface()
+            } else {
+                app.launch()
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+            }
+            let readback = app.descendants(matching: .any).matching(identifier: "shotguide.performance.readback").firstMatch
+            XCTAssertTrue(readback.waitForExistence(timeout: 30))
+            let deadline = ProcessInfo.processInfo.systemUptime + (launchOnly ? 90 : 1800)
+            var value = readback.value as? String ?? ""
+            let beganAttachment = XCTAttachment(string: value)
+            beganAttachment.name = "IP11OPT001-start-\(iteration)"
+            beganAttachment.lifetime = .keepAlways
+            add(beganAttachment)
+            while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+                value = readback.value as? String ?? ""
+            }
+            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            let attachment = XCTAttachment(string: "host_launch_or_suite_ms=\(elapsed);iteration=\(iteration);\n\(value)")
+            attachment.name = "IP11OPT001-\(launchOnly ? "launch" : "camera")-\(iteration)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertTrue(value.hasPrefix("state=completed"), value)
+            app.terminate()
+        }
+    }
+
     private func launchAndAssertSurface() {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))

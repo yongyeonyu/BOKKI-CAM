@@ -2065,6 +2065,7 @@ final class CameraPreviewView: UIView {
     private var rotationAngle: CGFloat = 90
     private var usesHorizonLevelRotation = true
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var performancePreviewObservation: NSKeyValueObservation?
     private var rotationObservation: NSKeyValueObservation?
     private var rotationDeviceID: String?
     private var connectionGeneration = -1
@@ -2076,6 +2077,11 @@ final class CameraPreviewView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         previewLayer.videoGravity = .resizeAspectFill
+        if CameraPerformanceProbe.enabled {
+            performancePreviewObservation = previewLayer.observe(\.isPreviewing, options: [.initial, .new]) { layer, _ in
+                CameraPerformanceProbe.shared.setPreviewing(layer.isPreviewing)
+            }
+        }
     }
 
     required init?(coder: NSCoder) {

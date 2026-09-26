@@ -1276,9 +1276,9 @@ actor CameraCaptureService {
 
     nonisolated static func horizonPipelineReady(
         renderedFrames: Int, audioRequired: Bool, inputChannels: Int,
-        sampleRate: Double, recordingAudioMode: Bool
+        sampleRate: Double, recordingAudioMode: Bool, nativePassthroughFrames: Int = 0
     ) -> Bool {
-        renderedFrames >= 3 && (!audioRequired
+        max(renderedFrames, nativePassthroughFrames) >= 3 && (!audioRequired
             || (inputChannels > 0 && sampleRate.isFinite && sampleRate > 0 && recordingAudioMode))
     }
 
@@ -1350,11 +1350,13 @@ actor CameraCaptureService {
                     audioRequired: currentSettings.includeAudio && currentAudioInput != nil,
                     inputChannels: audio.inputNumberOfChannels,
                     sampleRate: audio.sampleRate,
-                    recordingAudioMode: audio.mode == .videoRecording
+                    recordingAudioMode: audio.mode == .videoRecording,
+                    nativePassthroughFrames: processor.nativePassthroughFrameCount
                 ) {
                     CameraDiagnostics.shared.record("horizon_lock_pipeline_ready", fields: [
                         "mode": currentSettings.horizonLockMode.rawValue,
                         "rendered_frames": String(processor.renderedFrameCount),
+                        "native_passthrough_frames": String(processor.nativePassthroughFrameCount),
                         "audio_channels": String(audio.inputNumberOfChannels),
                         "audio_sample_rate": String(audio.sampleRate),
                         "audio_owned": String(ownsHorizonAudioSession)
@@ -1372,6 +1374,7 @@ actor CameraCaptureService {
         CameraDiagnostics.shared.record("horizon_lock_pipeline_not_ready", fields: [
             "motion": String(describing: processor.readiness),
             "rendered_frames": String(processor.renderedFrameCount),
+            "native_passthrough_frames": String(processor.nativePassthroughFrameCount),
             "audio_channels": String(audio.inputNumberOfChannels),
             "audio_mode": audio.mode.rawValue
         ])
@@ -6515,6 +6518,7 @@ actor CameraCaptureService {
               ).firstObject != nil else {
             throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
         }
+        CameraPerformanceProbe.shared.saved([identifier])
         return identifier
     }
 
@@ -7358,6 +7362,7 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
         lock.unlock()
+        if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.frame(sampleBuffer) }
         sampleDeliveryLag(of: sampleBuffer)
         let deliveredSampleBuffer: CMSampleBuffer
         if let horizonProcessor {

@@ -866,6 +866,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(false)
                 }
 
+                if CameraPerformanceProbe.enabled {
+                    Text(verbatim: "performance readback")
+                        .accessibilityIdentifier("shotguide.performance.readback")
+                        .accessibilityValue(camera.performanceReadbackValue)
+                        .font(.system(size: 1)).foregroundStyle(.clear)
+                        .frame(width: 1, height: 1).allowsHitTesting(false)
+                }
+
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSessionChurn") {
                     VStack(spacing: 0) {
                         Text("session churn readback")
@@ -1711,6 +1719,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         refreshActiveOverlayPhoto()
         camera.start()
         camera.startSessionChurnStressIfRequested()
+        camera.startPerformanceProbeIfRequested()
     }
 
     private func handleCameraDisappear() {

@@ -864,3 +864,33 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 런타임 `.kiro/settings/.kirocrew-cli-settings.lock`은 파일 유지 후 `.git/info/exclude`로 로컬 제외. 그 외 기존 변경 파일은 커밋 대상으로 보존.
 - 산출물: `/Users/u_mo_c/Documents/taption cam/build/validation/GIT0926P01/`; 실기기 기능 검증은 수행하지 않음.
 - 최종 앱타깃 빌드: `build/validation/GIT0926P01/build-final.log`의 BUILD SUCCEEDED, 종료 0 확인. push 및 원격 HEAD/clean readback은 같은 폴더 `git-readback.txt`에 기록.
+
+## IP11OPT001 — 실기기 자동화·최적화 (진행 중, 2026-09-26)
+- ShotGuide 전용. 기존 AGENTS.md/test.md/프로토콜 변경 보존. 계획·검증 명령은 docs/iphone-performance-validation.md.
+- 11 Pro USB 연결, iOS 26.7, 개발자 모드 확인. 앱·UI 러너 build-for-testing 성공 및 실기기 설치 확인. 초기 XCUITest/직접 launch timeout은 ShotGuide만 연결된 이전 lldb-rpc-server 해제 후 해소.
+- 기준 측정에서 실제 SIGABRT 발생: build/validation/IP11OPT001/ShotGuide-201318.ips, baseline-r2.xcresult. AVCaptureOutput detach → AVCaptureSession dealloc → delayed array closure release. 기존 iOS 27+ quarantine을 재현 OS 26.7까지 확장. 이후 guarded-camera-r1에서 모드·렌즈 각 20회 진행, 해당 크래시 재발 없음(장기 메모리 미완료).
+- 동일 실행은 Horizon ready 실패로 중단. guarded-r1-camera.jsonl에서 native passthrough + 150개 이상의 입력 프레임 전달에도 rendered_frames=0으로 준비 실패. native 유효 프레임 카운터를 분리 추가.
+- 실기기 집중 명령: xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -parallel-testing-enabled NO -only-testing:ShotGuideTests/HorizonLockTests/testIP11OPT001NativePassthroughBecomesReadyWithoutClaimingRenderedFrames -only-testing:ShotGuideTests/CameraFeatureModelsTests/testHorizonReadyRequiresRenderedFramesAndLiveRecordingAudio OTHER_SWIFT_FLAGS="-Xfrontend -disable-sandbox". 2/2 PASS, horizon-readiness-tests-r3.xcresult 및 horizon-readiness-summary.json. 앞선 실행은 기존 unit-test scheme 누락/기존 테스트 괄호 누락으로 실행 전 실패; 해당 구성·문법만 복구.
+- Time Profiler: xcrun xctrace record --template "Time Profiler" --device 00008030-001628201AD2802E --all-processes --time-limit 30s --output build/validation/IP11OPT001/all-processes.trace. 종료 flush가 지연되어 SIGINT로 종료·저장 완료. time-profile.xml에서 ShotGuide CPU sample 8422개 중 1844개가 builtIns/LUT 파싱 포함.
+- 비교 도구 검증: python3 -B -m unittest discover -s Scripts/tests -p test_performance_comparison.py, 3/3 PASS(누락/실패/열 상태 차이 거절 및 개선·악화 판별). zsh -n Scripts/run_shotguide_ui_reliability.sh 통과.
+- 전체 성능 20% 개선·10% 악화 게이트, 전체 저장본 및 18 Pro Max 회귀는 아직 미완료. push/TestFlight 미실행.
+
+- 시작 후보 검증: baseline-launch-a/b 및 optimized-launch-a/b 각각 XCUITest 1/1 PASS, 각 10회. nominal/4032×3024@30/Debug 조건. 첫 preview 중앙값 A 1565.3→1582.1ms, B 1568.5→1614.1ms. LUT ready A 1597.0→1591.5ms, B 1599.0→1627.1ms. launch-comparison-a/b.json 목표 미달; 10% 초과 악화 없음. LUT ASCII 파싱 후보는 bit-exact 및 package 6/6 테스트 통과했지만 사용자 시작 속도 개선이 재현되지 않아 최종 변경에서 제외. 후보는 lut-candidate-not-adopted.patch로만 보존.
+
+- optimized-full-a: 전체 0 PASS / 2 FAIL(앱·러너 signal kill 및 automation mode 초기화 실패). jetsam-partial-report에서 모드20·렌즈20·프리뷰2·사진10까지 완료, 첫 일반 영상 저장 중단. after-jetsam-camera.jsonl의 11:42:24 video_denoise_started 이후 완료 없음. JetsamEvent-204440.ips는 vm-pageshortage, 앱 rpages21420·lifetimeMax47287(16KB/page), camera service rpages66882. 세션 수명 변경 단독 원인으로 확정하지 않음.
+- 후처리 수정: CameraDenoisedVideoProcessor의 프레임별 autoreleasepool, writer backpressure 대기는 밖으로 이동. 필터·색공간·프레임·해상도 동일. 기존 출력/원본 보존 + horizon 회귀 2/2 PASS: final-focused-tests.xcresult. 세션 해제 재현 OS 생존 테스트는 package product scheme이 test action을 제공하지 않아 앱 host로 이동, session-retirement-host-tests.xcresult PASS(앞선 scheme 실패는 통과 수에 제외). 전체 재실행 진행 중.
+
+- final-full-a 재시도: build-for-testing 성공, UI 테스트 시작 전 `Timed out while enabling automation mode`로 실패. 메모리 부족 이후 기기 자동화 서비스 복구를 위해 사용자에게 11 Pro 재시동·잠금 해제 요청. 효과 검증 또는 전체 통과로 계산하지 않음.
+
+- 최종 앱타깃 빌드: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS="-Xfrontend -disable-sandbox" build`, final-app-build.log의 BUILD SUCCEEDED 확인. 비교 도구 최신 4/4 PASS(comparison-tests.log), zsh 구문 및 git diff --check 통과. 재시동 후 전체 검증 대기이므로 main 커밋·push·TestFlight는 하지 않음.
+
+- 재개 final-full-b: 빌드 성공, 잠금 해제(passcodeRequired=false) 확인에도 UI 자동화 모드 초기화 timeout 재발. `direct-full-launch.json`처럼 동일 앱 내부 시나리오를 직접 실행(XCUITest PASS로 간주하지 않음). 모드20·렌즈20·프리뷰2·사진10 이후 첫 영상에서 video_saved timeout. `direct-denoise-diagnostic.jsonl`: 305프레임 렌더 15,924ms, 노이즈 제거 전체 18,608ms 완료, thermal nominal, 보고서 peak RSS 379,797,504B. 수정 전 Jetsam과 달리 후처리 완료했지만 저장 완료 판정은 추가 진단 필요.
+- 계측 보정: 이 프로젝트 Debug에 DEBUG 조건이 없어 `#if DEBUG` 기반 신규 표시가 Release로 잘못 기록됨. Info.plist의 CONFIGURATION 치환값으로 변경; diagnostic-app-build.log BUILD SUCCEEDED 및 번들값 Debug 확인. 앞선 직접 실행은 정식 전후 성능 비교에서 제외. 녹화만 재현하는 opt-in VideoOnly와 capture_state/readback/saved_asset_count를 추가해 원인 분리(정규 전체 시나리오 축소 아님).
+
+- video-phase 계측: ready/preview 복귀는 완료, `processing_lut` 초기 응답의 savedToPhotos=false와 saved_asset_count=0 확인. 영상 최종 저장 경로인 DeferredCaptureProcessing의 PhotoKit readback이 계측에 연결되지 않았음. 작업 ID별 최종 센서 자산의 확인된 식별자를 연결해 이전 작업/원본 선저장을 완료로 오인하지 않도록 수정.
+- video-linked-assets: 직접 실행 진단 1건 completed. 실제 PhotoKit 원본 4032×3024, 30.0145fps, 10.3283초, 전체 310프레임 디코드·310프레임 nonblack, 오디오 495680 samples/1track. record_stop_to_library 24178.9ms. 렌더·저장·프리뷰 복귀 확인, XCUITest 통과 또는 20% 개선 달성으로 환산하지 않음. 같은 바이너리 전체 직접 시나리오 재실행 중.
+
+- direct-verified-full-reports/A951F791-7E72-4903-807E-10015792F937/measurements.json: 직접 전체 시나리오 FAILED(video_saved timeout). 모드20/렌즈20/프리뷰2/사진10/영상2 저장 확인. 영상 종료→저장 21,199ms와 14,894ms. 3번째 영상은 serious 열 상태에서 waiting_for_resources; 최고 RSS 375,308,288B. 이 실행에서는 메모리 부족 종료 미관측. 직접 실행은 XCUITest PASS가 아니며 연속5영상/모든저장본/20% 개선 두 묶음 미충족. 테스트 앱만 정상 종료하여 추가 발열 방지; 대기 원본·사용자 자료는 삭제하지 않음.
+- retry-instruments-devices.log: 11 Pro 온라인, 18 Pro Max는 Devices Offline. 전 기종 통과 또는 회전·수평 반응 통과 선언하지 않음.
+
+- 재개 최종 집중 회귀: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -parallel-testing-enabled NO`에 denoise 원본/출력, native passthrough 준비, 26.7 세션 수명 테스트만 선택. retry-final-focused.xcresult 및 summary: 3 PASS / 0 FAIL / 0 SKIP. deferred-probe-build.log BUILD SUCCEEDED, 비교 도구 4/4(comparison-tests-r2.log), zsh 구문·git diff --check 통과. 확인된 코드·계측은 main 커밋 대상으로 정리하며 전체 최적화 요청은 temp.md에 유지; push/TestFlight 미실행.

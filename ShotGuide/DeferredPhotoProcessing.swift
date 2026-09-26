@@ -2409,6 +2409,7 @@ actor DeferredPhotoProcessing {
                   ) else { continue }
             identifiers[item.key] = identifier
         }
+        CameraPerformanceProbe.shared.saved(Array(identifiers.values))
         return identifiers
     }
 

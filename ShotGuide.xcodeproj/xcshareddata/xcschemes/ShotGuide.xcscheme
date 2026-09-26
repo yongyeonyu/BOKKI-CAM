@@ -29,6 +29,13 @@
       shouldUseLaunchSchemeArgsEnv = "YES"
       shouldAutocreateTestPlan = "YES">
       <Testables>
+         <TestableReference skipped = "NO" parallelizable = "NO">
+            <BuildableReference BuildableIdentifier = "primary"
+               BlueprintIdentifier = "E20000000000000000000001"
+               BuildableName = "ShotGuideTests.xctest" BlueprintName = "ShotGuideTests"
+               ReferencedContainer = "container:ShotGuide.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
          <TestableReference
             skipped = "NO">
             <BuildableReference

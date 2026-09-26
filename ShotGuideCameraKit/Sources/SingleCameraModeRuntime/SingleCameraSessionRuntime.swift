@@ -69,13 +69,14 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             state.retired.removeFirst(overflow)
             return removed
         }
-        // iOS 27.2 can assert inside AVCaptureOutput.detachFromFigCaptureSession
+        // iOS 26.7 and 27.2 can assert in AVCaptureOutput.detachFromFigCaptureSession
         // when a stripped session is deallocated even after a delayed release.
-        // Keep evicted sessions alive for this process on iOS 27 so AVFoundation
+        // IP11OPT001 reproduced the same dealloc assertion on iPhone 11 Pro/26.7.
+        // Keep evicted sessions alive on these OS versions so AVFoundation
         // never performs that second detach while capture continues. Their
         // inputs, outputs, controls, and connections were removed by teardown.
         if !evicted.isEmpty {
-            if #available(iOS 27, *) {
+            if #available(iOS 26.7, *) {
                 Self.processLifetimeQuarantine.withLock { $0.append(contentsOf: evicted) }
             } else {
                 Self.retirementDrainQueue.asyncAfter(deadline: .now() + 0.25) { _ = evicted }

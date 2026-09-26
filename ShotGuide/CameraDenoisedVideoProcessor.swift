@@ -269,27 +269,8 @@ actor CameraDenoisedVideoProcessor {
         var previous: CIImage?
         var firstPTS: CMTime?
         var renderedFrameCount = 0
-        while let sample = output.copyNextSampleBuffer() {
+        while true {
             try Task.checkCancellation()
-            guard let sourceBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let current = CIImage(cvPixelBuffer: sourceBuffer)
-            let result = try renderer.process(
-                current,
-                options: CameraQualityRenderOptions(
-                    quality: .balanced,
-                    automaticAdjustment: false,
-                    hdrLikeTone: false,
-                    lowLightRecovery: false
-                ),
-                colorContract: .displayP3SDR,
-                noiseProfile: profile,
-                frameWindow: previous.map { [current, $0] } ?? [current],
-                ghostConfidence: 1,
-                occlusionConfidence: 1
-            )
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-            if firstPTS == nil { firstPTS = pts }
-            let outputPTS = CMTimeSubtract(pts, firstPTS ?? .zero)
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation()
                 if writer.status == .failed || writer.status == .cancelled || writer.status == .completed {
@@ -300,22 +281,49 @@ actor CameraDenoisedVideoProcessor {
                 }
                 try await Task.sleep(for: .milliseconds(2))
             }
-            var buffer: CVPixelBuffer?
-            guard CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &buffer) == kCVReturnSuccess,
-                  let buffer else {
-                throw CaptureError.captureFailed("노이즈 제거 출력 buffer를 만들 수 없습니다.")
+            // IP11OPT001: drain Core Image/AVFoundation temporaries for each frame.
+            // Backpressure waits stay outside the pool; only the previous source
+            // image intentionally survives for the unchanged temporal filter.
+            let consumedFrame = try autoreleasepool {
+                guard let sample = output.copyNextSampleBuffer() else { return false }
+                guard let sourceBuffer = CMSampleBufferGetImageBuffer(sample) else { return true }
+                let current = CIImage(cvPixelBuffer: sourceBuffer)
+                let result = try renderer.process(
+                    current,
+                    options: CameraQualityRenderOptions(
+                        quality: .balanced,
+                        automaticAdjustment: false,
+                        hdrLikeTone: false,
+                        lowLightRecovery: false
+                    ),
+                    colorContract: .displayP3SDR,
+                    noiseProfile: profile,
+                    frameWindow: previous.map { [current, $0] } ?? [current],
+                    ghostConfidence: 1,
+                    occlusionConfidence: 1
+                )
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                if firstPTS == nil { firstPTS = pts }
+                let outputPTS = CMTimeSubtract(pts, firstPTS ?? .zero)
+                var buffer: CVPixelBuffer?
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &buffer) == kCVReturnSuccess,
+                      let buffer else {
+                    throw CaptureError.captureFailed("노이즈 제거 출력 buffer를 만들 수 없습니다.")
+                }
+                context.render(
+                    result.image,
+                    to: buffer,
+                    bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                    colorSpace: CGColorSpaceCreateDeviceRGB()
+                )
+                guard adaptor.append(buffer, withPresentationTime: outputPTS) else {
+                    throw writer.error ?? CaptureError.captureFailed("노이즈 제거 frame을 기록할 수 없습니다.")
+                }
+                renderedFrameCount += 1
+                previous = current
+                return true
             }
-            context.render(
-                result.image,
-                to: buffer,
-                bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                colorSpace: CGColorSpaceCreateDeviceRGB()
-            )
-            guard adaptor.append(buffer, withPresentationTime: outputPTS) else {
-                throw writer.error ?? CaptureError.captureFailed("노이즈 제거 frame을 기록할 수 없습니다.")
-            }
-            renderedFrameCount += 1
-            previous = current
+            if !consumedFrame { break }
         }
         input.markAsFinished()
         await withCheckedContinuation { continuation in
