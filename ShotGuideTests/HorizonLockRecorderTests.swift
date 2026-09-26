@@ -22,10 +22,86 @@ final class HorizonLockRecorderTests: XCTestCase {
                     presentationTimeStamp: CMTime(value: Int64(index), timescale: 30)))
             }
             _ = try await recorder.finish()
-            let cropped = await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree)
+            let cropped = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree)
             let asset = AVURLAsset(url: cropped)
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let track = try XCTUnwrap(tracks.first)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track,
+                outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            XCTAssertTrue(reader.startReading())
+            var count = 0
+            while let sample = output.copyNextSampleBuffer() {
+                let pixel = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+                CVPixelBufferLockBaseAddress(pixel, .readOnly)
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixel)).assumingMemoryBound(to: UInt8.self)
+                let offset = CVPixelBufferGetHeight(pixel) / 2 * CVPixelBufferGetBytesPerRow(pixel)
+                    + CVPixelBufferGetWidth(pixel) / 2 * 4
+                XCTAssertGreaterThan(Int(base[offset + 2]), 100, "Black crop at \(degrees) degrees")
+                CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+                count += 1
+            }
+            XCTAssertEqual(reader.status, .completed)
+            XCTAssertEqual(count, 12)
+        }
+    }
+
+    func testALLTMP0001PortraitAspectCropPreserves60FPS() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("portrait60.mov")
+        let recorder = try HorizonLockRecorder(outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.hevc], metadata: [],
+            includeAudio: false, trackTransform: CGAffineTransform(rotationAngle: .pi / 2))
+        let buffer = try makePixelBuffer(width: 3840, height: 2160)
+        for index in 0..<60 {
+            recorder.appendVideo(try makeVideoSample(pixelBuffer: buffer,
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 60)))
+            try await Task.sleep(for: .milliseconds(17))
+        }
+        _ = try await recorder.finish()
+        let original = AVURLAsset(url: url)
+        let beforeTracks = try await original.loadTracks(withMediaType: .video)
+        let beforeTrack = try XCTUnwrap(beforeTracks.first)
+        let beforeFPS = try await beforeTrack.load(.nominalFrameRate)
+        let beforeDuration = try await original.load(.duration)
+        XCTAssertGreaterThan(beforeFPS, 58)
+        let cropped = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree)
+        let result = AVURLAsset(url: cropped)
+        let afterTracks = try await result.loadTracks(withMediaType: .video)
+        let afterTrack = try XCTUnwrap(afterTracks.first)
+        let afterFPS = try await afterTrack.load(.nominalFrameRate)
+        let afterDuration = try await result.load(.duration)
+        XCTAssertEqual(afterFPS, beforeFPS, accuracy: 1)
+        XCTAssertEqual(afterDuration.seconds, beforeDuration.seconds, accuracy: 0.04)
+        let size = try await afterTrack.load(.naturalSize)
+        XCTAssertEqual(size.width, 2160)
+        XCTAssertEqual(size.height, 2880)
+    }
+
+    func testPRTLAN0001LandscapeCropPreservesPixelsWithoutUpscale() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for degrees in [0.0, 90.0, -90.0, 180.0] {
+            let url = directory.appendingPathComponent("rotation-\(degrees).mov")
+            let recorder = try HorizonLockRecorder(outputURL: url,
+                videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [],
+                includeAudio: false, trackTransform: CGAffineTransform(rotationAngle: degrees * .pi / 180))
+            let buffer = try makePixelBuffer(width: 192, height: 108)
+            for index in 0..<12 {
+                recorder.appendVideo(try makeVideoSample(pixelBuffer: buffer,
+                    presentationTimeStamp: CMTime(value: Int64(index), timescale: 30)))
+            }
+            _ = try await recorder.finish()
+            let cropped = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree, forceLandscape: true)
+            let asset = AVURLAsset(url: cropped)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let dimensions = try await track.load(.naturalSize)
+            XCTAssertGreaterThan(dimensions.width, dimensions.height)
+            XCTAssertLessThanOrEqual(dimensions.width, degrees == 90 || degrees == -90 ? 108 : 192)
+            XCTAssertEqual(dimensions.width / dimensions.height, 4.0 / 3.0, accuracy: 0.025)
             let reader = try AVAssetReader(asset: asset)
             let output = AVAssetReaderTrackOutput(track: track,
                 outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])

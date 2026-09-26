@@ -65,6 +65,7 @@ enum SensorPreviewMenuPage {
     case frameRate
     case rotation
     case interval
+    case captureFraming
     case sourceFraming
 }
 
@@ -95,6 +96,8 @@ struct SensorPreviewMenuView: View {
 
     var sourceFraming: DualAspectSourceFraming? = nil
     var onSourceFramingSelected: ((DualAspectSourceFraming) -> Void)? = nil
+    var captureFraming: VideoCaptureFraming? = nil
+    var onCaptureFramingSelected: ((VideoCaptureFraming) -> Void)? = nil
     var interval: Double? = nil
     var onIntervalSelected: ((Double) -> Void)? = nil
 
@@ -178,8 +181,12 @@ struct SensorPreviewMenuView: View {
                 if let sourceFraming {
                     categoryButton("Source", value: sourceFraming.title, identifier: "source", page: .sourceFraming, enabled: true)
                 }
+                if let captureFraming {
+                    categoryButton("Capture Orientation", value: captureFraming.title,
+                        identifier: "captureFraming", page: .captureFraming, enabled: true)
+                }
                 if let interval {
-                    categoryButton("Interval", value: "\(interval.formatted()) s",
+                    categoryButton("Interval", value: interval == 0 ? "Auto (Off)" : "\(interval.formatted()) s · 30fps playback · no audio",
                         identifier: "interval", page: .interval, enabled: true)
                 }
                 if showsRotation {
@@ -231,9 +238,14 @@ struct SensorPreviewMenuView: View {
                 selectedID: selectedFrameRateID,
                 action: onFrameRateSelected
             )
+        case .captureFraming:
+            optionPage(title: "Capture Orientation", identifier: "captureFraming",
+                options: VideoCaptureFraming.allCases.map { .init(id: $0.rawValue, title: $0.title) },
+                selectedID: captureFraming?.rawValue,
+                action: { if let value = VideoCaptureFraming(rawValue: $0) { onCaptureFramingSelected?(value) } })
         case .interval:
             optionPage(title: "Interval", identifier: "interval",
-                options: [0.5, 1, 2, 5, 10].map { .init(id: String($0), title: "\($0.formatted()) s") },
+                options: [0.0, 1, 2, 5, 10, 30].map { .init(id: String($0), title: $0 == 0 ? "Auto (Off)" : "\($0.formatted()) s · 30fps playback · no audio") },
                 selectedID: interval.map { String($0) },
                 action: { if let value = Double($0) { onIntervalSelected?(value) } })
         case .rotation:
@@ -371,7 +383,7 @@ struct SensorPreviewMenuView: View {
     private var popoverHeight: CGFloat {
         let rowCount = switch page {
         case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
-            + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1)
+            + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1) + (captureFraming == nil ? 0 : 1)
         case .sensor: sensorOptions.count + 1
         case .resolution:
             resolutionOptions.filter { $0.group == .standard }.count
@@ -380,7 +392,8 @@ struct SensorPreviewMenuView: View {
         case .frameRate: frameRateOptions.count + 1
         case .rotation: rotationOptions.count + 1
         case .sourceFraming: 3
-        case .interval: 6
+        case .interval: 7
+        case .captureFraming: 3
         }
         let statusRows: Int
         switch page {

@@ -339,6 +339,7 @@ final class DeferredPhotoProcessingTests: XCTestCase {
 
         let originalPersonPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 2, y: 2))
         let processedPersonPixel = try rgbaPixel(from: derivative, at: CGPoint(x: 2, y: 2))
+        XCTAssertGreaterThan(Int(originalPersonPixel[0]), Int(originalPersonPixel[2]) + 100)
         let originalBackgroundPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 13, y: 2))
         let processedBackgroundPixel = try rgbaPixel(from: derivative, at: CGPoint(x: 13, y: 2))
         XCTAssertGreaterThan(Int(processedPersonPixel[2]), Int(processedPersonPixel[0]) + 100)

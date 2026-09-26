@@ -1,3 +1,4 @@
+import CameraCore
 import XCTest
 import simd
 import SensorEngine

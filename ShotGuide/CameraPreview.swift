@@ -3019,6 +3019,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let colorContract = colorPlan.colorContract
         inFlightInputUptime = sourceInputUptime
         renderLock.unlock()
+        // ICLOG27001: session/orientation transitions can request a draw before
+        // the first source arrives. Do not acquire a drawable or GPU command
+        // buffer for an empty frame; retain the existing stall recovery budget.
+        guard let source else {
+            noteRenderFailure(reason: "source_pending", missingResources: "source")
+            finishRender(commandBuffer: nil)
+            return
+        }
         let isHDR = colorPlan.usesExtendedDynamicRangeContent
         let renderColorSpace = CameraPreviewDisplayColorPlan.renderColorSpace(
             for: colorPlan,
@@ -3037,14 +3045,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if view.drawableSize != drawableSize { view.drawableSize = drawableSize }
         let drawable = view.currentDrawable
         let commandBuffer = commandQueue?.makeCommandBuffer()
-        guard let source,
-              let context,
+        guard let context,
               let commandBuffer,
               let drawable,
               view.drawableSize.width > 0,
               view.drawableSize.height > 0 else {
             let missing = [
-                source == nil ? "source" : nil,
                 context == nil ? "ci_context" : nil,
                 commandBuffer == nil ? "command_buffer" : nil,
                 drawable == nil ? "drawable" : nil,
@@ -3387,6 +3393,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             ]
             : nil
         renderLock.unlock()
+        if commandBuffer?.status == .completed, CameraPerformanceProbe.enabled {
+            CameraPerformanceProbe.shared.processedPreviewCompleted()
+        }
         if let firstFrameFields {
             CameraDiagnostics.shared.record("lut_preview_first_frame", fields: firstFrameFields)
         }
@@ -3443,7 +3452,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if shouldFallback { rendererFailureReported = true }
         renderLock.unlock()
         if failureCount == 1 || failureCount == 3 || shouldFallback || failureCount.isMultiple(of: 30) {
-            CameraDiagnostics.shared.record("lut_preview_render_failure", fields: [
+            let event = reason == "source_pending" && !shouldFallback
+                ? "lut_preview_waiting_for_source" : "lut_preview_render_failure"
+            CameraDiagnostics.shared.record(event, fields: [
                 "reason": reason,
                 "missing_resources": missingResources ?? "none",
                 "consecutive_failures": String(failureCount),

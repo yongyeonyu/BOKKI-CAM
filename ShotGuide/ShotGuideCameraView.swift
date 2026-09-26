@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CameraCore
 import enum CameraCore.HorizonLeveling
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -253,6 +254,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             } message: {
                 Text(camera.lastError ?? "")
             }
+            .confirmationDialog("Microphone / Format", isPresented: Binding(
+                get: { camera.microphoneFormatConflict != nil },
+                set: { if !$0 { camera.resolveMicrophoneFormatConflict(useEnhanced: nil) } }
+            ), titleVisibility: .visible) {
+                Button("Keep Format · Standard Microphone") { camera.resolveMicrophoneFormatConflict(useEnhanced: false) }
+                if camera.hasSupportedMicrophoneAlternative {
+                    Button("Use Supported Format · Enhanced Microphone") { camera.resolveMicrophoneFormatConflict(useEnhanced: true) }
+                }
+                Button("Cancel", role: .cancel) { camera.resolveMicrophoneFormatConflict(useEnhanced: nil) }
+            } message: {
+                Text(camera.microphoneFormatConflict ?? "")
+            }
             .alert("Device Status Warning", isPresented: thermalWarningPresented) {
                 Button("OK", role: .cancel) { camera.dismissThermalWarning() }
             } message: {
@@ -504,13 +517,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         || camera.settings.mode == .multiPhoto
                         ? false : camera.settings.levelEnabled,
                     monitor: camera.levelMonitor,
+                    hapticsEnabled: camera.levelHapticsAllowed,
                     visibleAspectRatio: activeSinglePreviewAspectRatio,
                     horizonLockMode: camera.settings.mode == .video
                         && !camera.settings.mode.usesMultiCamSession
                         && camera.settings.mode != .dualAspect
                         && camera.settings.mode != .multiPhoto
                         ? camera.settings.horizonLockMode : .off,
-                    contentRotationDegrees: cameraContentRotationDegrees
+                    contentRotationDegrees: cameraContentRotationDegrees,
+                    photoPhysicalOrientation: camera.settings.mode.isPhotoMode
+                        ? camera.physicalDeviceOrientation : nil
                 )
                 .ignoresSafeArea()
 
@@ -1011,7 +1027,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
             let routeDecision = singleCameraPreviewRouteDecision
-            let displayRotation = videoPreviewDisplayRotation
+            let displayRotation = singlePreviewDisplayRotation
             let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
             let sourceSize = isQuarterTurn
                 ? CGSize(width: viewport.height, height: viewport.width)
@@ -1086,6 +1102,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .allowsHitTesting(false)
                         .accessibilityElement(children: .ignore)
                         .accessibilityIdentifier("shotguide.camera.single.viewport")
+                        .accessibilityValue(ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestOrientation")
+                            ? "displayRotation=\(Int(displayRotation))" : "")
                         .accessibilityLabel("Camera preview")
                     if let focusPoint {
                         FocusReticle()
@@ -1133,19 +1151,26 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return decision
     }
 
-    // The interface canvas is portrait. Rotating the phone must not rotate this
-    // view a second time; icons alone follow physical orientation — EXCEPT for
-    // the Video Horizon Lock processed-preview path (HZLROT926A). There the
-    // frame is gravity-leveled to a portrait reference, so with the phone held
-    // landscape the leveled image would display sideways/portrait unless the
-    // view is rotated back by the physical content angle. The native-preview
-    // path keeps 0 because its capture connection angle already follows the
-    // physical orientation (PVFIX934A1).
-    private var videoPreviewDisplayRotation: Double {
+    // Automatic phone photo preview uses a fixed canvas: physical rotation of
+    // the handset already turns that canvas. Do not counter-rotate both pixels
+    // and the view. Explicit orientation locks retain their display mapping.
+    private var singlePreviewDisplayRotation: Double {
+        if camera.settings.mode.isPhotoMode {
+            return UIDevice.current.userInterfaceIdiom == .phone && camera.orientationLock == .automatic
+                ? 0 : cameraContentRotationDegrees
+        }
         guard camera.settings.mode == .video,
               camera.settings.horizonLockMode.isEnabled,
               singleCameraPreviewRouteDecision.route == .processedFrames else {
             return 0
+        }
+        if let locked = camera.horizonLockActivationOrientation {
+            switch locked {
+            case .portrait: return 0
+            case .portraitUpsideDown: return 180
+            case .landscapeLeft: return -90
+            case .landscapeRight: return 90
+            }
         }
         return cameraContentRotationDegrees
     }
@@ -1280,6 +1305,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return role == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions
         }
         let settings = camera.settings
+        if settings.mode == .video {
+            return VideoCombinationFormatPolicy.options(settings: settings, capability: camera.capability)
+        }
         let deviceID = settings.lensID ?? camera.capability.activeVideoDeviceID
         guard let deviceID else { return [] }
         let automaticVideo = settings.mode == .video && settings.lensID == nil
@@ -1304,6 +1332,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 )
             }
         }))
+    }
+
+    private var videoSensorAppliedStatus: String? {
+        guard camera.settings.mode == .video else { return nil }
+        var notices: [String] = []
+        if camera.settings.horizonLockMode.isEnabled, camera.settings.shakeStabilizationStrength.isEnabled {
+            notices.append("Horizon Lock active · Hardware shake stabilization off")
+        }
+        if camera.settings.videoCaptureFraming == .landscape {
+            notices.append("가로 구도 · 확대 없음 · 센서 회전보다 우선")
+        }
+        return notices.isEmpty ? nil : notices.joined(separator: "\n")
     }
 
     private func sensorMenu(for role: MultiCameraRole, pane: DualAspectPreviewPane? = nil, multiPane: MultiCamPreviewPane? = nil) -> some View {
@@ -1365,14 +1405,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             selectedSensorID: selectedSensorID,
             resolutionOptions: resolutions,
             selectedResolutionID: photo ? photoResolution.rawValue : (menuVideoResolutions.first { max($0.width, $0.height) == max(videoResolution.width, videoResolution.height) && min($0.width, $0.height) == min(videoResolution.width, videoResolution.height) } ?? videoResolution).rawValue,
-            frameRateOptions: Array(Set(options.filter { videoResolution.isAutomatic || $0.resolution == videoResolution }.map(\.frameRate))).sorted().map {
+            frameRateOptions: Array(Set(options.filter { camera.settings.mode == .video || videoResolution.isAutomatic || $0.resolution == videoResolution }.map(\.frameRate))).sorted().map {
                 .init(id: String($0), title: "\(Int($0)) FPS")
             },
             selectedFrameRateID: String(frameRate),
             rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
             selectedRotationID: (multiPane.map { camera.dualPaneRotation(for: $0) } ?? pane.map { camera.dualAspectPaneRotation(for: $0) } ?? camera.sensorRotation(for: role)).rawValue,
             appliedStatus: pane.flatMap { camera.dualAspectAppliedStatus(for: $0) }
-                ?? multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
+                ?? multiPane.flatMap { camera.dualAppliedStatus(for: $0) }
+                ?? videoSensorAppliedStatus,
             showsFrameRate: !photo,
             showsRotation: showsRotationMenu,
             onSensorSelected: { id in
@@ -1440,7 +1481,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     var updated = camera.settings
                     if dual && multiPane == .front { updated.dualFrontFrameRate = rate }
                     else if dual { updated.dualBackFrameRate = rate }
-                    else { updated.frameRate = rate }
+                    else {
+                        updated.frameRate = rate
+                        if updated.mode == .video,
+                           rate == 240 || !options.contains(where: { $0.frameRate == rate && $0.resolution == updated.videoResolution }),
+                           let maximum = options.filter({ $0.frameRate == rate }).max(by: {
+                               Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+                           }) {
+                            updated.videoResolution = maximum.resolution
+                        }
+                    }
                     if dual {
                         updated.videoPerformancePolicy = .resolutionAndFrameRatePriority
                     }
@@ -1459,7 +1509,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 configuration.sourceFraming = value
                 camera.updateDualAspectPreviewConfiguration(configuration)
             },
-            interval: camera.settings.mode == .timeLapse ? camera.settings.timeLapseIntervalSeconds : nil,
+            captureFraming: camera.settings.mode == .video ? camera.settings.videoCaptureFraming : nil,
+            onCaptureFramingSelected: { value in
+                camera.setVideoCaptureFraming(value)
+            },
+            interval: (camera.settings.mode == .video || camera.settings.mode == .timeLapse) ? camera.settings.timeLapseIntervalSeconds : nil,
             onIntervalSelected: { interval in
                 var updated = camera.settings
                 updated.timeLapseIntervalSeconds = interval
@@ -1517,7 +1571,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         if camera.settings.mode.usesMultiCamSession {
             return role == .front ? sensors.first?.id : camera.settings.dualBackLensID
         }
-        return camera.settings.lensID ?? camera.capability.activeVideoDeviceID
+        return VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: camera.settings, capability: camera.capability)
     }
 
     private func multiPhotoRole(for lens: CameraLens) -> MultiCameraRole? {
@@ -1743,7 +1797,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             dualFrontVideoOptions: camera.availableDualFrontVideoOptions,
             dualBackVideoOptions: camera.availableDualBackVideoOptions,
             appliedDualVideoConfiguration: camera.appliedDualVideoConfiguration,
-            outputIsPortrait: isPortrait,
+            outputIsPortrait: camera.settings.mode == .video
+                ? !(camera.horizonLockActivationOrientation ?? camera.cameraOrientationState.interfaceOrientation).isLandscape
+                : isPortrait,
             layoutSize: canvasSize,
             contentRotationDegrees: cameraContentRotationDegrees,
             recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
@@ -1785,7 +1841,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onOverlayGridPhotoRemoved: removeOverlayGridPhoto,
             onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
-            onOrientationLockChanged: camera.setOrientationLock
+            onOrientationLockChanged: camera.setOrientationLock,
+            processedPreviewRaster: camera.processedPreviewRaster
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1931,6 +1988,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var activeSinglePreviewAspectRatio: CGFloat? {
+        if camera.settings.mode == .video, camera.settings.videoCaptureFraming == .landscape {
+            return VideoFramingGeometry.landscapeRatio(camera.settings.aspectRatio)
+        }
         let sourceRatio: CGFloat
         if camera.settings.mode.isPhotoMode {
             sourceRatio = switch camera.settings.aspectRatio {
@@ -1946,6 +2006,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 / CGFloat(camera.settings.videoResolution.height)
         }
         guard sourceRatio > 0 else { return nil }
+        if camera.settings.mode.isPhotoMode {
+            // A landscape image is rotated into a portrait-locked app canvas.
+            // Swap the viewport axes too, so it is landscape to the person
+            // holding the phone rather than merely landscape in a screenshot.
+            let sourceIsLandscape = Int(singleSensorPreviewRotation.rounded()) % 180 == 0
+            let imageRatio = sourceIsLandscape ? max(sourceRatio, 1 / sourceRatio) : min(sourceRatio, 1 / sourceRatio)
+            let quarterTurn = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 == 90
+            return quarterTurn ? 1 / imageRatio : imageRatio
+        }
         return sceneInterfaceOrientation.isLandscape
             ? max(sourceRatio, 1 / sourceRatio)
             : min(sourceRatio, 1 / sourceRatio)
@@ -4644,11 +4713,13 @@ private struct OverlayGridEditorView: View {
 }
 
 private struct CameraLevelFramingOverlay: View {
+    @Environment(\.scenePhase) private var scenePhase
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let overlayPhoto: CGImage?
     let levelEnabled: Bool
     @ObservedObject var monitor: CameraLevelMonitor
+    var hapticsEnabled: Bool = true
     let visibleAspectRatio: CGFloat?
     var horizonLockMode: HorizonLockMode = .off
     /// Device/interface content rotation in degrees (0 portrait, ±90 landscape,
@@ -4656,6 +4727,7 @@ private struct CameraLevelFramingOverlay: View {
     /// in the PHYSICALLY-HELD frame (x=left/right, y=up/down) in every
     /// orientation, matching what portrait feels like.
     var contentRotationDegrees: Double = 0
+    var photoPhysicalOrientation: CameraPhysicalOrientation?
 
     var body: some View {
         ZStack {
@@ -4699,8 +4771,12 @@ private struct CameraLevelFramingOverlay: View {
                     // held (the preview content stays portrait-rendered, so a
                     // landscape hold swaps the visual axes without this).
                     let rot = contentRotationDegrees * .pi / 180
-                    let rnx = nx * cos(rot) - ny * sin(rot)
-                    let rny = nx * sin(rot) + ny * cos(rot)
+                    let photoOffset = photoPhysicalOrientation.map {
+                        PhotoLevelBubbleProjection.offset(gravity: monitor.levelGravity,
+                            orientation: $0, contentRotationDegrees: contentRotationDegrees)
+                    }
+                    let rnx = photoOffset.map { Double($0.x) } ?? (nx * cos(rot) - ny * sin(rot))
+                    let rny = photoOffset.map { Double($0.y) } ?? (nx * sin(rot) + ny * cos(rot))
                     let bubbleColor = levelAlignmentColor(monitor.alignment)
                     let arm = side / 2 // crosshair arm length = half the (former) box side
                     // Per-axis colour: an axis is BLUE only when its own offset
@@ -4744,6 +4820,9 @@ private struct CameraLevelFramingOverlay: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+        }
+        .sensoryFeedback(.alignment, trigger: monitor.isBubbleCentered) { wasCentered, centered in
+            !wasCentered && centered && hapticsEnabled && levelEnabled && monitor.isAvailable && scenePhase == .active
         }
     }
 }
@@ -5310,8 +5389,47 @@ private struct RideSpeedometerHUD: View {
 /// matching the saved still. Rotates the preview about its centre by the same
 /// roll and scales up by the 30°-budget crop factor so the rotation never
 /// exposes an empty corner inside the clipped viewport.
+/// Runs crop changes at display cadence, independent of motion/UI update cadence.
+@MainActor
+private final class PhotoPreviewCropDriver: NSObject, ObservableObject {
+    @Published private(set) var scale: CGFloat = 1
+    private var target: CGFloat = 1
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval?
+
+    func start(target: CGFloat) {
+        self.target = target
+        guard displayLink == nil else { return }
+        lastTimestamp = nil
+        let link = CADisplayLink(target: self, selector: #selector(refresh(_:)))
+        link.preferredFramesPerSecond = 60
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func setTarget(_ value: CGFloat) { target = value }
+
+    func stop() {
+        displayLink?.invalidate()
+        displayLink = nil
+        lastTimestamp = nil
+        target = 1
+        scale = 1
+    }
+
+    @objc private func refresh(_ link: CADisplayLink) {
+        defer { lastTimestamp = link.timestamp }
+        let elapsed = lastTimestamp.map { link.timestamp - $0 } ?? link.duration
+        let next = CGFloat(PhotoHorizonPreviewPolicy.nextScale(
+            current: Double(scale), target: Double(target), elapsed: elapsed
+        ))
+        if abs(next - scale) > 0.00001 { scale = next }
+    }
+}
+
 private struct PhotoHorizonPreviewLevel: ViewModifier {
     @ObservedObject var monitor: CameraLevelMonitor
+    @StateObject private var cropDriver = PhotoPreviewCropDriver()
     let active: Bool
     let viewport: CGRect
 
@@ -5322,7 +5440,9 @@ private struct PhotoHorizonPreviewLevel: ViewModifier {
         // roll. Crop stays at 1.0 across the green band (|roll| ≤ alignedMax)
         // so a level shot is full-resolution, then ramps up smoothly beyond it,
         // so there is no discontinuity as the indicator flips colour.
-        let roll = active ? (monitor.gravityRollRadians ?? 0) : 0
+        let roll = active ? PhotoHorizonPreviewPolicy.correctionRadians(
+            residual: monitor.gravityRollRadians ?? 0
+        ) : 0
         let maxRad = HorizonLockMode.lock360.fixedCropMaximumDegrees * .pi / 180
         // Green band half-width in radians (matches CameraLevelMonitor's ~2°
         // aligned engage). Within it, no crop; beyond it, crop for the excess.
@@ -5336,10 +5456,21 @@ private struct PhotoHorizonPreviewLevel: ViewModifier {
             ))
             : 1
         content
-            .scaleEffect(cropScale)
+            .scaleEffect(cropDriver.scale)
             .rotationEffect(.radians(-roll))
-            .animation(.easeInOut(duration: 0.12), value: roll)
-            .animation(.easeInOut(duration: 0.12), value: cropScale)
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+            .onAppear {
+                if active { cropDriver.start(target: cropScale) }
+            }
+            .onChange(of: active) { _, enabled in
+                if enabled { cropDriver.start(target: cropScale) }
+                else { cropDriver.stop() }
+            }
+            .onChange(of: cropScale) { _, scale in cropDriver.setTarget(scale) }
+            .onDisappear { cropDriver.stop() }
     }
 }
 
@@ -5952,6 +6083,9 @@ private final class SceneOrientationReaderView: UIView {
 }
 
 private struct CameraResourceStatusPanel: View {
+    @State private var queueItems: [CaptureProcessingQueueItem] = []
+    @State private var retrying: Set<String> = []
+    @State private var retryError: String?
     let health: CameraResourceHealth
     let history: [CameraResourceHistorySample]
     let onDismiss: () -> Void
@@ -5966,6 +6100,32 @@ private struct CameraResourceStatusPanel: View {
                     LabeledContent("Quality Level", value: health.tier)
                     LabeledContent("Dropped Frames", value: String(health.droppedFrameCount))
                     LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
+                    LabeledContent("Originals Awaiting Save", value: String(queueItems.filter { !$0.originalsSaved && !$0.completed }.count))
+                    LabeledContent("Processing", value: String(queueItems.filter { !$0.completed && !["Queued", "Waiting", "Failed", "Saving Original"].contains($0.stage) }.count))
+                    LabeledContent("Failed / Waiting", value: String(queueItems.filter { $0.stage == "Failed" || $0.stage == "Waiting" || $0.stage == "Queued" }.count))
+                }
+
+                Section("Processing Queue") {
+                    if queueItems.isEmpty { Text("No pending captures") }
+                    ForEach(queueItems) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.kind)
+                                Spacer()
+                                Text(item.capturedAt, format: .dateTime.month().day().hour().minute().second())
+                            }
+                            Text(item.originalsSaved ? "Original saved" : "Original not yet saved")
+                            Text(item.stage).font(.subheadline)
+                            if let reason = item.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+                            if item.canRetry {
+                                Button("Retry") { retry(item) }
+                                    .disabled(retrying.contains(item.id))
+                                    .accessibilityIdentifier("shotguide.processing.retry." + item.id)
+                            }
+                        }
+                        .accessibilityIdentifier("shotguide.processing.job." + item.id)
+                    }
+                    if let retryError { Text(retryError).foregroundStyle(.red) }
                 }
 
                 Section("Last 5 Minutes") {
@@ -5975,6 +6135,12 @@ private struct CameraResourceStatusPanel: View {
                         .accessibilityValue(
                             history.isEmpty ? "Waiting for Samples" : "\(history.count) status samples"
                         )
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    await refreshQueue()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 }
             }
             .navigationTitle("Device Status")
@@ -5987,6 +6153,29 @@ private struct CameraResourceStatusPanel: View {
             }
         }
     }
+    private func refreshQueue() async {
+        let video = await DeferredCaptureProcessing.shared.queueSnapshot()
+        let photo = await DeferredPhotoProcessing.shared.queueSnapshot()
+        let all = video + photo
+        queueItems = all.filter { !$0.completed }.sorted { $0.capturedAt < $1.capturedAt }
+    }
+
+    private func retry(_ item: CaptureProcessingQueueItem) {
+        guard retrying.insert(item.id).inserted else { return }
+        retryError = nil
+        Task {
+            defer { retrying.remove(item.id) }
+            do {
+                if item.id.hasPrefix("video:"), let id = UUID(uuidString: String(item.id.dropFirst(6))) {
+                    try await DeferredCaptureProcessing.shared.retryQueueJob(id)
+                } else if item.id.hasPrefix("photo:") {
+                    try await DeferredPhotoProcessing.shared.retryQueueJob(String(item.id.dropFirst(6)))
+                }
+            } catch { retryError = error.localizedDescription }
+            await refreshQueue()
+        }
+    }
+
 }
 
 private struct CameraResourceHistoryGraph: View {

@@ -47,7 +47,11 @@ let package = Package(
     targets: [
         .target(
             name: "CameraCore",
-            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
+            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
+            sources: [
+                "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift",
+                "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift"
+            ]
         ),
         .target(
             name: "CameraEngineKit",

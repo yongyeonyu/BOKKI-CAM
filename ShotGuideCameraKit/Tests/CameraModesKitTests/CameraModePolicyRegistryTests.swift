@@ -5,9 +5,12 @@ import XCTest
 final class CameraModePolicyRegistryTests: XCTestCase {
     func testStandardRegistryOwnsEveryModeExactlyOnce() {
         let descriptors = CameraModePolicyRegistry.standard.descriptors
+        // Time lapse and slow motion remain internal capture pipelines, but the
+        // product exposes them through Video controls rather than as modes.
+        let independentlySelectableModes = Set(CameraMode.allCases).subtracting([.timeLapse, .slowMotion])
 
-        XCTAssertEqual(descriptors.map(\.mode).count, CameraMode.allCases.count)
-        XCTAssertEqual(Set(descriptors.map(\.mode)), Set(CameraMode.allCases))
+        XCTAssertEqual(descriptors.map(\.mode).count, independentlySelectableModes.count)
+        XCTAssertEqual(Set(descriptors.map(\.mode)), independentlySelectableModes)
         XCTAssertEqual(
             CameraModePolicyRegistry.standard.descriptor(for: .multiPhoto)?.group,
             .multiCamera

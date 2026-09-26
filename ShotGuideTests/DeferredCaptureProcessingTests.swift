@@ -5,7 +5,45 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
-    func testIPHFIX914AOriginalSaveDoesNotProcessProcessedOnlyJob() async throws {
+    func testQUEUE27001ContainerRelocationPreservesPhotosIdentifiersAndCheckpoints() throws {
+        let old = URL(fileURLWithPath: "/old-container/Library/Application Support/ShotGuide/DualCaptures/take")
+        let current = URL(fileURLWithPath: "/new-container/Library/Application Support/ShotGuide/DualCaptures/take")
+        let source = old.appendingPathComponent("source.mov")
+        let output = old.appendingPathComponent("DeferredOutputs/video.0.denoise.mov")
+        let job = DeferredCaptureJob(directory: old, originalVideoURLs: [source], denoise: true,
+            completedOutputs: ["video.0.denoise": output], photoIdentifiers: [source.path: "already-in-photos"])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(job)
+        let relocated = try DeferredCaptureProcessing.rebasedJournalData(data, storedDirectory: old, actualDirectory: current)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let result = try decoder.decode(DeferredCaptureJob.self, from: relocated)
+        XCTAssertEqual(result.id, job.id)
+        XCTAssertEqual(result.directory.standardizedFileURL, current.standardizedFileURL)
+        XCTAssertEqual(result.originalVideoURLs, [current.appendingPathComponent("source.mov")])
+        XCTAssertEqual(result.photoIdentifiers[current.appendingPathComponent("source.mov").path], "already-in-photos")
+        XCTAssertEqual(result.completedOutputs["video.0.denoise"], current.appendingPathComponent("DeferredOutputs/video.0.denoise.mov"))
+        XCTAssertEqual(try DeferredCaptureProcessing.rebasedJournalData(relocated,
+            storedDirectory: current, actualDirectory: current), relocated)
+    }
+
+    func testQUEUE27001RelocationDoesNotRewriteDifferentTakeOrExternalReferences() throws {
+        let old = URL(fileURLWithPath: "/old/Library/Application Support/ShotGuide/DualCaptures/take")
+        let current = URL(fileURLWithPath: "/new/Library/Application Support/ShotGuide/DualCaptures/take")
+        let data = try JSONSerialization.data(withJSONObject: [
+            "external": "file:///private/var/mobile/Containers/Shared/AppGroup/group/original.mov",
+            "unrelated": "/old-other/path", "source": old.appendingPathComponent("source.mov").absoluteString
+        ])
+        let restored = try DeferredCaptureProcessing.rebasedJournalData(data, storedDirectory: old, actualDirectory: current)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: restored) as? [String: String])
+        XCTAssertEqual(object["external"], "file:///private/var/mobile/Containers/Shared/AppGroup/group/original.mov")
+        XCTAssertEqual(object["unrelated"], "/old-other/path")
+        XCTAssertEqual(try DeferredCaptureProcessing.rebasedJournalData(data, storedDirectory: old,
+            actualDirectory: current.deletingLastPathComponent().appendingPathComponent("different-take")), data)
+    }
+
+    func testSAVE270001PendingOriginalFailurePreservesSourceAndProcessingState() async throws {
         let root = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true
@@ -14,8 +52,8 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("original.mov")
-        // Deliberately not a movie: original-only saving must never start a
-        // decoder, renderer, or Photos request for the processed-only policy.
+        // Deliberately invalid: promoting pending work must preserve its source
+        // and checkpoints if Photos refuses it.
         try Data("retained source".utf8).write(to: source)
         let job = DeferredCaptureJob(
             directory: directory, originalVideoURLs: [source],
@@ -23,14 +61,17 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         )
         try await DeferredCaptureProcessing.shared.enqueue(job)
         for _ in 0..<2 {
-            let identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
-            XCTAssertTrue(identifiers.isEmpty)
+            do {
+                _ = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+                XCTFail("Invalid movie must not be reported as saved")
+            } catch { /* Permission or invalid-media errors both retain the job. */ }
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let stored = try decoder.decode(DeferredCaptureJob.self, from: Data(
             contentsOf: directory.appendingPathComponent("deferred-processing.json")
         ))
+        XCTAssertEqual(stored.storagePolicy, .originalAndProcessed)
         XCTAssertFalse(stored.priorityCompleted)
         XCTAssertFalse(stored.idleCompleted)
         XCTAssertTrue(stored.photoIdentifiers.isEmpty)

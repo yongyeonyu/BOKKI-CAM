@@ -16,6 +16,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private var frameTimes: [Double] = []
     private var collecting = false
     private var previewing = false
+    private var processedPreviewUptime: Double?
     private var launchUptime = ProcessInfo.processInfo.systemUptime
     func markAppStart() { lock.withLock { launchUptime = ProcessInfo.processInfo.systemUptime } }
     var appStartUptime: Double { lock.withLock { launchUptime } }
@@ -25,6 +26,15 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         lock.withLock { previewing = value }
     }
     var nativePreviewing: Bool { lock.withLock { previewing } }
+    func processedPreviewCompleted() {
+        guard Self.enabled else { return }
+        lock.withLock { processedPreviewUptime = ProcessInfo.processInfo.systemUptime }
+    }
+    var validPreviewing: Bool {
+        lock.withLock {
+            previewing || processedPreviewUptime.map { ProcessInfo.processInfo.systemUptime - $0 < 1 } == true
+        }
+    }
     func saved(_ identifiers: [String]) {
         guard Self.enabled else { return }
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
@@ -95,7 +105,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     }
     /// Read back only assets whose PhotoKit transactions completed in this process.
     /// Resource export is after timing, so validation does not pollute capture latency.
-    func exportSavedAssets(to directory: URL) async throws -> [[String: String]] {
+    func exportSavedAssets(to directory: URL, expectsAudio: Bool = true) async throws -> [[String: String]] {
         let identifiers = lock.withLock { Array(assetIDs).sorted() }
         var results: [[String: String]] = []
         for (index, identifier) in identifiers.enumerated() {
@@ -116,6 +126,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 }
             }
             var row = ["file": url.lastPathComponent, "source": "PhotoKit_original_resource",
+                       "original_filename": resource.originalFilename,
                        "width": String(asset.pixelWidth), "height": String(asset.pixelHeight)]
             if asset.mediaType == .video {
                 let movie = AVURLAsset(url: url)
@@ -124,7 +135,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 row["fps"] = String(try await track.load(.nominalFrameRate))
                 row["duration"] = String(try await movie.load(.duration).seconds)
                 let audioTracks = try await movie.loadTracks(withMediaType: .audio)
-                guard !audioTracks.isEmpty else { throw NSError(domain: "IP11OPT001.missingAudio", code: 1) }
+                guard !expectsAudio || !audioTracks.isEmpty else { throw NSError(domain: "IP11OPT001.missingAudio", code: 1) }
                 row["audio_tracks"] = String(audioTracks.count)
                 row["preferred_transform"] = String(describing: try await track.load(.preferredTransform))
                 let reader = try AVAssetReader(asset: movie)
@@ -134,8 +145,19 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 guard reader.startReading() else { throw reader.error ?? NSError(domain: "IP11OPT001.decode", code: 1) }
                 var frames = 0
                 var nonBlack = 0
+                var firstPTS: Double?
+                var lastPTS: Double?
+                var ptsRegressions = 0
+                var maximumFrameGap = 0.0
                 while let sample = output.copyNextSampleBuffer() {
                     frames += 1
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    if firstPTS == nil { firstPTS = pts }
+                    if let lastPTS {
+                        if pts <= lastPTS { ptsRegressions += 1 }
+                        maximumFrameGap = max(maximumFrameGap, pts - lastPTS)
+                    }
+                    lastPTS = pts
                     if let buffer = CMSampleBufferGetImageBuffer(sample) {
                         CVPixelBufferLockBaseAddress(buffer, .readOnly)
                         if let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
@@ -155,16 +177,30 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 guard reader.status == .completed, frames > 0, nonBlack > 0 else {
                     throw reader.error ?? NSError(domain: "IP11OPT001.blackOrUndecodableMovie", code: 1)
                 }
-                let audioReader = try AVAssetReader(asset: movie)
-                let audioOutput = AVAssetReaderTrackOutput(track: audioTracks[0], outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
-                audioReader.add(audioOutput)
-                guard audioReader.startReading() else { throw audioReader.error ?? NSError(domain: "IP11OPT001.audioDecode", code: 1) }
-                var audioSamples = 0
-                while let sample = audioOutput.copyNextSampleBuffer() { audioSamples += CMSampleBufferGetNumSamples(sample) }
-                guard audioReader.status == .completed, audioSamples > 0 else {
-                    throw audioReader.error ?? NSError(domain: "IP11OPT001.emptyAudio", code: 1)
+                row["video_first_pts"] = firstPTS.map(String.init(describing:)) ?? "unavailable"
+                row["pts_regressions"] = String(ptsRegressions)
+                row["maximum_frame_gap_seconds"] = String(maximumFrameGap)
+                row["audio_expected"] = String(expectsAudio)
+                row["audio_samples"] = "0"
+                if let audioTrack = audioTracks.first {
+                    let audioReader = try AVAssetReader(asset: movie)
+                    let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+                    audioReader.add(audioOutput)
+                    guard audioReader.startReading() else { throw audioReader.error ?? NSError(domain: "IP11OPT001.audioDecode", code: 1) }
+                    var audioSamples = 0
+                    while let sample = audioOutput.copyNextSampleBuffer() {
+                        if audioSamples == 0 {
+                            let audioStart = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                            row["audio_first_pts"] = String(audioStart)
+                            if let firstPTS { row["av_start_skew_seconds"] = String(audioStart - firstPTS) }
+                        }
+                        audioSamples += CMSampleBufferGetNumSamples(sample)
+                    }
+                    guard audioReader.status == .completed, audioSamples > 0 else {
+                        throw audioReader.error ?? NSError(domain: "IP11OPT001.emptyAudio", code: 1)
+                    }
+                    row["audio_samples"] = String(audioSamples)
                 }
-                row["audio_samples"] = String(audioSamples)
                 row["decoded_frames"] = String(frames)
                 row["nonblack_frames_sampled_luma"] = String(nonBlack)
             } else {
@@ -176,6 +212,27 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             }
             results.append(row)
         }
+        try exportProcessDiagnostics(to: directory)
         return results
     }
+    func exportProcessDiagnostics(to directory: URL) throws {
+        guard Self.enabled else { return }
+        do {
+            // Keep device readback small and scoped to this test process. This
+            // runs after capture timing and never changes normal app exports.
+            let diagnostics = CameraDiagnostics.shared
+            let log = try String(contentsOf: diagnostics.logURL, encoding: .utf8)
+            let sessionLines = log.split(separator: "\n").filter { line in
+                guard line.contains(diagnostics.sessionIdentifier),
+                      let data = line.data(using: .utf8),
+                      let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else { return false }
+                return row["sessionID"] as? String == diagnostics.sessionIdentifier
+            }
+            try sessionLines.joined(separator: "\n").write(
+                to: directory.appendingPathComponent("diagnostics.jsonl"),
+                atomically: true, encoding: .utf8)
+        }
+    }
+
 }

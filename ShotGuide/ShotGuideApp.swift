@@ -66,6 +66,8 @@ enum CaptureIdleScheduler {
                     Task { @MainActor in cancelCurrentWork() }
                 }
                 processingTask = Task(priority: .utility) {
+                    await DeferredCaptureProcessing.shared.savePendingOriginals()
+                    _ = await DeferredPhotoProcessing.shared.savePendingOriginals()
                     let videosComplete = await DeferredCaptureProcessing.shared.processPending()
                     let photosComplete = !Task.isCancelled
                         ? await DeferredPhotoProcessing.shared.processPending()
@@ -88,6 +90,8 @@ enum CaptureIdleScheduler {
         priorityRecoveryTask = Task {
             await interruptedWork?.value
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+            await DeferredCaptureProcessing.shared.savePendingOriginals()
+            _ = await DeferredPhotoProcessing.shared.savePendingOriginals()
             await DeferredCaptureProcessing.shared.processPendingPriority()
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
             await DeferredPhotoProcessing.shared.processPendingPriority()

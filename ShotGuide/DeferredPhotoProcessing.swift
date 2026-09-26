@@ -101,14 +101,9 @@ actor DeferredPhotoProcessing {
         )
     }()
 
-    private let imageProcessor: CameraEncodedImageProcessor
-    private let backgroundImageProcessor: CameraEncodedImageProcessor
-    private let compositionProcessor: MultiPhotoCompositionProcessor
-    private let backgroundCompositionProcessor: MultiPhotoCompositionProcessor
+    private let renderer: PhotoRenderer
     private let lutVideoProcessor: CameraLUTVideoProcessor
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
-    private let processingContext: CIContext
-    private let backgroundProcessingContext: CIContext
     private var activeTakeIDs: Set<String> = []
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -148,7 +143,7 @@ actor DeferredPhotoProcessing {
         var lutFile: String?
         let saveToPhotos: Bool
         let createdAt: Date
-        let storagePolicy: CaptureOutputStoragePolicy
+        var storagePolicy: CaptureOutputStoragePolicy
         let regionalLUT: RegionLUTSnapshot?
         let legacyOutputStoragePolicy: String?
 
@@ -369,23 +364,138 @@ actor DeferredPhotoProcessing {
         backgroundProcessingContext: CIContext? = nil,
         backgroundLUTVideoProcessor: CameraLUTVideoProcessor? = nil
     ) {
-        self.imageProcessor = imageProcessor
         let foregroundContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
         let softwareContext = backgroundProcessingContext ?? CIContext(options: [
             .cacheIntermediates: false,
             .useSoftwareRenderer: true
         ])
-        self.compositionProcessor = compositionProcessor
-        self.backgroundImageProcessor = backgroundImageProcessor ?? Self.makeImageProcessor(
-            context: softwareContext
+        self.renderer = PhotoRenderer(
+            imageProcessor: imageProcessor,
+            backgroundImageProcessor: backgroundImageProcessor ?? Self.makeImageProcessor(context: softwareContext),
+            compositionProcessor: compositionProcessor,
+            backgroundCompositionProcessor: backgroundCompositionProcessor ?? MultiPhotoCompositionProcessor(context: softwareContext),
+            processingContext: foregroundContext, backgroundProcessingContext: softwareContext
         )
-        self.backgroundCompositionProcessor = backgroundCompositionProcessor
-            ?? MultiPhotoCompositionProcessor(context: softwareContext)
         self.lutVideoProcessor = lutVideoProcessor
         self.backgroundLUTVideoProcessor = backgroundLUTVideoProcessor
             ?? CameraLUTVideoProcessor(usesSoftwareRenderer: true)
-        self.processingContext = foregroundContext
-        self.backgroundProcessingContext = softwareContext
+    }
+
+    // QUEUE27001: synchronous image rendering must not occupy the actor
+    // that journals and saves originals from the next capture.
+    private actor PhotoRenderer {
+        let imageProcessor: CameraEncodedImageProcessor
+        let backgroundImageProcessor: CameraEncodedImageProcessor
+        let compositionProcessor: MultiPhotoCompositionProcessor
+        let backgroundCompositionProcessor: MultiPhotoCompositionProcessor
+        let processingContext: CIContext
+        let backgroundProcessingContext: CIContext
+
+        init(imageProcessor: CameraEncodedImageProcessor,
+             backgroundImageProcessor: CameraEncodedImageProcessor,
+             compositionProcessor: MultiPhotoCompositionProcessor,
+             backgroundCompositionProcessor: MultiPhotoCompositionProcessor,
+             processingContext: CIContext, backgroundProcessingContext: CIContext) {
+            self.imageProcessor = imageProcessor
+            self.backgroundImageProcessor = backgroundImageProcessor
+            self.compositionProcessor = compositionProcessor
+            self.backgroundCompositionProcessor = backgroundCompositionProcessor
+            self.processingContext = processingContext
+            self.backgroundProcessingContext = backgroundProcessingContext
+        }
+
+        func processSinglePhoto(original: Data, cube: CubeLUT, intensity: Double, codec: PhotoCodec,
+                                backgroundOnly: Bool, regionalLUT: RegionLUTSnapshot?,
+                                depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
+                                usesSoftwareRenderer: Bool) throws -> Data {
+            try Task.checkCancellation()
+            if backgroundOnly || regionalLUT?.hasEffect == true {
+                return try CinematicBackgroundLUTRenderer.apply(
+                    CameraLUTItem(cube: cube), intensity: intensity, to: original,
+                    depthData: depthData, depthIsDisparity: depthIsDisparity,
+                    portraitEffectsMatte: matteData,
+                    codec: DeferredPhotoProcessing.captureCodec(for: codec),
+                    usesSoftwareRenderer: usesSoftwareRenderer, regionalLUT: regionalLUT
+                ).data
+            }
+            let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
+            return try processor.process(originalData: original, lut: cube, intensity: intensity,
+                outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec)).data
+        }
+
+        func processMultiPhoto(originalData: Data, selection: MultiPhotoLUTSelection,
+                               library: LUTLibrary, outputFormat: MultiPhotoOutputFormat,
+                               usesSoftwareRenderer: Bool) throws -> (data: Data, lutIdentifier: String, lutIntensity: Double) {
+            try Task.checkCancellation()
+            let processor = MultiPhotoImageProcessor(
+                processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor)
+            let result = try processor.process(originalData: originalData, selection: selection,
+                                               library: library, outputFormat: outputFormat)
+            return (result.data, result.lutIdentifier, result.lutIntensity)
+        }
+
+        func processComposition(
+            take: MultiPhotoTake,
+            dataByAssetID: [String: Data],
+            request: MultiPhotoCompositionRequest,
+            outputFormat: MultiPhotoOutputFormat,
+            usesSoftwareRenderer: Bool
+        ) throws -> (data: Data, asset: MultiPhotoCompositionAsset) {
+            guard Set(take.assets.map(\.role)) == DeferredPhotoProcessing.requiredCompositionRoles else {
+                throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
+            }
+            let dataByRole = Dictionary(uniqueKeysWithValues: take.assets.compactMap { asset in
+                dataByAssetID[asset.id].map { data in (asset.role, data) }
+            })
+            let assetIDsByRole = Dictionary(uniqueKeysWithValues: take.assets.map { ($0.role, $0.id) })
+
+            if request.targetFOV == .telephoto,
+               request.calibration.version != "baseline-v1" {
+                let result = try TelephotoPanoramaExpansionCore(
+                    context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+                ).process(
+                    take: take,
+                    dataByAssetID: dataByAssetID,
+                    calibration: request.calibration,
+                    outputFormat: outputFormat
+                )
+                guard result.isDerived, let asset = result.asset else {
+                    throw DeferredPhotoProcessingError.compositionUnavailable(
+                        result.fallbackReason ?? "telephoto_reference_only"
+                    )
+                }
+                return (result.data, asset)
+            }
+
+            if request.targetFOV == .ultraWide,
+               request.calibration.version != "baseline-v1" {
+                let result = try RearUltraWideDetailFusionCore(
+                    context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+                ).process(
+                    take: take,
+                    dataByAssetID: dataByAssetID,
+                    calibration: request.calibration,
+                    outputFormat: outputFormat
+                )
+                guard result.isDerived, let asset = result.asset else {
+                    throw DeferredPhotoProcessingError.compositionUnavailable(
+                        result.fallbackReason ?? "ultrawide_reference_only"
+                    )
+                }
+                return (result.data, asset)
+            }
+
+            let processor = usesSoftwareRenderer
+                ? backgroundCompositionProcessor
+                : compositionProcessor
+            let result = try processor.process(
+                originalDataByRole: dataByRole,
+                assetIDsByRole: assetIDsByRole,
+                request: request,
+                outputFormat: outputFormat
+            )
+            return (result.data, result.asset)
+        }
     }
 
     private static func makeImageProcessor(context: CIContext) -> CameraEncodedImageProcessor {
@@ -562,10 +672,19 @@ actor DeferredPhotoProcessing {
         try Task.checkCancellation()
         let directory = try jobDirectory(for: validatedID, create: false)
         var job = try Self.loadJob(at: directory)
-        let identifiers = try await saveOriginals(&job, at: directory)
-        try Task.checkCancellation()
-        try Self.persist(job, at: directory)
-        return job.originalKeys.compactMap { identifiers[$0] }
+        do {
+            let identifiers = try await saveOriginals(&job, at: directory)
+            job.failures.removeValue(forKey: "originalSave")
+            try Self.persist(job, at: directory)
+            try Task.checkCancellation()
+            return job.originalKeys.compactMap { identifiers[$0] }
+        } catch {
+            if !(error is CancellationError) {
+                job.failures["originalSave"] = String(describing: error)
+            }
+            try? Self.persist(job, at: directory)
+            throw error
+        }
     }
 
     @discardableResult
@@ -637,6 +756,7 @@ actor DeferredPhotoProcessing {
     /// gated by the device-idle check inside `processMultiPhoto`.
     @discardableResult
     func processPendingPriority() async -> Bool {
+        _ = await savePendingOriginals()
         migrateLegacyJobsIfNeeded()
         guard let directories = jobDirectories() else { return true }
 
@@ -696,7 +816,7 @@ actor DeferredPhotoProcessing {
             )
         }
         do {
-            if job.saveToPhotos, job.storagePolicy == .originalAndProcessed {
+            if job.saveToPhotos {
                 _ = try await saveOriginals(&job, at: directory)
                 try Task.checkCancellation()
             }
@@ -815,9 +935,6 @@ actor DeferredPhotoProcessing {
 
         if requiresDerivatives {
             let library = cube.map { LUTLibrary([$0]) }
-            let processor = MultiPhotoImageProcessor(
-                processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
-            )
             for asset in take.assets.sorted(by: { $0.id < $1.id }) {
                 try Task.checkCancellation()
                 if let existing = job.derivativeFiles[asset.id],
@@ -837,11 +954,9 @@ actor DeferredPhotoProcessing {
                         identifier: configuration.identifier,
                         intensity: configuration.intensity
                     )
-                    let result = try processor.process(
-                        originalData: original,
-                        selection: selection,
-                        library: library,
-                        outputFormat: outputFormat
+                    let result = try await renderer.processMultiPhoto(
+                        originalData: original, selection: selection, library: library,
+                        outputFormat: outputFormat, usesSoftwareRenderer: usesSoftwareRenderer
                     )
                     outputData = result.data
                     metadataFields = [
@@ -896,7 +1011,7 @@ actor DeferredPhotoProcessing {
                 )
                 let result: (data: Data, asset: MultiPhotoCompositionAsset)
                 do {
-                    result = try processComposition(
+                    result = try await renderer.processComposition(
                         take: take,
                         dataByAssetID: compositionDataByAssetID,
                         request: request,
@@ -1010,29 +1125,13 @@ actor DeferredPhotoProcessing {
             let output: Data
             if !wantsLUT {
                 output = original
-            } else if job.backgroundOnly || job.regionalLUT?.hasEffect == true {
-                let item = CameraLUTItem(cube: cube)
-                output = try CinematicBackgroundLUTRenderer.apply(
-                    item,
-                    intensity: intensity,
-                    to: processingInput,
-                    depthData: depthData,
-                    depthIsDisparity: depthIsDisparity,
-                    portraitEffectsMatte: matteData,
-                    codec: Self.captureCodec(for: codec),
-                    usesSoftwareRenderer: usesSoftwareRenderer,
-                    regionalLUT: job.regionalLUT
-                ).data
             } else {
-                let processor = usesSoftwareRenderer
-                    ? backgroundImageProcessor
-                    : imageProcessor
-                output = try processor.process(
-                    originalData: processingInput,
-                    lut: cube,
-                    intensity: intensity,
-                    outputFormat: Self.imageOutputFormat(for: codec)
-                ).data
+                output = try await renderer.processSinglePhoto(
+                    original: processingInput, cube: cube, intensity: intensity, codec: codec,
+                    backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
+                    depthData: depthData, depthIsDisparity: depthIsDisparity,
+                    matteData: matteData, usesSoftwareRenderer: usesSoftwareRenderer
+                )
             }
             try Task.checkCancellation()
             var processed = Self.embedMetadata(
@@ -1175,9 +1274,8 @@ actor DeferredPhotoProcessing {
         guard job.stage != .completed else {
             return job.originalPhotoLibraryIdentifiers
         }
-        guard job.storagePolicy == .originalAndProcessed else {
-            return [:]
-        }
+        job.storagePolicy = .originalAndProcessed
+        try Self.persist(job, at: directory)
         guard job.saveToPhotos else {
             return job.originalPhotoLibraryIdentifiers
         }
@@ -1310,12 +1408,14 @@ actor DeferredPhotoProcessing {
         guard var job = try? Self.loadJob(at: directory) else { return false }
         do {
             _ = try await saveOriginals(&job, at: directory)
+            job.failures.removeValue(forKey: "originalSave")
             try Self.persist(job, at: directory)
             return true
         } catch is CancellationError {
             try? Self.persist(job, at: directory)
             return false
         } catch {
+            job.failures["originalSave"] = String(describing: error)
             try? Self.persist(job, at: directory)
             return false
         }
@@ -1332,7 +1432,7 @@ actor DeferredPhotoProcessing {
         guard var job = try? Self.loadJob(at: directory), job.isRunnable else { return true }
         do {
             try Task.checkCancellation()
-            if job.saveToPhotos, job.storagePolicy == .originalAndProcessed {
+            if job.saveToPhotos {
                 _ = try await saveOriginals(&job, at: directory)
                 try Task.checkCancellation()
             }
@@ -1360,6 +1460,36 @@ actor DeferredPhotoProcessing {
         }
         return job.stage != .blocked
             && Self.priorityOutputsAreComplete(for: job, at: directory)
+    }
+
+    private func queueItem(for job: DeferredPhotoJob) -> CaptureProcessingQueueItem {
+        let saved = !job.originalKeys.isEmpty && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil }
+        let active = activeTakeIDs.contains(job.takeID)
+        let reason = active ? nil : job.failures.values.sorted().first
+        let stage = job.stage == .completed ? "Completed" : active ? (saved ? "Processing Photo" : "Saving Original")
+            : job.stage == .blocked || reason != nil ? "Failed" : "Queued"
+        return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
+            originalsSaved: saved, stage: stage, reason: reason,
+            canRetry: !active && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed)
+    }
+
+    func queueSnapshot() -> [CaptureProcessingQueueItem] {
+        (jobDirectories() ?? []).compactMap { try? Self.loadJob(at: $0) }
+            .filter { $0.stage != .completed }
+            .map { queueItem(for: $0) }
+    }
+
+    func retryQueueJob(_ takeID: String) async throws {
+        let id = try validatedTakeID(takeID)
+        guard !activeTakeIDs.contains(id) else { return }
+        let directory = try jobDirectory(for: id, create: false)
+        var job = try Self.loadJob(at: directory)
+        guard job.stage != .completed, job.stage == .blocked || !job.failures.isEmpty else { return }
+        job.stage = .originalsPersisted
+        job.failures.removeAll()
+        try Self.persist(job, at: directory)
+        _ = try await processPriority(takeID: id)
+        await CaptureIdleScheduler.schedule()
     }
 
     private func acquireTakeLock(_ takeID: String) async {
@@ -2014,69 +2144,6 @@ actor DeferredPhotoProcessing {
             )
         }
         return result
-    }
-
-    private func processComposition(
-        take: MultiPhotoTake,
-        dataByAssetID: [String: Data],
-        request: MultiPhotoCompositionRequest,
-        outputFormat: MultiPhotoOutputFormat,
-        usesSoftwareRenderer: Bool
-    ) throws -> (data: Data, asset: MultiPhotoCompositionAsset) {
-        guard Set(take.assets.map(\.role)) == Self.requiredCompositionRoles else {
-            throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
-        }
-        let dataByRole = Dictionary(uniqueKeysWithValues: take.assets.compactMap { asset in
-            dataByAssetID[asset.id].map { data in (asset.role, data) }
-        })
-        let assetIDsByRole = Dictionary(uniqueKeysWithValues: take.assets.map { ($0.role, $0.id) })
-
-        if request.targetFOV == .telephoto,
-           request.calibration.version != "baseline-v1" {
-            let result = try TelephotoPanoramaExpansionCore(
-                context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
-            ).process(
-                take: take,
-                dataByAssetID: dataByAssetID,
-                calibration: request.calibration,
-                outputFormat: outputFormat
-            )
-            guard result.isDerived, let asset = result.asset else {
-                throw DeferredPhotoProcessingError.compositionUnavailable(
-                    result.fallbackReason ?? "telephoto_reference_only"
-                )
-            }
-            return (result.data, asset)
-        }
-
-        if request.targetFOV == .ultraWide,
-           request.calibration.version != "baseline-v1" {
-            let result = try RearUltraWideDetailFusionCore(
-                context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
-            ).process(
-                take: take,
-                dataByAssetID: dataByAssetID,
-                calibration: request.calibration,
-                outputFormat: outputFormat
-            )
-            guard result.isDerived, let asset = result.asset else {
-                throw DeferredPhotoProcessingError.compositionUnavailable(
-                    result.fallbackReason ?? "ultrawide_reference_only"
-                )
-            }
-            return (result.data, asset)
-        }
-
-        let processor = usesSoftwareRenderer
-            ? backgroundCompositionProcessor
-            : compositionProcessor
-        let result = try processor.process(
-            originalDataByRole: dataByRole,
-            assetIDsByRole: assetIDsByRole,
-            request: request,
-            outputFormat: outputFormat
-        )
-        return (result.data, result.asset)
     }
 
     private static func fileURL(for key: String, files: [String: String], directory: URL) throws -> URL {

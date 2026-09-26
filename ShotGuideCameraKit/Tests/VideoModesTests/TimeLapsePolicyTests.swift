@@ -5,7 +5,7 @@ import XCTest
 
 final class TimeLapsePolicyTests: XCTestCase {
     func testCadenceUsesSelectedFixedIntervals() {
-        XCTAssertEqual(TimeLapseCadence.supportedCaptureIntervals, [0.5, 1, 2, 5, 10])
+        XCTAssertEqual(TimeLapseCadence.supportedCaptureIntervals, [0.5, 1, 2, 5, 10, 30])
         for interval in TimeLapseCadence.supportedCaptureIntervals {
             XCTAssertEqual(TimeLapseCadence(captureInterval: interval).captureInterval, interval)
         }

@@ -13,6 +13,30 @@ import Foundation
 import StillModes
 import VideoModes
 
+/// BUBROT2701: use the photo preview's physical orientation for bubble axes.
+enum PhotoLevelBubbleProjection {
+    static func offset(gravity: SIMD3<Double>, orientation: CameraPhysicalOrientation,
+                       contentRotationDegrees: Double) -> CGPoint {
+        let projection = hypot(gravity.x, gravity.y)
+        let horizontal: Double
+        if projection < 0.25 { horizontal = 0 }
+        else {
+            switch orientation {
+            case .portrait: horizontal = gravity.x / projection
+            case .portraitUpsideDown: horizontal = -gravity.x / projection
+            case .landscapeLeft: horizontal = -gravity.y / projection
+            case .landscapeRight: horizontal = gravity.y / projection
+            }
+        }
+        let fullScale = sin(15.0 * .pi / 180)
+        let x = min(1, max(-1, horizontal / fullScale))
+        let y = min(1, max(-1, gravity.z / fullScale))
+        let angle = contentRotationDegrees * .pi / 180
+        return CGPoint(x: x * cos(angle) - y * sin(angle),
+                       y: x * sin(angle) + y * cos(angle))
+    }
+}
+
 enum LUTEditingTarget: String, CaseIterable, Identifiable {
     case all, person, background
     var id: String { rawValue }
@@ -197,6 +221,23 @@ enum CameraSensorRotation: String, CaseIterable, Codable, Identifiable, Sendable
 /// Controls whether the saved media follows the device or stays in a fixed
 /// capture orientation. The capture controller maps this value to the same
 /// rotation used by its preview connections.
+enum VideoCaptureFraming: String, CaseIterable, Sendable {
+    case automatic
+    case landscape
+
+    var title: String { self == .automatic ? "자동" : "가로" }
+}
+
+extension VideoFramingGeometry {
+    static func landscapeRatio(_ aspect: CameraAspectRatio) -> CGFloat {
+        switch aspect {
+        case .fourByThree: 4 / 3
+        case .oneByOne: 1
+        case .sixteenByNine, .nineBySixteen: 16 / 9
+        }
+    }
+}
+
 enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
     case automatic
     case portrait
@@ -333,6 +374,8 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
     let supportsSpatialVideo: Bool
     var supportedColorSpaceRawValues: [Int] = [AVCaptureColorSpace.sRGB.rawValue]
 
+    var supportedStabilizationModes: [Int] = []
+
     func supportsStandardVideoColor(hdrEnabled: Bool) -> Bool {
         CameraCaptureColorSpacePolicy.preferred(
             supported: supportedColorSpaceRawValues.compactMap(AVCaptureColorSpace.init(rawValue:)),
@@ -342,6 +385,79 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
 
     var dimensions: CGSize {
         CGSize(width: width, height: height)
+    }
+}
+
+/// One capability contract for the Video picker and combination defaults.
+enum VideoCombinationFormatPolicy {
+    static func stabilizationMode(for settings: ShotGuideCaptureSettings) -> AVCaptureVideoStabilizationMode? {
+        switch VideoModeStabilizationPolicy.movieOutputPreference(
+            for: settings.mode, horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            shakeStrength: settings.shakeStabilizationStrength, fallback: settings.stabilization
+        ) {
+        case .off: return nil
+        case .automatic: return nil
+        case .standard: return .standard
+        case .cinematic: return .cinematic
+        case .cinematicExtended: return .cinematicExtended
+        }
+    }
+
+    static func shouldSelectMaximum(previous: ShotGuideCaptureSettings, updated: ShotGuideCaptureSettings) -> Bool {
+        updated.mode == .video && (previous.mode != .video
+            || previous.position != updated.position || previous.lensID != updated.lensID
+            || previous.horizonLockMode != updated.horizonLockMode
+            || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
+            || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
+            || previous.stabilization != updated.stabilization || previous.hdrEnabled != updated.hdrEnabled)
+    }
+
+    static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
+        guard let deviceID = settings.lensID ?? capability.activeVideoDeviceID else { return [] }
+        let stabilization = stabilizationMode(for: settings)
+        var result = Set<DualCaptureVideoOption>()
+        for format in capability.formats where format.deviceID == deviceID && format.position == settings.position {
+            guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
+                  !settings.enhancedMicrophoneEnabled || format.supportsMultiCam,
+                  stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
+            let resolution = CaptureVideoResolution(width: format.width, height: format.height)
+            guard resolution.atLeastHD1080 else { continue }
+            let rates = [24.0, 25, 30, 48, 50, 60, 120, 240, format.maximumFrameRate]
+            for fps in rates where fps.isFinite && fps > 0 && fps <= 240.01
+                && fps >= format.minimumFrameRate - 0.01 && fps <= format.maximumFrameRate + 0.01 {
+                if settings.horizonLockMode.isEnabled,
+                   CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+                    width: format.width, height: format.height, frameRate: fps) { continue }
+                result.insert(DualCaptureVideoOption(resolution: resolution, frameRate: fps,
+                                                     width: format.width, height: format.height))
+            }
+        }
+        return result.sorted {
+            let lhs = Int64($0.width) * Int64($0.height)
+            let rhs = Int64($1.width) * Int64($1.height)
+            if lhs != rhs { return lhs > rhs }
+            if $0.frameRate != $1.frameRate { return $0.frameRate > $1.frameRate }
+            return $0.width > $1.width
+        }
+    }
+
+    static func selectedPhysicalSensorID(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> String? {
+        let physical = capability.lenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
+        if let requested = settings.lensID, physical.contains(where: { $0.id == requested }) { return requested }
+        if let observed = capability.zoomReadback.activeLensID,
+           physical.contains(where: { $0.id == observed }) { return observed }
+        if let observedName = capability.zoomReadback.activeLensName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !observedName.isEmpty,
+           let observed = physical.first(where: {
+               $0.localizedName.localizedCaseInsensitiveCompare(observedName) == .orderedSame
+           }) {
+            return observed.id
+        }
+        if let observedKind = capability.zoomReadback.activeLensKind {
+            let matches = physical.filter { $0.kind == observedKind }
+            if matches.count == 1, let observed = matches.first { return observed.id }
+        }
+        return physical.first(where: { $0.id == capability.activeVideoDeviceID })?.id
     }
 }
 
@@ -1553,6 +1669,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var videoResolution: CaptureVideoResolution
     var frameRate: Double
     var timeLapseIntervalSeconds: Double
+    var videoCaptureFraming: VideoCaptureFraming = .automatic
+    var horizonLockCaptureOrientation: CameraInterfaceOrientation? = nil
     var dualFrontVideoResolution: CaptureVideoResolution
     var dualFrontFrameRate: Double
     var dualBackVideoResolution: CaptureVideoResolution

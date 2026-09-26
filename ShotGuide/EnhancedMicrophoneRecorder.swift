@@ -231,6 +231,9 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             throw RecorderError.writer("Enhanced microphone output URL이 이미 존재합니다.")
         }
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
+            throw RecorderError.writer("Enhanced microphone video encoding settings are unsupported.")
+        }
         writer.metadata = metadata
         self.writer = writer
     }

@@ -8,6 +8,50 @@ import SensorEngine
 @testable import ShotGuide
 
 final class HorizonLockTests: XCTestCase {
+    func testHZFAST2701RotationUsesFrameTimeInsteadOfFutureMotion() throws {
+        let source = TestMotionSource()
+        let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,
+                                                  translationEnabled: false)
+        try processor.start()
+        defer { processor.stop() }
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0))
+        source.emit(HorizonLockMotionSample(hostTimestamp: 1.1, rollRadians: 18 * .pi / 180))
+        let frame = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120,
+            timestamp: CMTime(seconds: 1.05, preferredTimescale: 600))))
+        XCTAssertEqual(frame.transform.rotationDegrees, 9, accuracy: 0.001)
+        XCTAssertEqual(frame.transform.presentationTimestamp, 1.05, accuracy: 0.000001)
+        // A historical clock offset must not select a much older angle or drop a frame.
+        let offsetFrame = try XCTUnwrap(processor.process(try makePatternSample(
+            width: 160, height: 120,
+            timestamp: CMTime(seconds: 3, preferredTimescale: 600))))
+        XCTAssertEqual(offsetFrame.transform.rotationDegrees, 18, accuracy: 0.001)
+    }
+
+    func testHZFAST2701PrefetchedMotionAdoptsReadyStream() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("Requires physical Core Motion")
+#else
+        CoreMotionHorizonLockSource.cancelPrefetch()
+        CoreMotionHorizonLockSource.prefetch()
+        defer { CoreMotionHorizonLockSource.cancelPrefetch() }
+        let source = try XCTUnwrap(CoreMotionHorizonLockSource.consumePrefetched())
+        defer { source.stop() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while source.readiness == .starting && ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(source.readiness, .ready)
+        let delivered = expectation(description: "adopted motion stream delivers")
+        delivered.assertForOverFulfill = false
+        let state = source.start({ sample in
+            if sample.hostTimestamp.isFinite { delivered.fulfill() }
+        }, readinessHandler: { _ in })
+        XCTAssertEqual(state, .ready, "Adoption must not restart a ready sensor")
+        await fulfillment(of: [delivered], timeout: 2)
+#endif
+    }
+
     func testIP11OPT001NativePassthroughBecomesReadyWithoutClaimingRenderedFrames() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)

@@ -1,5 +1,6 @@
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockResponsiveness
+import CameraCore
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiPhotoCompositionFOV
 import CameraInteractionKit
@@ -353,6 +354,7 @@ struct CameraControlsView: View {
     let onOverlayGridPhotoRemoved: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
     let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
+    let processedPreviewRaster: CGSize
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
@@ -435,7 +437,8 @@ struct CameraControlsView: View {
         onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
         onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
-        onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in }
+        onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
+        processedPreviewRaster: CGSize = .zero
     ) {
         _mode = mode
         _settings = settings
@@ -484,6 +487,7 @@ struct CameraControlsView: View {
         self.onOverlayGridPhotoRemoved = onOverlayGridPhotoRemoved
         self.onSettingsChanged = onSettingsChanged
         self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
+        self.processedPreviewRaster = processedPreviewRaster
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
     }
@@ -1371,6 +1375,10 @@ struct CameraControlsView: View {
     }
 
     private var videoResolutionChoices: [CaptureVideoResolution] {
+        if mode == .video {
+            let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+            return Array(CaptureVideoResolution.sortedUnique(options.map(\.resolution)).reversed())
+        }
         // HZFMT926D: Horizon Lock forces the 1x Wide lens, so when it is on show
         // only that lens's resolutions (the active device is already Wide after
         // the controller enforces it); this drops UltraWide/Tele/virtual entries
@@ -1385,6 +1393,11 @@ struct CameraControlsView: View {
 
     // Frame-rate choices for the active lens (video modes), high→low.
     private var videoFrameRateChoices: [Double] {
+        if mode == .video {
+            return Array(Set(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+                .filter { sameVideoResolution($0.resolution, settings.videoResolution) }
+                .map(\.frameRate))).sorted(by: >)
+        }
         let lensID = capability.activeVideoDeviceID
         let matchingFormats = standardVideoFormats
             .filter { format in
@@ -1420,14 +1433,22 @@ struct CameraControlsView: View {
                         selected: sameVideoResolution(settings.videoResolution, resolution)
                     ) {
                         settings.videoResolution = resolution
-                        if let highest = standardVideoFormats.filter({
-                            (capability.activeVideoDeviceID == nil
-                                || $0.deviceID == capability.activeVideoDeviceID)
-                                && sameVideoResolution(
-                                    CaptureVideoResolution(width: $0.width, height: $0.height),
-                                    resolution
-                                )
-                        }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max() {
+                        let maximumFrameRate: Double? = if mode == .video {
+                            VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+                                .filter { sameVideoResolution($0.resolution, resolution) }
+                                .map(\.frameRate)
+                                .max()
+                        } else {
+                            standardVideoFormats.filter({
+                                (capability.activeVideoDeviceID == nil
+                                    || $0.deviceID == capability.activeVideoDeviceID)
+                                    && sameVideoResolution(
+                                        CaptureVideoResolution(width: $0.width, height: $0.height),
+                                        resolution
+                                    )
+                            }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max()
+                        }
+                        if let highest = maximumFrameRate {
                             settings.frameRate = highest
                         }
                         notifySettingsChanged()
@@ -2186,46 +2207,6 @@ struct CameraControlsView: View {
     private var shutterBar: some View {
         return VStack(spacing: 0) {
             ZStack {
-                if isRecording && mode != .timeLapse {
-                    HStack {
-                        Button(action: onPauseRecording) {
-                            Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
-                                .font(.title2.weight(.semibold))
-                                .frame(width: 52, height: 52)
-                                .background(.black.opacity(0.42), in: Circle())
-                        }
-                        .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
-
-                        Spacer(minLength: 0)
-
-                        Button(action: onPhotoDuringRecording) {
-                            Image(systemName: "camera.fill")
-                                .font(.title2.weight(.semibold))
-                                .frame(width: 52, height: 52)
-                                .background(.black.opacity(0.42), in: Circle())
-                        }
-                        .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
-                        .accessibilityValue(
-                            mode.supportsPhotoDuringRecording
-                                ? ""
-                                : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                        )
-                        .accessibilityHint(
-                            mode.supportsPhotoDuringRecording
-                                ? ""
-                                : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                        )
-                        .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
-                        .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
-                        .opacity(
-                            isCaptureDisabled || !mode.supportsPhotoDuringRecording
-                                ? 0.45
-                                : 1
-                        )
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-
                 ZStack {
                     captureButton
                     shutterModeTitle
@@ -2365,25 +2346,66 @@ struct CameraControlsView: View {
 
     private var bottomBar: some View {
         ZStack {
-            HStack(spacing: 0) {
-                recentButton
-                Spacer(minLength: 0)
-                Button {
-                    guard !modePickerDragging, !modePickerDragOccurred else { return }
-                    onFlipCamera()
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath.camera")
-                        .font(.system(size: 23, weight: .semibold))
-                        .frame(width: 52, height: 52)
-                        .background(.black.opacity(0.42), in: Circle())
+            if isRecording && mode != .timeLapse {
+                HStack {
+                    Button(action: onPauseRecording) {
+                        Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
+                            .font(.title2.weight(.semibold))
+                            .frame(width: 52, height: 52)
+                            .background(.black.opacity(0.42), in: Circle())
+                    }
+                    .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
+
+                    Spacer(minLength: 0)
+
+                    Button(action: onPhotoDuringRecording) {
+                        Image(systemName: "camera.fill")
+                            .font(.title2.weight(.semibold))
+                            .frame(width: 52, height: 52)
+                            .background(.black.opacity(0.42), in: Circle())
+                    }
+                    .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
+                    .accessibilityValue(
+                        mode.supportsPhotoDuringRecording
+                            ? ""
+                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                    )
+                    .accessibilityHint(
+                        mode.supportsPhotoDuringRecording
+                            ? ""
+                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
+                    )
+                    .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
+                    .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
+                    .opacity(
+                        isCaptureDisabled || !mode.supportsPhotoDuringRecording
+                            ? 0.45
+                            : 1
+                    )
                 }
-                .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
-                .accessibilityLabel(cameraUIString("camera.capture.flip"))
-                .accessibilityValue(settings.position == .front ? "front" : "back")
-                .accessibilityIdentifier("shotguide.camera.flip")
-                .disabled(isRecording)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 22)
+            } else {
+                HStack(spacing: 0) {
+                    recentButton
+                    Spacer(minLength: 0)
+                    Button {
+                        guard !modePickerDragging, !modePickerDragOccurred else { return }
+                        onFlipCamera()
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath.camera")
+                            .font(.system(size: 23, weight: .semibold))
+                            .frame(width: 52, height: 52)
+                            .background(.black.opacity(0.42), in: Circle())
+                    }
+                    .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
+                    .accessibilityLabel(cameraUIString("camera.capture.flip"))
+                    .accessibilityValue(settings.position == .front ? "front" : "back")
+                    .accessibilityIdentifier("shotguide.camera.flip")
+                    .disabled(isRecording)
+                }
+                .padding(.horizontal, 22)
             }
-            .padding(.horizontal, 22)
         }
         .padding(.top, 0)
         .padding(.bottom, 0)
@@ -3072,6 +3094,17 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
+        if mode == .video, settings.videoCaptureFraming == .landscape {
+            let resolution = capability.activeVideoResolution ?? settings.videoResolution
+            let width = settings.horizonLockMode.isEnabled && processedPreviewRaster.width > 0
+                ? processedPreviewRaster.width : CGFloat(resolution.width)
+            let height = settings.horizonLockMode.isEnabled && processedPreviewRaster.height > 0
+                ? processedPreviewRaster.height : CGFloat(resolution.height)
+            let source = CGSize(width: outputIsPortrait ? min(width, height) : max(width, height),
+                                height: outputIsPortrait ? max(width, height) : min(width, height))
+            let cropped = VideoFramingGeometry.croppedSize(source: source, ratio: VideoFramingGeometry.landscapeRatio(settings.aspectRatio))
+            return "\(Int(cropped.width)) × \(Int(cropped.height))"
+        }
         // Horizon Lock records at the source (full) resolution, so the top-bar
         // readout shows that actual saved resolution rather than a crop-reduced
         // estimate — the earlier "… · Crop" value disagreed with the saved file.

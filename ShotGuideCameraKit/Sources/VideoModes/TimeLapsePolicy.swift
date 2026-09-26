@@ -1,7 +1,7 @@
 import CameraContracts
 
 public struct TimeLapseCadence: Equatable, Sendable {
-    public static let supportedCaptureIntervals: [Double] = [0.5, 1, 2, 5, 10]
+    public static let supportedCaptureIntervals: [Double] = [0.5, 1, 2, 5, 10, 30]
     public static let legacyDefaultCaptureInterval = 0.5
     public static let defaultPlaybackFrameRate = 30.0
 

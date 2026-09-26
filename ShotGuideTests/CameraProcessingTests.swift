@@ -8,6 +8,7 @@ import CoreVideo
 import CameraQualityCore
 import ImageIO
 import LUTKit
+import Photos
 import MultiCameraRuntime
 import MultiCameraModeRuntime
 import QuartzCore
@@ -708,6 +709,79 @@ final class CameraProcessingTests: XCTestCase {
         let duration = try await output.load(.duration)
         XCTAssertEqual(tracks.count, 1)
         XCTAssertGreaterThan(duration.seconds, 0)
+    }
+
+    func testQUEUE27001ConcurrentOriginalSaveAndLostCheckpointReusePhotosAsset() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited,
+                          "Requires granted Photos access; this is a real PhotoKit transaction test")
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        let directory = root.appendingPathComponent("ShotGuide/QUEUE27001-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("queue-fixture.mov")
+        try makeVideo(at: source, width: 160, height: 120, transform: .identity)
+        let sourceBytes = try Data(contentsOf: source)
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [source], denoise: false)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        async let first = DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        async let concurrent = DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        let (identifiers, repeated) = try await (first, concurrent)
+        XCTAssertEqual(identifiers.count, 1)
+        XCTAssertEqual(repeated, identifiers)
+        XCTAssertEqual(PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).count, 1)
+
+        // Reproduce a process ending after the Photos transaction but before
+        // the identifier checkpoint. Recovery must find the existing asset.
+        let journal = directory.appendingPathComponent("deferred-processing.json")
+        var checkpoint = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
+        checkpoint["photoIdentifiers"] = [String: String]()
+        try JSONSerialization.data(withJSONObject: checkpoint).write(to: journal, options: .atomic)
+        let recovered = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        XCTAssertEqual(recovered, identifiers)
+        XCTAssertEqual(try Data(contentsOf: source), sourceBytes)
+        let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
+        XCTAssertEqual((restored["photoIdentifiers"] as? [String: String])?[source.path], identifiers.first)
+        XCTAssertEqual(restored["priorityCompleted"] as? Bool, false)
+    }
+
+    func testQUEUE27001RelocatedLostCheckpointFindsOldPhotosFilename() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited,
+                          "Requires granted Photos access")
+        let take = "QUEUE27001-\(UUID().uuidString)"
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let current = support.appendingPathComponent("ShotGuide/\(take)")
+        let old = URL(fileURLWithPath: "/previous-container/Library/Application Support/ShotGuide/\(take)")
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: current) }
+        let source = current.appendingPathComponent("relocation-fixture.mov")
+        let oldSource = old.appendingPathComponent(source.lastPathComponent)
+        try makeVideo(at: source, width: 160, height: 120, transform: .identity)
+        let date = try XCTUnwrap(source.resourceValues(forKeys: [.creationDateKey]).creationDate)
+        var existingIdentifier: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.creationDate = date
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = CameraCaptureController.photoLibraryOriginalFilename(for: oldSource)
+            request.addResource(with: .video, fileURL: source, options: options)
+            existingIdentifier = request.placeholderForCreatedAsset?.localIdentifier
+        }
+        let identifier = try XCTUnwrap(existingIdentifier)
+        let job = DeferredCaptureJob(directory: old, originalVideoURLs: [oldSource], denoise: false)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let journal = current.appendingPathComponent("deferred-processing.json")
+        try encoder.encode(job).write(to: journal, options: .atomic)
+        let recovered = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        XCTAssertEqual(recovered, [identifier])
+        let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
+        XCTAssertEqual((restored["photoIdentifiers"] as? [String: String])?[source.path], identifier)
+        XCTAssertEqual(restored["storagePolicy"] as? String, "originalAndProcessed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 
     func testDenoisedVideoProcessorRetriesOnlyMediaServicesResetWithinBound() {

@@ -53,8 +53,8 @@ class ComparisonTests(unittest.TestCase):
                 path = Path(root) / 'run' / 'measurements.json'
                 report = json.loads(path.read_text())
                 report['measurements'] = [r for r in report['measurements']
-                    if r['metric'] in {'camera_start_to_native_preview', 'launch_to_lut_ready'}]
-                for name in {'camera_start_to_native_preview', 'launch_to_lut_ready'}:
+                    if r['metric'] in {'camera_start_to_valid_preview', 'launch_to_lut_ready'}]
+                for name in {'camera_start_to_valid_preview', 'launch_to_lut_ready'}:
                     report['measurements'].remove(next(r for r in report['measurements'] if r['metric'] == name))
                 path.write_text(json.dumps(report))
             self.assertTrue(module.compare(a, b, launch_only=True)['improvements'])

@@ -22,6 +22,8 @@ import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
 import CameraUI
 import CameraPreviewKit
+import enum CameraCore.VideoFramingGeometry
+import enum CameraCore.PhotoHorizonPreviewPolicy
 import StillModes
 import struct CameraCore.MultiPhotoCapturePhase
 import struct CameraCore.MultiPhotoCapturePlan
@@ -43,6 +45,60 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testALLTMP0002MicrophoneConflictPreservesRequestedFormatUntilDecision() {
+        let format = CameraFormat(id: "wide-video", deviceID: "wide", position: .back,
+            width: 3840, height: 2160, minimumFrameRate: 24, maximumFrameRate: 30,
+            pixelFormatType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            supportsHDR: false, supportsMultiCam: true,
+            supportsCinematicVideo: false, supportsSpatialVideo: false)
+        var capability = CaptureCapability(hasBackCamera: true)
+        capability.formats = [format]
+        let controller = CameraCaptureController(capability: capability)
+        var previous = ShotGuideCaptureSettings.default
+        previous.mode = .video
+        previous.lensID = "wide"
+        previous.horizonLockMode = .off
+        previous.enhancedMicrophoneEnabled = true
+        previous.videoResolution = .uhd4K
+        previous.frameRate = 30
+        controller.settings = previous
+        var requested = previous
+        requested.videoResolution = CaptureVideoResolution(width: 4032, height: 3024)
+        controller.applySettings(requested)
+        XCTAssertNotNil(controller.microphoneFormatConflict)
+        XCTAssertTrue(controller.hasSupportedMicrophoneAlternative)
+        XCTAssertTrue(controller.settings.enhancedMicrophoneEnabled)
+        XCTAssertEqual(controller.settings.videoResolution, previous.videoResolution)
+        XCTAssertEqual(controller.settings.frameRate, 30)
+        controller.resolveMicrophoneFormatConflict(useEnhanced: nil)
+        XCTAssertNil(controller.microphoneFormatConflict)
+        XCTAssertEqual(controller.settings.videoResolution, previous.videoResolution)
+        XCTAssertTrue(controller.settings.enhancedMicrophoneEnabled)
+    }
+
+    @MainActor
+    func testLVHAP27001BubbleCenterRequiresBothAxesAndRearmsOutsideReleaseBand() {
+        func gravity(_ degrees: Double) -> Double { sin(degrees * .pi / 180) }
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: 0, y: gravity(3), wasCentered: false))
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: gravity(3), y: 0, wasCentered: false))
+        XCTAssertTrue(CameraLevelMonitor.bubbleIsCentered(x: gravity(0.4), y: gravity(-0.4), wasCentered: false))
+        XCTAssertTrue(CameraLevelMonitor.bubbleIsCentered(x: gravity(0.7), y: 0, wasCentered: true))
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: gravity(1), y: 0, wasCentered: true))
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: gravity(0.7), y: 0, wasCentered: false))
+        XCTAssertTrue(CameraLevelMonitor.bubbleIsCentered(x: 0, y: 0, wasCentered: false))
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: .nan, y: 0, wasCentered: true))
+        XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: 0, y: .infinity, wasCentered: false))
+    }
+
+    func testPRTLAN0001UsesEvenNativeCropPixels() {
+        XCTAssertEqual(VideoFramingGeometry.croppedSize(source: CGSize(width: 1080, height: 1920), ratio: 4 / 3),
+                       CGSize(width: 1080, height: 810))
+        XCTAssertEqual(VideoFramingGeometry.croppedSize(source: CGSize(width: 3024, height: 4032), ratio: 16 / 9),
+                       CGSize(width: 3024, height: 1700))
+        XCTAssertEqual(VideoFramingGeometry.croppedSize(source: .zero, ratio: 4 / 3), .zero)
+    }
+
     func testHZLENS0001OnlySystemZoomFactorsAreShown() {
         for system in [0.5, 0.6] {
             let ultra = CameraLens(id: "ultra", position: .back, kind: .ultraWide,
@@ -161,8 +217,14 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
             width: 1_920, height: 1_080, frameRate: 120
         ))
-        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
             width: 4_032, height: 3_024, frameRate: 30
+        ))
+        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 4_032, height: 3_024, frameRate: 60
+        ))
+        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+            width: 4_032, height: 3_024, frameRate: 120
         ))
         XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
             width: 3_840, height: 2_160, frameRate: 30
@@ -214,7 +276,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
-    func testVIDHZ913A1HorizonLockUsesFrameWriterOnlyInVideo() {
+    func testVIDHZ913A1HorizonLockUsesVideoWriterAndPhotoPreviewFrames() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.horizonLockMode = .lock360
@@ -223,6 +285,9 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(videoGraph.movieOutput)
         settings.mode = .photo
         XCTAssertTrue(CaptureGraphDescriptor.forSettings(settings).photoOutput)
+        XCTAssertTrue(CaptureGraphDescriptor.forSettings(settings).videoDataOutput)
+        XCTAssertFalse(CaptureGraphDescriptor.forSettings(settings).movieOutput)
+        settings.horizonLockMode = .off
         XCTAssertFalse(CaptureGraphDescriptor.forSettings(settings).videoDataOutput)
     }
 
@@ -302,7 +367,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testHZHDR92301PersistedVideoHorizonLockLoadsWithHDROff() throws {
+    func testHZDFLT2701PersistedHorizonStartsOffWithoutOverridingHDR() throws {
         let name = "HZHDR92301.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -313,8 +378,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         let resolved = CameraCaptureController.loadSettings(defaults: defaults)
 
         XCTAssertEqual(resolved.mode, .video)
-        XCTAssertEqual(resolved.horizonLockMode, .lock360)
-        XCTAssertFalse(resolved.hdrEnabled)
+        XCTAssertEqual(resolved.horizonLockMode, .off)
+        XCTAssertTrue(resolved.hdrEnabled)
     }
 
     @MainActor
@@ -604,6 +669,16 @@ final class CameraFeatureModelsTests: XCTestCase {
                 options: options
             ),
             30
+        )
+        XCTAssertEqual(
+            preferredSensorVideoFrameRate(
+                selectedResolution: .uhd4K,
+                currentResolution: .uhd4K,
+                currentFrameRate: 120,
+                options: options
+            ),
+            60,
+            "When the chosen resolution cannot sustain the current FPS, select that resolution's maximum supported FPS."
         )
     }
 
@@ -2948,6 +3023,92 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraOrientationLock.portrait.usesHorizonLevelPreviewRotation(for: .video))
     }
 
+    func testBUBROT2701BubbleAxesFollowPhysicalPhotoOrientation() {
+        let tilt = 5.0 * Double.pi / 180
+        let x = sin(tilt)
+        let y = cos(tilt)
+        let cases: [(CameraPhysicalOrientation, SIMD3<Double>, Double)] = [
+            (.portrait, SIMD3(x, -y, 0), 0),
+            (.landscapeLeft, SIMD3(-y, -x, 0), 90),
+            (.landscapeRight, SIMD3(y, x, 0), -90),
+            (.portraitUpsideDown, SIMD3(-x, y, 0), 180)
+        ]
+        for (orientation, gravity, degrees) in cases {
+            let angle = degrees * Double.pi / 180
+            let roll = PhotoLevelBubbleProjection.offset(gravity: gravity,
+                orientation: orientation, contentRotationDegrees: degrees)
+            let expected = x / sin(15 * Double.pi / 180)
+            XCTAssertEqual(Double(roll.x) * cos(angle) + Double(roll.y) * sin(angle), expected, accuracy: 1e-8)
+            XCTAssertEqual(-Double(roll.x) * sin(angle) + Double(roll.y) * cos(angle), 0, accuracy: 1e-8)
+            var pitched = gravity
+            pitched.z = x
+            let pitch = PhotoLevelBubbleProjection.offset(gravity: pitched,
+                orientation: orientation, contentRotationDegrees: degrees)
+            XCTAssertEqual(-Double(pitch.x) * sin(angle) + Double(pitch.y) * cos(angle), expected, accuracy: 1e-8)
+        }
+        // Near the diagonal, keep the current physical orientation's roll sign.
+        let diagonal = SIMD3(sin(46 * Double.pi / 180), -cos(46 * Double.pi / 180), 0)
+        XCTAssertGreaterThan(PhotoLevelBubbleProjection.offset(gravity: diagonal,
+            orientation: .portrait, contentRotationDegrees: 0).x, 0)
+    }
+
+    func testPHJIT27001CropProgressDoesNotDependOnMotionSampleSteps() {
+        let oneStep = PhotoHorizonPreviewPolicy.nextScale(current: 1, target: 1.6, elapsed: 1.0 / 30)
+        var twoFrames = PhotoHorizonPreviewPolicy.nextScale(current: 1, target: 1.6, elapsed: 1.0 / 60)
+        XCTAssertGreaterThan(twoFrames, 1)
+        XCTAssertLessThan(twoFrames, oneStep)
+        twoFrames = PhotoHorizonPreviewPolicy.nextScale(current: twoFrames, target: 1.6, elapsed: 1.0 / 60)
+        XCTAssertEqual(twoFrames, oneStep, accuracy: 1e-10)
+        var value = 1.0
+        for _ in 0..<30 {
+            let next = PhotoHorizonPreviewPolicy.nextScale(current: value, target: 1.6, elapsed: 1.0 / 60)
+            XCTAssertGreaterThanOrEqual(next, value)
+            XCTAssertLessThanOrEqual(next, 1.6)
+            value = next
+        }
+        XCTAssertEqual(value, 1.6, accuracy: 0.001)
+        XCTAssertEqual(PhotoHorizonPreviewPolicy.nextScale(current: value, target: 1, elapsed: 0), value)
+    }
+
+    func testPHJIT27001PhotoPreviewCorrectionIsContinuousAcrossCardinals() {
+        let radians = Double.pi / 180
+        for degrees in [-30.0, -10, 0, 10, 30] {
+            XCTAssertEqual(PhotoHorizonPreviewPolicy.correctionRadians(residual: degrees * radians),
+                degrees * radians, accuracy: 1e-10)
+        }
+        for boundary in [-135.0, -45, 45, 135] {
+            let left = PhotoHorizonPreviewPolicy.correctionRadians(residual: (boundary - 0.001) * radians)
+            let right = PhotoHorizonPreviewPolicy.correctionRadians(residual: (boundary + 0.001) * radians)
+            XCTAssertEqual(left, right, accuracy: 1e-6)
+        }
+        var previous = PhotoHorizonPreviewPolicy.correctionRadians(residual: -Double.pi)
+        for step in 1...3600 {
+            let correction = PhotoHorizonPreviewPolicy.correctionRadians(
+                residual: (-180 + Double(step) / 10) * radians)
+            XCTAssertLessThan(abs(correction - previous), 0.5 * radians)
+            previous = correction
+        }
+        XCTAssertEqual(PhotoHorizonPreviewPolicy.correctionRadians(residual: .nan), 0)
+    }
+
+    func testPHROT27001PhotoRotationFollowsCardinalBeforeResidualLevelling() async {
+        let service = CameraCaptureService(portraitLockedPreviewCanvas: true)
+        let sensor = SensorUprightSnapshot(position: .back, deviceType: "wide",
+            previewAngle: 90, captureAngle: 90, orientationEpoch: 1)
+        for orientation in CameraInterfaceOrientation.allCases {
+            await service.setVideoRotationAngle(CGFloat(orientation.videoRotationAngle),
+                usesHorizonLevelRotation: true)
+            let result = await service.orientationResolution(for: sensor)
+            XCTAssertEqual(result.previewRotationDegrees, 90, "Preview buffer must not rotate again as the handset turns")
+            XCTAssertEqual(result.captureRotationDegrees, orientation.videoRotationAngle)
+        }
+        await service.setVideoRotationAngle(0, usesHorizonLevelRotation: true,
+            sensorRotationOverrides: [.backWide: 270])
+        let manual = await service.orientationResolution(for: sensor)
+        XCTAssertEqual(manual.previewRotationDegrees, 270)
+        XCTAssertEqual(manual.captureRotationDegrees, 270)
+    }
+
     func testCameraOrientationStateMapsInterfaceOrientationToVideoRotation() {
         XCTAssertEqual(CameraInterfaceOrientation.portrait.videoRotationAngle, 90)
         XCTAssertEqual(CameraInterfaceOrientation.portraitUpsideDown.videoRotationAngle, 270)
@@ -4097,7 +4258,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testCaptureMetadataSnapshotBuildsPublicQuickTimeMetadataWithoutUniqueDeviceID() {
-        XCTAssertFalse(ShotGuideCaptureSettings.default.locationTaggingEnabled)
+        XCTAssertTrue(ShotGuideCaptureSettings.default.locationTaggingEnabled)
         let snapshot = CaptureMetadataSnapshot(
             capturedAt: Date(timeIntervalSince1970: 1_800_000_000),
             location: nil,
@@ -4116,6 +4277,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(identifiers.contains(.commonIdentifierMake))
         XCTAssertTrue(identifiers.contains(.commonIdentifierModel))
         XCTAssertTrue(identifiers.contains(.commonIdentifierSoftware))
+        XCTAssertFalse(identifiers.contains(.quickTimeMetadataLocationISO6709))
         XCTAssertFalse(snapshot.hardwareModel.contains("avcapturedevice"))
         XCTAssertFalse(snapshot.mediaFields.keys.contains("deviceID"))
         XCTAssertFalse(snapshot.mediaFields.values.joined().contains("avcapturedevice"))
@@ -4741,4 +4903,102 @@ final class CameraFeatureModelsTests: XCTestCase {
         }
     }
 
+}
+
+final class VideoCombinationFormatPolicyTests: XCTestCase {
+    private func format(_ id: String, _ width: Int, _ height: Int, _ fps: Double,
+                        multiCam: Bool = true, lens: String = "wide", modes: [Int] = [1, 2, 3]) -> CameraFormat {
+        CameraFormat(id: id, deviceID: lens, position: .back, width: width, height: height,
+                     minimumFrameRate: 24, maximumFrameRate: fps, pixelFormatType: 0,
+                     supportsHDR: false, supportsMultiCam: multiCam, supportsCinematicVideo: false,
+                     supportsSpatialVideo: false, supportedStabilizationModes: modes)
+    }
+
+    func testCombinationIntersectionAndResolutionBeforeFPS() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.enhancedMicrophoneEnabled = true
+        settings.shakeStabilizationStrength = .high
+        var capability = CaptureCapability()
+        capability.formats = [format("full", 4032, 3024, 30, multiCam: false),
+            format("4k", 3840, 2160, 30), format("fast", 1920, 1080, 240),
+            format("other", 4096, 3072, 60, lens: "tele"),
+            format("no-stab", 4096, 2160, 60, modes: [1])]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(options.first?.resolution, .uhd4K)
+        XCTAssertEqual(options.first?.frameRate, 30)
+        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd1080]))
+    }
+
+    func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.enhancedMicrophoneEnabled = false
+        settings.horizonLockMode = .lock360
+        settings.shakeStabilizationStrength = .high
+        var capability = CaptureCapability()
+        capability.formats = [format("full", 4032, 3024, 30, modes: []), format("4k", 3840, 2160, 120)]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(options.first?.resolution, CaptureVideoResolution(width: 4032, height: 3024))
+        XCTAssertEqual(options.first?.frameRate, 30)
+        XCTAssertFalse(options.contains { $0.resolution == .uhd4K && $0.frameRate > 60 })
+        XCTAssertNil(VideoCombinationFormatPolicy.stabilizationMode(for: settings))
+    }
+
+    func testCombinationChangeResetsMaximumButManualFormatAndMenuReopeningDoNot() {
+        var previous = ShotGuideCaptureSettings.default
+        previous.mode = .video
+        var updated = previous
+        updated.videoResolution = .hd1080
+        updated.frameRate = 24
+        XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+        XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: updated, updated: updated))
+        updated.enhancedMicrophoneEnabled.toggle()
+        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+        updated = previous
+        updated.shakeStabilizationStrength = .high
+        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+        updated = previous
+        updated.horizonLockMode = .lock360
+        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+    }
+
+    func testAutomaticDeviceDoesNotBorrowOtherLensFormatsAndUsesObservedSensorLabel() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = nil
+        settings.enhancedMicrophoneEnabled = false
+        var capability = CaptureCapability()
+        capability.activeVideoDeviceID = "virtual"
+        capability.zoomReadback.activeLensID = "wide"
+        capability.lenses = [CameraLens(id: "wide", position: .back, kind: .wide,
+                                       localizedName: "Wide", nativeZoomFactor: 1)]
+        capability.formats = [format("virtual", 1920, 1080, 60, lens: "virtual"),
+                              format("other", 4032, 3024, 30, lens: "tele")]
+        XCTAssertEqual(VideoCombinationFormatPolicy.options(settings: settings, capability: capability).first?.resolution, .hd1080)
+        XCTAssertEqual(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability), "wide")
+        capability.zoomReadback.activeLensID = "missing"
+        XCTAssertNil(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability))
+    }
+
+    func testSelectedSensorUsesObservedNameOrUniqueKindWhenIdentifierIsUnavailable() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.position = .back
+        settings.lensID = "virtual"
+        var capability = CaptureCapability()
+        capability.lenses = [
+            CameraLens(id: "wide", position: .back, kind: .wide, localizedName: "Wide Camera"),
+            CameraLens(id: "ultra", position: .back, kind: .ultraWide, localizedName: "Ultra Wide Camera")
+        ]
+
+        capability.zoomReadback.activeLensName = "Ultra Wide Camera"
+        XCTAssertEqual(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability), "ultra")
+
+        capability.zoomReadback.activeLensName = nil
+        capability.zoomReadback.activeLensKind = .wide
+        XCTAssertEqual(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability), "wide")
+    }
 }

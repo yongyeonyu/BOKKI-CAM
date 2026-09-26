@@ -15,6 +15,7 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
     private var motionReadiness: HorizonLockMotionReadiness = .stopped
     private var estimator = HorizonLockRollEstimator()
     private var motionGeneration: UInt64 = 0
+    private var isPrefetching = false
 
     /// Shared prefetch source for warming up Core Motion before capture.
     /// This reduces the 0.5-1.5s delay when Horizon Lock is first enabled.
@@ -46,31 +47,10 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
             guard prefetchSource == nil else { return }
             let source = CoreMotionHorizonLockSource()
             guard source.isAvailable else { return }
-            // Warm up the sensor AND the roll estimator: feeding samples through
-            // the estimator now means the first real frame after start already
-            // has a valid gravity reference and gyro history, instead of the
-            // pipeline reporting "waiting for a timestamped motion sample"
-            // (measured 121 times in one session) while it spins up cold.
-            source.manager.deviceMotionUpdateInterval = 1.0 / 120.0
-            source.manager.startDeviceMotionUpdates(
-                using: .xArbitraryZVertical,
-                to: source.queue
-            ) { [weak source] motion, _ in
-                guard let source, let motion, motion.timestamp.isFinite else { return }
-                let gravity = SIMD3<Double>(motion.gravity.x, motion.gravity.y, motion.gravity.z)
-                let rate = SIMD3<Double>(
-                    motion.rotationRate.x, motion.rotationRate.y, motion.rotationRate.z
-                )
-                let quaternion = finiteQuaternion(motion.attitude.quaternion)
-                source.lock.withLock {
-                    _ = source.estimator.update(
-                        timestamp: motion.timestamp,
-                        quaternion: quaternion,
-                        gravity: gravity,
-                        rotationRate: rate
-                    )
-                }
-            }
+            // Use the same live stream for warm-up and capture. Adoption must
+            // not stop Core Motion or discard the estimator's gravity reference.
+            _ = source.start({ _ in }, readinessHandler: { _ in })
+            source.lock.withLock { source.isPrefetching = true }
             prefetchSource = source
         }
     }
@@ -78,7 +58,7 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
     /// Stop the prefetched motion source if it wasn't consumed.
     public static func cancelPrefetch() {
         prefetchLock.withLock {
-            prefetchSource?.manager.stopDeviceMotionUpdates()
+            prefetchSource?.stop()
             prefetchSource = nil
         }
     }
@@ -118,6 +98,18 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
         _ handler: @escaping (HorizonLockMotionSample) -> Void,
         readinessHandler: @escaping (HorizonLockMotionReadiness) -> Void
     ) -> HorizonLockMotionReadiness {
+        let adopted = lock.withLock { () -> HorizonLockMotionReadiness? in
+            guard isPrefetching, manager.isDeviceMotionActive,
+                  motionReadiness == .starting || motionReadiness == .ready else { return nil }
+            isPrefetching = false
+            self.handler = handler
+            self.readinessHandler = readinessHandler
+            return motionReadiness
+        }
+        if let adopted {
+            readinessHandler(adopted)
+            return adopted
+        }
         stop()
         guard isAvailable else {
             let callback = lock.withLock { () -> ((HorizonLockMotionReadiness) -> Void)? in
@@ -209,6 +201,7 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
         manager.stopDeviceMotionUpdates()
         lock.withLock {
             motionGeneration &+= 1
+            isPrefetching = false
             handler = nil
             readinessHandler = nil
             motionReadiness = .stopped

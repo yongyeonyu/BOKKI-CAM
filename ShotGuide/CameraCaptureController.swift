@@ -1,5 +1,7 @@
 @preconcurrency import AVFoundation
 import AVKit
+import os
+import CoreVideo
 import CameraHardwareKit
 import CameraInteractionKit
 import CameraMediaProcessing
@@ -734,6 +736,11 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var sensorRAWReview: SensorRAWReview?
     @Published private(set) var creatorCaptureSet: CaptureResult?
     @Published var lastError: String?
+    @Published private(set) var microphoneFormatConflict: String?
+    private var pendingMicrophoneSettings: ShotGuideCaptureSettings?
+    private var pendingMicrophoneSupportedSettings: ShotGuideCaptureSettings?
+    var hasSupportedMicrophoneAlternative: Bool { pendingMicrophoneSupportedSettings != nil }
+
     @Published private(set) var thermalWarningMessage: String?
     @Published private(set) var diagnosticsExportStatus: String?
     @Published private(set) var diagnosticsShareURL: URL?
@@ -1063,6 +1070,7 @@ final class CameraCaptureController: ObservableObject {
     private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingWantsPhotoLibrarySave = false
     private var interruptionRecoveryPending = false
+    private var recordingRuntimeRecoveryError: NSError?
     private var photoDuringRecordingInFlight = false
     private var lastThermalWarningState: String?
     private var pendingVideoSaveTask: Task<Void, Never>?
@@ -1098,6 +1106,9 @@ final class CameraCaptureController: ObservableObject {
     private var hasValidPhysicalDeviceOrientation = false
     private var appliedPhysicalDeviceOrientation = CameraPhysicalOrientation.portrait
     private var orientationEpoch: UInt64 = 0
+    @Published private(set) var processedPreviewRaster: CGSize = .zero
+    @Published private(set) var horizonLockActivationOrientation: CameraInterfaceOrientation?
+    private var requestedHorizonActivationOrientation: CameraInterfaceOrientation?
     private var recordingOrientationState: CameraOrientationState?
     private var recordingPhysicalOrientation: CameraPhysicalOrientation?
     private var recordingDualAspectRotationSamples: [DualAspectRecordingOrientationSample] = []
@@ -1414,6 +1425,11 @@ final class CameraCaptureController: ObservableObject {
             "state=ready",
             "mode=\(settings.mode.rawValue)",
             "active=\(active)",
+            "combinationOptions=\(optionList(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)))",
+            "selectedResolution=\(settings.videoResolution.rawValue)",
+            "selectedFPS=\(settings.frameRate)",
+            "activeFPS=\(capability.activeVideoFrameRate ?? 0)",
+            "selectedSensor=\(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability) ?? "unavailable")",
             "zoomRequested=\(capability.zoomReadback.requestedDisplayFactor)",
             "zoomApplied=\(capability.zoomReadback.appliedDisplayFactor)",
             "zoomHardware=\(capability.zoomReadback.appliedHardwareFactor)",
@@ -1676,6 +1692,18 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoCaptureService.focusStateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
                 self?.multiPhotoFocusStates[state.role] = state
+            }
+        }
+        let rasterState = OSAllocatedUnfairLock(initialState: CGSize.zero)
+        sensorDriver.addLiveFrameHandler { @Sendable [weak self] buffer, _ in
+            let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+            let changed = rasterState.withLock { previous in
+                guard previous != size else { return false }
+                previous = size
+                return true
+            }
+            if changed {
+                Task { @MainActor [weak self] in self?.processedPreviewRaster = size }
             }
         }
         beginDeviceOrientationNotifications()
@@ -2584,6 +2612,10 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMode(_ mode: CameraMode) {
+        if startupTask != nil, accessState != .ready {
+            deferCameraControl(.mode(mode))
+            return
+        }
         let resolvedMode = mode == .dualCapture ? multiCameraLayout.engineMode : mode
         invalidateHorizonLockPreflight()
         let isRequestedModeAvailable = availableModes.contains(resolvedMode)
@@ -2682,6 +2714,13 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
+        let selectMaximum = VideoCombinationFormatPolicy.shouldSelectMaximum(previous: settings, updated: updated)
+        guard !isRecording || !selectMaximum else { return }
+        if updated.mode == .video, updated.horizonLockMode.isEnabled,
+           !settings.horizonLockMode.isEnabled || updated.videoCaptureFraming != settings.videoCaptureFraming {
+            requestedHorizonActivationOrientation = Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
+        }
+
         // Macro switching is a hardware behaviour, not a preference: enable it
         // whenever the device supports it. The old toggle was disabled on
         // unsupported hardware, so this only ever repairs a stale `false`.
@@ -2712,72 +2751,30 @@ final class CameraCaptureController: ObservableObject {
                 }
                 guard let self else { return }
                 var candidate = updated
-                // HZFMT926D: turning Horizon Lock on forces the 1x Wide lens and
-                // the highest resolution that Horizon Lock actually supports on
-                // it. Also resolve a supported format when switching physical lenses.
-                // Otherwise a later manual format pick is
-                // respected. The picker is filtered to horizon-supported
-                // resolutions separately (horizonSupportedVideoResolutions).
+                // HZUWDF0001: start on the physical ultra-wide when available,
+                // then select its highest supported Horizon Lock format.
+                // Later combination/lens changes use the same capability list
+                // as the floating menu. Manual format picks remain unchanged.
                 let formatLens: CameraLens? = !wasHorizonActive
-                    ? self.capability.lenses.first(where: {
+                    ? (self.capability.lenses.first(where: {
+                        $0.position == .back && $0.kind == .ultraWide && !$0.isVirtualDevice
+                    }) ?? self.capability.lenses.first(where: {
                         $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
                             && abs($0.nativeZoomFactor - 1) < 0.01
-                    })
+                    }))
                     : (previous.lensID != candidate.lensID
                         ? self.capability.lenses.first(where: { $0.id == candidate.lensID }) : nil)
                 if let formatLens {
                     candidate.position = formatLens.position
                     candidate.lensID = formatLens.id
                     candidate.zoomFactor = formatLens.minimumZoomFactor
-                    let wideID: String = formatLens.id
-                    let wideFormats: [CameraFormat] = self.capability.formats.filter { $0.deviceID == wideID }
-                    var byArea: [(resolution: CaptureVideoResolution, area: Int64, fps: Double)] = []
-                    for format in wideFormats where format.supportsStandardVideoColor(hdrEnabled: candidate.hdrEnabled) {
-                        let resolution = CaptureVideoResolution(width: format.width, height: format.height)
-                        let area: Int64 = Int64(format.width) * Int64(format.height)
-                        let rates = [format.maximumFrameRate, format.minimumFrameRate, 240, 120, 60, 30, 25, 24]
-                        for rate in rates where rate.isFinite && rate > 0
-                            && rate >= format.minimumFrameRate - 0.01
-                            && rate <= format.maximumFrameRate + 0.01 {
-                            byArea.append((resolution, area, rate))
-                        }
-                    }
-                    byArea.sort { $0.area == $1.area ? $0.fps > $1.fps : $0.area > $1.area }
-                    var seen = Set<String>()
-                    for entry in byArea where seen.insert("\(entry.resolution.rawValue)@\(entry.fps)").inserted {
-                        var probe = candidate
-                        probe.videoResolution = entry.resolution
-                        probe.frameRate = entry.fps
-                        if await self.captureService.horizonLockSupport(for: probe).isSupported {
-                            candidate = probe
-                            CameraDiagnostics.shared.record("horizon_lock_max_resolution_selected", fields: [
-                                "lens": formatLens.id,
-                                "resolution": entry.resolution.rawValue,
-                                "frame_rate": String(entry.fps),
-                                "aspect_ratio": candidate.aspectRatio.rawValue
-                            ])
-                            break
-                        }
-                    }
                 }
-                var support = await captureService.horizonLockSupport(for: candidate)
-                if !support.isSupported, !wasHorizonActive,
-                   support.reason?.contains("unavailable at this video format") == true {
-                    var lowerFormat = candidate
-                    lowerFormat.videoResolution = .hd1080
-                    lowerFormat.frameRate = 30
-                    let lowerSupport = await captureService.horizonLockSupport(for: lowerFormat)
-                    if lowerSupport.isSupported {
-                        candidate = lowerFormat
-                        support = lowerSupport
-                        CameraDiagnostics.shared.record("horizon_lock_format_downgraded", fields: [
-                            "from_resolution": previous.videoResolution.rawValue,
-                            "from_frame_rate": String(previous.frameRate),
-                            "to_resolution": lowerFormat.videoResolution.rawValue,
-                            "to_frame_rate": String(lowerFormat.frameRate)
-                        ])
-                    }
+                if selectMaximum || formatLens != nil {
+                    guard self.selectMaximumCombinationFormat(&candidate) else { return }
+                    // Capability filtering handles lens/audio/stabilization constraints;
+                    // the live preflight still validates codec and session support.
                 }
+                let support = await captureService.horizonLockSupport(for: candidate)
                 guard !Task.isCancelled,
                       horizonLockPreflightGeneration == generation,
                       settings == previous,
@@ -2817,6 +2814,10 @@ final class CameraCaptureController: ObservableObject {
                         publishDiagnosticsStatus("HDR was turned off automatically for Horizon Lock.")
                     }
                 } else {
+                    if selectMaximum {
+                        publishDiagnosticsStatus(support.reason ?? "This camera combination is unavailable.")
+                        return
+                    }
                     let storedRate = UserDefaults.standard.object(
                         forKey: "camera.video.horizonUnlockedFrameRate"
                     ) as? Double
@@ -2841,7 +2842,10 @@ final class CameraCaptureController: ObservableObject {
             }
         } else {
             var resolved = updated
-            if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
+            if selectMaximum {
+                guard selectMaximumCombinationFormat(&resolved) else { return }
+                if !resolved.horizonLockMode.isEnabled { horizonUnlockedVideoFormat = nil }
+            } else if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
                 if let unlocked = horizonUnlockedVideoFormat {
                     resolved.videoResolution = unlocked.resolution
                     resolved.frameRate = unlocked.frameRate
@@ -2854,6 +2858,32 @@ final class CameraCaptureController: ObservableObject {
             }
             applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
+    }
+
+    private func selectMaximumCombinationFormat(_ candidate: inout ShotGuideCaptureSettings) -> Bool {
+        var options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
+        // A virtual camera may not expose a MultiCam format. Keep the currently
+        // observed physical sensor instead of borrowing another lens's formats.
+        if options.isEmpty, candidate.lensID == nil,
+           let physicalID = VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: candidate, capability: capability) {
+            candidate.lensID = physicalID
+            options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
+        }
+        guard let maximum = options.first else {
+            publishDiagnosticsStatus("No supported resolution for this sensor and camera combination.")
+            return false
+        }
+        candidate.videoResolution = maximum.resolution
+        candidate.frameRate = maximum.frameRate
+        CameraDiagnostics.shared.record("video_combination_maximum_selected", fields: [
+            "request_id": "FMTMIC2701", "lens": candidate.lensID ?? capability.activeVideoDeviceID ?? "unavailable",
+            "resolution": maximum.resolution.rawValue, "frame_rate": String(maximum.frameRate),
+            "horizon": candidate.horizonLockMode.rawValue,
+            "enhanced_mic": String(candidate.enhancedMicrophoneEnabled),
+            "shake_strength": candidate.shakeStabilizationStrength.rawValue,
+            "options": options.map { "\($0.resolution.rawValue)@\($0.frameRate)" }.joined(separator: "|")
+        ])
+        return true
     }
 
     nonisolated static func settingsByEnforcingHorizonLockHDRCompatibility(
@@ -2953,6 +2983,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.lensID != updated.lensID
             || previous.videoResolution != updated.videoResolution
             || previous.frameRate != updated.frameRate
+            || previous.timeLapseIntervalSeconds != updated.timeLapseIntervalSeconds
             || previous.dualFrontVideoResolution != updated.dualFrontVideoResolution
             || previous.dualFrontFrameRate != updated.dualFrontFrameRate
             || previous.dualBackVideoResolution != updated.dualBackVideoResolution
@@ -2969,6 +3000,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.photoCodec != updated.photoCodec
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
+            || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
             || previous.includeAudio != updated.includeAudio
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
             || previous.horizonLockMode != updated.horizonLockMode
@@ -3107,13 +3139,14 @@ final class CameraCaptureController: ObservableObject {
 
     private func scheduleDeferredCameraControlIfReady() {
         guard deferredCameraControl != nil, deferredControlTask == nil,
-              isLifecycleActive, !isBusy, !isModeTransitioning,
+              isLifecycleActive, accessState == .ready, startupTask == nil,
+              !isBusy, !isModeTransitioning,
               !isRecording, !isPanoramaCapturing else { return }
         // Run after the startup/finalization stack has released its task ownership.
         deferredControlTask = Task { [weak self] in
             guard !Task.isCancelled, let self else { return }
             deferredControlTask = nil
-            guard isLifecycleActive,
+            guard isLifecycleActive, accessState == .ready, startupTask == nil,
                   !isBusy, !isModeTransitioning,
                   !isRecording, !isPanoramaCapturing else { return }
             let pending = deferredCameraControl
@@ -4924,6 +4957,18 @@ final class CameraCaptureController: ObservableObject {
             }
             do {
                 try await Self.requestPhotoLibrarySaveAuthorization()
+                let originalIDs = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
+                if let self, let pending, !originalIDs.isEmpty,
+                   self.recentResult?.metadata["processingJobID"] == takeID {
+                    let original = CaptureResult(kind: .photo, data: pending.data, mode: pending.mode,
+                        capturedAt: pending.capturedAt, metadata: pending.metadata.merging([
+                            "processingState": "originals_saved", "originalSavedToPhotos": "true",
+                            "originalPhotoLibraryIdentifiers": originalIDs.joined(separator: ";")
+                        ]) { _, new in new }, savedToPhotos: true)
+                    self.recentResult = original
+                    self.photoLibrarySync.refresh()
+                    self.updateCaptureReliabilityReadback(for: original)
+                }
                 let identifiers = try await DeferredPhotoProcessing.shared.processPriority(takeID: takeID)
                 guard let self else { return }
                 photoLibrarySync.refresh()
@@ -4946,7 +4991,7 @@ final class CameraCaptureController: ObservableObject {
                 guard recentResult?.metadata["processingJobID"] == takeID else { return }
                 let result = CaptureResult(
                     kind: .photo, data: data, mode: pending.mode, capturedAt: pending.capturedAt,
-                    metadata: pending.metadata.merging([
+                    metadata: (recentResult?.metadata ?? pending.metadata).merging([
                         "processingState": "complete",
                         "photoLibraryIdentifiers": identifiers.joined(separator: ";")
                     ]) { _, new in new }, savedToPhotos: true
@@ -5799,6 +5844,7 @@ final class CameraCaptureController: ObservableObject {
                 if lifecycleGeneration == generation {
                     startupTask = nil
                     if transitionOperation != nil { isBusy = false }
+                    scheduleDeferredCameraControlIfReady()
                 }
             }
             await captureService.advanceVideoFrameSinkGeneration(to: captureGeneration)
@@ -5879,6 +5925,21 @@ final class CameraCaptureController: ObservableObject {
                             "lens_kind": "wide",
                             "zoom": "1"
                         ])
+                    }
+                }
+                // A restored enhanced-mic preference needs the same explicit
+                // format decision as a live menu change, before building a graph.
+                if settings.mode == .video, settings.enhancedMicrophoneEnabled {
+                    if capability.formats.isEmpty {
+                        capability = try await discoverAuthorizedCapabilities()
+                        guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    }
+                    if presentMicrophoneFormatConflictIfNeeded(settings) {
+                        accessState = .unavailable
+                        hasActiveCaptureSession = false
+                        isModeTransitioning = false
+                        isBusy = false
+                        return
                     }
                 }
                 let requestedMode = settings.mode
@@ -6190,7 +6251,8 @@ final class CameraCaptureController: ObservableObject {
                     setMode(.photo)
                 }
             } catch {
-                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                guard !Task.isCancelled, !(error is CancellationError),
+                      isLifecycleActive, lifecycleGeneration == generation else { return }
                 await recoverFromStartFailure(error, generation: generation)
             }
         }
@@ -6701,10 +6763,60 @@ final class CameraCaptureController: ObservableObject {
         CameraLaunchJournal.clearRecovery()
     }
 
+    private func presentMicrophoneFormatConflictIfNeeded(_ candidate: ShotGuideCaptureSettings) -> Bool {
+        guard candidate.mode == .video, candidate.enhancedMicrophoneEnabled,
+              !candidate.videoResolution.isAutomatic, !capability.formats.isEmpty else { return false }
+        let lens = candidate.lensID ?? settings.lensID
+        let formats = capability.formats.filter {
+            (lens == nil ? $0.position == candidate.position : $0.deviceID == lens)
+                && $0.supportsMultiCam && $0.supportsStandardVideoColor(hdrEnabled: candidate.hdrEnabled)
+        }
+        guard !formats.contains(where: {
+            $0.width == candidate.videoResolution.width && $0.height == candidate.videoResolution.height
+                && (candidate.frameRate <= 0 || (candidate.frameRate >= $0.minimumFrameRate - 0.01
+                    && candidate.frameRate <= $0.maximumFrameRate + 0.01))
+        }) else { return false }
+        pendingMicrophoneSettings = candidate
+        let best = formats.sorted {
+            let left = Int64($0.width) * Int64($0.height)
+            let right = Int64($1.width) * Int64($1.height)
+            return left == right ? $0.maximumFrameRate > $1.maximumFrameRate : left > right
+        }.first
+        pendingMicrophoneSupportedSettings = best.map { format in
+            var supported = candidate
+            supported.videoResolution = CaptureVideoResolution(width: format.width, height: format.height)
+            supported.frameRate = min(max(candidate.frameRate > 0 ? candidate.frameRate : 30,
+                                          format.minimumFrameRate), format.maximumFrameRate)
+            return supported
+        }
+        let alternative = pendingMicrophoneSupportedSettings.map {
+            "Enhanced Microphone supports \($0.videoResolution.rawValue) at \(Int($0.frameRate)) fps."
+        } ?? "Enhanced Microphone is unavailable for this lens."
+        microphoneFormatConflict = "The selected resolution / FPS cannot be used with Enhanced Microphone. " + alternative
+        return true
+    }
+
+    func resolveMicrophoneFormatConflict(useEnhanced: Bool?) {
+        let candidate = useEnhanced == true ? pendingMicrophoneSupportedSettings : pendingMicrophoneSettings
+        microphoneFormatConflict = nil
+        pendingMicrophoneSettings = nil
+        pendingMicrophoneSupportedSettings = nil
+        guard let useEnhanced, var candidate else { return }
+        candidate.enhancedMicrophoneEnabled = useEnhanced
+        let needsRestart = !hasActiveCaptureSession && accessState != .ready
+        applySettings(candidate, requiresReconfiguration: true)
+        if needsRestart { retryCameraStart() }
+    }
+
     private func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
+        if requiresReconfiguration, startupTask != nil, accessState != .ready {
+            deferCameraControl(.settings(updated))
+            return
+        }
         invalidateHorizonLockPreflight()
-        let updated = updated.enforcingAudioPolicy()
+        var updated = updated.enforcingAudioPolicy()
         guard !(isBusy && requiresReconfiguration) else { return }
+        if presentMicrophoneFormatConflictIfNeeded(updated) { return }
         if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode
@@ -6754,7 +6866,22 @@ final class CameraCaptureController: ObservableObject {
             simulatedApertureTask?.cancel()
             simulatedApertureTask = nil
         }
+        if updated.mode == .video, updated.horizonLockMode.isEnabled {
+            if !previousSettings.horizonLockMode.isEnabled || previousSettings.mode != .video
+                || previousSettings.videoCaptureFraming != updated.videoCaptureFraming {
+                horizonLockActivationOrientation = requestedHorizonActivationOrientation
+                    ?? Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
+            }
+        } else {
+            horizonLockActivationOrientation = nil
+        }
+        updated.horizonLockCaptureOrientation = horizonLockActivationOrientation
+        requestedHorizonActivationOrientation = nil
         settings = updated
+        if previousSettings.horizonLockMode != updated.horizonLockMode
+            || previousSettings.videoCaptureFraming != updated.videoCaptureFraming {
+            updateVideoRotation()
+        }
         if previousSettings.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled {
             enhancedMicrophoneStatus = updated.enhancedMicrophoneEnabled ? "Preparing microphone inputs" : "Off"
             audioWaveforms = []
@@ -8939,11 +9066,19 @@ final class CameraCaptureController: ObservableObject {
             recordingDualAspectAppliedConfiguration = nil
             recordingDualPreviewConfiguration = nil
             recordingCommonEpoch = nil
-            updateVideoRotation()
+            if recordingRuntimeRecoveryError == nil { updateVideoRotation() }
             if retryPendingOutputsAfterFinalization, isLifecycleActive {
                 retryPendingDualCapturePhotoSavesIfNeeded()
             }
-            if interruptionRecoveryPending {
+            if let runtimeError = recordingRuntimeRecoveryError {
+                recordingRuntimeRecoveryError = nil
+                interruptionRecoveryPending = false
+                if isLifecycleActive {
+                    publishDiagnosticsStatus("Recording interrupted by a camera error. Restoring preview.")
+                    recoverFromRuntimeError(horizonGraphError: Self.shouldRecoverVideoAfterHorizonGraphError(
+                        error: runtimeError, settings: settings), runtimeError: runtimeError)
+                }
+            } else if interruptionRecoveryPending {
                 interruptionRecoveryPending = false
                 if isLifecycleActive { resumePreview() }
             }
@@ -10695,11 +10830,14 @@ final class CameraCaptureController: ObservableObject {
                           !isDemoMode,
                           self.isLifecycleActive,
                           isCurrent else { return }
-                    if self.isRecording {
+                    let runtimeError = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
+                    if self.isRecording || self.recordingFinalizeTask != nil {
+                        self.recordingRuntimeRecoveryError = runtimeError
+                            ?? NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)
                         CameraDiagnostics.shared.record("recording_runtime_error_finalize_requested", fields: [
                             "mode": self.settings.mode.rawValue
                         ])
-                        self.stopRecording(deferPhotoLibrarySave: true)
+                        if self.recordingFinalizeTask == nil { self.stopRecording(deferPhotoLibrarySave: true) }
                         return
                     }
                     if self.recordingStartTask != nil {
@@ -10715,7 +10853,6 @@ final class CameraCaptureController: ObservableObject {
                         )
                         return
                     }
-                    let runtimeError = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
                     let isHorizonGraphError = runtimeError.map { error in
                         Self.shouldRecoverVideoAfterHorizonGraphError(
                             error: error as NSError,
@@ -10726,7 +10863,7 @@ final class CameraCaptureController: ObservableObject {
                         self.publishError(runtimeError)
                     }
                     Task { await self.captureService.invalidateSensorRegistry(reason: "runtime_error") }
-                    self.recoverFromRuntimeError(horizonGraphError: isHorizonGraphError)
+                    self.recoverFromRuntimeError(horizonGraphError: isHorizonGraphError, runtimeError: runtimeError)
                 }
             },
             notifications.addObserver(
@@ -10788,7 +10925,12 @@ final class CameraCaptureController: ObservableObject {
             && settings.horizonLockMode.isEnabled
     }
 
-    private func recoverFromRuntimeError(horizonGraphError: Bool) {
+    private func recoverFromRuntimeError(horizonGraphError: Bool, runtimeError: NSError? = nil) {
+        if let runtimeError, runtimeError.domain == AVFoundationErrorDomain,
+           runtimeError.code == AVError.mediaServicesWereReset.rawValue {
+            recoverCameraGraph(after: runtimeError, source: "media_services_reset", fallbackSettings: settings)
+            return
+        }
         if horizonGraphError {
             let fallback = Self.settingsAfterHorizonLockFailure(
                 settings,
@@ -11174,7 +11316,8 @@ final class CameraCaptureController: ObservableObject {
     }
 
     private func sensorRotationOverrides() -> [MultiCameraRole: Double] {
-        Dictionary(uniqueKeysWithValues: sensorRotations.compactMap { role, rotation in
+        if settings.mode == .video, settings.videoCaptureFraming == .landscape { return [:] }
+        return Dictionary(uniqueKeysWithValues: sensorRotations.compactMap { role, rotation in
             rotation.videoRotationAngle.map { (role, $0) }
         })
     }
@@ -11225,7 +11368,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func updateVideoRotation(preferredOrientation: CameraInterfaceOrientation? = nil) {
         let orientation = effectiveInterfaceOrientation(preferredOrientation: preferredOrientation)
-        let isLocked = orientationLock != .automatic
+        let isLocked = orientationLock != .automatic || (settings.mode == .video && settings.horizonLockMode.isEnabled)
         guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, captureTask == nil else {
             CameraDiagnostics.shared.record("camera_orientation_deferred_during_capture", fields: [
                 "interface_orientation": orientation.rawValue,
@@ -11260,6 +11403,19 @@ final class CameraCaptureController: ObservableObject {
                 physicalOrientation: physicalOrientation
             )
         }
+    }
+
+    var levelHapticsAllowed: Bool {
+        !isRecording && !isBusy && !isModeTransitioning && captureTask == nil
+            && recordingStartTask == nil && recordingFinalizeTask == nil
+    }
+
+    func setVideoCaptureFraming(_ value: VideoCaptureFraming) {
+        guard settings.mode == .video, !isRecording, !isBusy, !isModeTransitioning,
+              recordingStartTask == nil, recordingFinalizeTask == nil else { return }
+        var updated = settings
+        updated.videoCaptureFraming = value
+        applySettings(updated)
     }
 
     func setOrientationLock(_ lock: CameraOrientationLock) {
@@ -11439,7 +11595,9 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
-        let automaticAngle = settings.mode == .video
+        let fixedPhotoCanvas = settings.mode.isPhotoMode && orientationLock == .automatic
+            && UIDevice.current.userInterfaceIdiom == .phone
+        let automaticAngle = settings.mode == .video || fixedPhotoCanvas
             ? CameraCaptureService.portraitCanvasVideoPreviewAngle
             : Double(videoRotationAngle)
         return CGFloat(sensorRotation(for: role).videoRotationAngle ?? automaticAngle)
@@ -11560,6 +11718,11 @@ final class CameraCaptureController: ObservableObject {
             lastValidInterfaceOrientation = deviceOrientation
         }
 
+        if settings.mode == .video, settings.horizonLockMode.isEnabled {
+            if horizonLockActivationOrientation == nil { horizonLockActivationOrientation = lastValidInterfaceOrientation }
+            settings.horizonLockCaptureOrientation = horizonLockActivationOrientation
+            return horizonLockActivationOrientation ?? lastValidInterfaceOrientation
+        }
         switch orientationLock {
         case .portrait:
             return .portrait
@@ -11813,8 +11976,9 @@ final class CameraCaptureController: ObservableObject {
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
             settings.videoResolution = resolution.isAutomatic ? .hd1080 : resolution
         }
-        settings.frameRate = (defaults.object(forKey: "camera.video.frameRate") as? NSNumber)?.doubleValue
-            ?? settings.frameRate
+        if defaults.object(forKey: "camera.video.frameRate") != nil {
+            settings.frameRate = defaults.double(forKey: "camera.video.frameRate")
+        }
         if let resolution = defaults.string(forKey: "camera.video.dual.front.resolution")
             .flatMap(CaptureVideoResolution.init(rawValue:)) {
             settings.dualFrontVideoResolution = resolution
@@ -11829,13 +11993,16 @@ final class CameraCaptureController: ObservableObject {
             ?? settings.dualBackFrameRate
         settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
-        if let storedInterval = (defaults.object(forKey: "camera.timeLapse.interval") as? NSNumber)?.doubleValue,
+        let storedInterval = defaults.double(forKey: "camera.timeLapse.interval")
+        if defaults.object(forKey: "camera.timeLapse.interval") != nil,
            [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
             // 0.5 was the old Time Lapse default, before interval capture was
             // folded into Video. It was never an explicit Video menu choice.
             settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse
                 ? 0 : storedInterval
         }
+        settings.videoCaptureFraming = defaults.string(forKey: "camera.video.captureFraming")
+            .flatMap(VideoCaptureFraming.init(rawValue:)) ?? .automatic
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
         ) as? Bool ?? false
@@ -11852,7 +12019,15 @@ final class CameraCaptureController: ObservableObject {
             .flatMap(RideHUDDerivedOutputPolicy.init(rawValue:)) {
             settings.rideHUDDerivedOutput = policy
         }
-        if let policy = defaults.string(forKey: "camera.output.storagePolicy")
+        let needsOriginalFirstMigration = !defaults.bool(forKey: "camera.output.originalFirst2701")
+        if needsOriginalFirstMigration,
+           shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+            defaults.set(CaptureOutputStoragePolicy.originalAndProcessed.rawValue, forKey: "camera.output.storagePolicy")
+            defaults.set(true, forKey: "camera.output.originalFirst2701")
+        }
+        if needsOriginalFirstMigration {
+            settings.outputStoragePolicy = .originalAndProcessed
+        } else if let policy = defaults.string(forKey: "camera.output.storagePolicy")
             .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) {
             settings.outputStoragePolicy = policy
         }
@@ -11864,8 +12039,8 @@ final class CameraCaptureController: ObservableObject {
                 forKey: "camera.audio.enhancedMicrophoneEnabled"
             )
         }
-        settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
-            .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
+        // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.
+        settings.horizonLockMode = .off
         settings.aspectRatio = .fourByThree
         // Save to Photos and location tagging are no longer user-toggleable
         // (removed from Advanced Settings): captures always save to the album
@@ -11935,6 +12110,7 @@ final class CameraCaptureController: ObservableObject {
             defaults.removeObject(forKey: "camera.video.dual.back.lensID")
         }
         defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
+        defaults.set(settings.videoCaptureFraming.rawValue, forKey: "camera.video.captureFraming")
         defaults.set(
             settings.locationTaggingEnabled,
             forKey: "camera.metadata.locationTagging"
@@ -12580,8 +12756,10 @@ final class CameraLevelMonitor: ObservableObject {
     /// component (gravity.z). Both ~0 when the phone is held perfectly upright
     /// (portrait) or flat-level, moving toward ±1 as it tilts. Range clamped by
     /// the view to the bubble's full-scale angle.
+    @Published private(set) var levelGravity = SIMD3<Double>(0, -1, 0)
     @Published private(set) var bubbleX: Double = 0
     @Published private(set) var bubbleY: Double = 0
+    @Published private(set) var isBubbleCentered = false
     /// Device roll in radians using the same convention as the video Horizon
     /// Lock pipeline (`atan2(-gx, -gy)`): 0 when the phone is upright, positive
     /// as it tilts. Used to level a still photo at capture time (PHZLOCK91E).
@@ -12607,6 +12785,11 @@ final class CameraLevelMonitor: ObservableObject {
     private static let preciseReleaseDegrees = 0.9
 
     private let motionManager = CMMotionManager()
+    static func bubbleIsCentered(x: Double, y: Double, wasCentered: Bool) -> Bool {
+        guard x.isFinite, y.isFinite else { return false }
+        let threshold = sin((wasCentered ? preciseReleaseDegrees : preciseEngageDegrees) * .pi / 180)
+        return abs(x) <= threshold && abs(y) <= threshold
+    }
 
     private func updateIsLevel(rollDegrees: Double) {
         // Distance to the nearest cardinal multiple of 90°.
@@ -12642,6 +12825,7 @@ final class CameraLevelMonitor: ObservableObject {
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let motion else { return }
             let gravity = motion.gravity
+            self?.levelGravity = SIMD3<Double>(gravity.x, gravity.y, gravity.z)
             let acceleration = motion.userAcceleration
             // ONE roll signal for everything: the crosshair rotation, the
             // green/blue level judgment, AND the photo/preview levelling all use
@@ -12662,6 +12846,12 @@ final class CameraLevelMonitor: ObservableObject {
             let bubbleResidual = rawRoll - (rawRoll / quarter).rounded() * quarter
             self?.bubbleX = sin(bubbleResidual)
             self?.bubbleY = gravity.z
+            if let self {
+                let centered = Self.bubbleIsCentered(
+                    x: sin(bubbleResidual), y: gravity.z, wasCentered: self.isBubbleCentered
+                )
+                if self.isBubbleCentered != centered { self.isBubbleCentered = centered }
+            }
             // Need enough horizontal gravity projection for a stable roll; below
             // that the phone is near-flat and atan2 is noise.
             let projection = sqrt(gravity.x * gravity.x + gravity.y * gravity.y)
@@ -12696,6 +12886,7 @@ final class CameraLevelMonitor: ObservableObject {
         alignment = .off
         bubbleX = 0
         bubbleY = 0
+        isBubbleCentered = false
     }
 }
 
@@ -12731,6 +12922,9 @@ extension CameraCaptureController {
                 if let error { report["error"] = error }
                 if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                     try? data.write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestStabilizationPairStrength") {
+                        try? data.write(to: directory.deletingLastPathComponent().appendingPathComponent("pair-latest.json"), options: .atomic)
+                    }
                     self.performanceReadbackValue = "state=\(status);run=\(runID);report=" + String(data: data, encoding: .utf8)!
                 }
             }
@@ -12768,11 +12962,146 @@ extension CameraCaptureController {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 performanceReadbackValue = "state=running;run=\(runID)"
                 let began = probe.appStartUptime
-                try await wait("initial_preview", timeout: 60) { ready() && probe.nativePreviewing }
-                add("camera_start_to_native_preview", began)
+                try await wait("initial_preview", timeout: 60) { ready() && probe.validPreviewing }
+                add("camera_start_to_valid_preview", began)
                 try await wait("built_in_luts", timeout: 60) { self.availableLUTs.count >= 6 }
                 add("launch_to_lut_ready", began)
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly") {
+                    save("completed")
+                    return
+                }
+                if recordingOnly, !horizonOnly,
+                   ProcessInfo.processInfo.arguments.contains("-camera.video.frameRate") {
+                    // Apply the explicit test format after launch defaults have
+                    // resolved. The saved track remains the actual-format proof.
+                    var requested = settings
+                    requested.frameRate = UserDefaults.standard.double(forKey: "camera.video.frameRate")
+                    if let raw = UserDefaults.standard.string(forKey: "camera.video.resolution"),
+                       let resolution = CaptureVideoResolution(rawValue: raw) {
+                        requested.videoResolution = resolution
+                    }
+                    applySettings(requested)
+                    try await wait("explicit_test_format") {
+                        ready() && self.settings.frameRate == requested.frameRate
+                            && self.settings.videoResolution == requested.videoResolution
+                    }
+                }
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") {
+                    let arguments = ProcessInfo.processInfo.arguments
+                    let physicalShake = arguments.contains("-ShotGuideUITestPerformanceStabilizationPhysical")
+                    let pairStrengthIndex = arguments.firstIndex(of: "-ShotGuideUITestStabilizationPairStrength")
+                    var pairStrength: ShakeStabilizationStrength?
+                    var pairStart: TimeInterval?
+                    if let index = pairStrengthIndex {
+                        guard physicalShake, index + 1 < arguments.count,
+                              let strength = ShakeStabilizationStrength(rawValue: arguments[index + 1]),
+                              strength == .off || strength == .high,
+                              let startIndex = arguments.firstIndex(of: "-ShotGuideUITestStabilizationPairStart"),
+                              startIndex + 1 < arguments.count,
+                              let start = Double(arguments[startIndex + 1]), start.isFinite else {
+                            throw NSError(domain: "STABPAIR01.invalidArguments", code: 1)
+                        }
+                        pairStrength = strength
+                        pairStart = start
+                    }
+                    setMode(.video)
+                    try await wait("stabilization_video") { ready() && self.settings.mode == .video }
+                    var baseline = settings
+                    baseline.horizonLockMode = .off
+                    baseline.shakeStabilizationStrength = .off
+                    baseline.stabilization = physicalShake ? .off : .auto
+                    baseline.enhancedMicrophoneEnabled = false
+                    baseline.timeLapseIntervalSeconds = 0
+                    baseline.videoResolution = .hd1080
+                    baseline.frameRate = 30
+                    if pairStrength != nil {
+                        guard let wide = availableLenses.first(where: { $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice }) else {
+                            throw NSError(domain: "STABPAIR01.physicalWideUnavailable", code: 1)
+                        }
+                        baseline.lensID = wide.id
+                        baseline.position = .back
+                        baseline.zoomFactor = wide.minimumZoomFactor
+                    }
+                    applySettings(baseline)
+                    try await wait("stabilization_baseline") { ready() && self.settings.horizonLockMode == .off }
+                    for horizon in (physicalShake ? [false] : [false, true]) {
+                        var mode = settings
+                        mode.horizonLockMode = horizon ? .lock360 : .off
+                        applySettings(mode)
+                        try await wait("stabilization_horizon") {
+                            ready() && self.horizonLockPreflightTask == nil
+                                && self.settings.horizonLockMode.isEnabled == horizon
+                        }
+                        let strengths: [ShakeStabilizationStrength] = pairStrength.map { [$0] }
+                            ?? (physicalShake ? [.off, .high] : ShakeStabilizationStrength.allCases)
+                        for strength in strengths {
+                            var requested = settings
+                            requested.shakeStabilizationStrength = strength
+                            applySettings(requested)
+                            try await wait("stabilization_strength") {
+                                ready() && self.horizonLockPreflightTask == nil
+                                    && self.settings.shakeStabilizationStrength == strength
+                            }
+                            try await Task.sleep(for: .seconds(2))
+                            var fields = await captureService.stabilizationProbeReadback()
+                            fields["requested_strength"] = strength.rawValue
+                            add("stabilization_preview", ProcessInfo.processInfo.systemUptime, fields: fields)
+                            let countBefore = probe.savedCount
+                            if let pairStart {
+                                fields["scheduled_start_epoch"] = String(pairStart)
+                                save("running", phase: "pair_ready_" + strength.rawValue)
+                                try await wait("pair_ready_" + strength.rawValue, timeout: 180) {
+                                    Date().timeIntervalSince1970 >= pairStart
+                                }
+                                guard Date().timeIntervalSince1970 - pairStart < 1,
+                                      ready(), !isRecording else {
+                                    throw NSError(domain: "STABPAIR01.startWindowMissed", code: 1)
+                                }
+                            } else if physicalShake {
+                                publishDiagnosticsStatus("Shake test \(strength.rawValue): recording starts in 15 seconds.")
+                                save("running", phase: "physical_prepare_" + strength.rawValue)
+                                try await Task.sleep(for: .seconds(15))
+                            }
+                            capture()
+                            try await wait("stabilization_recording") { self.isRecording }
+                            let epoch = recordingEpoch
+                            let observedStart = Date().timeIntervalSince1970
+                            if let pairStart {
+                                add("paired_recording_started", ProcessInfo.processInfo.systemUptime,
+                                    fields: ["scheduled_start_epoch": String(pairStart),
+                                             "recording_observed_epoch": String(observedStart),
+                                             "requested_strength": strength.rawValue])
+                            }
+                            save("running", phase: "physical_recording_" + strength.rawValue)
+                            try await Task.sleep(for: .seconds(pairStart != nil ? 60 : (physicalShake ? 15 : 3)))
+                            guard isRecording, recordingEpoch == epoch else {
+                                throw NSError(domain: "STAB270001.recordingEndedEarly", code: 1)
+                            }
+                            fields = await captureService.stabilizationProbeReadback()
+                            fields["requested_strength"] = strength.rawValue
+                            fields["physical_comparison"] = String(physicalShake)
+                            if physicalShake {
+                                let expectedActive = strength == .off ? "0" : "3"
+                                guard fields["movie_recording"] == "true", fields["movie_active"] == expectedActive else {
+                                    capture()
+                                    throw NSError(domain: "STAB270001.unexpectedActiveStabilization", code: 1,
+                                        userInfo: [NSLocalizedDescriptionKey: String(describing: fields)])
+                                }
+                            }
+                            add("stabilization_recording", ProcessInfo.processInfo.systemUptime, fields: fields)
+                            capture()
+                            try await wait("stabilization_saved", timeout: 180) {
+                                !self.isRecording && ready() && probe.savedCount > countBefore
+                                    && self.captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")
+                            }
+                            add("stabilization_saved", ProcessInfo.processInfo.systemUptime,
+                                fields: ["requested_strength": strength.rawValue, "readback": captureReliabilityReadbackValue])
+                        }
+                    }
+                    let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: settings.includeAudio)
+                    guard assets.count >= (pairStrength != nil ? 1 : (physicalShake ? 2 : 8)) else { throw NSError(domain: "STAB270001.insufficientSavedAssets", code: 1) }
+                    rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
+                    try probe.exportProcessDiagnostics(to: directory)
                     save("completed")
                     return
                 }
@@ -12794,7 +13123,7 @@ extension CameraCaptureController {
                         let lens = lenses[(initialLensIndex + index + 1) % lenses.count]
                         var updated = settings
                         updated.lensID = lens.id
-                        updated.zoomFactor = lens.nativeZoomFactor
+                        updated.zoomFactor = lens.minimumZoomFactor
                         let start = ProcessInfo.processInfo.systemUptime
                         applySettings(updated)
                         try await wait("lens") { ready() && self.settings.lensID == lens.id }
@@ -12835,29 +13164,70 @@ extension CameraCaptureController {
                     updated.horizonLockMode = horizonOnly || !index.isMultiple(of: 2) ? .lock360 : .off
                     applySettings(updated)
                     try await wait("recording_ready") { ready() && self.settings.horizonLockMode == updated.horizonLockMode }
+                    let physicalRotation = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformancePhysicalRotation")
+                    if physicalRotation {
+                        publishDiagnosticsStatus("Rotation test: hold upright. Recording starts in 10 seconds.")
+                        try await Task.sleep(for: .seconds(10))
+                    }
                     let oldCount = probe.savedCount
                     let start = ProcessInfo.processInfo.systemUptime
                     capture()
                     try await wait("recording_started") { self.isRecording }
+                    let measuredRecordingEpoch = recordingEpoch
                     add("record_start", start, fields: ["iteration": String(index)])
-                    try await Task.sleep(for: .seconds(10))
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceRuntimeReset") {
+                        try await Task.sleep(for: .seconds(2))
+                        let interruptedSession = previewSession
+                        let interruptedSettings = settings
+                        let resetStart = ProcessInfo.processInfo.systemUptime
+                        NotificationCenter.default.post(name: AVCaptureSession.runtimeErrorNotification,
+                            object: interruptedSession, userInfo: [AVCaptureSessionErrorKey:
+                                NSError(domain: AVFoundationErrorDomain, code: AVError.mediaServicesWereReset.rawValue)])
+                        try await wait("runtime_reset_recovered", timeout: 60) {
+                            !self.isRecording && ready() && self.previewSession !== interruptedSession
+                                && probe.savedCount > oldCount
+                        }
+                        guard settings.mode == interruptedSettings.mode,
+                              settings.videoResolution == interruptedSettings.videoResolution,
+                              settings.frameRate == interruptedSettings.frameRate,
+                              settings.horizonLockMode == interruptedSettings.horizonLockMode else {
+                            throw NSError(domain: "RECOV27002.changedSettings", code: 1)
+                        }
+                        add("runtime_reset_recovered", resetStart, fields: ["fresh_session": "true",
+                            "recording": String(isRecording), "settings_preserved": "true"])
+                        break
+                    }
+                    try await Task.sleep(for: .seconds(physicalRotation ? 30 : 10))
+                    guard isRecording, recordingEpoch == measuredRecordingEpoch else {
+                        throw NSError(domain: "IP11OPT001.recordingEndedEarly", code: 1)
+                    }
                     let stop = ProcessInfo.processInfo.systemUptime
                     capture()
                     try await wait("video_saved", timeout: 180) {
                         guard !self.isRecording, ready(), probe.savedCount > oldCount else { return false }
+                        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceOriginalsOnly") {
+                            return self.captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")
+                        }
                         if let jobID = self.recentResult?.metadata["processingJobID"] {
                             return probe.hasCompletedVideoJob(jobID)
                         }
                         return self.captureReliabilityReadbackValue.contains("savedToPhotos=true")
                     }
                     add("record_stop_to_library", stop, fields: ["iteration": String(index), "readback": captureReliabilityReadbackValue])
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceWaitForProcessing"),
+                       let jobID = self.recentResult?.metadata["processingJobID"] {
+                        try await wait("video_processed", timeout: 180) { probe.hasCompletedVideoJob(jobID) }
+                        add("record_stop_to_processed_library", stop, fields: ["iteration": String(index)])
+                    }
                 }
-                let assets = try await probe.exportSavedAssets(to: directory)
+                let assets = try await probe.exportSavedAssets(to: directory,
+                    expectsAudio: !(recordingOnly && self.settings.timeLapseIntervalSeconds > 0))
                 guard assets.count >= (recordingOnly ? 1 : 15) else { throw NSError(domain: "IP11OPT001.insufficientSavedAssets", code: 1) }
                 rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
                 save("completed")
             } catch {
                 save("failed", error: String(describing: error))
+                try? probe.exportProcessDiagnostics(to: directory)
             }
         }
     }

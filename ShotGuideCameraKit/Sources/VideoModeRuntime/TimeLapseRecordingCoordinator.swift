@@ -97,9 +97,7 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     ) {
         self.outputURL = outputURL
         self.playbackFrameRate = max(1, playbackFrameRate)
-        self.captureIntervalSeconds = [0.5, 1, 2, 5, 10].contains(captureIntervalSeconds)
-            ? captureIntervalSeconds
-            : 0.5
+        self.captureIntervalSeconds = TimeLapseCadence.resolveCaptureInterval(captureIntervalSeconds)
         selectedIntervalSeconds = self.captureIntervalSeconds
         self.videoCodec = videoCodec
         self.hdrEnabled = hdrEnabled

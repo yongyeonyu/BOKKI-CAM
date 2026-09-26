@@ -132,6 +132,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// rendered frame, in degrees. Recorded next to the filter's accumulated
     /// turn so a divergence between the two is visible in the diagnostics.
     private var lastMeasuredRollDegrees: Double?
+    private var lastMotionAlignment = "unavailable"
     private var orientationEffectiveHostTimestamp: Double?
     private var motionReferenceEffectiveHostTimestamp: Double?
     private var staleMotionStartHostTimestamp: Double?
@@ -509,16 +510,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return nil
         }
 
-        // Real-time preview responsiveness: use the newest motion sample
-        // directly rather than interpolating at the frame's (past) host
-        // timestamp. Timestamped interpolation is more temporally precise for
-        // the RECORDED file, but it evaluates the roll at frameHostTimestamp —
-        // up to `maximumMotionExtrapolationSeconds` in the past — which the
-        // user perceives as the horizon "lagging behind" the phone. The newest
-        // 120 Hz sample is within ~8 ms of now, so the correction tracks the
-        // tilt with no visible delay. Tradeoff: the recorded frame's roll may
-        // be a few ms ahead of its exact capture instant, which is invisible at
-        // 120 Hz and far preferable to a laggy live preview.
+        // HZFAST2701: compensate the pixels at their capture time. The newest
+        // motion can lead those pixels by ~55 ms on 11 Pro; using it directly
+        // over-corrects during rotation. Interpolate history without waiting for
+        // another sample, retaining the latest-sample fallback for clock offsets.
         let latest = timeline.latestUnwrappedRoll
         let latestSampleIsFresh = lock.withLock {
             latestMotionSampleDeliveryUptime.map {
@@ -532,7 +527,16 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // offset, so it is the freshness source for this fast path.
         let measuredRoll: Double?
         if latestSampleIsFresh {
-            measuredRoll = latest?.roll
+            let alignedRoll: Double?
+            if let latest, abs(latest.timestamp - frameHostTimestamp) <= Self.maximumMotionExtrapolationSeconds {
+                alignedRoll = timeline.rollRadians(at: frameHostTimestamp, maximumExtrapolationSeconds: 0)
+            } else {
+                alignedRoll = nil
+            }
+            measuredRoll = alignedRoll ?? latest?.roll
+            lock.withLock {
+                lastMotionAlignment = alignedRoll == nil ? "latest_clock_fallback" : "frame_timestamp"
+            }
         } else if latest == nil {
             measuredRoll = timeline.rollRadians(
                 at: frameHostTimestamp,
@@ -730,6 +734,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "mode": mode.rawValue,
                 "host_timestamp": String(transform.hostTimestamp),
                 "motion_timestamp": latestMotionSample.map { String($0.hostTimestamp) } ?? "none",
+                "motion_alignment": lastMotionAlignment,
                 "motion_roll": latestMotionSample.map { String($0.rollRadians) } ?? "none",
                 "gravity": gravityText,
                 "rotation_degrees": String(transform.rotationDegrees),

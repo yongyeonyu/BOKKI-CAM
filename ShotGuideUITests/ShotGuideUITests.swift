@@ -43,6 +43,70 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    func testPHROT27001PhotoPreviewRotatesWhileHorizonRemainsEnabled() throws {
+        try XCTSkipIf(isSimulator, "Real camera preview required")
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestOrientation", "-camera.sensor.rotation.backWide", "auto"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        if horizon.value as? String != "on" { horizon.tap() }
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        let viewport = app.descendants(matching: .any).matching(identifier: "shotguide.camera.single.viewport").firstMatch
+        let orientations: [UIDeviceOrientation] = [.portrait, .landscapeLeft, .landscapeRight, .portrait]
+        for (index, orientation) in orientations.enumerated() {
+            XCUIDevice.shared.orientation = orientation
+            let landscape = orientation == .landscapeLeft || orientation == .landscapeRight
+            let expectedRatio = landscape ? 4.0 / 3.0 : 3.0 / 4.0
+            let expectedRotation = 0
+            let aspect = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard viewport.exists, viewport.frame.height > 0, viewport.frame.width > 0 else { return false }
+                let physicalRatio = landscape ? viewport.frame.height / viewport.frame.width
+                    : viewport.frame.width / viewport.frame.height
+                return abs(physicalRatio - expectedRatio) < 0.03
+                    && viewport.value as? String == "displayRotation=\(expectedRotation)"
+            }, object: viewport)
+            XCTAssertEqual(XCTWaiter.wait(for: [aspect], timeout: 15), .completed)
+            XCTAssertEqual(horizon.value as? String, "on")
+            keepScreenshot("PHROT27001-photo-horizon-\(index)")
+        }
+    }
+
+    func testHZDFLT2701FreshLaunchStartsOffAfterHorizonWasOn() throws {
+        try XCTSkipIf(isSimulator, "Physical Horizon Lock activation required")
+        app = XCUIApplication()
+        // Seed the old saved value without modifying the user's preferences.
+        app.launchArguments = ["-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "360_lock",
+            "-camera.audio.enhancedMicrophoneEnabled", "false"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertTrue(waitForAccessibilityValue("off", in: horizon, timeout: 10))
+        XCTAssertTrue(horizon.isEnabled)
+        keepScreenshot("HZDFLT2701-launch-off")
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        keepScreenshot("HZDFLT2701-manual-on")
+        app.terminate()
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertTrue(waitForAccessibilityValue("off", in: horizon, timeout: 10))
+        keepScreenshot("HZDFLT2701-relaunch-off")
+    }
+
     func testVIDEN914A1UnsupportedPersistedHorizonLockStillEntersVideo() throws {
         try XCTSkipUnless(isSimulator, "Simulator provides the unsupported Device Motion fixture")
         app.launchArguments = [
@@ -3016,9 +3080,247 @@ final class ShotGuideUITests: XCTestCase {
         let ultraWideButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.zoom.0."))
         let ultraWide = ultraWideButtons.firstMatch
         XCTAssertTrue(ultraWide.waitForExistence(timeout: 15))
+        let beforeTap = XCTAttachment(string: app.debugDescription)
+        beforeTap.name = "HZLENS0001-before-tap"
+        beforeTap.lifetime = .keepAlways
+        add(beforeTap)
+        let beforeScreenshot = XCTAttachment(screenshot: app.screenshot())
+        beforeScreenshot.name = "HZLENS0001-before-tap"
+        beforeScreenshot.lifetime = .keepAlways
+        add(beforeScreenshot)
         expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: ultraWide)
         waitForExpectations(timeout: 30)
         ultraWide.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "HZLENS0001-hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "HZLENS0001-ultrawide-selected"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertEqual(ultraWideButtons.count, 1)
+        XCTAssertTrue(ultraWide.isSelected)
+        XCTAssertEqual(horizon.value as? String, "on")
+    }
+
+    func testALLTMP0001RecoversPartialGraphFailure() throws {
+        try XCTSkipIf(isSimulator, "Physical capture graph required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestInjectSingleGraphFailure", "-camera.video.horizonLockMode", "off"]
+        launchAndAssertSurface()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        let shutter = app.buttons["shotguide.capture"]
+        expectation(for: NSPredicate(format: "enabled == true AND value == %@", "idle"), evaluatedWith: shutter)
+        waitForExpectations(timeout: 60)
+        XCTAssertEqual(horizon.value as? String, "on")
+        keepScreenshot("ALLTMP0001-partial-graph-recovered")
+    }
+
+    func testALLTMP0001ColdStartModeChurn() throws {
+        try XCTSkipIf(isSimulator, "Actual session-family transitions required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestSessionChurn", "-ShotGuideUITestSessionChurnIterations", "60",
+            "-camera.video.horizonLockMode", "off", "-camera.timeLapse.interval", "0"]
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.sessionChurn.readback").firstMatch
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix("state=done", in: readback, timeout: 300))
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "ALLTMP0001-cold-start-churn"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(captureIntegerField("iterations", in: value), 60, value)
+        XCTAssertGreaterThan(captureIntegerField("cinematicAudioToVideo", in: value) ?? 0, 0, value)
+        if captureField("spatialSupported", in: value) == "true" {
+            XCTAssertGreaterThan(captureIntegerField("spatialEntries", in: value) ?? 0, 0, value)
+        }
+        XCTAssertEqual(app.state, .runningForeground)
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45), "Requests alone are not proof of a usable final session: " + value)
+        XCTAssertTrue(capture.isEnabled)
+        keepScreenshot("ALLTMP0001-cold-start-churn-ready")
+    }
+
+    func testALLTMP0001NormalSpeed240FPS() throws {
+        try XCTSkipIf(isSimulator, "Actual camera and Photos required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestCaptureReliability", "-camera.video.horizonLockMode", "off",
+            "-camera.video.captureFraming", "automatic", "-camera.timeLapse.interval", "0"]
+        launchAndAssertSurface()
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 20))
+        menu.tap()
+        app.buttons["shotguide.sensorMenu.backWide.fps"].tap()
+        let option = app.buttons["shotguide.sensorMenu.backWide.fps.240.0"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "240fps support must be visible from the initial maximum-resolution format")
+        option.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "240 FPS"), object: menu
+        )], timeout: 30), .completed)
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20))
+        let started = ProcessInfo.processInfo.systemUptime
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        capture.tap()
+        let recordedSeconds = ProcessInfo.processInfo.systemUptime - started
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        let value = try XCTUnwrap(waitForAccessibilityValuePrefix("state=completed;kind=video", in: readback, timeout: 30))
+        let attachment = XCTAttachment(string: "host_record_seconds=\(recordedSeconds);\n" + value)
+        attachment.name = "ALLTMP0001-normal-speed-240fps"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("nominalFPS", in: value) ?? 0, 239, value)
+        XCTAssertGreaterThanOrEqual(captureDoubleField("measuredFPS", in: value) ?? 0, 230, value)
+        XCTAssertEqual(captureField("trackReadback", in: value), "valid", value)
+        XCTAssertEqual(captureField("videoDecode", in: value), "true", value)
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true", value)
+        XCTAssertEqual(captureField("errorCount", in: value), "0", value)
+        keepScreenshot("ALLTMP0001-240fps-saved")
+    }
+
+    func testALLTMP0001VideoFramingAndIntervalMenu() throws {
+        try XCTSkipIf(isSimulator, "Actual camera capabilities required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.video.captureFraming", "automatic",
+            "-camera.timeLapse.interval", "0"]
+        launchAndAssertSurface()
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        menu.tap()
+        app.buttons["shotguide.sensorMenu.backWide.captureFraming"].tap()
+        let landscape = app.buttons["shotguide.sensorMenu.backWide.captureFraming.landscape"]
+        XCTAssertTrue(landscape.waitForExistence(timeout: 5))
+        landscape.tap()
+        let viewport = app.otherElements["shotguide.camera.single.viewport"]
+        expectation(for: NSPredicate { _, _ in viewport.exists && viewport.frame.width > viewport.frame.height }, evaluatedWith: viewport)
+        waitForExpectations(timeout: 15)
+        keepScreenshot("ALLTMP0001-landscape-framing")
+        menu.tap()
+        app.buttons["shotguide.sensorMenu.backWide.interval"].tap()
+        for value in ["0.0", "1.0", "2.0", "5.0", "10.0", "30.0"] {
+            XCTAssertTrue(app.buttons["shotguide.sensorMenu.backWide.interval." + value].exists)
+        }
+        app.buttons["shotguide.sensorMenu.backWide.interval.1.0"].tap()
+        menu.tap()
+        XCTAssertTrue((app.buttons["shotguide.sensorMenu.backWide.interval"].value as? String)?.contains("30fps") == true)
+        keepScreenshot("ALLTMP0001-interval-applied")
+    }
+
+    func testIC11LOG001UltraWideTapExposureDoesNotPresentFocusError() throws {
+        try XCTSkipIf(isSimulator, "Physical fixed-focus ultra-wide required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        expectation(for: NSPredicate(format: "value == %@", "on"), evaluatedWith: horizon)
+        waitForExpectations(timeout: 60)
+        let shutter = app.buttons["shotguide.capture"]
+        expectation(for: NSPredicate(format: "enabled == true AND value == %@", "idle"), evaluatedWith: shutter)
+        waitForExpectations(timeout: 60)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(shutter.isEnabled)
+        keepScreenshot("IC11LOG001-ultrawide-tap")
+    }
+
+    func testHZ43FIX001FullSensorResolutionKeepsHorizonEnabled() throws {
+        try XCTSkipIf(isSimulator, "Physical full-sensor video format required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off"]
+        launchAndAssertSurface()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        expectation(for: NSPredicate(format: "value == %@", "on"), evaluatedWith: horizon)
+        waitForExpectations(timeout: 60)
+        let sensor = app.buttons["shotguide.sensorMenu.backUltraWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 15))
+        for resolution in ["1920x1080", "4032x3024"] {
+            sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let menu = app.buttons["shotguide.sensorMenu.backUltraWide.resolution"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            menu.tap()
+            let option = app.buttons["shotguide.sensorMenu.backUltraWide.resolution.\(resolution)"]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            let shutter = app.buttons["shotguide.capture"]
+            expectation(for: NSPredicate(format: "enabled == true AND value == %@", "idle"), evaluatedWith: shutter)
+            waitForExpectations(timeout: 60)
+            XCTAssertEqual(horizon.value as? String, "on")
+        }
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "HZ43FIX001-full-sensor-selected"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        keepScreenshot("HZ43FIX001-full-sensor-horizon-on")
+    }
+
+    func testHZUWDF0001ActivationSelectsUltraWide() throws {
+        try XCTSkipIf(isSimulator, "Physical ultra-wide lens required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off"]
+        launchAndAssertSurface()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        expectation(for: NSPredicate(format: "value == %@", "on"), evaluatedWith: horizon)
+        waitForExpectations(timeout: 60)
+        let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.zoom.0."))
+        let ultraWide = options.firstMatch
+        XCTAssertTrue(ultraWide.waitForExistence(timeout: 15))
+        XCTAssertEqual(options.count, 1)
+        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: ultraWide)
+        waitForExpectations(timeout: 15)
+        let shutter = app.buttons["shotguide.capture"]
+        expectation(for: NSPredicate(format: "enabled == true AND value == %@", "idle"), evaluatedWith: shutter)
+        waitForExpectations(timeout: 60)
+        keepScreenshot("HZUWDF0001-automatically-selected-ultrawide")
+    }
+
+    func testALLTMP0001UltraWideCoordinateDiagnostic() throws {
+        try XCTSkipIf(isSimulator, "Physical ultra-wide lens required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off"]
+        launchAndAssertSurface()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        expectation(for: NSPredicate(format: "value == %@", "on"), evaluatedWith: horizon)
+        waitForExpectations(timeout: 60)
+        let ultraWideButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.zoom.0."))
+        let ultraWide = ultraWideButtons.firstMatch
+        XCTAssertTrue(ultraWide.waitForExistence(timeout: 15))
+        let beforeTap = XCTAttachment(string: app.debugDescription)
+        beforeTap.name = "HZLENS0001-before-tap"
+        beforeTap.lifetime = .keepAlways
+        add(beforeTap)
+        let beforeScreenshot = XCTAttachment(screenshot: app.screenshot())
+        beforeScreenshot.name = "HZLENS0001-before-tap"
+        beforeScreenshot.lifetime = .keepAlways
+        add(beforeScreenshot)
+        // Diagnostic only: distinguish AX hit-test failure from actual touch routing.
+        ultraWide.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         RunLoop.current.run(until: Date().addingTimeInterval(5))
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "HZLENS0001-hierarchy"
@@ -3358,7 +3660,15 @@ final class ShotGuideUITests: XCTestCase {
         let close = app.buttons["shotguide.resource.status.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Current Status"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Last 5 Minutes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Processing Queue"].waitForExistence(timeout: 5))
+        let history = app.staticTexts["Last 5 Minutes"]
+        for _ in 0..<12 {
+            XCTAssertFalse(app.staticTexts["Completed"].exists, "Completed jobs must not remain in the processing queue")
+            if history.exists { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        keepScreenshot("QUEUE27002-pending-only")
     }
 
     func testAllCaptureModesKeepCaptureRailGeometryOnSimulator() throws {
@@ -4503,6 +4813,17 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideUITestSkipPhotoSave"
         ]
         launchAndAssertSurface()
+        // Dashboard intentionally hides waveforms; do not inherit that saved layout
+        // when verifying the independent microphone waveform lifecycle.
+        dismissDeviceStatusAlertIfNeeded()
+        let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(hudMenu.waitForExistence(timeout: 10))
+        if (hudMenu.value as? String ?? "").hasPrefix("On") {
+            hudMenu.tap()
+            let turnOff = app.buttons["Turn GPS HUD Off"]
+            XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+            turnOff.tap()
+        }
         assertShortRecording(modeName: "듀얼", minimumWaveformCount: 3)
     }
 
@@ -4538,6 +4859,140 @@ final class ShotGuideUITests: XCTestCase {
         try assertValidatedVideoSave(enhancedMicrophoneEnabled: true)
     }
 
+    func testFMTMIC2701CombinationMenuOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Requires physical format capabilities")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestCaptureReliability", "-ShotGuideUITestCameraCapabilityProbe",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off",
+            "-camera.hdr", "NO", "-camera.video.resolution", "1920x1080",
+            "-camera.video.frameRate", "30", "-camera.audio.enhancedMicrophoneEnabled", "NO",
+            "-camera.video.shakeStabilizationStrength", "off"]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capabilityReadback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        func value() -> String { readback.value as? String ?? "" }
+        func menu() -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "shotguide[.]sensorMenu[.][^.]+" )).firstMatch
+        }
+        func dismiss() {
+            // Tap the empty strip above the shutter, outside the actual menu.
+            // PopoverDismissRegion's normalized bounds can include the status
+            // button and open a second popover through the dismissed overlay.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"),
+                object: app.otherElements["PopoverDismissRegion"])], timeout: 5), .completed)
+        }
+        func verifyMaximum(_ label: String) {
+            let ready = NSPredicate { _, _ in
+                let v = value()
+                return self.captureField("active", in: v) == self.captureField("selectedResolution", in: v)
+                    && self.captureField("selectedSensor", in: v) != "unavailable"
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: readback)], timeout: 30), .completed)
+            let v = value()
+            let options = (captureField("combinationOptions", in: v) ?? "").split(separator: "|").map(String.init)
+            let ranked = options.sorted { a, b in
+                func tuple(_ s: String) -> (Int, Int) {
+                    let components = s.split(whereSeparator: { $0 == "x" || $0 == "@" }).compactMap { Int($0) }
+                    return components.count == 3 ? (components[0] * components[1], components[2]) : (0, 0)
+                }
+                return tuple(a) > tuple(b)
+            }
+            let selected = "\(captureField("selectedResolution", in: v) ?? "none")@\(Int(captureDoubleField("selectedFPS", in: v) ?? 0))"
+            XCTAssertEqual(selected, ranked.first, v)
+            let attachment = XCTAttachment(string: v)
+            attachment.name = "FMTMIC2701-\(label)"; attachment.lifetime = .keepAlways; add(attachment)
+            let sensorMenu = menu()
+            XCTAssertTrue(sensorMenu.waitForExistence(timeout: 10))
+            let prefix = sensorMenu.identifier
+            sensorMenu.tap()
+            let sensor = app.buttons[prefix + ".sensor"]
+            XCTAssertTrue(sensor.waitForExistence(timeout: 5))
+            XCTAssertFalse(["—", "-", ""].contains(sensor.value as? String ?? ""), app.debugDescription)
+            app.buttons[prefix + ".resolution"].tap()
+            let expected = Set(options.compactMap { $0.split(separator: "@").first.map(String.init) })
+            let listed = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix + ".resolution.")).allElementsBoundByIndex
+            XCTAssertEqual(Set(listed.map { String($0.identifier.dropFirst((prefix + ".resolution.").count)) }), expected)
+            keepScreenshot("FMTMIC2701-\(label)-resolutions")
+            dismiss()
+        }
+        // A virtual/automatic input must still show its observed physical sensor.
+        let initialMenu = menu()
+        XCTAssertTrue(initialMenu.waitForExistence(timeout: 10))
+        let initialPrefix = initialMenu.identifier
+        initialMenu.tap()
+        let initialSensor = app.buttons[initialPrefix + ".sensor"]
+        XCTAssertTrue(initialSensor.waitForExistence(timeout: 5))
+        XCTAssertFalse(["—", "-", ""].contains(initialSensor.value as? String ?? ""))
+        dismiss()
+        let microphone = app.buttons["shotguide.camera.enhancedMic"]
+        microphone.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: microphone)], timeout: 30), .completed)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        XCTAssertFalse(app.buttons["Keep Format · Standard Microphone"].exists)
+        verifyMaximum("enhanced")
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        horizon.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: horizon)], timeout: 30), .completed)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        verifyMaximum("enhanced-horizon")
+        // Manual selection must remain selected across closing/reopening the menu.
+        let sensorMenu = menu(); let prefix = sensorMenu.identifier
+        sensorMenu.tap(); app.buttons[prefix + ".resolution"].tap()
+        let manual = app.buttons[prefix + ".resolution.1920x1080"]
+        XCTAssertTrue(manual.exists); manual.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        menu().tap()
+        XCTAssertEqual(captureField("selectedResolution", in: value()), "1920x1080", value())
+        keepScreenshot("FMTMIC2701-manual-reopened")
+        dismiss()
+        horizon.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: horizon)], timeout: 30), .completed)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        verifyMaximum("enhanced-unlocked")
+        let shake = app.buttons["shotguide.camera.shakeStabilization"]
+        for strength in ["5%", "10%", "15%", "Off"] {
+            shake.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", strength), object: shake)], timeout: 15), .completed)
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+            verifyMaximum("enhanced-shake-" + strength)
+            if strength == "15%" {
+                horizon.tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: horizon)], timeout: 30), .completed)
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+                verifyMaximum("enhanced-horizon-shake")
+                let currentMenu = menu(); let currentPrefix = currentMenu.identifier
+                currentMenu.tap()
+                let status = app.staticTexts[currentPrefix + ".applied"]
+                XCTAssertTrue(status.waitForExistence(timeout: 5))
+                XCTAssertTrue(status.label.contains("Hardware shake stabilization off"))
+                dismiss()
+                microphone.tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: microphone)], timeout: 30), .completed)
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+                verifyMaximum("standard-horizon-shake")
+                microphone.tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: microphone)], timeout: 30), .completed)
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+                verifyMaximum("reenabled-enhanced-horizon-shake")
+                horizon.tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: horizon)], timeout: 30), .completed)
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+            }
+        }
+        microphone.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: microphone)], timeout: 30), .completed)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
+        verifyMaximum("standard-mic")
+    }
+
     private func assertValidatedVideoSave(enhancedMicrophoneEnabled: Bool) throws {
         try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
@@ -4555,7 +5010,9 @@ final class ShotGuideUITests: XCTestCase {
             "-camera.lut.identifier",
             "identity",
             "-camera.audio.enhancedMicrophoneEnabled",
-            enhancedMicrophoneEnabled ? "YES" : "NO"
+            enhancedMicrophoneEnabled ? "YES" : "NO",
+            "-camera.video.resolution", "1920x1080",
+            "-camera.video.frameRate", "30"
         ]
         launchAndAssertSurface()
 
@@ -6163,6 +6620,85 @@ final class ShotGuideUITests: XCTestCase {
         if diagnostics.waitForExistence(timeout: 5) { diagnostics.tap() }
     }
 
+    func testALLTMP0002OriginalFirstVideoPhotosReadback() throws {
+        try runALLTMP0002OriginalFirstVideo(waitForProcessing: false)
+    }
+
+    func testALLTMP0002OriginalAndProcessedQueueReadback() throws {
+        try runALLTMP0002OriginalFirstVideo(waitForProcessing: true)
+    }
+
+    func testALLTMP0002PhysicalRotationCapture() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_PHYSICAL_ROTATION"] == "1",
+                          "Requires coordinated physical phone rotation")
+        try runALLTMP0002OriginalFirstVideo(waitForProcessing: true, physicalRotation: true)
+    }
+
+    private func runALLTMP0002OriginalFirstVideo(waitForProcessing: Bool, physicalRotation: Bool = false) throws {
+        try XCTSkipIf(isSimulator, "Actual camera and Photos resources required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestPerformance",
+            "-ShotGuideUITestPerformanceHorizonOnly", "-ShotGuideUITestPerformanceOriginalsOnly",
+            "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability",
+            "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "false"]
+        if waitForProcessing { app.launchArguments.append("-ShotGuideUITestPerformanceWaitForProcessing") }
+        if physicalRotation {
+            app.launchArguments += ["-ShotGuideUITestPerformancePhysicalRotation", "-camera.video.captureFraming", "automatic"]
+        }
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.performance.readback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 30))
+        let deadline = ProcessInfo.processInfo.systemUptime + 240
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "ALLTMP0002-original-first-Photos"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        keepScreenshot("ALLTMP0002-original-first-result")
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        let payload = try XCTUnwrap(value.range(of: "report="))
+        let data = try XCTUnwrap(String(value[payload.upperBound...]).data(using: .utf8))
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
+        let stop = try XCTUnwrap(rows.first { $0["metric"] == "record_stop_to_library" })
+        XCTAssertTrue(stop["readback"]?.contains("originalSavedToPhotos=true") == true)
+        if !physicalRotation {
+            XCTAssertLessThanOrEqual(try XCTUnwrap(Double(stop["milliseconds"] ?? "")), 3000, "Original Photos save target for a 10-second recording")
+        }
+        let assets = rows.filter { $0["metric"] == "saved_asset" }
+        XCTAssertFalse(assets.isEmpty)
+        if waitForProcessing {
+            XCTAssertGreaterThanOrEqual(assets.count, 2, "Original and corrected Photos resources must be separate")
+            XCTAssertNotNil(rows.first { $0["metric"] == "record_stop_to_processed_library" })
+        }
+        for asset in assets {
+            XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
+            XCTAssertGreaterThan(try XCTUnwrap(Double(asset["duration"] ?? "")), physicalRotation ? 29 : 9)
+            XCTAssertEqual(asset["decoded_frames"], asset["nonblack_frames_sampled_luma"])
+            XCTAssertEqual(asset["pts_regressions"], "0")
+            XCTAssertGreaterThan(try XCTUnwrap(Int(asset["audio_samples"] ?? "")), 0)
+        }
+        let status = app.buttons["shotguide.resource.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        status.tap()
+        XCTAssertTrue(app.staticTexts["Originals Awaiting Save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Processing Queue"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Completed"].exists, "Completed jobs must disappear from the queue")
+        let anyQueueItem = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "shotguide.processing.job."))
+        XCTAssertTrue(anyQueueItem.firstMatch.exists || app.staticTexts["No pending captures"].exists)
+        let queueAttachment = XCTAttachment(string: app.debugDescription)
+        queueAttachment.name = "ALLTMP0002-processing-queue"
+        queueAttachment.lifetime = .keepAlways
+        add(queueAttachment)
+        app.swipeUp()
+        keepScreenshot("ALLTMP0002-processing-queue")
+    }
+
     func testIP11OPT001LaunchPerformance() throws {
         try runIP11Performance(launchOnly: true)
     }
@@ -6212,9 +6748,7 @@ final class ShotGuideUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         if !isSimulator { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
-        if !isSimulator || !app.launchArguments.contains("-ShotGuideCameraDemo") {
-            allowSystemPermissionPromptsIfNeeded()
-        }
+        allowSystemPermissionPromptsIfNeeded()
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
     }
 
@@ -6554,17 +7088,27 @@ final class ShotGuideUITests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let deadline = Date().addingTimeInterval(12)
         var nextInterruptionMonitorNudge = Date().addingTimeInterval(1)
+        var quietSince: Date?
         while Date() < deadline {
             dismissDeviceStatusAlertIfNeeded()
-            if Date() >= nextInterruptionMonitorNudge {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.01)).tap()
-                nextInterruptionMonitorNudge = Date().addingTimeInterval(1)
-            }
             let alerts = [app.alerts.firstMatch, springboard.alerts.firstMatch]
+            let visibleAlerts = alerts.filter(\.exists)
+            if visibleAlerts.isEmpty {
+                if quietSince == nil { quietSince = Date() }
+                if let quietSince, Date().timeIntervalSince(quietSince) >= 2,
+                   app.state == .runningForeground { return }
+            } else {
+                quietSince = nil
+                if Date() >= nextInterruptionMonitorNudge {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.01)).tap()
+                    nextInterruptionMonitorNudge = Date().addingTimeInterval(1)
+                }
+            }
             var handled = false
-            for alert in alerts where alert.exists {
+            for alert in visibleAlerts {
                 for label in [
                     "허용",
+                    "앱을 사용하는 동안 허용",
                     "앱 사용 중 허용",
                     "전체 접근 허용",
                     "Allow",

@@ -6,13 +6,13 @@ import math
 from pathlib import Path
 from statistics import median
 
-REQUIRED = {"camera_start_to_native_preview": 11, "launch_to_lut_ready": 11, "mode_ready": 20, "lens_ready": 20,
+REQUIRED = {"camera_start_to_valid_preview": 11, "launch_to_lut_ready": 11, "mode_ready": 20, "lens_ready": 20,
             "preview_60s": 2, "photo_to_library": 10, "record_start": 5, "record_stop_to_library": 5}
 
 
 def load(directory, launch_only=False):
     groups, environments = {}, set()
-    required = {"camera_start_to_native_preview": 10, "launch_to_lut_ready": 10} if launch_only else REQUIRED
+    required = {"camera_start_to_valid_preview": 10, "launch_to_lut_ready": 10} if launch_only else REQUIRED
     counts = {name: 0 for name in required}
     for path in sorted(Path(directory).glob("*/measurements.json")):
         report = json.loads(path.read_text())
