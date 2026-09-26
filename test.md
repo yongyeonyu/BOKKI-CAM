@@ -847,3 +847,20 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - Fix already in tree (commit `eaa4ab0`, `ShotGuide/CameraPreview.swift:2094-2112`, same commit as SESRACE925): `CameraPreviewView.configure()` reassigns `previewLayer.session` only on a real session swap (`sessionChanged`) as a single assignment, and a generation-only bump reuses the already-bound layer with no reassignment. The prior unconditional `previewLayer.session = nil; = session` full-rebuild teardown was removed, cutting how often the main thread re-commits the capture graph under the session lock.
 - Verification: extended the SESRACE925 churn test to interleave `.spatialVideo` entry/exit — the exact deadlock trigger (spatial setter on the capture queue vs main-thread preview rebind). Churn sequence is now `[video, spatialVideo, dualCapture, cinematic, dualAspect, slowMotion, spatialVideo, photo]`. Added a `spatialEntries` counter (settled `.spatialVideo` entries) and a `spatialSupported` flag to the readback; `testSESRACE925SessionChurnDoesNotCrashOnRealDevice` asserts `spatialEntries > 0` when the device supports spatial video (iPhone 18 Pro Max does). A pass therefore proves the spatial-rebind deadlock path was actually entered without a main-thread hang. All launch-arg/env gated; no production behaviour change.
 - Device run (iPhone 18 Pro Max, iOS 27.2, build 90940) via Xcode GUI (CLI app-target build blocked by the known `swift-plugin-server` `@State` macro defect): result bundle `~/Library/Developer/Xcode/DerivedData/ShotGuide-czcmmvvmagfuqycsllkzqatdeobd/Logs/Test/Test-ShotGuide-2026.09.26_12-20-48-+0900.xcresult` → **Passed** (passedTests:1, failedTests:0). Compiled objects `CameraCaptureController.o` + `ShotGuideUITests.o` and runner PID confirmed the current edits ran; the earlier phantom SourceKit error at line 593 was a stale editor index only. No new `.ips` crash report generated.
+
+## HDO0926A01 — 핸드오프 상태 대조 (2026-09-26)
+- 실행: 두 저장소에서 `git status --short`, `git log --oneline`, `git rev-list --count '@{upstream}..HEAD'`; AGENTS.md 및 temp.md 관련 요청 구간을 cat/sed/rg로 확인.
+- ShotGuide HEAD f451005: 전달된 10개 커밋이 최근 이력에 존재. 로컬 upstream 대비 ahead 15개(원격 fetch 미실행이므로 현재 서버 상태 확인 아님). 기존 수정 및 미추적 파일 있음.
+- TaptionPlan HEAD 1e283ec: 전달된 7fddb72/79c514f 뒤 추가 변경 존재. MENU0926S02는 5fef990 및 temp.md에서 비주얼 정리 완료로 확인. be21e9c 지도 제스처, 9509cb1 달력 위치, 1e283ec HUD 하단 이동 추가. HUD0926M08 하루요약 통합은 여전히 결정 대기이며 HUD 위치 이동과 구분. 로컬 upstream 대비 ahead 58개. 기존 수정 및 미추적 파일 있음.
+- 기록 불일치: ShotGuide temp.md VIDBLK926C에는 GPU 동기화 누락 추정이 남아 있으나 핸드오프는 이를 기각함. 이번 대조는 코드/Metal 원인 재검증을 하지 않았으므로 확정 원인으로 채택하지 않음.
+- 제한: 새 빌드/설치/실기기 동작/카메라롤 MOV/iCloud 로그 검증 미실행. 과거 설치 및 BUILD SUCCEEDED는 이번에 산출물로 재확인하지 않음. 실기기 요청은 모두 열린 상태로 유지. 앱 코드 수정, 커밋, push 없음.
+- 산출물: /Users/u_mo_c/Documents/taption cam/test.md (본 항목). 상태 대조 완료로 temp.md의 HDO0926A01만 제거.
+
+## GIT0926P01 — 워크트리 정리 및 main push (2026-09-26)
+- 사용자 승인: 두 프로젝트 기존 변경 보존 후 main 커밋·push.
+- 사전 확인: `git fetch origin`, `git status --short`, `git rev-list --left-right --count origin/main...HEAD`; 원격 전용 커밋 0개. JSON 문자열 카탈로그·Kiro 설정, plist, scheme XML 파싱 통과.
+- 실행 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'`.
+- 최초 빌드는 디스크 부족으로 실패. `xcodebuild clean`도 공간 부족으로 실패하여 알려진 로컬 DerivedData의 재생성 가능한 중간파일·모듈캐시·인덱스만 정리. 소스, Logs, xcresult, SourcePackages, 배포 archive/export는 보존.
+- 런타임 `.kiro/settings/.kirocrew-cli-settings.lock`은 파일 유지 후 `.git/info/exclude`로 로컬 제외. 그 외 기존 변경 파일은 커밋 대상으로 보존.
+- 산출물: `/Users/u_mo_c/Documents/taption cam/build/validation/GIT0926P01/`; 실기기 기능 검증은 수행하지 않음.
+- 최종 앱타깃 빌드: `build/validation/GIT0926P01/build-final.log`의 BUILD SUCCEEDED, 종료 0 확인. push 및 원격 HEAD/clean readback은 같은 폴더 `git-readback.txt`에 기록.

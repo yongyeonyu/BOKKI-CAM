@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>destination</key>
+	<string>export</string>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>teamID</key>
+	<string>4FWG8XXYM7</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution: Yongyeon Yu (4FWG8XXYM7)</string>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.taption.shotguide</key>
+		<string>d7423d23-3ad2-46c7-9b85-1691d13c11b1</string>
+		<key>com.taption.shotguide.capture</key>
+		<string>f46c0343-f9f0-4fe8-87c2-2aa9942c0657</string>
+		<key>com.taption.shotguide.controls</key>
+		<string>4e1d0e8c-aed0-471f-9861-5f2ebf2474f2</string>
+		<key>com.taption.shotguide.watchkitapp</key>
+		<string>7ce925d3-b164-43ad-9ca9-fd58a07998cc</string>
+	</dict>
+</dict>
+</plist>
