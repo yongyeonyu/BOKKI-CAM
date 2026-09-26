@@ -3776,7 +3776,26 @@ actor CameraCaptureService {
         lifecycle = .configuring
 
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
+        // SESCMT925: commitConfiguration validates the graph and raises an ObjC
+        // NSException on an illegal input/output/connection combination (e.g. a
+        // cinematic→video warm reconfigure). That exception is not catchable by
+        // Swift try/catch and aborts the process. Commit only after the whole
+        // configuration succeeded, and route the commit through the ObjC bridge
+        // so a validation failure surfaces as a Swift error and leaves the
+        // session marked unconfigured for the caller to rebuild, rather than a
+        // half-built graph being committed on a mid-configuration throw.
+        var configurationCommitted = false
+        defer {
+            if !configurationCommitted {
+                // Error path (a Swift throw above): commit whatever partial
+                // state exists, catching any validation exception, and mark the
+                // session unconfigured so the session runtime rebuilds it.
+                try? Self.commitCatchingObjCException(session)
+                isConfigured = false
+                activeGraph = nil
+                lifecycle = .failed
+            }
+        }
         clearEnhancedAudioRoutes()
         if let currentAudioInput {
             if settings.mode == .video {
@@ -3956,9 +3975,30 @@ actor CameraCaptureService {
         )
         try configureHorizonLockProcessor(for: settings)
         configureCaptureControls(for: device)
+        // Success path: commit the fully-built graph through the ObjC bridge so
+        // a validation NSException becomes a Swift error (SESCMT925) instead of
+        // an uncatchable abort. On failure the defer's cleanup does not double
+        // commit because the flag stays false.
+        try Self.commitCatchingObjCException(session)
+        configurationCommitted = true
         activeGraph = graph
         isConfigured = true
         lifecycle = .ready
+    }
+
+    /// Commits an AVCaptureSession configuration, converting the ObjC
+    /// ``NSException`` that ``commitConfiguration`` raises on an invalid graph
+    /// into a Swift-catchable error (SESCMT925).
+    private static func commitCatchingObjCException(_ session: AVCaptureSession) throws {
+        var caught: NSError?
+        let ok = SGRunCatchingObjCException({ session.commitConfiguration() }, &caught)
+        if !ok {
+            CameraDiagnostics.shared.record("session_commit_configuration_exception", fields: [
+                "reason": caught?.localizedDescription ?? "unknown",
+                "name": (caught?.userInfo["ExceptionName"] as? String) ?? "unknown"
+            ])
+            throw CaptureError.configurationFailed(caught?.localizedDescription ?? "commitConfiguration")
+        }
     }
 
     private func configureOutput(_ output: AVCaptureOutput, enabled: Bool, name: String) throws {
