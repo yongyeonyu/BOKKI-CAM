@@ -1348,6 +1348,10 @@ struct CameraControlsView: View {
     }
 
     private var videoResolutionChoices: [CaptureVideoResolution] {
+        // HZFMT926D: Horizon Lock forces the 1x Wide lens, so when it is on show
+        // only that lens's resolutions (the active device is already Wide after
+        // the controller enforces it); this drops UltraWide/Tele/virtual entries
+        // that Horizon Lock does not use.
         let lensID = capability.activeVideoDeviceID
         let raw = standardVideoFormats
             .filter { lensID == nil || $0.deviceID == lensID }

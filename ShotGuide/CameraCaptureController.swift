@@ -2701,6 +2701,37 @@ final class CameraCaptureController: ObservableObject {
                 }
                 guard let self else { return }
                 var candidate = updated
+                // HZFMT926D: turning Horizon Lock on forces the 1x Wide lens and
+                // the highest resolution that Horizon Lock actually supports on
+                // it. Only on the OFF->ON transition, so a later manual pick is
+                // respected. The picker is filtered to horizon-supported
+                // resolutions separately (horizonSupportedVideoResolutions).
+                if !wasHorizonActive,
+                   let wide = self.capability.lenses.first(where: {
+                       $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                           && abs($0.nativeZoomFactor - 1) < 0.01
+                   }) {
+                    candidate.position = .back
+                    candidate.lensID = wide.id
+                    candidate.zoomFactor = 1
+                    let descending = self.capability.formats
+                        .filter { $0.deviceID == wide.id }
+                        .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
+                        .sorted { Int64($0.width) * Int64($0.height) > Int64($1.width) * Int64($1.height) }
+                    var seen = Set<String>()
+                    for resolution in descending where seen.insert(resolution.rawValue).inserted {
+                        var probe = candidate
+                        probe.videoResolution = resolution
+                        if await self.captureService.horizonLockSupport(for: probe).isSupported {
+                            candidate = probe
+                            CameraDiagnostics.shared.record("horizon_lock_max_resolution_selected", fields: [
+                                "lens": "wide",
+                                "resolution": resolution.rawValue
+                            ])
+                            break
+                        }
+                    }
+                }
                 var support = await captureService.horizonLockSupport(for: candidate)
                 if !support.isSupported, !wasHorizonActive,
                    support.reason?.contains("unavailable at this video format") == true {
