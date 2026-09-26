@@ -2714,19 +2714,24 @@ final class CameraCaptureController: ObservableObject {
                     candidate.position = .back
                     candidate.lensID = wide.id
                     candidate.zoomFactor = 1
-                    let descending = self.capability.formats
-                        .filter { $0.deviceID == wide.id }
-                        .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
-                        .sorted { Int64($0.width) * Int64($0.height) > Int64($1.width) * Int64($1.height) }
+                    let wideID: String = wide.id
+                    let wideFormats: [CameraFormat] = self.capability.formats.filter { $0.deviceID == wideID }
+                    var byArea: [(resolution: CaptureVideoResolution, area: Int64)] = []
+                    for format in wideFormats {
+                        let resolution = CaptureVideoResolution(width: format.width, height: format.height)
+                        let area: Int64 = Int64(format.width) * Int64(format.height)
+                        byArea.append((resolution, area))
+                    }
+                    byArea.sort { $0.area > $1.area }
                     var seen = Set<String>()
-                    for resolution in descending where seen.insert(resolution.rawValue).inserted {
+                    for entry in byArea where seen.insert(entry.resolution.rawValue).inserted {
                         var probe = candidate
-                        probe.videoResolution = resolution
+                        probe.videoResolution = entry.resolution
                         if await self.captureService.horizonLockSupport(for: probe).isSupported {
                             candidate = probe
                             CameraDiagnostics.shared.record("horizon_lock_max_resolution_selected", fields: [
                                 "lens": "wide",
-                                "resolution": resolution.rawValue
+                                "resolution": entry.resolution.rawValue
                             ])
                             break
                         }
