@@ -3099,15 +3099,22 @@ final class CameraCaptureController: ObservableObject {
 
         // Family-changing sequence: single ↔ multiCam swaps grow the retired[]
         // ring past its 3-generation cap, forcing the overflow eviction that
-        // previously deallocated a session on the lifecycle path (the crash).
-        let churnModes: [CameraMode] = [.video, .dualCapture, .cinematic, .dualAspect, .slowMotion, .photo]
+        // previously deallocated a session on the lifecycle path (SESRACE925).
+        // .spatialVideo interleaves the SPCRSH9231D deadlock trigger: entering
+        // it runs setSpatialVideoCaptureEnabled on the capture queue while the
+        // next mode switch rebinds the preview layer's session on the main
+        // thread (_buildAndRunGraph → isSpatialVideoCaptureEnabled), the two
+        // paths that contended on the session lock (watchdog 0x8BADF00D).
+        // setMode rejects .spatialVideo automatically when the device lacks it.
+        let churnModes: [CameraMode] = [.video, .spatialVideo, .dualCapture, .cinematic, .dualAspect, .slowMotion, .spatialVideo, .photo]
 
         sessionChurnTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var modeSwitches = 0
             var flips = 0
+            var spatialEntries = 0
             self.sessionChurnReadbackValue =
-                "state=running;iterations=0;modeSwitches=0;flips=0;quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+                "state=running;iterations=0;modeSwitches=0;flips=0;spatialEntries=0;quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
             CameraDiagnostics.shared.record("session_churn_stress_started", fields: [
                 "planned_iterations": String(iterations)
             ])
@@ -3118,6 +3125,11 @@ final class CameraCaptureController: ObservableObject {
                 modeSwitches += 1
                 // Let the reconfiguration/session-replace settle so eviction runs.
                 try? await Task.sleep(nanoseconds: 220_000_000)
+                // Count spatialVideo entries that actually settled — this is the
+                // SPCRSH9231D deadlock trigger executing, not merely requested.
+                if mode == .spatialVideo, self.settings.mode == .spatialVideo {
+                    spatialEntries += 1
+                }
 
                 if iteration % 3 == 0 {
                     self.flipCamera()
@@ -3126,16 +3138,19 @@ final class CameraCaptureController: ObservableObject {
                 }
 
                 self.sessionChurnReadbackValue =
-                    "state=running;iterations=\(iteration);modeSwitches=\(modeSwitches);flips=\(flips);quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+                    "state=running;iterations=\(iteration);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
             }
 
             let quarantine = self.captureService.retiredQuarantineCount
+            let spatialSupported = self.capability.supportsSpatialVideo
             self.sessionChurnReadbackValue =
-                "state=done;iterations=\(iterations);modeSwitches=\(modeSwitches);flips=\(flips);quarantine=\(quarantine);alive=true"
+                "state=done;iterations=\(iterations);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);spatialSupported=\(spatialSupported);quarantine=\(quarantine);alive=true"
             CameraDiagnostics.shared.record("session_churn_stress_finished", fields: [
                 "iterations": String(iterations),
                 "mode_switches": String(modeSwitches),
                 "flips": String(flips),
+                "spatial_entries": String(spatialEntries),
+                "spatial_supported": String(spatialSupported),
                 "retired_quarantine_count": String(quarantine)
             ])
             self.sessionChurnTask = nil

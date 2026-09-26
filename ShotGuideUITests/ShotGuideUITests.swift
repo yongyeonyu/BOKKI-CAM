@@ -584,6 +584,20 @@ final class ShotGuideUITests: XCTestCase {
             "SESRACE925: 요청한 반복 횟수를 채우지 못했습니다: \(done)"
         )
 
+        // SPCRSH9231D: entering .spatialVideo runs setSpatialVideoCaptureEnabled
+        // on the capture queue while the following mode switch rebinds the
+        // preview layer on the main thread — the deadlock (0x8BADF00D) trigger.
+        // Reaching state=done without a hang proves the path is crash-free; a
+        // spatialEntries count > 0 proves the device actually exercised it (0 is
+        // acceptable only on hardware without spatial-video support).
+        if captureField("spatialSupported", in: done) == "true" {
+            let spatialEntries = captureIntegerField("spatialEntries", in: done) ?? 0
+            XCTAssertGreaterThan(
+                spatialEntries, 0,
+                "SPCRSH9231D: spatialVideo에 한 번도 진입하지 못해 프리뷰 리바인드 데드락 경로를 검증하지 못했습니다: \(done)"
+            )
+        }
+
         let controls = app.otherElements["shotguide.camera.controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 10))
         let capture = app.buttons["shotguide.capture"]
