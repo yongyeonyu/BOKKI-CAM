@@ -1126,8 +1126,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     // The interface canvas is portrait. Rotating the phone must not rotate this
-    // view a second time; icons alone follow physical orientation.
-    private var videoPreviewDisplayRotation: Double { 0 }
+    // view a second time; icons alone follow physical orientation — EXCEPT for
+    // the Video Horizon Lock processed-preview path (HZLROT926A). There the
+    // frame is gravity-leveled to a portrait reference, so with the phone held
+    // landscape the leveled image would display sideways/portrait unless the
+    // view is rotated back by the physical content angle. The native-preview
+    // path keeps 0 because its capture connection angle already follows the
+    // physical orientation (PVFIX934A1).
+    private var videoPreviewDisplayRotation: Double {
+        guard camera.settings.mode == .video,
+              camera.settings.horizonLockMode.isEnabled,
+              singleCameraPreviewRouteDecision.route == .processedFrames else {
+            return 0
+        }
+        return cameraContentRotationDegrees
+    }
 
     private func singlePreviewSourcePoint(
         from displayPoint: CGPoint,
