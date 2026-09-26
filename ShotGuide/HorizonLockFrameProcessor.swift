@@ -78,6 +78,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let mode: HorizonLockMode
+    // VIDBLK926C: on a low-end device (A13) the Metal leveling render feeds the
+    // recorder an empty/black buffer. When this is set the processor passes the
+    // raw camera frame straight through (no leveling) so preview and recording
+    // are valid un-leveled video instead of black. Lock-protected.
+    private var forcePassthrough = false
     /// Whether the gyro translation (shake) stabilizer contributes an offset.
     /// Independent of `mode` (roll): roll and translation are separate features,
     /// so the frame can carry roll-only, translation-only, both, or neither.
@@ -237,6 +242,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// A sensor-derived cardinal direction, or nil until gravity can resolve it.
     var sensorCardinalDegrees: Double? {
         lock.withLock { latestSensorCardinalDegrees }
+    }
+
+    /// VIDBLK926C: force raw-frame passthrough (no leveling render) on low-end
+    /// hardware where the Metal render feeds the recorder a black buffer.
+    func setForcePassthrough(_ enabled: Bool) {
+        lock.withLock { forcePassthrough = enabled }
     }
 
     func setOrientation(
@@ -416,6 +427,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     }
 
     func process(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame? {
+        if lock.withLock({ forcePassthrough }) {
+            lock.withLock { pipeline.passthrough += 1 }
+            return Self.passthroughFrame(sampleBuffer)
+        }
         guard pipelineActive else {
             let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
             let transform = HorizonLockTransform(

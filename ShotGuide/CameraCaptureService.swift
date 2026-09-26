@@ -5691,6 +5691,19 @@ actor CameraCaptureService {
             horizonLockProcessor = created
             processor = created
         }
+        // VIDBLK926C: on a low-end device the Metal leveling render feeds the
+        // recorder a black buffer. When the resource plan cannot afford the
+        // expensive per-frame render, pass frames through un-leveled so preview
+        // and recording stay valid (native) instead of black.
+        let plan = CameraDiagnostics.shared.resourceAllocationPlan
+        let forcePassthrough = plan != nil && !(plan!.allows(.expensiveProcessing))
+        processor.setForcePassthrough(forcePassthrough)
+        if forcePassthrough {
+            CameraDiagnostics.shared.record("horizon_lock_forced_passthrough_low_tier", fields: [
+                "tier": plan?.tier.rawValue ?? "unknown",
+                "reasons": plan?.reasons.joined(separator: "|") ?? ""
+            ])
+        }
         processor.setReadinessObserver { [weak self, weak processor] state in
             guard state == .failed, let processor else { return }
             Task { [weak self] in
