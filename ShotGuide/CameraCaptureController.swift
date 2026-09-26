@@ -1107,6 +1107,11 @@ final class CameraCaptureController: ObservableObject {
     private var captureOrientationState: CameraOrientationState?
     private var pendingRecoverySettings: ShotGuideCaptureSettings?
     private var runtimeRecoveryAttempts = 0
+    // WHTSCR926B: after normal recovery is exhausted, try once more in a light
+    // safe mode (Photo/back) before blanking the surface, so a low-end device
+    // that cannot sustain the restored heavy mode (e.g. multiPhoto on A13) shows
+    // a working native preview instead of a permanent white screen.
+    private var hasAttemptedSafeModeFallback = false
     private var isGraphRecoveryInProgress = false
     private var hasCompletedInitialCameraCheck = false
     private var activeCaptureSignature: CaptureGraphSignature?
@@ -1438,6 +1443,26 @@ final class CameraCaptureController: ObservableObject {
         }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
+        // WHTSCR926B: on a device whose resource plan cannot sustain the
+        // multicam/multiPhoto session, do NOT restore that heavy mode on cold
+        // launch — it fails preview-render allocation and hangs on a white
+        // screen. Downgrade to Photo so the surface comes up; the user can
+        // reselect the heavy mode, which is then gated by its own support path.
+        if settings.mode.usesMultiCamSession || settings.mode == .multiPhoto {
+            let feature: ResourceFeature = settings.mode == .multiPhoto
+                ? .multiPhotoCapture
+                : .multiCameraCapture
+            if !resourceAllows(feature) {
+                CameraDiagnostics.shared.record("camera_launch_heavy_mode_downgraded", fields: [
+                    "from_mode": settings.mode.rawValue,
+                    "reason": resourceBlockReason(feature)
+                ])
+                settings.mode = .photo
+                settings.position = .back
+                settings.lensID = nil
+                settings.livePhotoEnabled = false
+            }
+        }
         modeVideoFormatMemory = Self.loadModeVideoFormatMemory()
         // Applied after `loadSettings` because it collapses an automatic
         // resolution to 1080p, which is not the device maximum.
@@ -2201,7 +2226,7 @@ final class CameraCaptureController: ObservableObject {
         CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
-        if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
+        if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
         isLifecycleActive = true
         updateLocationService(active: true)
         retryPendingDualCapturePhotoSavesIfNeeded()
@@ -2213,7 +2238,7 @@ final class CameraCaptureController: ObservableObject {
         CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
-        if !isLifecycleActive { runtimeRecoveryAttempts = 0 }
+        if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
         isLifecycleActive = true
         updateLocationService(active: true)
         retryPendingDualCapturePhotoSavesIfNeeded()
@@ -6316,6 +6341,7 @@ final class CameraCaptureController: ObservableObject {
         preparingCaptureGraph = nil
         hasCompletedInitialCameraCheck = true
         runtimeRecoveryAttempts = 0
+        hasAttemptedSafeModeFallback = false
         let completedGraphRecovery = isGraphRecoveryInProgress
         isGraphRecoveryInProgress = false
         isModeTransitioning = false
@@ -6576,6 +6602,7 @@ final class CameraCaptureController: ObservableObject {
 
     func retryCameraStart() {
         runtimeRecoveryAttempts = 0
+        hasAttemptedSafeModeFallback = false
         stop()
         isLifecycleActive = true
         CameraLaunchJournal.markActive()
@@ -10737,6 +10764,24 @@ final class CameraCaptureController: ObservableObject {
             return
         }
         guard runtimeRecoveryAttempts < 2 else {
+            // WHTSCR926B: normal recovery is exhausted. Before blanking the
+            // surface (white screen), try once in a light safe mode so a device
+            // that cannot sustain the restored heavy mode still gets a preview.
+            if !hasAttemptedSafeModeFallback, settings.mode != .photo {
+                hasAttemptedSafeModeFallback = true
+                runtimeRecoveryAttempts = 0
+                var safe = settings
+                safe.mode = .photo
+                safe.position = .back
+                safe.lensID = nil
+                safe.livePhotoEnabled = false
+                CameraDiagnostics.shared.record("camera_graph_recovery_safe_mode_fallback", fields: [
+                    "source": source,
+                    "from_mode": settings.mode.rawValue
+                ])
+                recoverCameraGraph(after: error, source: "\(source)_safe_mode", fallbackSettings: safe)
+                return
+            }
             hasActiveCaptureSession = false
             activeCaptureGraph = .none
             accessState = .unavailable
