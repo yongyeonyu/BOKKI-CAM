@@ -3113,8 +3113,9 @@ final class CameraCaptureController: ObservableObject {
             var modeSwitches = 0
             var flips = 0
             var spatialEntries = 0
+            var cinematicAudioToVideo = 0
             self.sessionChurnReadbackValue =
-                "state=running;iterations=0;modeSwitches=0;flips=0;spatialEntries=0;quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+                "state=running;iterations=0;modeSwitches=0;flips=0;spatialEntries=0;cinematicAudioToVideo=0;quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
             CameraDiagnostics.shared.record("session_churn_stress_started", fields: [
                 "planned_iterations": String(iterations)
             ])
@@ -3131,6 +3132,26 @@ final class CameraCaptureController: ObservableObject {
                     spatialEntries += 1
                 }
 
+                // SESCMT925: the commitConfiguration exception was a
+                // cinematic(FOA audio live) → video warm reconfigure. When
+                // cinematic actually settled, wait (bounded) for its FOA audio
+                // waveform route to go live, then switch straight to video so
+                // the exact failing transition is exercised.
+                if mode == .cinematic, self.settings.mode == .cinematic {
+                    var waited = 0
+                    while self.audioWaveformInputReadiness != .live, waited < 20 {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                        waited += 1
+                    }
+                    let audioLive = self.audioWaveformInputReadiness == .live
+                    self.setMode(.video)
+                    modeSwitches += 1
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    if audioLive, self.settings.mode == .video {
+                        cinematicAudioToVideo += 1
+                    }
+                }
+
                 if iteration % 3 == 0 {
                     self.flipCamera()
                     flips += 1
@@ -3138,18 +3159,19 @@ final class CameraCaptureController: ObservableObject {
                 }
 
                 self.sessionChurnReadbackValue =
-                    "state=running;iterations=\(iteration);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
+                    "state=running;iterations=\(iteration);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);cinematicAudioToVideo=\(cinematicAudioToVideo);quarantine=\(self.captureService.retiredQuarantineCount);alive=true"
             }
 
             let quarantine = self.captureService.retiredQuarantineCount
             let spatialSupported = self.capability.supportsSpatialVideo
             self.sessionChurnReadbackValue =
-                "state=done;iterations=\(iterations);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);spatialSupported=\(spatialSupported);quarantine=\(quarantine);alive=true"
+                "state=done;iterations=\(iterations);modeSwitches=\(modeSwitches);flips=\(flips);spatialEntries=\(spatialEntries);cinematicAudioToVideo=\(cinematicAudioToVideo);spatialSupported=\(spatialSupported);quarantine=\(quarantine);alive=true"
             CameraDiagnostics.shared.record("session_churn_stress_finished", fields: [
                 "iterations": String(iterations),
                 "mode_switches": String(modeSwitches),
                 "flips": String(flips),
                 "spatial_entries": String(spatialEntries),
+                "cinematic_audio_to_video": String(cinematicAudioToVideo),
                 "spatial_supported": String(spatialSupported),
                 "retired_quarantine_count": String(quarantine)
             ])

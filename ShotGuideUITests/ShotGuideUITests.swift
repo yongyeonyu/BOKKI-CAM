@@ -598,6 +598,16 @@ final class ShotGuideUITests: XCTestCase {
             )
         }
 
+        // SESCMT925: cinematic(FOA audio live) → video warm reconfigure is the
+        // commitConfiguration NSException trigger. A completed run with at least
+        // one such transition proves the failing path was exercised without an
+        // abort (the process would have died mid-run otherwise).
+        let cinematicAudioToVideo = captureIntegerField("cinematicAudioToVideo", in: done) ?? 0
+        XCTAssertGreaterThan(
+            cinematicAudioToVideo, 0,
+            "SESCMT925: cinematic(FOA 오디오 라이브)→video 전환을 한 번도 수행하지 못해 commit 예외 경로를 검증하지 못했습니다: \(done)"
+        )
+
         let controls = app.otherElements["shotguide.camera.controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 10))
         let capture = app.buttons["shotguide.capture"]
