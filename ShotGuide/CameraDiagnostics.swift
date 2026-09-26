@@ -342,6 +342,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     private let fileManager: FileManager
     private let appVersion: String
     private let buildNumber: String
+    private let deviceModel: String
     private let lock = NSLock()
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
@@ -384,6 +385,7 @@ final class CameraDiagnostics: @unchecked Sendable {
         logURL = directory.appendingPathComponent("camera-latest.jsonl", isDirectory: false)
 
         let hardwareModel = Self.hardwareModel()
+        deviceModel = hardwareModel
         let resourceProfile = try? DeviceCapabilityCatalog.bundled().profile(machineIdentifier: hardwareModel)
         let runtimeSnapshot = RuntimeResourceProbe.capture(
             machineIdentifier: hardwareModel,
@@ -442,6 +444,7 @@ final class CameraDiagnostics: @unchecked Sendable {
         defer { lock.unlock() }
         sequence += 1
         var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
+            "device_model": deviceModel,
             "diagnostic_schema": "2",
             "log_host_seconds": String(CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))]
         versionedFields.merge(fields) { _, supplied in supplied }
