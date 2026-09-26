@@ -2728,7 +2728,7 @@ final class CameraCaptureController: ObservableObject {
                 if let formatLens {
                     candidate.position = formatLens.position
                     candidate.lensID = formatLens.id
-                    candidate.zoomFactor = formatLens.nativeZoomFactor
+                    candidate.zoomFactor = formatLens.minimumZoomFactor
                     let wideID: String = formatLens.id
                     let wideFormats: [CameraFormat] = self.capability.formats.filter { $0.deviceID == wideID }
                     var byArea: [(resolution: CaptureVideoResolution, area: Int64, fps: Double)] = []

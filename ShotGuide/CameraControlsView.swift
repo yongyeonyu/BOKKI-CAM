@@ -1302,9 +1302,7 @@ struct CameraControlsView: View {
             ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
         guard mode == .video || mode.isPhotoMode else { return existing }
         let physical = availableLenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
-        return Set((existing.map(\.factor) + physical.map(\.nativeZoomFactor))
-            .map { ($0 * 10).rounded() / 10 })
-            .sorted().map(CameraZoomPreset.init(factor:))
+        return CameraZoomPreset.mergingPhysicalLenses(existing, lenses: physical)
     }
 
     private var lensStrip: some View {
@@ -1316,7 +1314,7 @@ struct CameraControlsView: View {
                         if mode == .video || mode.isPhotoMode,
                            let lens = availableLenses.first(where: {
                                !$0.isVirtualDevice && $0.position == settings.position
-                                   && ($0.nativeZoomFactor * 10).rounded() / 10 == preset.factor
+                                   && ($0.minimumZoomFactor * 10).rounded() / 10 == preset.factor
                            }) {
                             updated.lensID = lens.id
                         }
@@ -1337,7 +1335,7 @@ struct CameraControlsView: View {
                         && availableLenses.contains {
                             !$0.isVirtualDevice && $0.position == settings.position
                                 && $0.id != settings.lensID
-                                && ($0.nativeZoomFactor * 10).rounded() / 10 == preset.factor
+                                && ($0.minimumZoomFactor * 10).rounded() / 10 == preset.factor
                         })
                     .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }

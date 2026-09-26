@@ -43,6 +43,17 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testHZLENS0001OnlySystemZoomFactorsAreShown() {
+        for system in [0.5, 0.6] {
+            let ultra = CameraLens(id: "ultra", position: .back, kind: .ultraWide,
+                localizedName: "Ultra Wide", minimumZoomFactor: system, nativeZoomFactor: 0.58)
+            let wide = CameraLens(id: "wide", position: .back, kind: .wide,
+                localizedName: "Wide", nativeZoomFactor: 1.03)
+            let result = CameraZoomPreset.mergingPhysicalLenses(
+                [0.5, 0.6, 1, 2, 4].map(CameraZoomPreset.init(factor:)), lenses: [ultra, wide])
+            XCTAssertEqual(result.map(\.factor), [system, 1, 2, 4])
+        }
+    }
     func testHZ43LOCK01HorizonLockForcesFourByThreeWithoutResettingManualFormat() {
         for mode in [CameraMode.photo, .video] {
             for ratio in CameraAspectRatio.allCases {

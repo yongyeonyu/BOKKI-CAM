@@ -373,6 +373,18 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
     let factor: Double
 
     var id: String { String(format: "%.3f", factor) }
+
+    static func mergingPhysicalLenses(_ presets: [CameraZoomPreset], lenses: [CameraLens]) -> [CameraZoomPreset] {
+        // minimumZoomFactor comes from the device's system zoom range and
+        // display multiplier; nativeZoomFactor is an optical FOV estimate.
+        let physical = lenses.filter { !$0.isVirtualDevice }
+        let ultraWide = physical.first { $0.kind == .ultraWide }
+        let base = presets.map(\.factor).filter { ultraWide == nil || $0 >= 1 }
+        let systemFactors = physical.filter { $0.kind != .ultraWide }.map(\.minimumZoomFactor)
+            + (ultraWide.map { [$0.minimumZoomFactor] } ?? [])
+        return Set((base + systemFactors).map { ($0 * 10).rounded() / 10 })
+            .sorted().map(CameraZoomPreset.init(factor:))
+    }
 }
 
 typealias CameraZoomSource = VideoZoomReadbackSource

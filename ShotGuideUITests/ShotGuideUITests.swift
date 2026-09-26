@@ -3001,6 +3001,38 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(ultraWide.isSelected)
     }
 
+    func testHZLENS0001PortraitHorizonAllowsUltraWide() throws {
+        try XCTSkipIf(isSimulator, "Physical ultra-wide lens required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off"]
+        launchAndAssertSurface()
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 15))
+        horizon.tap()
+        expectation(for: NSPredicate(format: "value == %@", "on"), evaluatedWith: horizon)
+        waitForExpectations(timeout: 60)
+        let ultraWideButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.zoom.0."))
+        let ultraWide = ultraWideButtons.firstMatch
+        XCTAssertTrue(ultraWide.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: ultraWide)
+        waitForExpectations(timeout: 30)
+        ultraWide.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "HZLENS0001-hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "HZLENS0001-ultrawide-selected"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertEqual(ultraWideButtons.count, 1)
+        XCTAssertTrue(ultraWide.isSelected)
+        XCTAssertEqual(horizon.value as? String, "on")
+    }
+
     func testPhotoCameraModeLabelIsCenteredInCaptureButtonOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Photo UI 미리보기는 실제 iPhone 화면에서 확인합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
