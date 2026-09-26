@@ -1502,19 +1502,31 @@ actor DeferredCaptureProcessing {
                         currentURL,
                         to: scratch.appendingPathComponent("source.mov")
                     )
-                    let renderedURL = try await denoiseProcessor.process(
-                        sourceURL: sourceCopy,
-                        metadataSnapshot: job.metadataSnapshot
-                    )
-                    try Task.checkCancellation()
-                    let saved = try checkpointGeneratedStage(
-                        renderedURL,
-                        key: key,
-                        expectedURL: expectedURL,
-                        job: job
-                    )
-                    job = saved.job
-                    currentURL = saved.url
+                    do {
+                        let renderedURL = try await denoiseProcessor.process(
+                            sourceURL: sourceCopy,
+                            metadataSnapshot: job.metadataSnapshot
+                        )
+                        try Task.checkCancellation()
+                        let saved = try checkpointGeneratedStage(
+                            renderedURL,
+                            key: key,
+                            expectedURL: expectedURL,
+                            job: job
+                        )
+                        job = saved.job
+                        currentURL = saved.url
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // VIDBLK926C: keep the native source when the denoise
+                        // render fails or returns black, rather than failing the
+                        // whole job or saving a black derivative.
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "video_denoise_stage_skipped_keeping_source"
+                        )
+                    }
                 }
             }
 

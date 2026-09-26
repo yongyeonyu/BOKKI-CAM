@@ -54,6 +54,19 @@ actor CameraDenoisedVideoProcessor {
             "height": String(height)
         ])
 
+        // VIDBLK926C: on low-end devices (A13) the temporal render can emit an
+        // all-black output while still reporting frames. Verify the rendered
+        // video actually has luma; if it is black, throw so the caller keeps the
+        // native original instead of saving a black derivative.
+        if try await Self.isEffectivelyBlack(url: silentURL, context: context) {
+            CameraDiagnostics.shared.record("video_denoise_black_output_rejected", fields: [
+                "width": String(width),
+                "height": String(height),
+                "frame_count": String(renderedFrameCount)
+            ])
+            throw CaptureError.captureFailed("노이즈 제거 결과가 검은 화면이라 원본을 유지합니다.")
+        }
+
         let hasAudio = try await !AVURLAsset(url: sourceURL)
             .loadTracks(withMediaType: .audio).isEmpty
         if hasAudio {
@@ -84,6 +97,48 @@ actor CameraDenoisedVideoProcessor {
             "frame_count": String(renderedFrameCount)
         ])
         return outputURL
+    }
+
+    /// VIDBLK926C: returns true when the rendered clip is effectively black
+    /// (average luma near zero across sampled frames), so a failed low-end
+    /// temporal render is not saved over the usable native original.
+    nonisolated static func isEffectivelyBlack(url: URL, context: CIContext) async throws -> Bool {
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        guard duration.seconds.isFinite, duration.seconds > 0 else { return false }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let samplePoints = [0.1, 0.5, 0.9]
+        var sampled = 0
+        for fraction in samplePoints {
+            let time = CMTime(seconds: duration.seconds * fraction, preferredTimescale: 600)
+            guard let cgImage = try? await generator.image(at: time).image else { continue }
+            sampled += 1
+            let ciImage = CIImage(cgImage: cgImage)
+            let extent = ciImage.extent
+            guard let averageFilter = CIFilter(name: "CIAreaAverage", parameters: [
+                kCIInputImageKey: ciImage,
+                kCIInputExtentKey: CIVector(cgRect: extent)
+            ]), let output = averageFilter.outputImage else { continue }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(
+                output,
+                toBitmap: &pixel,
+                rowBytes: 4,
+                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+            let luma = 0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])
+            // A genuinely dark scene still registers a few counts; a broken
+            // render is a hard 0. Use a low threshold to avoid false positives.
+            if luma > 2.0 { return false }
+        }
+        // Only treat as black when at least one frame was sampled and every
+        // sampled frame was near-zero.
+        return sampled > 0
     }
 
     nonisolated static func mediaServicesRetryDelayMilliseconds(
