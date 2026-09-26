@@ -12708,7 +12708,8 @@ extension CameraCaptureController {
             let wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
             UIDevice.current.isBatteryMonitoringEnabled = true
             defer { UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled }
-            let recordingOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
+            let horizonOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceHorizonOnly")
+            let recordingOnly = horizonOnly || ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
             let probe = CameraPerformanceProbe.shared
             let runID = UUID().uuidString
             let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -12722,7 +12723,7 @@ extension CameraCaptureController {
                 var report: [String: Any] = ["request_id": "IP11OPT001", "run_id": runID,
                     "status": status, "measurements": rows, "environment": environment,
                     "settings": String(describing: self.settings), "resource_plan": self.resourceAllocationPlanReadbackValue,
-                    "scenario": recordingOnly ? "video_diagnostic" : "full_or_launch",
+                    "scenario": horizonOnly ? "horizon_video_diagnostic" : (recordingOnly ? "video_diagnostic" : "full_or_launch"),
                     "phase": phase ?? rows.last?["metric"] ?? "starting",
                     "capture_state": ["busy": self.isBusy, "recording": self.isRecording,
                         "transitioning": self.isModeTransitioning, "active_session": self.hasActiveCaptureSession],
@@ -12831,7 +12832,7 @@ extension CameraCaptureController {
                 try await wait("video") { ready() && self.settings.mode == .video }
                 for index in 0..<(recordingOnly ? 1 : 5) {
                     var updated = settings
-                    updated.horizonLockMode = index.isMultiple(of: 2) ? .off : .lock360
+                    updated.horizonLockMode = horizonOnly || !index.isMultiple(of: 2) ? .lock360 : .off
                     applySettings(updated)
                     try await wait("recording_ready") { ready() && self.settings.horizonLockMode == updated.horizonLockMode }
                     let oldCount = probe.savedCount

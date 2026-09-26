@@ -2810,7 +2810,7 @@ actor CameraCaptureService {
         }
     }
 
-    private static func applyVideoAspectCropIfNeeded(
+    static func applyVideoAspectCropIfNeeded(
         at url: URL,
         aspect: CameraAspectRatio
     ) async -> URL {
@@ -2822,9 +2822,10 @@ actor CameraCaptureService {
               naturalSize.width > 0, naturalSize.height > 0 else { return url }
 
         // Displayed size after the track's transform (portrait vs landscape).
-        let displayed = naturalSize.applying(preferredTransform)
-        let displayW = abs(displayed.width)
-        let displayH = abs(displayed.height)
+        let displayedBounds = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform).standardized
+        let displayW = displayedBounds.width
+        let displayH = displayedBounds.height
         guard displayW > 0, displayH > 0 else { return url }
         let isPortrait = displayH > displayW
         // Orient the target ratio to the footage: a portrait take crops to the
@@ -2857,10 +2858,11 @@ actor CameraCaptureService {
         let duration = (try? await asset.load(.duration)) ?? .positiveInfinity
         instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
         let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-        // Keep the track's own orientation transform, then translate so the
-        // centred crop window sits at the origin of the smaller render frame.
-        let tx = -((displayW - renderSize.width) / 2)
-        let ty = -((displayH - renderSize.height) / 2)
+        // A pure 90/180-degree track rotation puts pixels at negative origins.
+        // Normalize the transformed bounds before centering the crop; otherwise
+        // export can succeed while sampling entirely outside the image.
+        let tx = -displayedBounds.minX - (displayW - renderSize.width) / 2
+        let ty = -displayedBounds.minY - (displayH - renderSize.height) / 2
         let transform = preferredTransform.concatenating(
             CGAffineTransform(translationX: tx, y: ty)
         )

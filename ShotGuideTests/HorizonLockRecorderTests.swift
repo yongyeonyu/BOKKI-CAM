@@ -8,6 +8,45 @@ import XCTest
 @testable import ShotGuide
 
 final class HorizonLockRecorderTests: XCTestCase {
+    func testHZBLACK001AspectCropKeepsRotatedRecordedPixels() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for degrees in [0.0, 90.0, -90.0, 180.0] {
+            let url = directory.appendingPathComponent("rotation-\(degrees).mov")
+            let recorder = try HorizonLockRecorder(outputURL: url,
+                videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [],
+                includeAudio: false, trackTransform: CGAffineTransform(rotationAngle: degrees * .pi / 180))
+            let buffer = try makePixelBuffer(width: 192, height: 108)
+            for index in 0..<12 {
+                recorder.appendVideo(try makeVideoSample(pixelBuffer: buffer,
+                    presentationTimeStamp: CMTime(value: Int64(index), timescale: 30)))
+            }
+            _ = try await recorder.finish()
+            let cropped = await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree)
+            let asset = AVURLAsset(url: cropped)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track,
+                outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            XCTAssertTrue(reader.startReading())
+            var count = 0
+            while let sample = output.copyNextSampleBuffer() {
+                let pixel = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+                CVPixelBufferLockBaseAddress(pixel, .readOnly)
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixel)).assumingMemoryBound(to: UInt8.self)
+                let offset = CVPixelBufferGetHeight(pixel) / 2 * CVPixelBufferGetBytesPerRow(pixel)
+                    + CVPixelBufferGetWidth(pixel) / 2 * 4
+                XCTAssertGreaterThan(Int(base[offset + 2]), 100, "Black crop at \(degrees) degrees")
+                CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+                count += 1
+            }
+            XCTAssertEqual(reader.status, .completed)
+            XCTAssertEqual(count, 12)
+        }
+    }
+
     func testVIDHZ913A1IncludeAudioOffUsesProcessedCropDimensionsWithoutUpscale() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -13,6 +13,40 @@ final class HorizonLockMetalRendererTests: XCTestCase {
     private let width = 128
     private let height = 96
 
+    func testHZBLACK001YUVLandscapeAndPortraitKeepLuma() throws {
+        let renderer = try makeRenderer()
+        for (width, height) in [(384, 216), (216, 384)] {
+            for angle in [0.0, 90.0, -90.0, 180.0] {
+                func buffer(_ w: Int, _ h: Int) throws -> CVPixelBuffer {
+                    var result: CVPixelBuffer?
+                    let attributes: [String: Any] = [
+                        kCVPixelBufferMetalCompatibilityKey as String: true,
+                        kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+                    ]
+                    XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, w, h,
+                        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        attributes as CFDictionary, &result), kCVReturnSuccess)
+                    return try XCTUnwrap(result)
+                }
+                let source = try buffer(width, height)
+                let destination = try buffer(128, 96)
+                CVPixelBufferLockBaseAddress(source, [])
+                for plane in 0..<2 {
+                    memset(CVPixelBufferGetBaseAddressOfPlane(source, plane), plane == 0 ? 160 : 128,
+                        CVPixelBufferGetBytesPerRowOfPlane(source, plane) * CVPixelBufferGetHeightOfPlane(source, plane))
+                }
+                CVPixelBufferUnlockBaseAddress(source, [])
+                XCTAssertTrue(renderer.render(source: source, destination: destination, rotationDegrees: angle))
+                CVPixelBufferLockBaseAddress(destination, .readOnly)
+                let bytes = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(destination, 0)).assumingMemoryBound(to: UInt8.self)
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(destination, 0)
+                XCTAssertEqual(Int(bytes[48 * stride + 64]), 160, accuracy: 2,
+                    "YUV became black at \(width)x\(height), rotation \(angle)")
+                CVPixelBufferUnlockBaseAddress(destination, .readOnly)
+            }
+        }
+    }
+
     // MARK: - Geometry
 
     /// A block painted into the source has to land where the documented affine
