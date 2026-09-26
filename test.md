@@ -894,3 +894,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - retry-instruments-devices.log: 11 Pro 온라인, 18 Pro Max는 Devices Offline. 전 기종 통과 또는 회전·수평 반응 통과 선언하지 않음.
 
 - 재개 최종 집중 회귀: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -parallel-testing-enabled NO`에 denoise 원본/출력, native passthrough 준비, 26.7 세션 수명 테스트만 선택. retry-final-focused.xcresult 및 summary: 3 PASS / 0 FAIL / 0 SKIP. deferred-probe-build.log BUILD SUCCEEDED, 비교 도구 4/4(comparison-tests-r2.log), zsh 구문·git diff --check 통과. 확인된 코드·계측은 main 커밋 대상으로 정리하며 전체 최적화 요청은 temp.md에 유지; push/TestFlight 미실행.
+
+## HZ43LOCK01 — 수평고정 4:3·최대 포맷 자동 선택 (2026-09-26)
+- 확정 동작: 수평고정을 켜면 4:3으로 전환. 활성 중 비율 선택지는 4:3만 표시하며, 해상도·FPS는 이후 수동 변경 가능. 꺼지면 전체 비율 선택 가능. 설정 복원·적용 경로에서도 활성 상태는 4:3 강제.
+- 동영상: 기존 Wide 1x 선택 정책 유지, 실제 지원 후보를 해상도 픽셀 수 우선·FPS 차순 정렬해 처음 지원되는 조합 선택. 각 해상도에서 최대/최소 및 UI 공통 FPS 후보를 검사하므로 120fps 불가 시 같은 해상도60fps를 먼저 확인. 기존 하드웨어 지원 제한은 유지. 사진: 켜는 순간 현재 지원 사진 해상도 중 최대 선택.
+- 검증: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008160-000E195A1140000A -derivedDataPath build/dd-device -skipPackagePluginValidation -parallel-testing-enabled NO -resultBundlePath build/validation/HZ43LOCK01/revised.xcresult`에 CameraFeatureModelsTests/testHZ43LOCK01HorizonLockForcesFourByThreeWithoutResettingManualFormat 및 기존 HDR 호환 테스트2개 선택, `COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'`. 18 Pro Max 3 PASS / 0 FAIL / 0 SKIP.
+- 최종 FPS 후보 보완 후 동일 앱타깃·목적지·DerivedData·플래그의 `xcodebuild build` 실행, build-final.log BUILD SUCCEEDED. 최초 focused.xcresult는 대체된 자동해제 정책 테스트로 최종 동작 증거에서 제외.
+- 산출물: build/validation/HZ43LOCK01/ (revised.xcresult, summary.json, build-final.log, install.log). UI 실기기 선택값/실제 최대 포맷 readback은 아직 미검증으로 temp.md 유지. 기존 수평고정 검은 영상 해결로 보고하지 않음.

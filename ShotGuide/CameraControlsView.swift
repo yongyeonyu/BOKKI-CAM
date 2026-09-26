@@ -1459,7 +1459,7 @@ struct CameraControlsView: View {
 
             Divider().overlay(.white.opacity(0.15))
             popoverSectionHeader("Aspect Ratio")
-            ForEach(CameraAspectRatio.allCases) { ratio in
+            ForEach(settings.horizonLockMode.isEnabled ? [.fourByThree] : CameraAspectRatio.allCases) { ratio in
                 popoverRow(title: ratio.rawValue, selected: settings.aspectRatio == ratio) {
                     settings.aspectRatio = ratio
                     notifySettingsChanged()

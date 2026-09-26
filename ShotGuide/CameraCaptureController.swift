@@ -2692,6 +2692,13 @@ final class CameraCaptureController: ObservableObject {
         let requestedSettings = updated
         updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
         let didAutoDisableHorizonLockHDR = requestedSettings.hdrEnabled && !updated.hdrEnabled
+        if updated.mode.isPhotoMode, updated.horizonLockMode.isEnabled,
+           !settings.horizonLockMode.isEnabled,
+           let largest = capability.supportedPhotoResolutions.max(by: {
+               Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+           }) {
+            updated.photoResolution = largest
+        }
         invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
@@ -2720,22 +2727,30 @@ final class CameraCaptureController: ObservableObject {
                     candidate.zoomFactor = 1
                     let wideID: String = wide.id
                     let wideFormats: [CameraFormat] = self.capability.formats.filter { $0.deviceID == wideID }
-                    var byArea: [(resolution: CaptureVideoResolution, area: Int64)] = []
-                    for format in wideFormats {
+                    var byArea: [(resolution: CaptureVideoResolution, area: Int64, fps: Double)] = []
+                    for format in wideFormats where format.supportsStandardVideoColor(hdrEnabled: candidate.hdrEnabled) {
                         let resolution = CaptureVideoResolution(width: format.width, height: format.height)
                         let area: Int64 = Int64(format.width) * Int64(format.height)
-                        byArea.append((resolution, area))
+                        let rates = [format.maximumFrameRate, format.minimumFrameRate, 240, 120, 60, 30, 25, 24]
+                        for rate in rates where rate.isFinite && rate > 0
+                            && rate >= format.minimumFrameRate - 0.01
+                            && rate <= format.maximumFrameRate + 0.01 {
+                            byArea.append((resolution, area, rate))
+                        }
                     }
-                    byArea.sort { $0.area > $1.area }
+                    byArea.sort { $0.area == $1.area ? $0.fps > $1.fps : $0.area > $1.area }
                     var seen = Set<String>()
-                    for entry in byArea where seen.insert(entry.resolution.rawValue).inserted {
+                    for entry in byArea where seen.insert("\(entry.resolution.rawValue)@\(entry.fps)").inserted {
                         var probe = candidate
                         probe.videoResolution = entry.resolution
+                        probe.frameRate = entry.fps
                         if await self.captureService.horizonLockSupport(for: probe).isSupported {
                             candidate = probe
                             CameraDiagnostics.shared.record("horizon_lock_max_resolution_selected", fields: [
                                 "lens": "wide",
-                                "resolution": entry.resolution.rawValue
+                                "resolution": entry.resolution.rawValue,
+                                "frame_rate": String(entry.fps),
+                                "aspect_ratio": candidate.aspectRatio.rawValue
                             ])
                             break
                         }
@@ -2840,12 +2855,15 @@ final class CameraCaptureController: ObservableObject {
     nonisolated static func settingsByEnforcingHorizonLockHDRCompatibility(
         _ settings: ShotGuideCaptureSettings
     ) -> ShotGuideCaptureSettings {
-        let resolution = HorizonLockHDRPolicy.resolve(
-            mode: settings.mode,
-            horizonLockEnabled: settings.horizonLockMode.isEnabled,
-            hdrEnabled: settings.hdrEnabled
-        )
         var resolved = settings
+        if resolved.horizonLockMode.isEnabled {
+            resolved.aspectRatio = .fourByThree
+        }
+        let resolution = HorizonLockHDRPolicy.resolve(
+            mode: resolved.mode,
+            horizonLockEnabled: resolved.horizonLockMode.isEnabled,
+            hdrEnabled: resolved.hdrEnabled
+        )
         resolved.hdrEnabled = resolution.hdrEnabled
         return resolved
     }

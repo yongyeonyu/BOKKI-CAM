@@ -43,6 +43,25 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testHZ43LOCK01HorizonLockForcesFourByThreeWithoutResettingManualFormat() {
+        for mode in [CameraMode.photo, .video] {
+            for ratio in CameraAspectRatio.allCases {
+                var requested = ShotGuideCaptureSettings.default
+                requested.mode = mode
+                requested.aspectRatio = ratio
+                requested.horizonLockMode = .lock360
+                requested.videoResolution = .hd1080
+                requested.frameRate = 60
+                let resolved = CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(requested)
+                XCTAssertEqual(resolved.aspectRatio, .fourByThree)
+                XCTAssertEqual(resolved.horizonLockMode, .lock360)
+                XCTAssertEqual(resolved.videoResolution, .hd1080)
+                XCTAssertEqual(resolved.frameRate, 60)
+                requested.horizonLockMode = .off
+                XCTAssertEqual(CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(requested).aspectRatio, ratio)
+            }
+        }
+    }
     @MainActor
     func testIP11OPT001EvictedSessionSurvivesRetirementDrain() async throws {
         guard #available(iOS 26.7, *) else { throw XCTSkip("26.7+ deallocation assertion workaround") }
