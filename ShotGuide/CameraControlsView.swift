@@ -1781,8 +1781,11 @@ struct CameraControlsView: View {
                         < (CameraUIControlMetrics.photoShutterOuterDiameter + CameraUIControlMetrics.modeItemWidth) / 2
                     let flipButtonWidth: CGFloat = 52
                     let flipButtonCenter = proxy.size.width - 22 - flipButtonWidth / 2
+                    let adjacentCenter = proxy.size.width / 2 + CameraUIControlMetrics.modeItemStride
+                    let availableTextWidth = max(0, 2 * (flipButtonCenter - adjacentCenter - flipButtonWidth / 2 - 2))
+                    let textScale = min(1, max(0.7, availableTextWidth / CameraUIControlMetrics.modeTextWidth))
                     let isBehindFlip = abs(itemCenter - flipButtonCenter)
-                        < (CameraUIControlMetrics.modeItemWidth + flipButtonWidth) / 2
+                        < (CameraUIControlMetrics.modeTextWidth * textScale + flipButtonWidth) / 2
                     let isFullyVisible = modePickerItemIsFullyVisible(
                         itemCenter,
                         viewportWidth: proxy.size.width
@@ -1794,6 +1797,7 @@ struct CameraControlsView: View {
                             candidate,
                             selectionProgress: selectionProgress
                         )
+                        .scaleEffect(x: textScale, y: 1)
                         .opacity(isBehindShutter || isBehindFlip ? 0 : 1)
                     }
                     .buttonStyle(.plain)

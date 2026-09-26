@@ -918,3 +918,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 18 Pro Max(00008160-000E195A1140000A) crop-before.xcresult/crop-fixed18.xcresult는 SBMainWorkspace Locked로 앱 실행 전 실패, 통과 아님. 잠금 해제·가로 고정 요청 답변 대기. 같은 목적지·scheme·DerivedData·플래그의 `xcodebuild build`는 build-final.log에 기록.
 - 실제 촬영 재현용 기존 opt-in 계측에 -ShotGuideUITestPerformanceHorizonOnly 추가: 초기 native preview 이후 수평고정10초 영상1건 저장·PhotoKit 원본 export/전체 luma 디코드. 단순 VideoOnly는 일반영상이므로 대체하지 않음. 물리 가로/세로는 실제 자세·로그로 확인해야 하며 이 옵션만으로 보장하지 않음.
 - 산출물: build/validation/HZBLACK001/ (baseline, crop-before11, crop-fixed11, crop-fixed18 xcresult·로그·summary, baseline-failures.json, build-final.log, install18.log). 실제 카메라롤 새 저장본 가로/세로 판독은 미검증으로 temp.md 유지; synthetic 회귀를 실기기 카메라 촬영 통과로 계산하지 않음.
+
+## IP11TXT001 — 11 Pro 오른쪽 모드명 복원 (2026-09-26)
+- 원인:375pt 화면에서 오른쪽 모드와 flip 버튼 중심 간격51.5pt인데 기존76pt 터치영역 기준64pt 미만이면 모드 텍스트 전체 opacity=0 처리.
+- 수정: 모드 텍스트 실제56pt 폭 기준으로 충돌 판정, 좁은375pt 화면은47pt로 가로폭 조정하여 flip 버튼과2pt 간격 확보. 셔터·flip 위치/크기, 모드순서·88pt 스와이프 간격 유지. 390pt 이상 텍스트56pt 유지.
+- 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'`. build.log BUILD SUCCEEDED.
+- 설치: `xcrun devicectl device install app --device 00008030-001628201AD2802E build/dd-device/Build/Products/Debug-iphoneos/ShotGuide.app --timeout 60`. install.log 참조.
+- 산출물: build/validation/IP11TXT001/{build.log,install.log,layout-readback.json}. 375/390/402/414/440pt 충돌 계산 확인. 실기기 스크린샷/표시 직접 확인은 아직 미검증으로 temp.md 유지; 빌드·설치만으로 UI 통과 선언하지 않음.
