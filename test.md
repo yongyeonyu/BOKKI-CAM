@@ -925,3 +925,10 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'`. build.log BUILD SUCCEEDED.
 - 설치: `xcrun devicectl device install app --device 00008030-001628201AD2802E build/dd-device/Build/Products/Debug-iphoneos/ShotGuide.app --timeout 60`. install.log 참조.
 - 산출물: build/validation/IP11TXT001/{build.log,install.log,layout-readback.json}. 375/390/402/414/440pt 충돌 계산 확인. 실기기 스크린샷/표시 직접 확인은 아직 미검증으로 temp.md 유지; 빌드·설치만으로 UI 통과 선언하지 않음.
+
+## HZLENS0001 — 0.5× 누락 재수정 및 11 Pro UI 확인 (2026-09-26)
+- 사용자 스크린샷1/2/4/8만 노출. 기존 physical lens 보강이 수평고정ON에서만 적용되어 OFF 상태의 실물Wide에서는 초광각이 다시 누락. 일반 사진·동영상에 동일 보강/실물렌즈 선택 적용.
+- 렌즈ID와 zoomFactor를 로컬 설정에 함께 기록한 뒤 Binding에 한 번만 적용해 중간설정 재구성 방지. FOV 추정0.507과 표시0.5 등의 중복은 표시정밀도0.1단위로 합침; 실물렌즈 검색도 같은 기준 사용. 녹화 중 물리 렌즈 전환 차단 유지.
+- 최초 UI 실행은0.5 버튼 노출/탭·UltraWide 센서 로그까지 확인했으나 중복 identifier/선택 검증 실패(ui, ui-readback, ui-fixed). 중간 스크린샷에서 .5x2개·2두개 확인 후 정규화 수정. 실패를 통과로 처리하지 않음.
+- 최종 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuideUITests -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testHZLENS0001UltraWideRemainsAvailableWithHorizonOff COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'`. ui-final.xcresult PASS(실제11 Pro; testplan 이름 Simulator Smoke이지만 기기UDID는실기기). 0.5 존재·탭 가능·선택·버튼1개 단언, 캡처에서 .5x 노란색/넓어진 실제 장면 확인. 수평고정OFF 조건이며 ON 녹화 검증을 대신하지 않음.
+- 같은 기기·DerivedData·플래그의 `xcodebuild build -scheme ShotGuide` 최종 빌드 및 devicectl 설치. 산출물 build/validation/HZLENS0001/: ui-final.xcresult, final-summary.json, build-final.log, install-final.log; final-attachments/FF37CC06-81E6-493A-BE69-E1C668763C8C.png 및 CF310177-DC57-4D78-AEC4-39E56D713740.txt.

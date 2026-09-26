@@ -1300,9 +1300,10 @@ struct CameraControlsView: View {
     private var lensStripPresets: [CameraZoomPreset] {
         let existing = capability.zoomPresets.isEmpty
             ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
-        guard settings.horizonLockMode.isEnabled else { return existing }
+        guard mode == .video || mode.isPhotoMode else { return existing }
         let physical = availableLenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
-        return Set(existing.map(\.factor) + physical.map(\.nativeZoomFactor))
+        return Set((existing.map(\.factor) + physical.map(\.nativeZoomFactor))
+            .map { ($0 * 10).rounded() / 10 })
             .sorted().map(CameraZoomPreset.init(factor:))
     }
 
@@ -1311,14 +1312,16 @@ struct CameraControlsView: View {
             HStack(spacing: 8) {
                 ForEach(lensStripPresets) { preset in
                     Button {
-                        if settings.horizonLockMode.isEnabled,
+                        var updated = settings
+                        if mode == .video || mode.isPhotoMode,
                            let lens = availableLenses.first(where: {
                                !$0.isVirtualDevice && $0.position == settings.position
-                                   && abs($0.nativeZoomFactor - preset.factor) < 0.01
+                                   && ($0.nativeZoomFactor * 10).rounded() / 10 == preset.factor
                            }) {
-                            settings.lensID = lens.id
+                            updated.lensID = lens.id
                         }
-                        settings.zoomFactor = preset.factor
+                        updated.zoomFactor = preset.factor
+                        settings = updated
                         notifySettingsChanged()
                     } label: {
                         Text(zoomPresetTitle(preset.factor, selected: isSelectedZoom(preset.factor)))
@@ -1330,11 +1333,11 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier(
                         "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
                     )
-                    .disabled(isRecording && settings.horizonLockMode.isEnabled
+                    .disabled(isRecording && (mode == .video || mode.isPhotoMode)
                         && availableLenses.contains {
                             !$0.isVirtualDevice && $0.position == settings.position
                                 && $0.id != settings.lensID
-                                && abs($0.nativeZoomFactor - preset.factor) < 0.01
+                                && ($0.nativeZoomFactor * 10).rounded() / 10 == preset.factor
                         })
                     .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }
