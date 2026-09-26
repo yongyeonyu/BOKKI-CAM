@@ -2714,18 +2714,22 @@ final class CameraCaptureController: ObservableObject {
                 var candidate = updated
                 // HZFMT926D: turning Horizon Lock on forces the 1x Wide lens and
                 // the highest resolution that Horizon Lock actually supports on
-                // it. Only on the OFF->ON transition, so a later manual pick is
+                // it. Also resolve a supported format when switching physical lenses.
+                // Otherwise a later manual format pick is
                 // respected. The picker is filtered to horizon-supported
                 // resolutions separately (horizonSupportedVideoResolutions).
-                if !wasHorizonActive,
-                   let wide = self.capability.lenses.first(where: {
-                       $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
-                           && abs($0.nativeZoomFactor - 1) < 0.01
-                   }) {
-                    candidate.position = .back
-                    candidate.lensID = wide.id
-                    candidate.zoomFactor = 1
-                    let wideID: String = wide.id
+                let formatLens: CameraLens? = !wasHorizonActive
+                    ? self.capability.lenses.first(where: {
+                        $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                            && abs($0.nativeZoomFactor - 1) < 0.01
+                    })
+                    : (previous.lensID != candidate.lensID
+                        ? self.capability.lenses.first(where: { $0.id == candidate.lensID }) : nil)
+                if let formatLens {
+                    candidate.position = formatLens.position
+                    candidate.lensID = formatLens.id
+                    candidate.zoomFactor = formatLens.nativeZoomFactor
+                    let wideID: String = formatLens.id
                     let wideFormats: [CameraFormat] = self.capability.formats.filter { $0.deviceID == wideID }
                     var byArea: [(resolution: CaptureVideoResolution, area: Int64, fps: Double)] = []
                     for format in wideFormats where format.supportsStandardVideoColor(hdrEnabled: candidate.hdrEnabled) {
@@ -2747,7 +2751,7 @@ final class CameraCaptureController: ObservableObject {
                         if await self.captureService.horizonLockSupport(for: probe).isSupported {
                             candidate = probe
                             CameraDiagnostics.shared.record("horizon_lock_max_resolution_selected", fields: [
-                                "lens": "wide",
+                                "lens": formatLens.id,
                                 "resolution": entry.resolution.rawValue,
                                 "frame_rate": String(entry.fps),
                                 "aspect_ratio": candidate.aspectRatio.rawValue

@@ -181,10 +181,11 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
                     gravity: rawGravity,
                     rotationRate: rotationRate
                 ) else { return nil }
+                let becameReady = self.motionReadiness != .ready
                 self.motionReadiness = .ready
                 return (
                     self.handler,
-                    self.readinessHandler,
+                    becameReady ? self.readinessHandler : nil,
                     HorizonLockMotionSample(
                         hostTimestamp: motion.timestamp,
                         rollRadians: estimate.rollRadians,

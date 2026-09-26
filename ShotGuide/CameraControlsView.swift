@@ -1297,11 +1297,27 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.portraitLighting")
     }
 
+    private var lensStripPresets: [CameraZoomPreset] {
+        let existing = capability.zoomPresets.isEmpty
+            ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
+        guard settings.horizonLockMode.isEnabled else { return existing }
+        let physical = availableLenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
+        return Set(existing.map(\.factor) + physical.map(\.nativeZoomFactor))
+            .sorted().map(CameraZoomPreset.init(factor:))
+    }
+
     private var lensStrip: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                ForEach(capability.zoomPresets.isEmpty ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets) { preset in
+                ForEach(lensStripPresets) { preset in
                     Button {
+                        if settings.horizonLockMode.isEnabled,
+                           let lens = availableLenses.first(where: {
+                               !$0.isVirtualDevice && $0.position == settings.position
+                                   && abs($0.nativeZoomFactor - preset.factor) < 0.01
+                           }) {
+                            settings.lensID = lens.id
+                        }
                         settings.zoomFactor = preset.factor
                         notifySettingsChanged()
                     } label: {
@@ -1314,6 +1330,12 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier(
                         "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
                     )
+                    .disabled(isRecording && settings.horizonLockMode.isEnabled
+                        && availableLenses.contains {
+                            !$0.isVirtualDevice && $0.position == settings.position
+                                && $0.id != settings.lensID
+                                && abs($0.nativeZoomFactor - preset.factor) < 0.01
+                        })
                     .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }
             }

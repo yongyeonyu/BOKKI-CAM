@@ -408,7 +408,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // Keep history in device coordinates. Mapping on insertion mixes two
         // coordinate frames when the preview changes portrait/landscape.
         guard accepted else { return }
-        if CameraDiagnostics.shared.shouldSample("horizon_motion", interval: 0.1) {
+        if CameraDiagnostics.shared.shouldSample("horizon_motion", interval: 1.0) {
             CameraDiagnostics.shared.record("horizon_lock_motion_trace", fields: [
                 "motion_host_seconds": String(sample.hostTimestamp),
                 "roll_radians": String(sample.rollRadians),
@@ -418,7 +418,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "acceleration_g_xyz": sample.userAcceleration.map { String(describing: $0) } ?? "unavailable",
                 "sensor_cardinal_degrees": sample.sensorCardinalDegrees.map { String($0) } ?? "unresolved",
                 "axes": "device coordinates; absolute compass heading unavailable",
-                "sample_interval_seconds": "0.1"
+                "sample_interval_seconds": "1.0"
             ])
         }
 
@@ -526,10 +526,6 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                     <= Self.maximumMotionSampleSilenceSeconds
             } ?? false
         }
-        let interpolated = timeline.rollRadians(
-            at: frameHostTimestamp,
-            maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
-        )
         // The newest sample keeps preview correction responsive, but it must
         // not make a stopped Core Motion stream look live forever. Callback
         // delivery uptime is independent of the camera PTS/Core Motion clock
@@ -538,7 +534,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         if latestSampleIsFresh {
             measuredRoll = latest?.roll
         } else if latest == nil {
-            measuredRoll = interpolated
+            measuredRoll = timeline.rollRadians(
+                at: frameHostTimestamp,
+                maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds
+            )
         } else {
             measuredRoll = nil
         }
