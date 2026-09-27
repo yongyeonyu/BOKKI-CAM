@@ -886,8 +886,8 @@ actor MultiCamCaptureService {
             rollEnabled: true
         )
         do {
-            try front.start()
-            try back.start()
+            // lock360 latches its reference at start. Seed both sensor bases
+            // first; a later setOrientation intentionally cannot rebase it.
             let frontRotation = resolvedHorizonCaptureRotationDegrees(for: .front)
             let backRotation = resolvedHorizonCaptureRotationDegrees(for: .back)
             front.setOrientation(
@@ -900,6 +900,8 @@ actor MultiCamCaptureService {
                 mirrored: horizonMirroredBySide[.back] ?? false,
                 effectiveHostTimestamp: timestamp
             )
+            try front.start()
+            try back.start()
             horizonProcessors = [.front: front, .back: back]
             installHorizonPreviewDelegatesIfNeeded()
         } catch {

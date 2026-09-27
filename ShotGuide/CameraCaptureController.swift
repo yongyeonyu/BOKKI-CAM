@@ -990,6 +990,7 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
+    @Published private(set) var multiPhotoPreparedResolutions: [MultiCameraRole: CGSize] = [:]
     @Published private(set) var multiPhotoAppliedResolutions: [MultiCameraRole: CGSize] = [:]
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoCompositionPreviewImage: UIImage? = nil
@@ -11849,6 +11850,19 @@ final class CameraCaptureController: ObservableObject {
             ])
         }
         if updated != multiPhotoResolutions { multiPhotoResolutions = updated }
+        refreshMultiPhotoPreparedResolutions()
+    }
+
+    private func refreshMultiPhotoPreparedResolutions() {
+        multiPhotoPreparedResolutions = Dictionary(uniqueKeysWithValues: multiPhotoRoles.compactMap { role in
+            let requested = multiPhotoResolution(for: role)
+            guard let size = multiPhotoCaptureService.plannedPhotoDimensions(
+                for: role,
+                requested: MultiPhotoDimensions(width: requested.width, height: requested.height),
+                maximumPixelCount: requested.pixelCount
+            ) else { return nil }
+            return (role, CGSize(width: size.width, height: size.height))
+        })
     }
 
     private func isCurrentOrientationApplication(
@@ -11908,6 +11922,7 @@ final class CameraCaptureController: ObservableObject {
               recordingStartTask == nil, recordingFinalizeTask == nil else { return }
         var updated = settings
         updated.videoCaptureFraming = value
+        if value == .landscape { updated.aspectRatio = .fourByThree }
         applySettings(updated)
     }
 
@@ -12093,6 +12108,10 @@ final class CameraCaptureController: ObservableObject {
         let automaticAngle = settings.mode == .video || settings.mode == .cinematic || fixedPhotoCanvas
             ? CameraCaptureService.portraitCanvasVideoPreviewAngle
             : Double(videoRotationAngle)
+        if settings.usesUprightHorizonVideoRaster
+            || (settings.mode == .video && settings.videoCaptureFraming == .landscape) {
+            return CGFloat(automaticAngle)
+        }
         return CGFloat(sensorRotation(for: role).videoRotationAngle ?? automaticAngle)
     }
 
@@ -12130,6 +12149,10 @@ final class CameraCaptureController: ObservableObject {
         }
     }
 
+    var multiPhotoPreviewCaptureResolutions: [MultiCameraRole: CGSize] {
+        multiPhotoPreparedResolutions.merging(multiPhotoAppliedResolutions) { _, applied in applied }
+    }
+
     func multiPhotoResolution(for role: MultiCameraRole) -> CapturePhotoResolution {
         multiPhotoResolutions[role] ?? settings.photoResolution
     }
@@ -12150,6 +12173,8 @@ final class CameraCaptureController: ObservableObject {
         var updated = multiPhotoResolutions
         updated[role] = resolution
         multiPhotoResolutions = updated
+        multiPhotoAppliedResolutions[role] = nil
+        refreshMultiPhotoPreparedResolutions()
         CameraDiagnostics.shared.record("multi_photo_resolution_selected", fields: [
             "role": role.rawValue, "resolution": resolution.rawValue
         ])

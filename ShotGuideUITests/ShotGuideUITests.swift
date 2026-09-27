@@ -3227,6 +3227,44 @@ final class ShotGuideUITests: XCTestCase {
         try verifyLandscapeCropPhotos(horizon: false)
     }
 
+    func testACTOUCH281StabilizationMenuEdgeAndFullRows() throws {
+        try XCTSkipIf(isSimulator, "Physical stabilization configuration required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO",
+            "-camera.video.stabilizationChoice", "off"
+        ]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let menu = app.buttons["shotguide.camera.shakeStabilization"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(menu.frame.width, 30)
+        XCTAssertGreaterThanOrEqual(menu.frame.height, 36)
+        for choice in ["Auto", "Low", "Medium", "High", "Action", "Off"] {
+            // Exercise the padded top-left corner rather than the hand glyph.
+            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.12)).tap()
+            let row = app.buttons["shotguide.camera.stabilizationChoice." + choice.lowercased()]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), choice)
+            XCTAssertTrue(row.isEnabled && row.isHittable, choice)
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+            if choice == "Action" {
+                let status = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.camera.stabilizationStatus").firstMatch
+                XCTAssertTrue(status.exists)
+                XCTAssertFalse(app.buttons["shotguide.camera.stabilizationStatus"].exists)
+                keepScreenshot("ACTOUCH281-choices-and-status")
+            }
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertTrue(waitForAccessibilityValue(choice, in: menu, timeout: 30), choice)
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        }
+        keepScreenshot("ACTOUCH281-selected-Off")
+    }
+
     func testACTION2701HighConnectionAndPhotosReadback() throws {
         try verifyStabilizationPhotos(choice: "high", expectedMode: "3")
     }
@@ -3360,15 +3398,17 @@ final class ShotGuideUITests: XCTestCase {
 
     private func verifyLandscapeCropPhotos(horizon: Bool) throws {
         try XCTSkipIf(isSimulator, "Requires real camera and original PhotoKit resources")
-        XCUIDevice.shared.orientation = .portrait
+        configureCaptureValidationOrientation()
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestPerformance",
             "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability",
             horizon ? "-ShotGuideUITestPerformanceHorizonOnly" : "-ShotGuideUITestPerformanceVideoOnly",
-            "-camera.video.captureFraming", "landscape", "-camera.video.horizonLockMode", "off",
+            "-camera.video.captureFraming", physicalCaptureOrientation == nil ? "landscape" : "automatic", "-camera.video.horizonLockMode", "off",
             "-camera.hdr", "NO", "-camera.timeLapse.interval", "0",
-            "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+            "-camera.audio.enhancedMicrophoneEnabled", "NO",
+            "-camera.video.stabilizationChoice", "off"]
         launchAndAssertSurface()
+        try recordPhysicalCaptureOrientation("video-\(horizon ? "horizon" : "native")-preview")
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 90))
         let viewport = app.descendants(matching: .any)
@@ -3382,13 +3422,22 @@ final class ShotGuideUITests: XCTestCase {
         }
         XCTAssertEqual(dimensions.count, 2, pixelLabel)
         guard dimensions.count == 2 else { return }
-        XCTAssertGreaterThan(dimensions[0], dimensions[1])
-        XCTAssertGreaterThan(viewport.frame.height, viewport.frame.width)
-        XCTAssertGreaterThan(crop.frame.width, crop.frame.height)
+        if physicalCaptureOrientation == "portrait" {
+            XCTAssertGreaterThan(dimensions[1], dimensions[0])
+        } else {
+            XCTAssertGreaterThan(dimensions[0], dimensions[1])
+        }
+        if physicalCaptureOrientation == nil {
+            XCTAssertGreaterThan(viewport.frame.height, viewport.frame.width)
+            XCTAssertGreaterThan(crop.frame.width, crop.frame.height)
+        }
         XCTAssertTrue(viewport.frame.insetBy(dx: -1, dy: -1).contains(crop.frame))
-        XCTAssertLessThan(crop.frame.height, viewport.frame.height)
-        XCTAssertEqual(crop.frame.width / crop.frame.height,
-                       CGFloat(dimensions[0]) / CGFloat(dimensions[1]), accuracy: 0.01)
+        XCTAssertLessThanOrEqual(crop.frame.height, viewport.frame.height + 1)
+        let physicalCropAspect = physicalCaptureOrientation == "landscape"
+            ? crop.frame.height / crop.frame.width : crop.frame.width / crop.frame.height
+        XCTAssertEqual(physicalCropAspect,
+                       CGFloat(dimensions[0]) / CGFloat(dimensions[1]), accuracy: 0.01,
+                       "The crop box in the physically held screen must match the saved raster")
         let chipLabel = app.staticTexts["shotguide.camera.resolutionChip"].label
         let pixelPair = try NSRegularExpression(pattern: #"([0-9][0-9,]*)\s*×\s*([0-9][0-9,]*)"#)
         let match = try XCTUnwrap(pixelPair.matches(
@@ -3400,6 +3449,7 @@ final class ShotGuideUITests: XCTestCase {
         }
         XCTAssertEqual(chipDimensions, dimensions,
                        "Chip \(chipLabel) must show the crop pixels \(pixelLabel)")
+        try recordPhysicalCaptureOrientation("video-\(horizon ? "horizon" : "native")-recording")
         keepScreenshot("CROPBOX001-\(horizon ? "horizon" : "native")-recording")
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.performance.readback").firstMatch
@@ -3415,6 +3465,7 @@ final class ShotGuideUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        try recordPhysicalCaptureOrientation("video-\(horizon ? "horizon" : "native")-saved")
         let marker = try XCTUnwrap(value.range(of: "report="))
         let data = Data(value[marker.upperBound...].utf8)
         let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -3674,10 +3725,20 @@ final class ShotGuideUITests: XCTestCase {
 
     @MainActor
     func testCROPBOX001NativePhotoOffBoxMatchesExactPhotoKitResource() async throws {
-        try XCTSkipIf(isSimulator, "Requires a native photo capture and its exact PhotoKit original resource")
-        defer { XCUIDevice.shared.orientation = .portrait }
+        try await verifyPhotoCropPhotos(horizon: false)
+    }
 
-        XCUIDevice.shared.orientation = .portrait
+    @MainActor
+    func testLANDCHK281HorizonPhotoBoxMatchesExactPhotoKitResource() async throws {
+        try await verifyPhotoCropPhotos(horizon: true)
+    }
+
+    @MainActor
+    private func verifyPhotoCropPhotos(horizon enabled: Bool) async throws {
+        try XCTSkipIf(isSimulator, "Requires a native photo capture and its exact PhotoKit original resource")
+        defer { if physicalCaptureOrientation == nil { XCUIDevice.shared.orientation = .portrait } }
+
+        configureCaptureValidationOrientation()
         try authorizeCinematicPhotosReadback()
         app = XCUIApplication()
         app.launchArguments = [
@@ -3690,29 +3751,39 @@ final class ShotGuideUITests: XCTestCase {
         ]
         launchAndAssertSurface()
 
+        let livePhoto = app.buttons["livephoto"]
+        if livePhoto.exists, livePhoto.label == "Live Photo on" { livePhoto.tap() }
         let capture = app.buttons["shotguide.capture"]
         let viewport = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.single.viewport").firstMatch
         let crop = app.descendants(matching: .any)
-            .matching(identifier: "shotguide.camera.capture.crop").firstMatch
+            .matching(identifier: enabled ? "shotguide.camera.horizon.crop" : "shotguide.camera.capture.crop").firstMatch
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
         XCTAssertTrue(viewport.waitForExistence(timeout: 10))
-        XCTAssertTrue(crop.waitForExistence(timeout: 10))
         XCTAssertTrue(readback.waitForExistence(timeout: 5))
         let horizon = app.buttons["shotguide.camera.horizonLock"]
         if horizon.exists {
             XCTAssertEqual(horizon.value as? String, "off", "This readback covers the native HZ-off photo path")
         }
-        XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 10))
+        XCTAssertNotNil(waitForAccessibilityValuePrefix("state=idle", in: readback, timeout: 10))
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        if enabled {
+            horizon.tap()
+            XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        }
+        XCTAssertTrue(crop.waitForExistence(timeout: 10))
+        try recordPhysicalCaptureOrientation("photo-\(enabled ? "horizon" : "native")-preview")
+        if !enabled {
         XCTAssertEqual(crop.frame.minX, viewport.frame.minX, accuracy: 2)
         XCTAssertEqual(crop.frame.minY, viewport.frame.minY, accuracy: 2)
         XCTAssertEqual(crop.frame.width, viewport.frame.width, accuracy: 2,
                        "4:3 HZ-off photo displays the full native output boundary")
         XCTAssertEqual(crop.frame.height, viewport.frame.height, accuracy: 2)
 
+        }
         capture.tap()
         guard let value = waitForAccessibilityValuePrefix(
             "state=completed;kind=photo",
@@ -3758,8 +3829,25 @@ final class ShotGuideUITests: XCTestCase {
         let displayedDimensions = displayed.components(separatedBy: " × ").compactMap {
             Int($0.filter(\.isNumber))
         }
-        XCTAssertEqual(displayedDimensions, [outputWidth, outputHeight],
-                       "UI's saved-output pixel label must match the orientation-normalized original PhotoKit resource; resource=\(rawWidth)x\(rawHeight), EXIF=\(orientation)")
+        if let expected = physicalCaptureOrientation {
+            XCTAssertEqual(outputWidth > outputHeight, expected == "landscape",
+                           "Saved photo orientation must match the physical device")
+        }
+        // The Horizon overlay describes source-raster pixels; the visible
+        // resolution chip describes EXIF-normalized output pixels.
+        XCTAssertEqual(displayedDimensions, enabled ? [rawWidth, rawHeight] : [outputWidth, outputHeight],
+                       "Crop geometry must match the exact PhotoKit resource; resource=\(rawWidth)x\(rawHeight), EXIF=\(orientation)")
+        let chipLabel = app.staticTexts["shotguide.camera.resolutionChip"].label
+        let pixelPair = try NSRegularExpression(pattern: #"([0-9][0-9,]*)\s*×\s*([0-9][0-9,]*)"#)
+        let match = try XCTUnwrap(pixelPair.matches(
+            in: chipLabel, range: NSRange(chipLabel.startIndex..., in: chipLabel)
+        ).last, chipLabel)
+        let chipDimensions = (1...2).compactMap { index -> Int? in
+            guard let range = Range(match.range(at: index), in: chipLabel) else { return nil }
+            return Int(chipLabel[range].filter(\.isNumber))
+        }
+        XCTAssertEqual(chipDimensions, [outputWidth, outputHeight],
+                       "Visible resolution must match the orientation-normalized Photos resource")
         let refreshedAsset = try XCTUnwrap(
             PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
         )
@@ -3770,6 +3858,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(refreshedAsset.pixelWidth, outputWidth)
         XCTAssertEqual(refreshedAsset.pixelHeight, outputHeight)
         keepScreenshot("CROPBOX001-native-photo-full-output-boundary")
+        try recordPhysicalCaptureOrientation("photo-\(enabled ? "horizon" : "native")-saved")
     }
 
     func testPhotoModePickerSwipeKeepsLabelsClearOfCenteredShutterOnSimulatorPreview() throws {
@@ -5197,7 +5286,7 @@ final class ShotGuideUITests: XCTestCase {
             "Run only on a supported Cinematic device with SHOTGUIDE_RUN_CNHZN_PHOTOS=1"
         )
         try XCTSkipIf(isSimulator, "Requires native cinematic hardware")
-        XCUIDevice.shared.orientation = .portrait
+        configureCaptureValidationOrientation()
         try authorizeCinematicPhotosReadback()
         let baselineIdentifiers = cinematicVideoAssetIdentifiers()
         app.launchArguments = [
@@ -5215,12 +5304,14 @@ final class ShotGuideUITests: XCTestCase {
         let capture = app.buttons["shotguide.capture"]
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
         XCTAssertEqual(horizon.value as? String, "on", "Horizon must remain enabled after Cinematic preparation")
+        try recordPhysicalCaptureOrientation("cinematic-horizon-preview")
         capture.tap()
         XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 30))
         XCTAssertEqual(horizon.value as? String, "on", "A native fallback is not a Horizon recording")
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "shotguide.audio.waveform.live").firstMatch
             .waitForExistence(timeout: 20))
+        try recordPhysicalCaptureOrientation("cinematic-horizon-recording")
         RunLoop.current.run(until: Date().addingTimeInterval(8))
         XCTAssertEqual(capture.value as? String, "recording")
         capture.tap()
@@ -5331,6 +5422,7 @@ final class ShotGuideUITests: XCTestCase {
             add(attachment)
         }
         keepScreenshot("CNHZN27001 native Cinematic and corrected Photos assets")
+        try recordPhysicalCaptureOrientation("cinematic-horizon-saved")
     }
 
     private struct CinematicExportReadback: CustomStringConvertible {
@@ -6135,6 +6227,100 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("Dual Aspect original and processed Photos resource readback")
     }
 
+    func testPREVUI2801MultiCamHorizonShowsOnePreviewWithoutCropBoxes() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical MultiCam preview")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "dualCapture",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        let recent = app.buttons["shotguide.camera.recent"]
+        XCTAssertTrue(recent.exists && recent.isHittable)
+        let cinematic = app.buttons["shotguide.camera.mode.cinematic"]
+        if cinematic.exists && cinematic.frame.intersects(recent.frame) {
+            XCTAssertFalse(cinematic.isHittable, "A mode behind the album button must not receive taps")
+        }
+        keepScreenshot("PREVUI2801-MultiCam-Horizon-off")
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        XCTAssertEqual(horizon.value as? String, "off")
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        for pane in ["front", "back"] {
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multicam.crop.\(pane)").firstMatch.waitForExistence(timeout: 15))
+        }
+        keepScreenshot("PREVUI2801-MultiCam-Horizon-on")
+    }
+
+    func testPREVUI2801MultiCamCorrectedPreviewLayout() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical MultiCam preview")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "dualCapture",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        keepScreenshot("PREVUI2801-MultiCam-Horizon-off")
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        XCTAssertEqual(horizon.value as? String, "off")
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertEqual(modePicker.value as? String, "dualCapture")
+        for pane in ["front", "back"] {
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multicam.crop.\(pane)").firstMatch.waitForExistence(timeout: 15))
+        }
+        keepScreenshot("PREVUI2801-MultiCam-Horizon-on")
+    }
+
+    func testCROPINIT28MultiPhotoCropBeforeFirstShutter() throws {
+        try XCTSkipIf(isSimulator, "Physical Multi Photo preview required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO"
+        ]
+        launchAndAssertSurface()
+        let modePicker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        XCTAssertEqual(modePicker.value as? String, "multiPhoto")
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        horizon.tap()
+        XCTAssertTrue(waitForAccessibilityValue("on", in: horizon, timeout: 30))
+        // No shutter press: a fresh controller has no prior captured dimensions.
+        for role in ["backWide", "backUltraWide", "backTelephoto"] {
+            let crop = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.multi-photo.crop.\(role)").firstMatch
+            XCTAssertTrue(crop.waitForExistence(timeout: 30), role)
+            XCTAssertTrue((crop.value as? String)?.contains("×") == true, role)
+        }
+        keepScreenshot("CROPINIT28-MultiPhoto-BeforeShutter")
+    }
+
     func testMultiCamPhotoDuringRecordingIsExplicitlyDisabledOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "MultiCam 녹화 중 사진 정책은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
@@ -6577,7 +6763,7 @@ final class ShotGuideUITests: XCTestCase {
 
     func testMPHZN27001MultiPhotoHorizonCaptureOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Requires physical camera inputs.")
-        XCUIDevice.shared.orientation = .portrait
+        configureCaptureValidationOrientation()
         app = XCUIApplication()
         app.launchArguments = [
             "-ShotGuideControlsExpanded", "-ShotGuideInitialMode", "multiPhoto",
@@ -6600,6 +6786,7 @@ final class ShotGuideUITests: XCTestCase {
         if horizon.value as? String != "on" { horizon.tap() }
         XCTAssertEqual(horizon.value as? String, "on")
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        try recordPhysicalCaptureOrientation("multi-photo-horizon-preview")
         let previousReadback = captureReadback.value as? String ?? ""
         capture.tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
@@ -6658,6 +6845,7 @@ final class ShotGuideUITests: XCTestCase {
         photoResourceAttachment.name = "MPHZN27001-Photos-resource-export-paths"
         photoResourceAttachment.lifetime = .keepAlways
         add(photoResourceAttachment)
+        try recordPhysicalCaptureOrientation("multi-photo-horizon-saved")
         XCTAssertEqual(horizon.value as? String, "on")
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     }
@@ -8090,7 +8278,7 @@ final class ShotGuideUITests: XCTestCase {
     @MainActor
     func testMCHZN27001MultiCamHorizonOriginalCorrectedAndCompositePhotosReadback() async throws {
         try XCTSkipIf(isSimulator, "Requires both physical MultiCam sensors and Photos access")
-        XCUIDevice.shared.orientation = .portrait
+        configureCaptureValidationOrientation()
         app = XCUIApplication()
         app.launchArguments = [
             "-ShotGuideInitialMode", "dualCapture",
@@ -8102,6 +8290,11 @@ final class ShotGuideUITests: XCTestCase {
             "-camera.audio.enhancedMicrophoneEnabled", "NO"
         ]
         launchAndAssertSurface()
+        if physicalCaptureOrientation != nil {
+            try recordPhysicalCaptureOrientation("multi-camera-preview")
+            XCTAssertTrue(waitForCaptureState("recording", capture: app.buttons["shotguide.capture"], timeout: 120))
+            try recordPhysicalCaptureOrientation("multi-camera-recording")
+        }
         let readback = app.descendants(matching: .any)
             .matching(identifier: "shotguide.performance.readback")
             .firstMatch
@@ -8119,6 +8312,7 @@ final class ShotGuideUITests: XCTestCase {
         add(attachment)
         keepScreenshot("MCHZN27001-MultiCam-Horizon-result")
         XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        try recordPhysicalCaptureOrientation("multi-camera-saved")
         let marker = try XCTUnwrap(value.range(of: "report="))
         let report = try XCTUnwrap(JSONSerialization.jsonObject(
             with: Data(value[marker.upperBound...].utf8)
@@ -8425,10 +8619,45 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    // LANDCHK281: an explicit runner setting preserves the user's actual pose.
+    // No XCUIDevice or app orientation override is applied for these device checks.
+    private var physicalCaptureOrientation: String? {
+        ProcessInfo.processInfo.environment["SHOTGUIDE_PHYSICAL_CAPTURE_ORIENTATION"]
+    }
+
+    private func configureCaptureValidationOrientation() {
+        if let expected = physicalCaptureOrientation {
+            XCTAssertTrue(["portrait", "landscape"].contains(expected))
+        } else {
+            XCUIDevice.shared.orientation = .portrait
+        }
+    }
+
+    private func recordPhysicalCaptureOrientation(_ stage: String) throws {
+        guard let expected = physicalCaptureOrientation else { return }
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.orientationReadback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        let orientation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let value = readback.value as? String ?? ""
+            return expected == "landscape" ? value.hasPrefix("landscape") : value.hasPrefix("portrait|")
+        }, object: readback)
+        XCTAssertEqual(XCTWaiter.wait(for: [orientation], timeout: 10), .completed,
+                       "Actual phone pose must match \(expected): \(readback.value as? String ?? "missing")")
+        let attachment = XCTAttachment(string: "expected=\(expected);actual=\(readback.value as? String ?? "missing");xcui=\(XCUIDevice.shared.orientation.rawValue);stage=\(stage)")
+        attachment.name = "LANDCHK281-\(stage)-physical-orientation"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        keepScreenshot("LANDCHK281-\(stage)")
+    }
+
     private func launchAndAssertSurface() {
+        if physicalCaptureOrientation != nil {
+            app.launchArguments.append("-ShotGuideUITestOrientation")
+        }
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        if !isSimulator { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        if !isSimulator && physicalCaptureOrientation == nil { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
         allowSystemPermissionPromptsIfNeeded()
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
     }

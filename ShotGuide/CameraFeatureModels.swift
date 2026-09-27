@@ -1695,6 +1695,17 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var timeLapseIntervalSeconds: Double
     var videoCaptureFraming: VideoCaptureFraming = .automatic
     var horizonLockCaptureOrientation: CameraInterfaceOrientation? = nil
+
+    // The leveling processor delivers an upright portrait-canvas raster.
+    // A landscape lock selects a crop shape, not a second pixel rotation.
+    var usesUprightHorizonVideoRaster: Bool {
+        (mode == .video || mode == .cinematic) && horizonLockMode.isEnabled
+    }
+    var uprightHorizonVideoRotationDegrees: Double? { usesUprightHorizonVideoRaster ? 90 : nil }
+    var forcesLandscapeVideoOutput: Bool {
+        (mode == .video && videoCaptureFraming == .landscape)
+            || (usesUprightHorizonVideoRaster && horizonLockCaptureOrientation?.isLandscape == true)
+    }
     var dualFrontVideoResolution: CaptureVideoResolution
     var dualFrontFrameRate: Double
     var dualBackVideoResolution: CaptureVideoResolution

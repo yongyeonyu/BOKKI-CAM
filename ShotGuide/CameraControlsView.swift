@@ -302,6 +302,8 @@ struct CameraControlsView: View {
     @State private var modePickerLastPredictedEndTranslation: CGSize = .zero
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
+    @State private var isStabilizationPopoverPresented = false
+    @State private var isAperturePopoverPresented = false
     @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
     @State private var showLowPhotoResolutions = false
@@ -945,6 +947,114 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.grid")
     }
 
+    private var aperturePopoverButton: some View {
+        Button {
+            isAperturePopoverPresented.toggle()
+        } label: {
+            Image(systemName: "camera.aperture")
+                .rotationEffect(.degrees(contentRotationDegrees))
+                .frame(width: 32, height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -6)
+        .popover(isPresented: $isAperturePopoverPresented,
+                 attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMinimumHeight) {
+                adjustmentTile(
+                    title: cameraUIString("camera.control.aperture"),
+                    value: cinematicApertureTitle,
+                    symbol: "camera.aperture",
+                    action: {
+                        settings.simulatedAperture = cinematicDefaultAperture
+                        notifySettingsChanged()
+                    }
+                ) {
+                    Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
+                        .tint(.white)
+                        .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
+                }
+                .disabled(isRecording)
+            }
+            .frame(width: 280)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.94))
+            .presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel(cameraUIString("camera.control.aperture"))
+        .accessibilityValue(cinematicApertureTitle)
+        .accessibilityIdentifier("shotguide.camera.aperture")
+        .disabled(isRecording)
+    }
+
+    private var stabilizationPopoverButton: some View {
+        Button {
+            isStabilizationPopoverPresented.toggle()
+        } label: {
+            Image(systemName: settings.effectiveVideoStabilizationChoice == .off
+                ? "hand.raised" : "hand.raised.fill")
+                .foregroundStyle(settings.effectiveVideoStabilizationChoice == .off ? .white : .yellow)
+                .rotationEffect(.degrees(contentRotationDegrees))
+                .frame(width: 32, height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Use the surrounding icon spacing without moving the adjacent controls.
+        .padding(.horizontal, -6)
+        .popover(isPresented: $isStabilizationPopoverPresented,
+                 attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(VideoStabilizationChoice.allCases, id: \.self) { choice in
+                        Button {
+                            guard !isRecording,
+                                  choice != .action || !settings.horizonLockMode.isEnabled else { return }
+                            isStabilizationPopoverPresented = false
+                            settings.videoStabilizationChoice = choice
+                            notifySettingsChanged()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: settings.effectiveVideoStabilizationChoice == choice
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(settings.effectiveVideoStabilizationChoice == choice
+                                                     ? .yellow : .white.opacity(0.5))
+                                Text(stabilizationChoiceTitle(choice))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRecording || (choice == .action && settings.horizonLockMode.isEnabled))
+                        .opacity(choice == .action && settings.horizonLockMode.isEnabled ? 0.45 : 1)
+                        .accessibilityIdentifier("shotguide.camera.stabilizationChoice.\(choice.rawValue)")
+                    }
+                    Divider().overlay(.white.opacity(0.2)).padding(.vertical, 8)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Current status").font(.caption.weight(.semibold))
+                        Text("Selected · \(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))")
+                        Text("Applied · \(capability.activeVideoStabilizationModeRawValue.map(stabilizationModeTitle) ?? "Pending")")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("shotguide.camera.stabilizationStatus")
+                }
+                .padding(.top, 8)
+            }
+            .frame(width: 280)
+            .foregroundStyle(.white)
+            .background(Color.black.opacity(0.94))
+            .presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel("Video Stabilization")
+        .accessibilityValue(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))
+        .accessibilityIdentifier("shotguide.camera.shakeStabilization")
+    }
+
     /// Enhanced microphone is offered in the recording modes that route audio
     /// through the capture pipeline: standard video, cinematic, and the
     /// multi-cam modes (creator, dual capture).
@@ -953,12 +1063,8 @@ struct CameraControlsView: View {
     }
 
     private var topActionCapsule: some View {
-        // Unified top-bar icon order across every mode. Every icon is always
-        // rendered in the same position; icons that do not apply to the current
-        // mode are disabled and dimmed rather than hidden, so the layout never
-        // shifts between modes. The capsule is content-sized (no fixed width),
-        // which fixes the previous clipping that pushed the settings gear out of
-        // the frame in video mode (making the settings menu appear unreachable).
+        // Keep the same top-bar slots across modes. Cinematic uses the inactive
+        // Live Photo slot for aperture, so adding it does not crowd other controls.
         let livePhotoSupported = capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
         let timerSupported = mode.isPhotoMode
         // PHZLOCK91E: Horizon Lock is now offered in photo modes too. Video
@@ -980,17 +1086,21 @@ struct CameraControlsView: View {
             .disabled(!currentLightSupported)
             .opacity(currentLightSupported ? 1 : 0.3)
 
-            // 2. Live Photo
-            Button {
-                settings.livePhotoEnabled.toggle()
-                notifySettingsChanged()
-            } label: {
-                Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
-                    .rotationEffect(.degrees(contentRotationDegrees))
+            // 2. Cinematic aperture / Live Photo
+            if mode == .cinematic {
+                aperturePopoverButton
+            } else {
+                Button {
+                    settings.livePhotoEnabled.toggle()
+                    notifySettingsChanged()
+                } label: {
+                    Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
+                .disabled(!livePhotoSupported || isRecording)
+                .opacity(livePhotoSupported ? 1 : 0.3)
             }
-            .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
-            .disabled(!livePhotoSupported || isRecording)
-            .opacity(livePhotoSupported ? 1 : 0.3)
 
             // 3. Timer
             Menu {
@@ -1035,46 +1145,10 @@ struct CameraControlsView: View {
             .disabled(!horizonSupported || isRecording)
             .opacity(horizonSupported ? 1 : 0.3)
 
-            // 5. Video stabilization choices use the hand menu so the selected
-            // hardware mode and its applied readback stay explicit.
-            Menu {
-                ForEach(VideoStabilizationChoice.allCases, id: \.self) { choice in
-                    Button {
-                        guard choice != .action || !settings.horizonLockMode.isEnabled else { return }
-                        settings.videoStabilizationChoice = choice
-                        notifySettingsChanged()
-                    } label: {
-                        if settings.effectiveVideoStabilizationChoice == choice {
-                            Label(stabilizationChoiceTitle(choice), systemImage: "checkmark")
-                        } else {
-                            Text(stabilizationChoiceTitle(choice))
-                        }
-                    }
-                    .disabled(choice == .action && settings.horizonLockMode.isEnabled)
-                    .accessibilityIdentifier("shotguide.camera.stabilizationChoice.\(choice.rawValue)")
-                }
-                if let preferred = capability.preferredVideoStabilizationModeRawValue {
-                    Divider()
-                    Text("Preferred · \(stabilizationModeTitle(preferred))")
-                }
-                if let applied = capability.activeVideoStabilizationModeRawValue {
-                    Divider()
-                    Text("Applied · \(stabilizationModeTitle(applied))")
-                } else {
-                    Divider()
-                    Text("Applied · Pending")
-                }
-            } label: {
-                Image(systemName: settings.effectiveVideoStabilizationChoice == .off
-                    ? "hand.raised" : "hand.raised.fill")
-                    .foregroundStyle(settings.effectiveVideoStabilizationChoice == .off ? .white : .yellow)
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel("Video Stabilization")
-            .accessibilityValue(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))
-            .accessibilityIdentifier("shotguide.camera.shakeStabilization")
-            .disabled(!shakeSupported || isRecording)
-            .opacity(shakeSupported ? 1 : 0.3)
+            // 5. Stabilization has full-row choices and a separate status footer.
+            stabilizationPopoverButton
+                .disabled(!shakeSupported || isRecording)
+                .opacity(shakeSupported ? 1 : 0.3)
 
             // 6. Enhanced Microphone
             Button {
@@ -1713,21 +1787,6 @@ struct CameraControlsView: View {
 
     private var cinematicControls: some View {
         VStack(spacing: 10) {
-            adjustmentTile(
-                title: cameraUIString("camera.control.aperture"),
-                value: cinematicApertureTitle,
-                symbol: "camera.aperture",
-                action: {
-                    settings.simulatedAperture = cinematicDefaultAperture
-                    notifySettingsChanged()
-                }
-            ) {
-                Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
-                    .tint(.white)
-                    .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
-            }
-            .disabled(isRecording)
-
             Text(cinematicCapabilityReadbackTitle)
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.72))
@@ -1870,6 +1929,9 @@ struct CameraControlsView: View {
                     let textScale = min(1, max(0.7, availableTextWidth / CameraUIControlMetrics.modeTextWidth))
                     let isBehindFlip = abs(itemCenter - flipButtonCenter)
                         < (CameraUIControlMetrics.modeTextWidth * textScale + flipButtonWidth) / 2
+                    let albumButtonCenter: CGFloat = 22 + 52 / 2
+                    let isBehindAlbum = abs(itemCenter - albumButtonCenter)
+                        < (CameraUIControlMetrics.modeTextWidth * textScale + 52) / 2
                     let isFullyVisible = modePickerItemIsFullyVisible(
                         itemCenter,
                         viewportWidth: proxy.size.width
@@ -1882,11 +1944,11 @@ struct CameraControlsView: View {
                             selectionProgress: selectionProgress
                         )
                         .scaleEffect(x: textScale, y: 1)
-                        .opacity(isBehindShutter || isBehindFlip ? 0 : 1)
+                        .opacity(isBehindShutter || isBehindFlip || isBehindAlbum ? 0 : 1)
                     }
                     .buttonStyle(.plain)
                     .opacity(isFullyVisible ? 1 : 0)
-                    .allowsHitTesting(!isBehindShutter && !isBehindFlip && selectionProgress < 0.9 && isFullyVisible)
+                    .allowsHitTesting(!isBehindShutter && !isBehindFlip && !isBehindAlbum && selectionProgress < 0.9 && isFullyVisible)
                     .position(
                         x: itemCenter,
                         y: proxy.size.height / 2
@@ -1897,6 +1959,7 @@ struct CameraControlsView: View {
                         CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
                     )
                     .accessibilityAddTraits(mode == candidate ? .isSelected : [])
+                    .accessibilityHidden(isBehindAlbum)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

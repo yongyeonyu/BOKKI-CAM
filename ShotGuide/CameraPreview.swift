@@ -6749,7 +6749,8 @@ final class MultiCamPreviewView: UIView {
     ) {
         let usesSoftwarePreview = Self.softwarePreviewRequired(
             processingMode: processingMode,
-            hasLUT: item != nil
+            hasLUT: item != nil,
+            horizonLockEnabled: horizonLockMode.isEnabled
         )
         guard usesSoftwarePreview,
               let frontSensorDriver,
@@ -6812,9 +6813,10 @@ final class MultiCamPreviewView: UIView {
 
     static func softwarePreviewRequired(
         processingMode: MultiCamProcessingMode,
-        hasLUT: Bool
+        hasLUT: Bool,
+        horizonLockEnabled: Bool = false
     ) -> Bool {
-        processingMode == .softwareAndHardware || hasLUT
+        horizonLockEnabled || processingMode == .softwareAndHardware || hasLUT
     }
 
     static func fillsPreviewBounds(
@@ -6832,12 +6834,10 @@ final class MultiCamPreviewView: UIView {
         let frames = paneFrames(in: bounds)
         frontLayerView.frame = frames[.front] ?? .zero
         backLayerView.frame = frames[.back] ?? .zero
-        let frontHorizonFrame = horizonProcessedFrame(for: .front)
-        let backHorizonFrame = horizonProcessedFrame(for: .back)
-        frontLayerView.contentOverlayFrame = frontHorizonFrame
-        backLayerView.contentOverlayFrame = backHorizonFrame
-        frontLUTView?.isHidden = horizonLockMode.isEnabled && frontHorizonFrame == nil
-        backLUTView?.isHidden = horizonLockMode.isEnabled && backHorizonFrame == nil
+        // Horizon frames already contain the final crop. Show one fitted
+        // corrected image, never the native preview underneath it.
+        frontLayer.isHidden = horizonLockMode.isEnabled
+        backLayer.isHidden = horizonLockMode.isEnabled
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
         let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
@@ -6929,37 +6929,6 @@ final class MultiCamPreviewView: UIView {
             bringSubviewToFront(container(for: frontFirst ? .front : .back))
         }
         onPaneFramesChanged?(frames)
-    }
-
-    /// Horizon Lock's MultiCam renderer already emits the fixed, centered crop.
-    /// Place that raster in the corresponding crop window of the uncropped
-    /// sensor preview so its on-screen pixel scale remains unchanged.
-    private func horizonProcessedFrame(for pane: MultiCamPreviewPane) -> CGRect? {
-        guard horizonLockMode.isEnabled else { return nil }
-        let source: CGSize?
-        switch pane {
-        case .front: source = frontOutputSize
-        case .back: source = backOutputSize
-        }
-        guard let source, source.width > 1, source.height > 1 else { return nil }
-        let rotation = resolvedPreviewRotation(for: pane == .front ? .front : .back)
-        let rotated = Int(rotation.rounded()) % 180 != 0
-        let aspect = rotated ? source.height / source.width : source.width / source.height
-        let contentBounds = AVMakeRect(
-            aspectRatio: CGSize(width: aspect, height: 1),
-            insideRect: container(for: pane).bounds
-        )
-        let crop = HorizonLockGeometry.outputCropRect(
-            width: Int(source.width),
-            height: Int(source.height),
-            maximumCorrectionDegrees: horizonLockMode.fixedCropMaximumDegrees
-        )
-        return VideoFramingGeometry.previewCropRect(
-            source: source,
-            crop: crop,
-            preview: contentBounds,
-            quarterTurn: rotated
-        )
     }
 
     private lazy var frontLayerView = PreviewLayerContainer(layer: frontLayer)
@@ -7457,9 +7426,6 @@ final class MultiCamPreviewView: UIView {
         private let overlayLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
         private weak var contentOverlay: UIView?
-        var contentOverlayFrame: CGRect? {
-            didSet { setNeedsLayout() }
-        }
         var gridPreset = CameraGridPreset.off {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
@@ -7519,7 +7485,7 @@ final class MultiCamPreviewView: UIView {
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.sublayers?.first?.frame = bounds
-            contentOverlay?.frame = contentOverlayFrame ?? bounds
+            contentOverlay?.frame = bounds
             photoLayer.frame = bounds
             gridLayer.frame = bounds
             gridLayer.path = gridLayers.isEmpty

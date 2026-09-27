@@ -387,7 +387,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             photoResolutions: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map {
                                 ($0, camera.multiPhotoResolution(for: $0))
                             }),
-                            appliedCaptureResolutions: camera.multiPhotoAppliedResolutions,
+                            appliedCaptureResolutions: camera.multiPhotoPreviewCaptureResolutions,
                             allowsRenderedDownsize: camera.settings.photoCodec != .raw,
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
@@ -488,46 +488,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         )
                         .overlay {
                             if camera.settings.horizonLockMode.isEnabled {
-                                GeometryReader { _ in
-                                    ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
-                                        if let paneBounds = dualMenuFrames[pane], !paneBounds.isEmpty,
-                                           let cropBox = multiCamHorizonCropBox(
-                                                for: pane,
-                                                paneBounds: multiCamHorizonPreviewFrame(paneBounds, pane: pane)
-                                           ) {
-                                            Path { path in
-                                                path.addRect(paneBounds)
-                                                path.addRect(cropBox)
-                                            }
-                                            .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
+                                ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
+                                    if let bounds = dualMenuFrames[pane], !bounds.isEmpty,
+                                       let output = multiVideoOutputPixelSize(for: pane) {
+                                        let box = AVMakeRect(aspectRatio: output, insideRect: bounds)
+                                        Rectangle()
+                                            .strokeBorder(.yellow, lineWidth: 1)
+                                            .frame(width: box.width, height: box.height)
+                                            .position(x: box.midX, y: box.midY)
                                             .allowsHitTesting(false)
-                                            Rectangle()
-                                                .strokeBorder(.yellow, lineWidth: 1)
-                                                .frame(width: cropBox.width, height: cropBox.height)
-                                                .position(x: cropBox.midX, y: cropBox.midY)
-                                                .allowsHitTesting(false)
-                                                .accessibilityIdentifier("shotguide.multicam.crop.\(pane.rawValue)")
-                                                .accessibilityLabel("Saved Horizon Lock crop")
-                                                .accessibilityValue(cropBox.size == .zero ? "Pending" : "Centered crop")
-                                        } else if camera.settings.horizonLockMode.isEnabled,
-                                                  let paneBounds = dualMenuFrames[pane], !paneBounds.isEmpty {
-                                            Rectangle()
-                                                .strokeBorder(.yellow, lineWidth: 1)
-                                                .frame(width: paneBounds.width, height: paneBounds.height)
-                                                .position(x: paneBounds.midX, y: paneBounds.midY)
-                                                .allowsHitTesting(false)
-                                            Text("Output crop geometry · Pending applied format")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 5)
-                                                .background(.black.opacity(0.72), in: Capsule())
-                                                .position(x: paneBounds.midX, y: paneBounds.midY)
-                                                .allowsHitTesting(false)
-                                        }
+                                            .accessibilityIdentifier("shotguide.multicam.crop.\(pane.rawValue)")
+                                            .accessibilityLabel("Saved Horizon Lock crop")
+                                            .accessibilityValue("\(Int(output.width)) × \(Int(output.height))")
                                     }
                                 }
-                                .allowsHitTesting(false)
                             }
                         }
                     } else if camera.activeCaptureGraph == .single {
@@ -1473,32 +1447,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             ? CGSize(width: output.height, height: output.width) : output
     }
 
-    private func multiCamHorizonCropBox(
-        for pane: MultiCamPreviewPane,
-        paneBounds: CGRect
-    ) -> CGRect? {
-        guard camera.appliedDualVideoConfiguration != nil else { return nil }
-        let source = camera.dualPaneOutputSize(for: pane)
-        guard source.width > 0, source.height > 0,
-              paneBounds.width > 0, paneBounds.height > 0 else { return nil }
-        let crop = HorizonLockGeometry.outputCropRect(
-            width: Int(source.width),
-            height: Int(source.height),
-            maximumCorrectionDegrees: camera.settings.horizonLockMode.fixedCropMaximumDegrees
-        )
-        let quarterTurn = Int(camera.dualPaneRotationAngle(for: pane).rounded()) % 180 == 90
-        return VideoFramingGeometry.previewCropRect(
-            source: source, crop: crop, preview: paneBounds, quarterTurn: quarterTurn
-        )
-    }
-
-    private func multiCamHorizonPreviewFrame(_ paneBounds: CGRect, pane: MultiCamPreviewPane) -> CGRect {
-        // The processed raster is placed at source scale, so both the content
-        // and its crop mask use the full source's aspect-fit canvas even when
-        // the ordinary preview route uses aspect-fill or PiP circle zoom.
-        dualMenuFrame(paneBounds, pane: pane)
-    }
-
     private var singleSensorPreviewRotation: CGFloat {
         camera.previewRotationAngle(for: singleSensorRole)
     }
@@ -1546,6 +1494,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         if camera.settings.videoCaptureFraming == .landscape {
             notices.append("Landscape crop · No upscale · Overrides sensor rotation")
+        } else if camera.settings.usesUprightHorizonVideoRaster {
+            notices.append("Upright Horizon preview · Overrides sensor rotation")
         }
         if let size = videoCaptureCropSize {
             notices.append("Saved: \(Int(size.width)) × \(Int(size.height))")
@@ -1585,7 +1535,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
         let captureGeometryStatus: String? = {
             if multiPhoto {
-                if let size = camera.multiPhotoAppliedResolutions[role], size.width > 0, size.height > 0 {
+                if let size = camera.multiPhotoPreviewCaptureResolutions[role], size.width > 0, size.height > 0 {
                     let requestedSize = camera.settings.photoCodec == .raw
                         ? nil : CGSize(width: photoResolution.width, height: photoResolution.height)
                     let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requestedSize)
@@ -2427,8 +2377,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return nil
         }
         guard raster.width > 0, raster.height > 0 else { return nil }
-        return CGSize(width: videoCaptureIsPortrait ? min(raster.width, raster.height) : max(raster.width, raster.height),
-                      height: videoCaptureIsPortrait ? max(raster.width, raster.height) : min(raster.width, raster.height))
+        let sourceIsPortrait = camera.settings.usesUprightHorizonVideoRaster || videoCaptureIsPortrait
+        return CGSize(width: sourceIsPortrait ? min(raster.width, raster.height) : max(raster.width, raster.height),
+                      height: sourceIsPortrait ? max(raster.width, raster.height) : min(raster.width, raster.height))
     }
 
     private var videoCaptureCropRatio: CGFloat {
@@ -2454,7 +2405,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // The preview stays in the portrait phone canvas; Horizon Lock can
         // rotate that canvas to retain its activation-time orientation.
         let previewIsPortrait = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 != 90
-        return videoCaptureIsPortrait != previewIsPortrait
+        let sourceIsPortrait = camera.settings.usesUprightHorizonVideoRaster || videoCaptureIsPortrait
+        return sourceIsPortrait != previewIsPortrait
     }
 
     private func videoCaptureBox(in preview: CGRect) -> CGRect? {
@@ -5898,11 +5850,12 @@ struct PhotoHorizonCropOverlay: View {
     let accessibilityID: String
 
     var body: some View {
-        if let roll = monitor.gravityRollRadians,
-           roll.isFinite, abs(roll) > 0.5 * .pi / 180 {
-            let crop = HorizonLeveling.outputCropRect(
-                width: Int(source.width), height: Int(source.height), rollRadians: roll
-            )
+        let roll = monitor.gravityRollRadians ?? 0
+        if roll.isFinite {
+            let crop = abs(roll) > 0.5 * .pi / 180
+                ? HorizonLeveling.outputCropRect(
+                    width: Int(source.width), height: Int(source.height), rollRadians: roll
+                ) : CGRect(origin: .zero, size: source)
             let box = VideoFramingGeometry.previewCropRect(
                 source: source, crop: crop, preview: preview, quarterTurn: quarterTurn
             )

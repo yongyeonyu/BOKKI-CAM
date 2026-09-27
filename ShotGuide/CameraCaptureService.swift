@@ -2496,10 +2496,10 @@ actor CameraCaptureService {
             // This writer creates only the Horizon derivative in Cinematic;
             // the editable native movie is separate. Crop during its existing
             // encode as in Video, retaining the selected codec and audio.
-            let finalAspectCrop = requested.videoCaptureFraming == .landscape
+            let finalAspectCrop = requested.forcesLandscapeVideoOutput
                 ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
                 : Self.aspectCropRatio(for: requested.aspectRatio)
-            let forceLandscapeAspect = requested.videoCaptureFraming == .landscape
+            let forceLandscapeAspect = requested.forcesLandscapeVideoOutput
             if requested.mode == .video && requested.enhancedMicrophoneEnabled {
                 guard !enhancedAudioDelegates.isEmpty else {
                     throw CaptureError.configurationFailed("Enhanced microphone input")
@@ -2787,7 +2787,7 @@ actor CameraCaptureService {
                     : try await Self.applyVideoAspectCropIfNeeded(
                         at: rawURL,
                         aspect: settings.aspectRatio,
-                        forceLandscape: settings.mode == .video && settings.videoCaptureFraming == .landscape
+                        forceLandscape: settings.mode == .video && settings.forcesLandscapeVideoOutput
                     )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
@@ -2834,7 +2834,7 @@ actor CameraCaptureService {
             defer { restoreIdlePreviewConfiguration(for: settings) }
             do {
                 let rawURL = try await recorder.finish()
-                let url = try await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio, forceLandscape: settings.mode == .video && settings.videoCaptureFraming == .landscape)
+                let url = try await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio, forceLandscape: settings.mode == .video && settings.forcesLandscapeVideoOutput)
                 var metadata = try await Self.validateRecordingTrackReadback(at: url, expectsAudio: true)
                 metadata["enhancedMicrophone"] = "realtime_voice_priority"
                 metadata["audioRouteCount"] = String(enhancedAudioDelegates.count)
@@ -2870,7 +2870,7 @@ actor CameraCaptureService {
                 let croppedURL = try await Self.applyVideoAspectCropIfNeeded(
                     at: summary.outputURL,
                     aspect: settings.aspectRatio,
-                    forceLandscape: settings.mode == .video && settings.videoCaptureFraming == .landscape
+                    forceLandscape: settings.mode == .video && settings.forcesLandscapeVideoOutput
                 )
                 var metadata = summary.metadata
                 metadata.merge(deviceReadback) { _, latest in latest }
@@ -3007,7 +3007,7 @@ actor CameraCaptureService {
                 let cropped = try await Self.applyVideoAspectCropIfNeeded(
                     at: url,
                     aspect: stoppedSettings.aspectRatio,
-                    forceLandscape: stoppedSettings.mode == .video && stoppedSettings.videoCaptureFraming == .landscape
+                    forceLandscape: stoppedSettings.mode == .video && stoppedSettings.forcesLandscapeVideoOutput
                 )
                 if cropped != url {
                     result = CaptureResult(
@@ -3063,7 +3063,7 @@ actor CameraCaptureService {
                         } else {
                             derivative = try await Self.applyVideoAspectCropIfNeeded(at: rendered,
                                 aspect: stoppedSettings.aspectRatio,
-                                forceLandscape: stoppedSettings.videoCaptureFraming == .landscape)
+                                forceLandscape: stoppedSettings.forcesLandscapeVideoOutput)
                         }
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
@@ -6037,10 +6037,15 @@ actor CameraCaptureService {
     func orientationResolution(
         for sensor: SensorUprightSnapshot
     ) -> CameraOrientationResolution {
-        let override = currentSettings.mode == .video && currentSettings.videoCaptureFraming == .landscape
+        let override = currentSettings.usesUprightHorizonVideoRaster
+            || (currentSettings.mode == .video && currentSettings.videoCaptureFraming == .landscape)
             ? nil : sensorRotationOverrides[sensorRole]
-        let lockedCaptureAngle = (currentSettings.mode == .video || currentSettings.mode == .cinematic) && currentSettings.horizonLockMode.isEnabled
-            ? currentSettings.horizonLockCaptureOrientation?.videoRotationAngle : nil
+        // Cinematic's editable native movie still follows its capture pose.
+        // Only its separate leveled writer uses the canonical processed raster.
+        let lockedCaptureAngle = currentSettings.mode == .video
+            ? currentSettings.uprightHorizonVideoRotationDegrees
+            : ((currentSettings.mode == .cinematic && currentSettings.horizonLockMode.isEnabled)
+                ? currentSettings.horizonLockCaptureOrientation?.videoRotationAngle : nil)
         // Preview uses a fixed sensor-to-portrait transform. Capture orientation
         // remains independent so movie metadata can still follow the handset.
         let normalVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
@@ -6317,7 +6322,7 @@ actor CameraCaptureService {
     }
 
     private func effectiveCaptureRotationAngle() -> CGFloat {
-        let capture = sensorOrientationSnapshot.map {
+        let capture = currentSettings.uprightHorizonVideoRotationDegrees ?? sensorOrientationSnapshot.map {
             orientationResolution(for: $0).captureRotationDegrees
         } ?? sensorRotationOverrides[sensorRole] ?? Double(videoRotationAngle)
         let connection = videoDataOutput.connection(with: .video)

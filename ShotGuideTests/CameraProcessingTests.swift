@@ -14,10 +14,75 @@ import MultiCameraModeRuntime
 import QuartzCore
 import SensorEngine
 import UniformTypeIdentifiers
+import VideoModes
 import XCTest
+@testable import MultiPhotoModeRuntime
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testLAND432801LeveledVideoKeepsUprightPixelsAndLocksOnlyCropShape() {
+        for locked in [CameraInterfaceOrientation.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight] {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video
+            settings.horizonLockMode = .lock360
+            settings.horizonLockCaptureOrientation = locked
+            settings.videoCaptureFraming = .automatic
+            XCTAssertEqual(settings.uprightHorizonVideoRotationDegrees, 90)
+            XCTAssertEqual(settings.forcesLandscapeVideoOutput, locked.isLandscape)
+            settings.videoCaptureFraming = .landscape
+            XCTAssertTrue(settings.forcesLandscapeVideoOutput)
+            let source = CGSize(width: 1230, height: 2188)
+            let crop = VideoFramingGeometry.cropRect(source: source, ratio: 4.0 / 3.0)
+            XCTAssertEqual(crop.size, CGSize(width: 1230, height: 922))
+            XCTAssertTrue(CGRect(origin: .zero, size: source).contains(crop))
+            for applied in [0.0, 90.0, 180.0, 270.0] {
+                let residual = TimeLapseRotationPolicy.residualRotationDegrees(
+                    capture: settings.uprightHorizonVideoRotationDegrees!, applied: applied, mirrored: false)
+                XCTAssertEqual((residual + applied).truncatingRemainder(dividingBy: 360), 90)
+            }
+        }
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .cinematic
+        settings.horizonLockMode = .lock360
+        settings.horizonLockCaptureOrientation = .landscapeRight
+        XCTAssertEqual(settings.uprightHorizonVideoRotationDegrees, 90)
+        XCTAssertTrue(settings.forcesLandscapeVideoOutput)
+        settings.horizonLockCaptureOrientation = .portrait
+        settings.videoCaptureFraming = .landscape
+        XCTAssertFalse(settings.forcesLandscapeVideoOutput,
+                       "The Video-only framing preference must not alter Cinematic's locked pose")
+        settings.mode = .video
+        settings.horizonLockMode = .off
+        XCTAssertNil(settings.uprightHorizonVideoRotationDegrees)
+    }
+
+    func testCROPINIT28PhotoPlanUsesNativeExactOrLargerMatchingAspect() {
+        let native = [CMVideoDimensions(width: 4032, height: 3024),
+                      CMVideoDimensions(width: 1920, height: 1080),
+                      CMVideoDimensions(width: 3840, height: 2160)]
+        let exact = MultiPhotoCaptureService.selectPhotoDimensions(
+            native, requested: .init(width: 1920, height: 1080),
+            preferLowestCost: false, maximumPixelCount: nil)
+        XCTAssertEqual(exact?.width, 1920)
+        XCTAssertEqual(exact?.height, 1080)
+        let larger = MultiPhotoCaptureService.selectPhotoDimensions(
+            native, requested: .init(width: 2560, height: 1440),
+            preferLowestCost: false, maximumPixelCount: 2560 * 1440)
+        XCTAssertEqual(larger?.width, 3840)
+        XCTAssertEqual(larger?.height, 2160)
+    }
+
+    func testCROPINIT28PhotoPlanPreservesCaptureBudgetFallback() {
+        let native = [CMVideoDimensions(width: 4032, height: 3024),
+                      CMVideoDimensions(width: 1920, height: 1080)]
+        let limited = MultiPhotoCaptureService.selectPhotoDimensions(
+            native, requested: nil, preferLowestCost: false, maximumPixelCount: 3_000_000)
+        XCTAssertEqual(limited?.width, 1920)
+        XCTAssertNil(MultiPhotoCaptureService.selectPhotoDimensions(
+            [], requested: .init(width: 4032, height: 3024),
+            preferLowestCost: false, maximumPixelCount: nil))
+    }
+
     func testPreviewCopyCadenceThrottlesOnlyUnownedPreviewBuffers() {
         let serious = CameraPreviewProcessingCadence.resolve(
             thermalState: .serious,
@@ -463,6 +528,11 @@ final class CameraProcessingTests: XCTestCase {
             processingMode: .softwareAndHardware,
             hasLUT: false
         ))
+        XCTAssertTrue(MultiCamPreviewView.softwarePreviewRequired(
+            processingMode: .hardwareOnly,
+            hasLUT: false,
+            horizonLockEnabled: true
+        ), "Horizon Lock must display its corrected frames even while processing-mode UI is being reconciled")
     }
 
     func testCREMAX914ACreatorFillsEveryPreviewPane() {
@@ -481,6 +551,51 @@ final class CameraProcessingTests: XCTestCase {
                 configuration: configuration,
                 fillsAllPanes: true
             ))
+        }
+    }
+
+    @MainActor
+    func testMultiCamHorizonPreviewReplacesNativeLayersAndRestoresThemWhenDisabled() throws {
+        let view = MultiCamPreviewView(frame: CGRect(x: 0, y: 0, width: 400, height: 800),
+                                       previewService: MultiCamCaptureService())
+        let session = AVCaptureMultiCamSession()
+        let front = CameraSensorDriver()
+        let back = CameraSensorDriver()
+        for mode in [HorizonLockMode.lock360, .off] {
+            view.configure(
+                session: session,
+                captureSessionCoordinator: .init(),
+                captureGeneration: nil, // No hardware graph is attached by this layout regression.
+                horizonLockMode: mode,
+                processingMode: .hardwareOnly,
+                configuration: MultiCamPreviewConfiguration(mode: .equalSplit, mainPane: .back),
+                frontSensorDriver: front,
+                backSensorDriver: back,
+                frontOutputSize: CGSize(width: 3840, height: 2160),
+                backOutputSize: CGSize(width: 3840, height: 2160)
+            )
+            for size in [CGSize(width: 400, height: 800), CGSize(width: 800, height: 400)] {
+                view.frame.size = size
+                view.setNeedsLayout()
+                view.layoutIfNeeded()
+                let panes = view.subviews.filter {
+                    $0.layer.sublayers?.contains(where: { $0 is AVCaptureVideoPreviewLayer }) == true
+                }
+                XCTAssertEqual(panes.count, 2)
+                for pane in panes {
+                    pane.layoutIfNeeded()
+                    let native = try XCTUnwrap(pane.layer.sublayers?.compactMap {
+                        $0 as? AVCaptureVideoPreviewLayer
+                    }.first)
+                    XCTAssertEqual(native.isHidden, mode.isEnabled)
+                    let rendered = pane.subviews.compactMap { $0 as? LUTCameraPreviewView }
+                    XCTAssertEqual(rendered.count, mode.isEnabled ? 1 : 0)
+                    if let corrected = rendered.first {
+                        XCTAssertEqual(corrected.frame, pane.bounds,
+                                       "The corrected frame must not be inset into a second source-preview crop window")
+                    }
+                }
+            }
         }
     }
 
