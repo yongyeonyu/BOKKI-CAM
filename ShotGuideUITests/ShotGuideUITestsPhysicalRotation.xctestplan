@@ -1,0 +1,36 @@
+{
+  "configurations" : [
+    {
+      "id" : "A0000000-0000-0000-0000-000000000016",
+      "name" : "ALLTMP0002 Physical Rotation Capture (Opt-in)",
+      "options" : {
+        "environmentVariableEntries" : [
+          {
+            "key" : "SHOTGUIDE_RUN_PHYSICAL_ROTATION",
+            "value" : "1"
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:ShotGuide.xcodeproj",
+      "identifier" : "E10000000000000000000001",
+      "name" : "ShotGuide"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:ShotGuide.xcodeproj",
+        "identifier" : "E60000000000000000000001",
+        "name" : "ShotGuideUITests"
+      },
+      "selectedTests" : [
+        "ShotGuideUITests/testALLTMP0002PhysicalRotationCapture"
+      ]
+    }
+  ],
+  "version" : 1
+}

@@ -61,6 +61,8 @@
          </TestPlanReference>
          <TestPlanReference reference = "container:ShotGuideUITests/ShotGuideUITestsPerformance.xctestplan">
          </TestPlanReference>
+         <TestPlanReference reference = "container:ShotGuideUITests/ShotGuideUITestsPhysicalRotation.xctestplan">
+         </TestPlanReference>
       </TestPlans>
    </TestAction>
    <LaunchAction
